@@ -14,26 +14,34 @@ Product intent: `docs/PRODUCT.md`. Working rules and milestones:
 ## Layout
 
 ```
-spec/                 normative spec; every [X-n] statement has a conformance test
+spec/                 normative spec; every [X-n] statement has a conformance test (tests/conformance/)
 src/mindform/
-  rx.py               asyncio reactive core (overflow buffers, streams)
-  perception.py       Perception, Trust, StreamSpec
-  env/                environment modules: base (Env, ActionSpec), compose (⊕, functors), time, user, self, ...
+  rx.py               asyncio reactive core (overflow buffers, streams, Coalescer)
+  perception.py       Perception, Trust, Modality, StreamSpec
+  env/                environment modules:
+    base.py compose.py   Env, ActionSpec, EnvContext; parallel composition and functor dependencies
+    time.py user.py self.py   heartbeat/alarms; owner chat (CLI); the mind's own files
+    identity.py social.py     key capabilities (Signer handles); signed+encrypted messaging via the relay
+    computer.py               Docker sandbox (all file ops inside the container)
+    world.py voice.py vision.py   body in the shared studio; microphone utterances; glance / watch frames
   organizer.py        context organizer (policy = ontology/organizer.toml)
   harness.py          tool-calling loop of one wake
   mind.py             trust gate, inbox, wake scheduling, episodes
   llm/                backends: fake (tests), anthropic, deepseek; pricing
-  journal.py          JSONL logs with secret redaction
-  budget.py           global spend ledger with a hard cap
-  assembly.py         builds a Mind from var/minds/<name>/
-  cli.py              `mindform` command
+  identity.py relay.py  Signer + sealed codec; local message relay
+  world.py speech.py  shared 3D studio server (viewer WebSocket, TTS audio, tokens); Azure speech helpers
+  house.py            several minds + relay + world in one process (`mindform up`)
+  journal.py budget.py  JSONL logs with redaction; global spend ledger with a hard cap
+  assembly.py cli.py  builds minds from var/minds/<name>/; the `mindform` command
   assets/             constitution.md (immutable), default organizer and mind config
-prefab/<id>/          persona prefabs (ontology seed + prefab.toml)
-tests/                unit, integration and tests/conformance/
-scripts/accept_mN.py  milestone acceptance scripts (fake by default, --real for paid APIs)
-web/                  three.js + three-vrm world view (TypeScript, Vite)
-world/                room layout data shared by server and client
-docs/                 design docs (docs/design/), reports (docs/reports/), decisions, progress
+prefab/<id>/          persona prefabs (ontology seed + prefab.toml + mind.extra.toml)
+tests/                unit, integration and conformance tests (Docker-based ones skip without the image)
+scripts/              accept_m0..m5.py (fake by default, --real for paid APIs), up.sh, world_mock.py, smoke_llm.py
+web/                  three.js + three-vrm studio and pet page (TypeScript, Vite)
+pet/                  Electron desktop pet (runs on the owner's laptop)
+sandbox/              Dockerfile of the minds' computer
+world/                room layout shared by server and client
+docs/                 GUIDE (user guide, Chinese), design/, reports/, DECISIONS, PROGRESS
 var/  runs/           runtime state and logs (gitignored)
 ```
 
@@ -43,10 +51,13 @@ var/  runs/           runtime state and logs (gitignored)
 uv sync                                  # install
 uv run pytest -q                         # all tests (offline, deterministic)
 uv run ruff check src tests && uv run ruff format src tests
-uv run python scripts/accept_m0.py       # milestone acceptance with the fake backend
-bash -ic 'uv run python scripts/accept_m0.py --real'   # with real APIs (see "Keys" below)
+uv run python scripts/accept_m0.py       # milestone acceptance with the fake backend (m0..m5)
+bash -ic 'uv run python scripts/accept_m0.py --real'   # with real APIs (keys come from ~/.bashrc)
+./scripts/up.sh                          # the demo: three minds + studio (+ terminal chat with Sora)
+docker build -t mindform-sandbox:0.1 sandbox/   # the sandbox image (up.sh does it once)
 uv run mindform birth sora               # create a mind from prefab/sora into var/minds/sora
-uv run mindform run sora [--profile dev|demo|accept|test]
+uv run mindform run sora [--profile dev|demo|accept|test]   # single mind, no shared world
+uv run mindform up sora yui nana [--chat sora] [--world-port 8770] [--host 127.0.0.1]
 uv run mindform prompt-dump sora [--full|--raw]   # exact context + tools of the last LLM call
 uv run mindform cost                     # real spend vs the cap
 cd web && npm install && npm run build   # world view

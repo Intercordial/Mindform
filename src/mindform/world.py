@@ -17,6 +17,7 @@ import logging
 import math
 import secrets
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -111,6 +112,7 @@ class World:
     last_duration: dict[str, int] = field(default_factory=dict)  # agent -> duration of its last speech (ms)
     access_token: str | None = None  # required (?token= or cookie) when serving beyond localhost
     _tasks: set[asyncio.Task] = field(default_factory=set)
+    transcript: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=40))  # recent talk, for snapshots
     _last_frame: dict[str, float] = field(default_factory=dict)
 
     def spawn(self, coro) -> asyncio.Task:
@@ -152,6 +154,9 @@ class World:
     def unregister(self, env: WorldEnv) -> None:
         self.envs.pop(env.agent_id, None)
 
+    def is_night(self) -> bool:
+        return not 7 <= self.clock.local().hour < 23
+
     def owner_present(self) -> bool:
         return bool(self.viewers)
 
@@ -174,6 +179,7 @@ class World:
             "agents": [a.info() for a in self.agents.values()],
             "objects": [{"id": k, "state": v} for k, v in self.objects.items()],
             "time": self.time_info(),
+            "transcript": list(self.transcript),
         }
 
     def addressed(self, text: str, exclude: str | None = None) -> list[str]:
@@ -206,6 +212,7 @@ class World:
         audio = await self._tts(a, text)
         if audio:
             msg["audio"], msg["duration_ms"] = audio
+        self.transcript.append({"type": "say", "agent": agent_id, "text": text, "ts": time.time()})
         self.last_duration[agent_id] = int(msg.get("duration_ms") or 0) or duration_ms or 0
         await self.broadcast(msg)
         to = self.addressed(text, exclude=agent_id)
@@ -283,6 +290,7 @@ class World:
         if not text:
             return
         await self.broadcast({"type": "user_said", "text": text, "from": self.owner})
+        self.transcript.append({"type": "user_said", "text": text, "from": self.owner, "ts": time.time()})
         for fn in self.on_user_say:
             fn(text)
         to = self.addressed(text)
@@ -307,6 +315,7 @@ class World:
 
     async def _dispatch_utterance(self, text: str) -> None:
         await self.broadcast({"type": "heard", "text": text, "from": self.owner})
+        self.transcript.append({"type": "heard", "text": text, "from": self.owner, "ts": time.time()})
         if not self.voices:  # no voice module: still let the owner be heard, as speech in the room
             await self.user_say(text)
             return

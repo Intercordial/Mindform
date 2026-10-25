@@ -128,6 +128,8 @@ class WorldEnv(Env):
     def _on_mind_event(self, ev: dict[str, Any]) -> None:
         if ev.get("type") == "status":
             status = {"thinking": "thinking", "idle": "idle", "paused": "sleeping"}.get(ev["status"], "idle")
+            if status == "idle" and self.world.is_night():
+                status = "sleeping"  # an idle mind at night shows as asleep
             self.mind_status = status
             if self._speech_end is None or self._speech_end.done():  # don't cut a speech bubble short
                 self.world.spawn(self.world.set_status(self.agent_id, status))
