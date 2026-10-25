@@ -31,6 +31,10 @@ byte-identical between wakes.
 - **[O-6]** Stable segments must be byte-identical across wakes unless the
   underlying files or environment configuration changed: no timestamps,
   random ids or unordered collections in them.
+- **[O-8]** Sources whose content changes every wake or comes from outside the
+  mind (the perceptions, environment state, recalled notes, today's diary) are
+  only allowed in the dynamic tier, so external text never becomes part of the
+  system prompt.
 - **[O-7]** The recent-history source is incremental: one segment per past
   wake with absolute timestamps, inside a window whose start only moves in
   jumps, so between most consecutive wakes the earlier history segments are

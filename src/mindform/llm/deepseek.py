@@ -51,6 +51,7 @@ from mindform.llm.base import (
     Usage,
     ordered,
 )
+from mindform.llm.pricing import price_for
 
 log = logging.getLogger("mindform.llm.deepseek")
 
@@ -273,6 +274,7 @@ class DeepSeekBackend:
         self.thinking = thinking
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        price_for(model)  # fail fast: never send a paid request we cannot account for
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:

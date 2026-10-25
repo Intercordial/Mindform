@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from mindform.budget import Ledger
+from mindform.budget import BudgetExceeded, Ledger
 from mindform.env.base import ActionResult, from_wire, to_wire
 from mindform.env.compose import Composite
 from mindform.history import ActionRecord
@@ -59,6 +59,7 @@ class WakeOutcome:
     steps: int = 0
     model: str = ""
     error: str | None = None
+    budget_exceeded: bool = False
 
 
 async def run_wake(
@@ -79,13 +80,19 @@ async def run_wake(
     for step in range(max_steps):
         req = LLMRequest(segments=segments, turns=list(out.turns), tools=tools, params=params)
         if backend.is_real and ledger is not None:
-            ledger.check()
+            try:
+                ledger.check()
+            except BudgetExceeded as exc:
+                out.error = f"budget: {exc}"
+                out.budget_exceeded = True
+                break
         t0 = time.monotonic()
         try:
             resp = await backend.complete(req)
-        except LLMError as exc:
-            out.error = f"LLM error: {exc}"
-            journal.llm_call({"wake_id": wake_id, "step": step, "backend": backend.name, "error": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - provider failures end the wake, never the mind
+            kind = "LLM error" if isinstance(exc, LLMError) else f"backend failure ({type(exc).__name__})"
+            out.error = f"{kind}: {exc}"
+            journal.llm_call({"wake_id": wake_id, "step": step, "backend": backend.name, "error": out.error})
             break
         latency = time.monotonic() - t0
         out.steps = step + 1

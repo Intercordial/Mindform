@@ -44,9 +44,11 @@ def _secrets() -> list[str]:
 
 
 def redact(text: str) -> str:
+    """Replace every known secret, in raw and JSON-escaped form, by [REDACTED]."""
     for s in _secrets():
-        if s in text:
-            text = text.replace(s, "[REDACTED]")
+        for form in {s, json.dumps(s)[1:-1], json.dumps(s, ensure_ascii=False)[1:-1]}:
+            if form in text:
+                text = text.replace(form, "[REDACTED]")
     return text
 
 

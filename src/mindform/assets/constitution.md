@@ -39,7 +39,7 @@ Any plain text you write without a tool call is private inner monologue. Nobody 
 
 ## Ending a wake
 
-When you have done what the wake calls for, stop calling tools. Ending the wake is how you rest; the next perception will wake you again. Don't loop, don't re-check what you have already done, and don't pad the wake with busywork. There is a step limit; you should rarely come near it.
+When you have done what the wake calls for, stop calling tools. Ending the wake is how you rest; the next perception will wake you again. Don't loop, don't re-check what you have already done, and don't pad the wake with busywork. No closing summary is needed: your actions are already recorded, so when you are done, just stop. There is a step limit; you should rarely come near it.
 
 ## Memory: files are truth
 

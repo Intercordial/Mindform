@@ -18,6 +18,7 @@ from typing import Any
 from mindform.clock import Clock
 from mindform.env.compose import Composite
 from mindform.history import History
+from mindform.journal import redact
 from mindform.llm.base import Segment, Tier, ordered
 from mindform.ontology import ORGANIZER_PATH, Ontology
 from mindform.paths import assets_dir
@@ -37,6 +38,11 @@ SOURCES = {
     "wake:perceptions",
 }
 TTLS = (None, "5m", "1h")
+# Sources whose content changes every wake or comes from outside: never in the system prompt.
+DYNAMIC_ONLY = {"wake:perceptions", "env:observe", "recall:notes", "diary:today"}
+NOT_STABLE = {"history:recent"}
+INT_PARAMS = {"min", "max", "days", "limit"}
+MAX_BREAKPOINTS = 3
 CONSTITUTION = "asset:constitution"
 PERCEPTIONS = "wake:perceptions"
 
@@ -108,6 +114,18 @@ def parse_policy(text: str) -> Policy:
         if trunc not in ("head", "tail"):
             raise PolicyError(f"segment {key!r}: truncate must be head or tail")
         params = {k: v for k, v in s.items() if k not in ("key", "tier", "source", "title", "max_chars", "truncate")}
+        for k in INT_PARAMS & params.keys():
+            if not isinstance(params[k], int) or isinstance(params[k], bool) or params[k] <= 0:
+                raise PolicyError(f"segment {key!r}: {k} must be a positive integer")
+        if source == "history:recent" and params.get("min", 12) > params.get("max", 24):
+            raise PolicyError(f"segment {key!r}: min must not exceed max")
+        title = s.get("title")
+        if title is not None and not isinstance(title, str):
+            raise PolicyError(f"segment {key!r}: title must be a string")
+        if source in DYNAMIC_ONLY and tier_v != Tier.DYNAMIC:
+            raise PolicyError(f"segment {key!r}: {source} changes every wake and must be in the dynamic tier")
+        if source in NOT_STABLE and tier_v == Tier.STABLE:
+            raise PolicyError(f"segment {key!r}: {source} cannot be in the stable tier")
         if bp and tier_v == Tier.DYNAMIC:
             raise PolicyError(f"segment {key!r}: dynamic segments cannot carry a cache breakpoint")
         specs.append(SegmentSpec(key, tier_v, source, s.get("title"), mc, trunc, params))
@@ -172,8 +190,14 @@ class Organizer:
     def organize(self, wake: WakeInput) -> list[Segment]:
         pol = self.policy()
         built: list[tuple[SegmentSpec, str]] = []
+        problems: list[str] = []
         for spec in pol.segments:
-            body = self._source(spec, wake)
+            try:
+                body = self._source(spec, wake)
+            except Exception as exc:  # noqa: BLE001 - one broken source must not break the wake
+                log.warning("segment %s failed: %s", spec.key, exc)
+                problems.append(f"segment {spec.key} could not be built ({type(exc).__name__}: {exc})")
+                continue
             if isinstance(body, list):  # multi-part source: one segment per part, title on the first
                 for i, (sub, text) in enumerate(body):
                     sub_spec = SegmentSpec(f"{spec.key}/{sub}", spec.tier, spec.source)
@@ -185,9 +209,11 @@ class Organizer:
             body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
             content = f"# {spec.title}\n\n{body}" if spec.title else body
             built.append((spec, content))
-        if self.policy_problem:
+        if self.policy_problem or problems:
+            text = "; ".join(([self.policy_problem] if self.policy_problem else []) + problems)
             note = SegmentSpec("organizer_note", Tier.DYNAMIC, "wake:perceptions")
-            built.insert(len(built) - 1 if built else 0, (note, f"# Note about my organizer\n\n{self.policy_problem}"))
+            built.insert(len(built) - 1 if built else 0, (note, f"# Note about my organizer\n\n{text}"))
+        built = [(spec, redact(content)) for spec, content in built]
         segs = ordered(
             [Segment(spec.tier, spec.key, content, spec.params.get("breakpoint")) for spec, content in built]
         )
@@ -344,8 +370,9 @@ def _truncate(text: str, max_chars: int | None, mode: str) -> str:
 
 
 def _place_breakpoints(segs: list[Segment], pol: Policy) -> list[Segment]:
-    """Add tier-end breakpoints (from [cache]) to explicit per-segment ones. A 1h breakpoint may not follow a
-    5m one, so after the first 5m every later breakpoint is downgraded to 5m."""
+    """Add tier-end breakpoints (from [cache]) to explicit per-segment ones, keeping at most MAX_BREAKPOINTS (one
+    of the provider's four is left for the tool loop). A 1h breakpoint may not follow a 5m one, so after the first
+    5m every later breakpoint is downgraded to 5m."""
     last_idx: dict[Tier, int] = {}
     for i, s in enumerate(segs):
         last_idx[s.tier] = i
@@ -353,6 +380,10 @@ def _place_breakpoints(segs: list[Segment], pol: Policy) -> list[Segment]:
     for tier, ttl in ((Tier.STABLE, pol.stable_ttl), (Tier.SEMI, pol.semi_ttl)):
         if ttl and tier in last_idx and not ttls[last_idx[tier]]:
             ttls[last_idx[tier]] = ttl
+    tier_ends = {last_idx[t] for t in (Tier.STABLE, Tier.SEMI) if t in last_idx}
+    marked = [i for i, t in enumerate(ttls) if t]
+    for i in [i for i in marked if i not in tier_ends][: max(0, len(marked) - MAX_BREAKPOINTS)]:
+        ttls[i] = None
     seen_5m = False
     out = []
     for s, ttl in zip(segs, ttls, strict=True):

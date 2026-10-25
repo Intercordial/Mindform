@@ -25,8 +25,9 @@ def _org(home):
 
 
 def _msg(text, ts=None):
-    p = Perception("user", "message", "message", {"text": text, "sender": "owner", "sender_name": "Tester"},
-                   trust=Trust.OWNER)
+    p = Perception(
+        "user", "message", "message", {"text": text, "sender": "owner", "sender_name": "Tester"}, trust=Trust.OWNER
+    )
     return p
 
 
@@ -69,8 +70,10 @@ def test_policy_requires_perceptions_and_valid_values():
     with pytest.raises(PolicyError):
         parse_policy('[[segments]]\nkey="p"\ntier="dynamic"\nsource="nonsense:x"\n')
     with pytest.raises(PolicyError):
-        parse_policy('[cache]\nstable_ttl="5m"\nsemi_ttl="1h"\n[[segments]]\nkey="p"\ntier="dynamic"\n'
-                     'source="wake:perceptions"\n')
+        parse_policy(
+            '[cache]\nstable_ttl="5m"\nsemi_ttl="1h"\n[[segments]]\nkey="p"\ntier="dynamic"\n'
+            'source="wake:perceptions"\n'
+        )
 
 
 @pytest.mark.spec("O-3")
@@ -79,8 +82,10 @@ def test_constitution_is_always_first():
     pol = parse_policy('[[segments]]\nkey="p"\ntier="dynamic"\nsource="wake:perceptions"\n')
     assert pol.segments[0].source == "asset:constitution"
     assert pol.warnings
-    pol2 = parse_policy('[[segments]]\nkey="p"\ntier="dynamic"\nsource="wake:perceptions"\n'
-                        '[[segments]]\nkey="c"\ntier="dynamic"\nsource="asset:constitution"\n')
+    pol2 = parse_policy(
+        '[[segments]]\nkey="p"\ntier="dynamic"\nsource="wake:perceptions"\n'
+        '[[segments]]\nkey="c"\ntier="dynamic"\nsource="asset:constitution"\n'
+    )
     assert pol2.segments[0].source == "asset:constitution"
     assert pol2.segments[0].tier == Tier.STABLE
 
@@ -128,8 +133,17 @@ def test_query_terms_mix_ascii_and_cjk():
 def test_history_rendering_includes_dialogue(home):
     h = History(home.history_dir)
     p = _msg("我的猫叫团子")
-    h.append(Episode("w0", 1.0, 2.0, "interactive", "fake", [p.to_json()],
-                     [ActionRecord("user.say", {"text": "好可爱的名字！"}, "said")]))
+    h.append(
+        Episode(
+            "w0",
+            1.0,
+            2.0,
+            "interactive",
+            "fake",
+            [p.to_json()],
+            [ActionRecord("user.say", {"text": "好可爱的名字！"}, "said")],
+        )
+    )
     segs = _org(home).organize(WakeInput("w1", [_msg("嗯")]))
     recent = next(s for s in segs if s.key == "recent/w0")
     assert recent.tier == Tier.SEMI
@@ -138,8 +152,15 @@ def test_history_rendering_includes_dialogue(home):
 
 def _episode(i):
     p = _msg(f"消息{i}")
-    return Episode(f"w{i:03d}", 1000.0 + i * 60, 1001.0 + i * 60, "interactive", "fake", [p.to_json()],
-                   [ActionRecord("user.say", {"text": f"回复{i}"}, "said")])
+    return Episode(
+        f"w{i:03d}",
+        1000.0 + i * 60,
+        1001.0 + i * 60,
+        "interactive",
+        "fake",
+        [p.to_json()],
+        [ActionRecord("user.say", {"text": f"回复{i}"}, "said")],
+    )
 
 
 @pytest.mark.spec("O-7")

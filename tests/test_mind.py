@@ -34,8 +34,15 @@ def make(home, journal, ledger, policy=reply_policy, factor=60.0, heartbeat=0, s
             return await super().complete(req)
 
     be = SlowFake(policy)
-    mind = build_mind(home, frontends=[fe], backends={"interactive": be, "background": be},
-                      clock=ScaledClock(factor), heartbeat_seconds=heartbeat, journal=journal, ledger=ledger)
+    mind = build_mind(
+        home,
+        frontends=[fe],
+        backends={"interactive": be, "background": be},
+        clock=ScaledClock(factor),
+        heartbeat_seconds=heartbeat,
+        journal=journal,
+        ledger=ledger,
+    )
     return mind, fe, be
 
 
@@ -107,11 +114,18 @@ async def test_strangers_are_parked_and_do_not_wake(home, journal, ledger):
 async def test_rate_limit_queues_instead_of_waking(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger)
     mind.gate.limiter.per_key = 2
-    decisions = [
-        mind.perceive(Perception("user", "message", "message", {"text": str(i), "sender": "owner"}, trust=Trust.OWNER))
-        for i in range(4)
-    ]
-    assert decisions == [Decision.WAKE, Decision.WAKE, Decision.QUEUE, Decision.QUEUE]
+
+    def msg(i):
+        return Perception("user", "message", "message", {"text": str(i), "sender": "owner"}, trust=Trust.OWNER)
+
+    # a burst merged into one wake costs one slot
+    assert [mind.perceive(msg(i)) for i in range(3)] == [Decision.WAKE] * 3
+    mind.gate.limiter.consume({"user:owner"})
+    assert mind.perceive(msg(3)) == Decision.WAKE
+    mind.gate.limiter.consume({"user:owner"})
+    assert mind.perceive(msg(4)) == Decision.QUEUE
+    assert mind._deferred is not None  # the queued message will still get a wake later
+    mind._deferred.cancel()
 
 
 @pytest.mark.spec("P-1")
@@ -157,8 +171,9 @@ async def test_alarm_set_by_the_mind_fires_later(home, journal, ledger):
     try:
         await wait_for(lambda: fe._on_message is not None)
         fe.send("两分钟后提醒你自己喝水")
-        await wait_for(lambda: any(p["stream"] == "alarm" for ep in mind.history.all() for p in ep["perceptions"]),
-                       timeout=6)
+        await wait_for(
+            lambda: any(p["stream"] == "alarm" for ep in mind.history.all() for p in ep["perceptions"]), timeout=6
+        )
     finally:
         await mind.stop()
     alarm_ep = next(ep for ep in mind.history.all() if any(p["stream"] == "alarm" for p in ep["perceptions"]))

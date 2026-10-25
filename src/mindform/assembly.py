@@ -9,6 +9,7 @@ from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.compose import Composite
 from mindform.env.self import SelfEnv
+from mindform.env.social import SocialEnv, contacts_from_config
 from mindform.env.time import TimeEnv
 from mindform.env.user import Frontend, UserEnv
 from mindform.journal import Journal
@@ -47,6 +48,7 @@ def _echo_policy(req) -> FakeReply:
 
 
 EnvFactory = Callable[[MindHome, MindConfig], Env]
+DEFAULT_RELAY = "ws://127.0.0.1:8771/relay"
 
 
 def build_envs(
@@ -56,6 +58,7 @@ def build_envs(
     frontends: list[Frontend] | None = None,
     heartbeat_seconds: float | None = None,
     extra: list[Env] | None = None,
+    relay_url: str | None = None,
 ) -> Composite:
     modules: list[Env] = []
     for name in config.envs:
@@ -70,6 +73,14 @@ def build_envs(
             )
         elif name == "self":
             modules.append(SelfEnv(home.ontology))
+        elif name == "social":
+            modules.append(
+                SocialEnv(
+                    config.name,
+                    relay_url or config.get("social.relay", DEFAULT_RELAY),
+                    contacts_from_config(config.get("social.contacts")),
+                )
+            )
         else:
             raise ValueError(f"environment {name!r} is not available in this build")
     modules.extend(extra or [])
@@ -87,9 +98,20 @@ def build_mind(
     journal: Journal | None = None,
     ledger=None,
     extra_envs: list[Env] | None = None,
+    relay_url: str | None = None,
+    without: list[str] | None = None,
 ) -> Mind:
     config = MindConfig.load(home.config_path)
-    env = build_envs(home, config, frontends=frontends, heartbeat_seconds=heartbeat_seconds, extra=extra_envs)
+    if without:
+        config.data.setdefault("envs", {})["enabled"] = [e for e in config.envs if e not in without]
+    env = build_envs(
+        home,
+        config,
+        frontends=frontends,
+        heartbeat_seconds=heartbeat_seconds,
+        extra=extra_envs,
+        relay_url=relay_url,
+    )
     if backends is None:
         cache: dict[str, LLMBackend] = {}
         backends = {}

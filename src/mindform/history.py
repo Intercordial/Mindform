@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from mindform.journal import dumps
+
 
 @dataclass
 class ActionRecord:
@@ -63,7 +65,7 @@ class History:
     def append(self, ep: Episode) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(ep.to_json(), ensure_ascii=False, sort_keys=True) + "\n")
+            f.write(dumps(ep.to_json()) + "\n")
 
     def recent(self, n: int) -> list[dict[str, Any]]:
         if n <= 0 or not self.path.exists():

@@ -35,14 +35,19 @@ async def _wait(cond, timeout=5.0):
         await asyncio.sleep(0.01)
 
 
-def _mind(home, journal, ledger, policy=None, envs=None, heartbeat=0, factor=60.0):
-    if envs is not None:
-        text = home.config_path.read_text().replace('enabled = ["time", "user", "self"]', f"enabled = {envs!r}")
-        home.config_path.write_text(text.replace("'", '"'))
+def _mind(home, journal, ledger, policy=None, without=None, heartbeat=0, factor=60.0):
     fe = QueueFrontend()
     be = FakeBackend(policy or (lambda req: FakeReply()))
-    mind = build_mind(home, frontends=[fe], backends={"interactive": be, "background": be},
-                      clock=ScaledClock(factor), heartbeat_seconds=heartbeat, journal=journal, ledger=ledger)
+    mind = build_mind(
+        home,
+        frontends=[fe],
+        backends={"interactive": be, "background": be},
+        clock=ScaledClock(factor),
+        heartbeat_seconds=heartbeat,
+        journal=journal,
+        ledger=ledger,
+        without=without,
+    )
     return mind, fe, be
 
 
@@ -95,8 +100,16 @@ async def test_non_waking_stream_is_delivered_with_next_wake(home, journal, ledg
         return FakeReply()
 
     be = FakeBackend(policy)
-    mind = build_mind(home, frontends=[fe], backends={"interactive": be, "background": be},
-                      clock=ScaledClock(60), heartbeat_seconds=0, journal=journal, ledger=ledger, extra_envs=[q])
+    mind = build_mind(
+        home,
+        frontends=[fe],
+        backends={"interactive": be, "background": be},
+        clock=ScaledClock(60),
+        heartbeat_seconds=0,
+        journal=journal,
+        ledger=ledger,
+        extra_envs=[q],
+    )
     await mind.start()
     try:
         assert q.emit("notes", "note", {"text": "background fact"}).stream == "notes"
@@ -129,7 +142,7 @@ async def test_mind_runs_with_a_reduced_environment(home, journal, ledger):
     def policy(req):
         return FakeReply() if req.turns else FakeReply(calls=[("user__say", {"text": "ok"})])
 
-    mind, fe, be = _mind(home, journal, ledger, policy=policy, envs=["time", "user"])
+    mind, fe, be = _mind(home, journal, ledger, policy=policy, without=["self"])
     assert [m.name for m in mind.env.modules] == ["time", "user"]
     await mind.start()
     try:
@@ -166,8 +179,17 @@ async def test_handler_crash_becomes_error_result(journal):
 
     env = compose(Boom())
     be = FakeBackend(lambda req: FakeReply() if req.turns else FakeReply(calls=[("boom__go", {})]))
-    out = await run_wake(backend=be, segments=[Segment(Tier.DYNAMIC, "p", "x")], tools=[], act=env.act,
-                         params=LLMParams(), journal=journal, ledger=None, wake_id="w", mind="t")
+    out = await run_wake(
+        backend=be,
+        segments=[Segment(Tier.DYNAMIC, "p", "x")],
+        tools=[],
+        act=env.act,
+        params=LLMParams(),
+        journal=journal,
+        ledger=None,
+        wake_id="w",
+        mind="t",
+    )
     assert out.actions[0].is_error and "kaboom" in out.actions[0].result
     assert out.error is None
 
@@ -278,8 +300,17 @@ async def test_transcript_is_append_only_within_a_wake(journal):
 
     env = compose(T())
     segs = [Segment(Tier.STABLE, "s", "stable"), Segment(Tier.DYNAMIC, "p", "x")]
-    await run_wake(backend=be, segments=segs, tools=[], act=env.act, params=LLMParams(), journal=journal,
-                   ledger=None, wake_id="w", mind="t")
+    await run_wake(
+        backend=be,
+        segments=segs,
+        tools=[],
+        act=env.act,
+        params=LLMParams(),
+        journal=journal,
+        ledger=None,
+        wake_id="w",
+        mind="t",
+    )
     reqs = be.requests
     assert len(reqs) == 3
     for a, b in zip(reqs, reqs[1:], strict=False):
@@ -312,8 +343,18 @@ async def test_step_limit_ends_the_wake(journal):
 
     env = compose(T())
     be = FakeBackend(lambda req: FakeReply(calls=[("t__a", {})]))
-    out = await run_wake(backend=be, segments=[Segment(Tier.DYNAMIC, "p", "x")], tools=[], act=env.act,
-                         params=LLMParams(), journal=journal, ledger=None, wake_id="w", mind="t", max_steps=4)
+    out = await run_wake(
+        backend=be,
+        segments=[Segment(Tier.DYNAMIC, "p", "x")],
+        tools=[],
+        act=env.act,
+        params=LLMParams(),
+        journal=journal,
+        ledger=None,
+        wake_id="w",
+        mind="t",
+        max_steps=4,
+    )
     assert out.steps == 4 and "step limit" in out.error and len(be.requests) == 4
 
 
@@ -335,10 +376,23 @@ async def test_budget_cap_blocks_real_calls(tmp_path, journal):
         is_real = True
 
     be = RealFake()
-    with pytest.raises(BudgetExceeded):
-        await run_wake(backend=be, segments=[Segment(Tier.DYNAMIC, "p", "x")], tools=[], act=None,
-                       params=LLMParams(), journal=journal, ledger=led, wake_id="w", mind="t")
+    out = await run_wake(
+        backend=be,
+        segments=[Segment(Tier.DYNAMIC, "p", "x")],
+        tools=[],
+        act=None,
+        params=LLMParams(),
+        journal=journal,
+        ledger=led,
+        wake_id="w",
+        mind="t",
+    )
+    assert out.budget_exceeded and "budget" in out.error
     assert be.requests == []
+    near = Ledger(tmp_path / "l2.jsonl", cap_usd=10, margin_usd=1)
+    near.record(mind="t", backend="x", model="x", cost_usd=9.5)
+    with pytest.raises(BudgetExceeded):  # inside the safety margin for in-flight requests
+        near.check()
 
 
 @pytest.mark.spec("H-7")
@@ -353,7 +407,16 @@ async def test_real_calls_are_recorded_in_the_ledger(tmp_path, journal):
             r.cost_usd = 0.001
             return r
 
-    await run_wake(backend=RealFake(), segments=[Segment(Tier.DYNAMIC, "p", "x")], tools=[], act=None,
-                   params=LLMParams(), journal=journal, ledger=led, wake_id="w", mind="t")
+    await run_wake(
+        backend=RealFake(),
+        segments=[Segment(Tier.DYNAMIC, "p", "x")],
+        tools=[],
+        act=None,
+        params=LLMParams(),
+        journal=journal,
+        ledger=led,
+        wake_id="w",
+        mind="t",
+    )
     assert abs(led.total() - 0.001) < 1e-9
     assert os.path.exists(tmp_path / "ledger.jsonl")

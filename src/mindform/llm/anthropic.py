@@ -59,6 +59,7 @@ from mindform.llm.base import (
     Usage,
     ordered,
 )
+from mindform.llm.pricing import price_for
 
 log = logging.getLogger("mindform.llm.anthropic")
 
@@ -335,6 +336,7 @@ class AnthropicBackend:
         self._http_client = opts.pop("http_client", None)
         if opts:
             raise TypeError(f"unknown AnthropicBackend options: {sorted(opts)}")
+        price_for(model)  # fail fast: never send a paid request we cannot account for
         self._client: sdk.AsyncAnthropic | None = None
 
     def _get_client(self) -> sdk.AsyncAnthropic:

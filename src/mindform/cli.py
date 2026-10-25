@@ -59,6 +59,33 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_up(a: argparse.Namespace) -> int:
+    from mindform.env.user import StdioFrontend
+    from mindform.house import House
+
+    _setup_logging("house", a.verbose)
+    homes = []
+    for name in a.names:
+        home = MindHome.named(name)
+        if not home.exists():
+            print(f"no mind named {name!r}; run `mindform birth {name}` first", file=sys.stderr)
+            return 1
+        homes.append(home)
+    fronts = {a.chat: [StdioFrontend()]} if a.chat else {}
+    house = House(homes, profile=a.profile, relay_port=a.relay_port, heartbeat_seconds=a.heartbeat, frontends=fronts)
+    print(
+        f"starting {', '.join(a.names)} with a relay on port {a.relay_port}"
+        + (f"; you are chatting with {a.chat}" if a.chat else "")
+        + ". Ctrl-C to stop.",
+        flush=True,
+    )
+    try:
+        asyncio.run(house.run_forever())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def cmd_prompt_dump(a: argparse.Namespace) -> int:
     calls = Journal(a.name).last_calls(a.back)
     if not calls:
@@ -131,6 +158,15 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--heartbeat", type=float, help="override heartbeat seconds")
     r.add_argument("-v", "--verbose", action="store_true")
     r.set_defaults(fn=cmd_run)
+
+    u = sub.add_parser("up", help="run up to 3 minds and the local relay in one process")
+    u.add_argument("names", nargs="+")
+    u.add_argument("--chat", help="attach the terminal chat to this mind")
+    u.add_argument("--profile", help="llm profile (test, dev, demo, accept)")
+    u.add_argument("--relay-port", type=int, default=8771)
+    u.add_argument("--heartbeat", type=float, help="override heartbeat seconds")
+    u.add_argument("-v", "--verbose", action="store_true")
+    u.set_defaults(fn=cmd_up)
 
     d = sub.add_parser("prompt-dump", help="show the full context of a recent LLM call")
     d.add_argument("name")

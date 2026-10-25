@@ -8,11 +8,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import tempfile
 import tomllib
 from datetime import datetime
 from pathlib import Path
+
+import tomli_w
 
 from mindform.paths import assets_dir, minds_dir, prefab_dir
 
@@ -60,9 +64,15 @@ class Ontology:
         if p == self.root or p.is_dir():
             raise OntologyError(f"{rel} is a directory")
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, p)
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")  # O_EXCL: never a symlink
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+            os.replace(tmp, p)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            raise
         return p
 
     def append(self, rel: str, content: str) -> Path:
@@ -86,7 +96,15 @@ class Ontology:
         return out
 
     def files(self, pattern: str) -> list[Path]:
-        return sorted(p for p in self.root.glob(pattern) if p.is_file() and not p.name.startswith("."))
+        """Regular files matching `pattern`, never symlinks and never outside the ontology."""
+        out = []
+        for p in self.root.glob(pattern):
+            if p.name.startswith(".") or p.is_symlink() or not p.is_file():
+                continue
+            if self.root not in p.resolve().parents:
+                continue
+            out.append(p)
+        return sorted(out)
 
 
 class MindHome:
@@ -145,12 +163,16 @@ def birth(
     org = home.ontology.root / ORGANIZER_PATH
     if not org.exists():
         shutil.copy(assets_dir() / "organizer.default.toml", org)
-    cfg = (assets_dir() / "mind.default.toml").read_text(encoding="utf-8")
+    cfg_text = (assets_dir() / "mind.default.toml").read_text(encoding="utf-8")
     for k, v in {"name": name, "owner": owner, "display_name": display}.items():
-        cfg = cfg.replace("{{" + k + "}}", _toml_escape(v))
-    voice = meta.get("voice", {})
-    if voice:
-        cfg += "\n[voice]\n" + "".join(f'{k} = "{_toml_escape(v)}"\n' for k, v in voice.items() if isinstance(v, str))
+        cfg_text = cfg_text.replace("{{" + k + "}}", _toml_escape(v))
+    cfg = tomllib.loads(cfg_text)
+    if meta.get("voice"):
+        cfg["voice"] = {k: v for k, v in meta["voice"].items() if isinstance(v, (str, int, float))}
+    extra = src / "mind.extra.toml"
+    if extra.exists():  # prefab-specific operator config (e.g. environments, contacts)
+        _deep_merge(cfg, tomllib.loads(extra.read_text(encoding="utf-8")))
+    cfg = "# Operator configuration of this mind. The mind cannot read or change this file.\n" + tomli_w.dumps(cfg)
     home.config_path.write_text(cfg, encoding="utf-8")
     home.ensure_dirs()
     return home
@@ -159,3 +181,11 @@ def birth(
 def _toml_escape(value: str) -> str:
     """Escape a value for use inside a TOML basic string ("...")."""
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _deep_merge(base: dict, extra: dict) -> None:
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v

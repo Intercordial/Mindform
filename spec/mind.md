@@ -3,11 +3,19 @@
 - **[M-1]** Before a perception enters the mind it passes a trust gate:
   `suspicious` perceptions go to a quarantine area and `stranger` perceptions to
   a pending area; neither wakes the mind nor enters its context automatically.
-- **[M-2]** A rate gate bounds wakes per source and globally per hour; beyond
-  the bound, perceptions are queued for the next wake instead of waking the mind.
+- **[M-2]** A rate gate bounds wakes per source and globally per hour. It counts
+  wakes, not perceptions (a burst merged into one wake costs one slot), and
+  system perceptions (heartbeats, alarms) count against the global bound.
+  Beyond the bound, perceptions are queued and a wake is scheduled for when
+  the bound allows it again, so nothing is stranded.
 - **[M-3]** A mind processes one wake at a time. Perceptions arriving during a
   wake are buffered (see [P-4], [P-5]) and handled by the next wake.
 - **[M-4]** Every wake produces an episode record: the perceptions, the actions
   with their results, the inner monologue, usage and cost. The history source
   of the organizer reads these records.
-- **[M-5]** Alarms and the heartbeat schedule persist across restarts.
+- **[M-5]** Alarms and the heartbeat schedule persist across restarts, and so do
+  perceptions still buffered when the mind stops (they are delivered at the
+  next start).
+- **[M-6]** No failure inside a wake (organizer, backend, action) stops the
+  mind: the wake ends with an error recorded in its episode and the mind keeps
+  processing perceptions.

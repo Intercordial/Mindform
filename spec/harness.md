@@ -21,7 +21,10 @@ LLMBackend.complete(segments, turns, tools, params) -> { text, tool_calls, usage
   exact wire request, the raw response, usage, cost and latency. Known secret
   values are redacted before anything is written.
 - **[H-7]** Real (paid) calls pass a global budget check before they are sent
-  and are recorded in a shared ledger; at the cap, real calls are refused.
+  and are recorded in a shared ledger. Real calls are refused once spend
+  reaches the cap minus a safety margin that covers requests already in
+  flight, so the cap is never exceeded. A wake that hits the budget ends
+  gracefully and keeps what it already did.
 - **[H-8]** One wake uses one backend. The backend is chosen per wake by route:
   `interactive` when an owner perception arrived on an interactive stream,
   otherwise `background`.

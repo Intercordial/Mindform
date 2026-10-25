@@ -19,6 +19,9 @@ from mindform.paths import var_dir
 log = logging.getLogger("mindform.budget")
 
 DEFAULT_CAP_USD = 50.0
+# Real calls are refused once spend reaches cap - margin, so requests already in flight (up to a few
+# concurrent minds, each step well under $0.50) cannot push the total past the cap.
+DEFAULT_MARGIN_USD = 1.0
 
 
 class BudgetExceeded(RuntimeError):
@@ -26,10 +29,11 @@ class BudgetExceeded(RuntimeError):
 
 
 class Ledger:
-    def __init__(self, path: Path | None = None, cap_usd: float | None = None) -> None:
+    def __init__(self, path: Path | None = None, cap_usd: float | None = None, margin_usd: float | None = None) -> None:
         self.path = path or (var_dir() / "ledger.jsonl")
         env_cap = os.environ.get("MINDFORM_BUDGET_USD")
         self.cap = cap_usd if cap_usd is not None else float(env_cap) if env_cap else DEFAULT_CAP_USD
+        self.margin = margin_usd if margin_usd is not None else min(DEFAULT_MARGIN_USD, self.cap / 10)
         self._warned = False
 
     def total(self) -> float:
@@ -45,8 +49,11 @@ class Ledger:
 
     def check(self) -> float:
         spent = self.total()
-        if spent >= self.cap:
-            raise BudgetExceeded(f"spend ${spent:.4f} reached the cap ${self.cap:.2f}; real LLM calls are disabled")
+        if spent >= self.cap - self.margin:
+            raise BudgetExceeded(
+                f"spend ${spent:.4f} reached the cap ${self.cap:.2f} (minus a ${self.margin:.2f} safety margin "
+                "for in-flight requests); real LLM calls are disabled"
+            )
         if spent >= self.cap / 2 and not self._warned:
             self._warned = True
             log.warning("spend $%.4f passed half of the $%.2f cap", spent, self.cap)
