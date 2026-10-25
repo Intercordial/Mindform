@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.compose import Composite
+from mindform.env.computer import ComputerEnv
 from mindform.env.identity import IdentityEnv
 from mindform.env.self import SelfEnv
 from mindform.env.social import SocialEnv, contacts_from_config
 from mindform.env.time import TimeEnv
 from mindform.env.user import Frontend, UserEnv
+from mindform.env.world import WorldEnv
 from mindform.identity import Signer, directory_from_minds, ensure_identity
 from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import Mind, Router
 from mindform.ontology import MindHome
+from mindform.world import World
 
 
 def make_backend(spec: str) -> LLMBackend:
@@ -49,6 +53,8 @@ def _echo_policy(req) -> FakeReply:
     return FakeReply()
 
 
+log = logging.getLogger("mindform.assembly")
+
 EnvFactory = Callable[[MindHome, MindConfig], Env]
 DEFAULT_RELAY = "ws://127.0.0.1:8771/relay"
 
@@ -61,12 +67,13 @@ def build_envs(
     heartbeat_seconds: float | None = None,
     extra: list[Env] | None = None,
     relay_url: str | None = None,
+    world: World | None = None,
 ) -> Composite:
     modules: list[Env] = []
     identity: IdentityEnv | None = None
     if "identity" in config.envs:
         ensure_identity(home.keystore_dir, home.ontology.root / "self" / "identity.toml")
-        policy = config.get("identity.policy", {"social": "auto", "*": "ask"})
+        policy = config.get("identity.policy", {"social": "auto", "relay": "auto", "*": "ask"})
         identity = IdentityEnv(
             Signer.load(home.keystore_dir, policy), config.name, directory_from_minds(home.path.parent)
         )
@@ -82,6 +89,21 @@ def build_envs(
             )
         elif name == "self":
             modules.append(SelfEnv(home.ontology))
+        elif name == "world":
+            if world is None:  # the shared studio only exists under `mindform up`; run without it otherwise
+                log.info("%s: no shared world in this run; the world environment is left out", config.name)
+                continue
+            modules.append(WorldEnv(world, config.name, config.display_name, tuple(config.get("world.aliases", []))))
+        elif name == "computer":
+            modules.append(
+                ComputerEnv(
+                    config.name,
+                    home.path / "sandbox" / "workspace",
+                    network=bool(config.get("computer.network", False)),
+                    memory=str(config.get("computer.memory", "512m")),
+                    cpus=str(config.get("computer.cpus", "1")),
+                )
+            )
         elif name == "identity":
             assert identity is not None
             modules.append(identity)
@@ -92,6 +114,7 @@ def build_envs(
                     relay_url or config.get("social.relay", DEFAULT_RELAY),
                     contacts_from_config(config.get("social.contacts")),
                     identity=identity,
+                    allow_unverified=bool(config.get("social.allow_unverified", False)),
                 )
             )
         else:
@@ -113,6 +136,7 @@ def build_mind(
     extra_envs: list[Env] | None = None,
     relay_url: str | None = None,
     without: list[str] | None = None,
+    world: World | None = None,
 ) -> Mind:
     config = MindConfig.load(home.config_path)
     if without:
@@ -124,6 +148,7 @@ def build_mind(
         heartbeat_seconds=heartbeat_seconds,
         extra=extra_envs,
         relay_url=relay_url,
+        world=world,
     )
     if backends is None:
         cache: dict[str, LLMBackend] = {}
@@ -131,6 +156,9 @@ def build_mind(
         for route in ("interactive", "background"):
             spec = config.route_backend(route, profile)
             backends[route] = cache.setdefault(spec, make_backend(spec))
-    return Mind(
+    mind = Mind(
         home, config, env, Router(backends), clock=clock or Clock(config.timezone), journal=journal, ledger=ledger
     )
+    if (w := env.get("world")) is not None:
+        w.attach(mind.events)  # mirror thinking / computer use into the shared world
+    return mind

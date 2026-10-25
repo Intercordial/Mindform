@@ -1,22 +1,40 @@
 """Communication environment: messages between minds through a relay.
 
 `SocialEnv` is a functor over a codec, which seals outgoing and opens incoming
-envelopes. M1 uses `PlainCodec` (plaintext, unauthenticated sender names); the
-identity environment of M2 provides a codec that signs and encrypts, and the
-social module itself does not change.
+envelopes. Without an identity it uses `PlainCodec` (plaintext, unauthenticated
+sender names: such senders are at most strangers unless `allow_unverified` is
+set); with the identity environment of M2 it uses the codec that signs and
+encrypts, and logs in to the relay with the mind's key.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
 
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.identity import SignatureDenied, b64, mind_initiated
 from mindform.perception import StreamSpec, Trust, new_id
-from mindform.relay import RelayClient
+from mindform.relay import MAX_FRAME, RelayClient, hello_message
+
+if TYPE_CHECKING:
+    from mindform.env.identity import IdentityEnv
+
+log = logging.getLogger("mindform.env.social")
+
+MAX_INFLIGHT = 64  # incoming envelopes being opened at once; more are dropped (and counted)
+PENDING_PAGE = 20  # messages returned (and cleared) per social__read_pending call
+PENDING_PAGE_CHARS = 7000  # ... and at most this much text (tool results are truncated beyond 8000)
+PENDING_MESSAGE_CHARS = 1500  # longer pending messages are shortened when read
+MAX_TEXT_CHARS = 8000  # per message: keeps every sealed or plain envelope well below the relay's frame limit
+
+# trust can only go down for unverified senders: everything above "stranger" becomes "stranger"
+_AT_MOST_STRANGER = {Trust.SUSPICIOUS: Trust.SUSPICIOUS}
 
 
 @dataclass(frozen=True)
@@ -39,15 +57,20 @@ class Opened:
 class Codec(Protocol):
     name: str
 
+    def attach(self, state_dir: Path) -> None: ...
+
     async def seal(self, me: str, to: Contact, text: str) -> dict[str, Any]: ...
 
     async def open(self, envelope: dict[str, Any], contacts: dict[str, Contact]) -> Opened: ...
 
 
 class PlainCodec:
-    """No cryptography: the sender is whoever the envelope claims to be."""
+    """No cryptography: the sender is whoever the envelope claims to be (never verified)."""
 
     name = "plain"
+
+    def attach(self, state_dir: Path) -> None:
+        pass
 
     async def seal(self, me: str, to: Contact, text: str) -> dict[str, Any]:
         return {"v": 1, "codec": "plain", "id": new_id("m"), "from": me, "to": to.name, "ts": time.time(), "body": text}
@@ -69,18 +92,26 @@ class SocialEnv(Env):
         relay_url: str,
         contacts: dict[str, Contact],
         codec: Codec | None = None,
-        identity: Env | None = None,
+        identity: IdentityEnv | None = None,
+        allow_unverified: bool = False,
     ) -> None:
         super().__init__()
+        if identity is not None and codec is not None and codec.name == PlainCodec.name:
+            raise ValueError("a plain codec cannot be combined with an identity (it would drop authentication)")
         self.me = me
         self.relay_url = relay_url
         self.contacts = dict(sorted(contacts.items()))
         self.identity = identity
+        self.allow_unverified = allow_unverified  # trust unverified sender names (plain mode, tests only)
         self.codec: Codec = codec or (identity.codec() if identity is not None else PlainCodec())
+        self._relay_handle = identity.relay_handle() if identity is not None else None
+        if identity is not None:
+            identity.introduce({c.name: c.key for c in self.contacts.values() if c.key})
         self.client: RelayClient | None = None
         self._receiving: set[asyncio.Task] = set()
         self.sent = 0
         self.received = 0
+        self.dropped = 0
 
     def deps(self) -> list[Env]:
         return [self.identity] if self.identity is not None else []
@@ -100,7 +131,8 @@ class SocialEnv(Env):
             ActionSpec("contacts", "List your contacts and who is online.", schema({}), self._contacts),
             ActionSpec(
                 "read_pending",
-                "Read (and clear) messages from unknown senders that are waiting in your pending area.",
+                f"Read messages from unknown senders waiting in your pending area (up to {PENDING_PAGE} per call; "
+                "the messages returned are removed from the pending area).",
                 schema({}),
                 self._read_pending,
             ),
@@ -117,6 +149,8 @@ class SocialEnv(Env):
             lines.append(f"- {c.name}: {c.display} ({c.trust})")
         if self.codec.name != "plain":
             lines.append("Messages are signed and end-to-end encrypted; senders are verified by their keys.")
+        elif not self.allow_unverified:
+            lines.append("Senders cannot be verified here, so every message is treated as coming from a stranger.")
         return "\n".join(lines)
 
     def observe(self) -> str:
@@ -131,18 +165,51 @@ class SocialEnv(Env):
     # ---- lifecycle ---------------------------------------------------------------
     async def start(self, ctx: EnvContext) -> None:
         await super().start(ctx)
-        self.client = RelayClient(self.relay_url, self.me, self._on_envelope)
+        self.codec.attach(ctx.state_dir)
+        auth = self._authenticate if self._relay_handle is not None else None
+        self.client = RelayClient(self.relay_url, self.me, self._on_envelope, authenticate=auth)
         await self.client.start()
 
     async def stop(self) -> None:
         if self.client:
             await self.client.stop()
+        tasks = list(self._receiving)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._receiving.clear()
+
+    async def _authenticate(self, nonce: bytes) -> tuple[str, str]:
+        """Prove to the relay that this mind owns its name's key (signs a domain-separated login message)."""
+        assert self._relay_handle is not None
+        sig = await self._relay_handle.sign(hello_message(nonce, self.me), "relay login")
+        return self._relay_handle.public_key, b64(sig)
 
     # ---- incoming --------------------------------------------------------------------
     def _on_envelope(self, envelope: dict[str, Any]) -> None:
+        if len(self._receiving) >= MAX_INFLIGHT:
+            self.dropped += 1
+            if self.dropped in (1, 10, 100) or self.dropped % 1000 == 0:
+                (self.ctx.log if self.ctx else log).warning(
+                    "%s: dropped an incoming envelope (%d being processed; %d dropped so far)",
+                    self.me,
+                    len(self._receiving),
+                    self.dropped,
+                )
+            return
         task = asyncio.get_running_loop().create_task(self._receive(envelope))
         self._receiving.add(task)
         task.add_done_callback(self._receiving.discard)
+
+    def _trust(self, opened: Opened, contact: Contact | None) -> Trust:
+        if opened.problem:
+            return Trust.SUSPICIOUS
+        if contact is None:
+            return Trust.STRANGER
+        if not opened.verified and not self.allow_unverified:
+            return _AT_MOST_STRANGER.get(contact.trust, Trust.STRANGER)
+        return contact.trust
 
     async def _receive(self, envelope: dict[str, Any]) -> None:
         try:
@@ -151,16 +218,12 @@ class SocialEnv(Env):
             opened = Opened("unknown", "", str(envelope.get("id", "")), False, f"cannot open: {type(exc).__name__}")
         self.received += 1
         contact = self.contacts.get(opened.sender)
-        if opened.problem:
-            trust = Trust.SUSPICIOUS
-        elif contact is None:
-            trust = Trust.STRANGER
-        else:
-            trust = contact.trust
+        trust = self._trust(opened, contact)
+        vouched = contact is not None and (opened.verified or self.allow_unverified)
         payload: dict[str, Any] = {
             "text": opened.text,
             "sender": opened.sender,
-            "sender_name": contact.display if contact else opened.sender,
+            "sender_name": contact.display if vouched else opened.sender,
             "msg_id": opened.msg_id,
             "verified": opened.verified,
         }
@@ -178,11 +241,16 @@ class SocialEnv(Env):
             raise ActionError("you cannot message yourself")
         if not text:
             raise ActionError("text is empty")
+        if len(text) > MAX_TEXT_CHARS:
+            raise ActionError(f"the message is too long ({len(text)} characters; at most {MAX_TEXT_CHARS})")
         assert self.client is not None
         try:
-            envelope = await self.codec.seal(self.me, self.contacts[to], text)
-        except ValueError as exc:
+            with mind_initiated():  # the mind's own decision: no approval round-trip for its own message
+                envelope = await self.codec.seal(self.me, self.contacts[to], text)
+        except (ValueError, SignatureDenied) as exc:
             raise ActionError(str(exc)) from None
+        if len(json.dumps(envelope)) > MAX_FRAME - 1024:  # (as the relay client encodes it)
+            raise ActionError("the message is too long for the relay; split it up")
         now = await self.client.send(to, envelope)
         self.sent += 1
         return f"sent to {to}" if now else f"queued for {to} (relay not connected yet)"
@@ -197,39 +265,56 @@ class SocialEnv(Env):
             or "no contacts"
         )
 
-    def _pending_path(self):
+    def _pending_path(self) -> Path:
         assert self.ctx is not None
         return self.ctx.state_dir.parent / "pending.jsonl"
 
-    def _pending_entries(self) -> list[dict[str, Any]]:
-        if self.ctx is None:
+    def _pending_lines(self) -> list[tuple[str, dict[str, Any] | None]]:
+        """Lines of the pending file with the parsed entry if it is one of this module's messages."""
+        if self.ctx is None or not self._pending_path().exists():
             return []
-        p = self._pending_path()
-        if not p.exists():
-            return []
-        out = []
-        for line in p.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                e = json.loads(line)
-                if e.get("source") == self.name:
-                    out.append(e)
+        out: list[tuple[str, dict[str, Any] | None]] = []
+        for line in self._pending_path().read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                entry = None
+            mine = (
+                isinstance(entry, dict) and entry.get("source") == self.name and isinstance(entry.get("payload"), dict)
+            )
+            out.append((line, entry if mine else None))
         return out
 
+    def _pending_entries(self) -> list[dict[str, Any]]:
+        return [e for _, e in self._pending_lines() if e is not None]
+
     def _read_pending(self, args: dict[str, Any]) -> str:
-        p = self._pending_path()
-        mine = self._pending_entries()
+        lines = self._pending_lines()
+        mine = [i for i, (_, e) in enumerate(lines) if e is not None]
         if not mine:
             return "no pending messages"
-        rest = [
-            line
-            for line in p.read_text(encoding="utf-8").splitlines()
-            if line.strip() and json.loads(line).get("source") != self.name
-        ]
-        p.write_text("".join(line + "\n" for line in rest), encoding="utf-8")
-        return "\n".join(
-            f"from {e['payload'].get('sender')} (unknown sender, not verified as a contact): {e['payload'].get('text')}"
-            for e in mine
-        )
+        shown: list[str] = []
+        taken: set[int] = set()
+        size = 0
+        for i in mine[:PENDING_PAGE]:
+            p = lines[i][1]["payload"]  # type: ignore[index]
+            text = str(p.get("text", ""))
+            if len(text) > PENDING_MESSAGE_CHARS:
+                text = text[:PENDING_MESSAGE_CHARS] + f"…(shortened, {len(text)} chars)"
+            item = f"from {p.get('sender')} (unknown sender, not verified as a contact): {text}"
+            if shown and size + len(item) > PENDING_PAGE_CHARS:
+                break
+            shown.append(item)
+            taken.add(i)
+            size += len(item) + 1
+        rest = [line for i, (line, _) in enumerate(lines) if i not in taken]
+        self._pending_path().write_text("".join(line + "\n" for line in rest), encoding="utf-8")
+        left = len(mine) - len(taken)
+        if left:
+            shown.append(f"({left} more pending message(s); call social__read_pending again to read them.)")
+        return "\n".join(shown)
 
 
 def contacts_from_config(raw: dict[str, Any] | None) -> dict[str, Contact]:

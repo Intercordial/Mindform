@@ -204,6 +204,7 @@ class Mind:
         self._task: asyncio.Task | None = None
         self._deferred: asyncio.Task | None = None
         self._failures = 0  # consecutive wakes that failed before acting (for retry backoff)
+        self.current_batch: WakeInput | None = None
         self._parked: dict[str, int] = {}
         self._park_dropped = 0
         self._park_limiter = RateLimiter(PARK_PER_SENDER_PER_HOUR, PARK_GLOBAL_PER_HOUR, self.clock)
@@ -223,6 +224,7 @@ class Mind:
                 clock=self.clock,
                 state_dir=state,
                 log=logging.getLogger(f"mindform.env.{module.name}"),
+                current_wake=lambda: self.current_batch,
             )
 
         self._restore_inbox()
@@ -373,6 +375,7 @@ class Mind:
 
     async def wake(self, batch: WakeInput) -> Episode:
         self.busy = True
+        self.current_batch = batch
         self._set_status("thinking")
         started = self.clock.now()
         route = self._route(batch)
@@ -454,6 +457,7 @@ class Mind:
                 duration_s=round(ep.ended - ep.started, 3),
             )
             self.busy = False
+            self.current_batch = None
             self._set_status("paused" if self.paused_reason else "idle")
         for fn in list(self.wake_listeners):
             try:
