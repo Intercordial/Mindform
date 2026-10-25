@@ -280,8 +280,15 @@ class ComputerEnv(Env):
         self._log("run", command=command, exit=code, destructive=reason)
         return f"exit code {code}\n{truncate_output(out)}"
 
+    def _confined(self, action: str, path: str) -> Path:
+        try:
+            return self.host_path(path)
+        except ActionError as exc:
+            self._log(f"{action}_refused", path=path, reason=str(exc))
+            raise
+
     async def _read_file(self, args: dict[str, Any]) -> str:
-        host = self.host_path(args.get("path", ""))
+        host = self._confined("read_file", args.get("path", ""))
         if not host.is_file():
             raise ActionError(f"no such file in your workspace: {args.get('path')}")
         text = host.read_text(encoding="utf-8", errors="replace")
@@ -291,7 +298,7 @@ class ComputerEnv(Env):
         return text
 
     async def _write_file(self, args: dict[str, Any]) -> str:
-        host = self.host_path(args.get("path", ""))
+        host = self._confined("write_file", args.get("path", ""))
         if host == self.workspace.resolve() or host.is_dir():
             raise ActionError(f"{args.get('path')} is a directory")
         content = args.get("content", "")
@@ -302,7 +309,7 @@ class ComputerEnv(Env):
         return f"wrote {WORKDIR}/{rel} ({len(content)} chars)"
 
     async def _list(self, args: dict[str, Any]) -> str:
-        host = self.host_path(args.get("path", ""))
+        host = self._confined("list_files", args.get("path", ""))
         if not host.is_dir():
             raise ActionError(f"no such directory in your workspace: {args.get('path') or WORKDIR}")
         root = self.workspace.resolve()
