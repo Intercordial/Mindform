@@ -1,27 +1,19 @@
 # 进度
 
-## 当前：M5 语音、视觉与桌宠——进行中
+## 状态：全部里程碑完成（2026-10-25），已交付
 
-里程碑状态（报告在 docs/reports/）
-- M0 核心循环：完成。真实验收通过（缓存命中率 95.2%）。
-- M1 环境组合、交流环境、伙伴心智体：完成。真实验收通过（天野和铃合写了八句秋天之歌）。
-- M2 身份环境：完成。真实验收通过（伪造、窃听、私钥扫描、陌生人四项）。
-- M3 计算机沙箱：完成。真实验收通过（脚本任务、越界路径、提示注入）。
-- M4 Web 世界视图：完成。真实验收通过（天野走到窗边看黄昏、和奈奈打招呼）。
-- M5：服务端（token、TTS、语音和视觉两个环境）由我实现；前端（麦克风识别、播放与口型、视觉按钮、Electron 桌宠）由并行 agent 实现。
+- M0–M5 都已完成，报告在 `docs/reports/`，交付总结在 `docs/reports/FINAL.md`。
+- 最终回归：M0–M5 的真实验收全部通过（2026-10-25 19:09–19:20）。
+- 测试 192 个，规范 70 条（每条都有一致性测试）。
 
-两轮独立审查（codex + subagent），共 52 个问题，全部修复并有回归测试。
-
-## 下一步
-- M5 服务端完成，与前端联调，`scripts/accept_m5.py`，真实验收，审查，报告。
-- 最终交付：上手指南（服务器一条命令 + Mac 上 SSH 端口转发 + 桌宠）。
+## 下一步（可选）
+- 用户放入 gasl VRM 模型后，微调姿势参数（`web/src/character/rig.ts`、`avatar.ts`）。
+- 在 macOS 上实测桌宠。
+- 已知限制见 FINAL.md。
 
 ## 需要用户做的
-- 从 VroidHub 下载 3 个 gasl VRM 模型，放到 `assets/models/{sora,yui,nana}.vrm`（链接见 DECISIONS.md D6）。
-- 可选：试听 3 个 Azure 声线，不满意可以换（`mind.toml [voice]`）。
-
-## 已知问题
-- 见各里程碑报告的“已知问题”。
+- 从 VRoid Hub 下载 3 个 gasl VRM 模型，放到 `assets/models/{sora,yui,nana}.vrm`（链接见 GUIDE.md）。
+- 更新 vault 记录 `~/vault/assets/1-projects/Mindform.md` 的 `remote` 和 `backed-up` 两个字段。
 
 ## 花费
-`uv run mindform cost`（账本 `var/ledger.jsonl`）。截至 M4 结束：$1.97 / $50。
+`uv run mindform cost`（账本 `var/ledger.jsonl`）。截至交付：约 $5.2 / $50。
