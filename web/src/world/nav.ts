@@ -2,12 +2,16 @@ import * as THREE from 'three';
 import type { Footprint } from './furniture';
 
 /**
- * Occupancy grid over the room floor with A* and line-of-sight smoothing.
- * Obstacles are inflated by the character radius at build time.
+ * Occupancy grid over the floors (studio, engawa, corridor, garden) with A*
+ * and line-of-sight smoothing. Walkable surfaces are painted first, then
+ * `build()` erodes them by the character radius; furniture footprints are
+ * inflated by the same radius.
  */
 export class NavGrid {
   private readonly cols: number;
   private readonly rows: number;
+  /** 1 = walkable surface (before erosion). */
+  private readonly walk: Uint8Array;
   private readonly blocked: Uint8Array;
 
   constructor(
@@ -20,14 +24,42 @@ export class NavGrid {
   ) {
     this.cols = Math.ceil(width / cell);
     this.rows = Math.ceil(depth / cell);
-    this.blocked = new Uint8Array(this.cols * this.rows);
-    // keep a margin from the walls
-    const m = Math.ceil(radius / cell);
+    this.walk = new Uint8Array(this.cols * this.rows);
+    this.blocked = new Uint8Array(this.cols * this.rows).fill(1);
+  }
+
+  /** Mark cells walkable (true) or not (false) by their centre; null keeps a cell as it is. */
+  paint(fn: (x: number, z: number) => boolean | null): void {
     for (let r = 0; r < this.rows; r++) {
       for (let c = 0; c < this.cols; c++) {
-        if (c < m || r < m || c >= this.cols - 1 || r >= this.rows - 1) this.blocked[r * this.cols + c] = 1;
+        const v = fn(this.minX + (c + 0.5) * this.cell, this.minZ + (r + 0.5) * this.cell);
+        if (v !== null) this.walk[r * this.cols + c] = v ? 1 : 0;
       }
     }
+  }
+
+  /** Erode the painted surfaces by the character radius (call once, before adding footprints). */
+  build(): void {
+    const k = Math.round(this.radius / this.cell);
+    const offsets: [number, number][] = [];
+    for (let dr = -k; dr <= k; dr++) for (let dc = -k; dc <= k; dc++) if (dc * dc + dr * dr <= k * k) offsets.push([dc, dr]);
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        let ok = this.walk[r * this.cols + c] === 1;
+        for (let i = 0; ok && i < offsets.length; i++) {
+          const cc = c + offsets[i][0];
+          const rr = r + offsets[i][1];
+          if (cc < 0 || rr < 0 || cc >= this.cols || rr >= this.rows || !this.walk[rr * this.cols + cc]) ok = false;
+        }
+        this.blocked[r * this.cols + c] = ok ? 0 : 1;
+      }
+    }
+  }
+
+  /** Whether a floor point is walkable (after build). */
+  isFree(x: number, z: number): boolean {
+    const [c, r] = this.cellOf(x, z);
+    return this.free(c, r);
   }
 
   /** Block a footprint placed at (x, z) with yaw (radians). */
@@ -35,8 +67,11 @@ export class NavGrid {
     const cos = Math.cos(yaw);
     const sin = Math.sin(yaw);
     const rad = this.radius;
-    for (let r = 0; r < this.rows; r++) {
-      for (let c = 0; c < this.cols; c++) {
+    const reach = ('r' in fp ? fp.r : Math.hypot(Math.abs(fp.cx ?? 0) + fp.hx, Math.abs(fp.cz ?? 0) + fp.hz)) + rad + this.cell;
+    const [c0, r0] = this.cellOf(x - reach, z - reach);
+    const [c1, r1] = this.cellOf(x + reach, z + reach);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
         const wx = this.minX + (c + 0.5) * this.cell - x;
         const wz = this.minZ + (r + 0.5) * this.cell - z;
         // to local frame (inverse yaw rotation)

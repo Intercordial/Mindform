@@ -5,4 +5,6 @@ export { Avatar, type Arrival, type AvatarOptions, type LookTarget, type MouthSh
 export { loadVRM, tintHair, type LoadedVRM } from './loader';
 export { AvatarOverlay, OverlayLayer, type OverlayStyle } from './overlay';
 export { audioSpeechTiming, speechTiming, type SpeechTiming } from './speech';
-export { GESTURE_CLIPS } from './gestures';
+export { GESTURE_CLIPS, GESTURE_NAMES, type GestureName } from './gestures';
+export { ACTIVITY_NAMES, type ActivityName } from './activities';
+export { loadMotionLibrary, type MotionLibrary } from './motion-library';

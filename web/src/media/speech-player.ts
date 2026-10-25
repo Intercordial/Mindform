@@ -41,9 +41,25 @@ export class SpeechPlayer {
   private readonly playing = new Map<string, Playing>();
   /** performance.now() when the last utterance ended (for echo suppression). */
   private lastEnd = -Infinity;
+  private readonly disableListeners: (() => void)[] = [];
 
   get enabled(): boolean {
     return this.on;
+  }
+
+  /** The AudioContext (after `enable()`), shared with the instruments. */
+  get context(): AudioContext | null {
+    return this.ctx;
+  }
+
+  /** Called whenever the viewer turns sound off. */
+  onDisable(fn: () => void): void {
+    this.disableListeners.push(fn);
+  }
+
+  /** Other audio (music) is playing for `ms`: counts as "played" for echo suppression. */
+  markBusy(ms: number): void {
+    this.lastEnd = Math.max(this.lastEnd, performance.now() + ms);
   }
 
   /** True while any character is audibly speaking. */
@@ -72,6 +88,7 @@ export class SpeechPlayer {
   /** Stop everything; queued lines fall back to silent bubbles. */
   disable(): void {
     this.on = false;
+    for (const fn of this.disableListeners) fn();
     for (const agent of [...this.playing.keys()]) this.stopAgent(agent);
     for (const q of this.queues.values()) for (const job of q.splice(0)) job.handlers.fail(new Error('audio off'));
   }

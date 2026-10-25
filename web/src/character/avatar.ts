@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import { VRMUtils, type VRM } from '@pixiv/three-vrm';
-import type { AgentStatus, Expression, Gesture, Hands } from '../protocol';
-import { GesturePlayer } from './gestures';
+import type { AgentStatus, Expression, Hands } from '../protocol';
+import { isActivityName, sampleActivity, type ActivityFrame, type ActivityName } from './activities';
+import { GesturePlayer, type GestureSample } from './gestures';
+import { solveArm } from './ik';
 import type { LoadedVRM } from './loader';
-import { Rig, addRot, blendInto, clonePose, restPose, type Bone, type PoseMap, type Rot } from './rig';
+import { CANONICAL_PARENT, MOTION_BONES, loadMotionLibrary, type MotionLibrary } from './motion-library';
+import { MotionLayer } from './motion-layer';
+import { Rig, addRot, blendInto, clonePose, quatOf, restPose, type Bone, type PoseMap, type Rot } from './rig';
 import { isPause, revealedCount, speechTiming, type SpeechTiming } from './speech';
 
 /** Something to look at: a world point, an object (its world position), or a callback. */
@@ -29,6 +33,8 @@ export interface AvatarOptions {
   /** Add a soft blob shadow under the feet (useful in rooms; off for the desktop pet). */
   groundShadow?: boolean;
   walkSpeed?: number;
+  /** Use the motion-capture library when it is available (default true). */
+  motion?: boolean;
 }
 
 interface Action {
@@ -40,9 +46,30 @@ const EXPRESSIONS: Expression[] = ['happy', 'angry', 'sad', 'relaxed', 'surprise
 const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'] as const;
 const REST = restPose();
 const TAU = Math.PI * 2;
+/** Gestures that stay procedural: small head moves read better than any capture. */
+const HEAD_GESTURES = new Set(['nod', 'shake_head']);
+
+const LEG_BONES = new Set<Bone>(['hips', 'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'rightUpperLeg', 'rightLowerLeg', 'rightFoot']);
+const ARM_BONES = new Set<Bone>([
+  'leftShoulder',
+  'leftUpperArm',
+  'leftLowerArm',
+  'leftHand',
+  'rightShoulder',
+  'rightUpperArm',
+  'rightLowerArm',
+  'rightHand',
+]);
+const HEAD_BONES = new Set<Bone>(['neck', 'head']);
+
+/** Extra leg abduction (radians) over captured legs. */
+const LEG_SPREAD = 0.06;
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
 const tmpV = new THREE.Vector3();
 const tmpV2 = new THREE.Vector3();
+const tmpQ = new THREE.Quaternion();
+const tmpQ2 = new THREE.Quaternion();
 
 const damp = (cur: number, target: number, rate: number, dt: number) =>
   cur + (target - cur) * (1 - Math.exp(-rate * dt));
@@ -76,9 +103,16 @@ const HAND_POSES: Record<Exclude<Hands, 'rest'>, PoseMap> = (() => {
 })();
 
 /**
- * One VRM character with procedural animation. Independent of any room: it
- * only needs a parent object and per-frame `update(dt)`. Movement happens in
- * the parent's space (the room floor is y = 0).
+ * One VRM character. Independent of any room: it only needs a parent object
+ * and per-frame `update(dt)`. Movement happens in the parent's space (the room
+ * floor is y = 0).
+ *
+ * The body is animated in layers: a procedural base (sitting, hand poses,
+ * kneeling, fallback idle/walk/gestures), motion-capture clips blended over it
+ * (idle variations, a stride-locked walk cycle, gestures), procedural
+ * activities and gesture IK, and on top additive procedural layers (gaze/head
+ * turn, breathing, typing) plus the face (expressions, blinking, lip sync).
+ * Without baked clips everything stays procedural.
  */
 export class Avatar {
   readonly root = new THREE.Group();
@@ -89,6 +123,7 @@ export class Avatar {
   private yaw = 0;
   private t = Math.random() * 100;
   private actions: Action[] = [];
+  private disposed = false;
 
   // locomotion
   private speed = 0;
@@ -101,12 +136,30 @@ export class Avatar {
   private handsMode: Hands = 'rest';
   private handW: Record<Exclude<Hands, 'rest'>, number> = { lap: 0, desk: 0, keys: 0 };
   private handsBusy = false;
+  private cycleLength: number;
+
+  // motion capture
+  private motion: MotionLayer | null = null;
+  private motionW = 0;
+  private readonly fold = new Map<Bone, Bone[]>();
+  private readonly frameRot = new Map<Bone, THREE.Quaternion>();
+
+  // activities
+  private activity: ActivityName | null = null;
+  /** an activity waiting for the current walk to end */
+  private pendingActivity: ActivityName | null = null;
+  private shownActivity: ActivityName | null = null;
+  private activityW = 0;
+  private activityT = 0;
+  private activityClip = false;
 
   // attention
   private explicitLook: LookTarget | null = null;
   private defaultLook: THREE.Vector3 | null = null;
   private lookPoint = new THREE.Vector3();
   private hasLookPoint = false;
+  private lookW = 0;
+  private readonly lookTmp = new THREE.Vector3();
   private headYaw = 0;
   private headPitch = 0;
   private saccade = new THREE.Vector3();
@@ -127,7 +180,6 @@ export class Avatar {
   private status: AgentStatus = 'idle';
   private gestures = new GesturePlayer();
   private readonly walkSpeed: number;
-  private readonly cycleLength: number;
 
   constructor(loaded: LoadedVRM, opts: AvatarOptions = {}) {
     this.vrm = loaded.vrm;
@@ -136,7 +188,7 @@ export class Avatar {
     this.root.add(this.vrm.scene);
     this.root.name = 'avatar';
     this.walkSpeed = opts.walkSpeed ?? 1.05;
-    // one full gait cycle (two steps) ~ 1.6 leg lengths
+    // one full gait cycle (two steps) ~ 1.6 leg lengths (replaced by the walk clip's stride when it loads)
     this.cycleLength = Math.max(0.8, this.rig.metrics.legJointY * 1.65);
     this.eyeTarget.name = 'eye-target';
     this.root.add(this.eyeTarget);
@@ -150,7 +202,20 @@ export class Avatar {
       this.visemeW[v] = 0;
       this.visemeTarget[v] = 0;
     }
+    for (const b of this.rig.nodes.keys()) this.frameRot.set(b, new THREE.Quaternion());
+    // canonical bones this model lacks (e.g. upperChest) fold into their children
+    for (const b of MOTION_BONES) {
+      if (!this.rig.has(b)) continue;
+      const missing: Bone[] = [];
+      for (let p = CANONICAL_PARENT[b]; p && !this.rig.has(p); p = CANONICAL_PARENT[p]) missing.unshift(p);
+      this.fold.set(b, missing);
+    }
     this.apply(0);
+    if (opts.motion !== false) {
+      loadMotionLibrary()
+        .then((lib) => this.attachMotion(lib))
+        .catch((err) => console.warn('[avatar] motion library unavailable:', err));
+    }
   }
 
   // ---- public API -------------------------------------------------------------
@@ -165,6 +230,16 @@ export class Avatar {
 
   get isWalking(): boolean {
     return this.actions.length > 0;
+  }
+
+  /** The motion-capture library drives this avatar (false: procedural only, e.g. clips not baked). */
+  get usesMotionCapture(): boolean {
+    return this.motion?.hasBase ?? false;
+  }
+
+  /** Current sustained activity (see `setActivity`). */
+  get currentActivity(): ActivityName | null {
+    return this.activity;
   }
 
   /** Place instantly, optionally already seated / in a hands pose. */
@@ -194,11 +269,13 @@ export class Avatar {
     this.vrm.springBoneManager?.reset();
   }
 
-  /** Walk along `path` (points on the floor, in the parent's space), then settle per `arrival`. */
+  /** Walk along `path` (points on the floor, in the parent's space), then settle per `arrival`. Ends any activity. */
   walkTo(path: THREE.Vector3[], arrival: Arrival = {}): void {
     this.actions = [];
     this.explicitLook = null;
     this.defaultLook = null;
+    this.pendingActivity = null;
+    this.stopActivity();
     if (this.sitW > 0.01) this.actions.push(this.sitAction(false));
     this.setHands('rest');
     if (path.length) this.actions.push(this.walkAction(path.map((p) => new THREE.Vector3(p.x, 0, p.z))));
@@ -234,9 +311,40 @@ export class Avatar {
     this.actions.push(this.turnAction(() => Math.atan2(p.x - this.root.position.x, p.z - this.root.position.z)));
   }
 
-  emote(expression?: Expression, gesture?: Gesture): void {
+  /**
+   * Facial expression and/or a gesture (wave, nod, shake_head, think, bow, cheer,
+   * clap, stretch, dance, shy, laugh). Unknown gesture names are ignored.
+   */
+  emote(expression?: Expression, gesture?: string): void {
     if (expression) this.expression = expression;
-    if (gesture && gesture !== 'none') this.gestures.play(gesture);
+    if (!gesture || gesture === 'none') return;
+    if (!HEAD_GESTURES.has(gesture) && this.motion?.play(`gesture:${gesture}`, 0.3)) {
+      this.gestures.stop();
+      return;
+    }
+    this.gestures.play(gesture);
+  }
+
+  /**
+   * Start a sustained activity: `piano` (hands on the keys), `koto` (kneeling,
+   * plucking), `feed` (tossing food into the pond), `light` (lighting a lantern);
+   * `null` stops it. Unknown names are a no-op. While walking it starts on
+   * arrival; a later walk ends it.
+   */
+  setActivity(name: string | null): void {
+    if (name !== null && !isActivityName(name)) return;
+    if (name !== null && this.actions.length) {
+      this.pendingActivity = name;
+      this.actions.push(this.instant(() => {
+        if (this.pendingActivity !== name) return; // cancelled or replaced meanwhile
+        this.pendingActivity = null;
+        this.startActivity(name);
+      }));
+      return;
+    }
+    this.pendingActivity = null;
+    if (name === null) this.stopActivity();
+    else this.startActivity(name);
   }
 
   /** Start mouth movement for `text`; returns the timing so a bubble can match it. */
@@ -289,6 +397,8 @@ export class Avatar {
     for (const k of Object.keys(this.handW) as (keyof typeof this.handW)[]) {
       this.handW[k] = damp(this.handW[k], k === this.handsMode ? 1 : 0, 4, dt);
     }
+    if (this.motion) this.motionW = damp(this.motionW, 1, 4, dt);
+    this.updateActivity(dt);
     this.apply(dt);
     this.updateFace(dt);
     this.updateEyes(dt);
@@ -296,8 +406,61 @@ export class Avatar {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.motion?.dispose();
+    this.motion = null;
     this.root.removeFromParent();
     VRMUtils.deepDispose(this.vrm.scene);
+  }
+
+  // ---- motion capture ---------------------------------------------------------
+
+  private attachMotion(lib: MotionLibrary): void {
+    if (this.disposed || this.motion || !lib.size) return;
+    this.motion = new MotionLayer(lib);
+    const stride = this.motion.stride;
+    if (stride) this.cycleLength = stride * this.rig.metrics.hipsY;
+    // an activity that started before the clips arrived may have a capture of its own
+    if (this.activity && this.motion.hold(`activity:${this.activity}`)) this.activityClip = true;
+  }
+
+  /** Clip rotation for a model bone, folding in canonical bones the model lacks. */
+  private clipLocal(b: Bone, src: (b: Bone) => THREE.Quaternion, out: THREE.Quaternion): THREE.Quaternion {
+    out.identity();
+    for (const a of this.fold.get(b) ?? []) out.multiply(src(a));
+    return out.multiply(src(b));
+  }
+
+  // ---- activities -------------------------------------------------------------
+
+  private startActivity(name: ActivityName): void {
+    if (this.activity === name) return;
+    this.activity = name;
+    if (this.motion) {
+      this.activityClip = this.motion.hold(`activity:${name}`);
+      if (!this.activityClip && this.motion.overlayRole?.startsWith('activity:')) this.motion.stop();
+    }
+  }
+
+  private stopActivity(): void {
+    if (!this.activity) return;
+    this.activity = null;
+    if (this.activityClip) this.motion?.stop();
+    this.activityClip = false;
+  }
+
+  private updateActivity(dt: number): void {
+    // fade out the shown activity before switching to another
+    if (this.shownActivity !== this.activity) {
+      this.activityW = damp(this.activityW, 0, 7, dt);
+      if (this.activityW < 0.02 || !this.shownActivity) {
+        this.shownActivity = this.activity;
+        this.activityT = 0;
+      }
+    } else if (this.activity) {
+      this.activityW = damp(this.activityW, 1, 6, dt);
+    }
+    this.activityT += dt;
   }
 
   // ---- actions --------------------------------------------------------------
@@ -408,10 +571,16 @@ export class Avatar {
     const t = this.t;
     const m = this.rig.metrics;
     const asleep = this.status === 'sleeping';
+    const mo = this.motion;
+    const mw = this.motionW;
+    const mocapIdle = mo?.hasBase ? mw : 0;
+    const mocapWalk = mo?.hasWalk ? mw : 0;
 
-    // idle: breathing, weight shift, small sway
+    // ---- procedural base ----------------------------------------------------------
+
+    // idle: breathing, weight shift, small sway (motion capture brings its own)
     const breathRate = asleep ? 0.18 : 0.27;
-    const breath = Math.sin(t * TAU * breathRate);
+    const breath = Math.sin(t * TAU * breathRate) * (1 - 0.5 * mocapIdle);
     const still = 1 - this.walkW;
     addRot(add, 'chest', -0.018 * breath, 0, 0);
     addRot(add, 'upperChest', -0.012 * breath, 0, 0);
@@ -419,22 +588,23 @@ export class Avatar {
     addRot(add, 'rightShoulder', 0, 0, -0.02 * breath);
     if (this.sitW < 0.5) {
       const sway = Math.sin(t * 0.55) * still * (1 - this.sitW);
-      addRot(add, 'hips', 0, 0.02 * Math.sin(t * 0.31), 0.018 * sway);
-      addRot(add, 'spine', 0, 0, -0.02 * sway);
-      addRot(add, 'leftUpperLeg', 0, 0, -0.018 * sway);
-      addRot(add, 'rightUpperLeg', 0, 0, -0.018 * sway);
+      addRot(pose, 'hips', 0, 0.02 * Math.sin(t * 0.31), 0.018 * sway);
+      addRot(pose, 'spine', 0, 0, -0.02 * sway);
+      addRot(pose, 'leftUpperLeg', 0, 0, -0.018 * sway);
+      addRot(pose, 'rightUpperLeg', 0, 0, -0.018 * sway);
       hips.x += 0.012 * sway;
     }
-    addRot(add, 'leftUpperArm', 0.025 * Math.sin(t * 0.7), 0, 0.01 * breath);
-    addRot(add, 'rightUpperArm', 0.025 * Math.sin(t * 0.7 + 1.3), 0, -0.01 * breath);
+    addRot(pose, 'leftUpperArm', 0.025 * Math.sin(t * 0.7), 0, 0.01 * breath);
+    addRot(pose, 'rightUpperArm', 0.025 * Math.sin(t * 0.7 + 1.3), 0, -0.01 * breath);
 
-    // walk cycle
-    const wk = Math.max(this.walkW, this.stepping);
+    // walk cycle (procedural when there is no captured walk; stepping in place always)
+    const walkProc = this.walkW * (1 - mocapWalk);
+    const wk = Math.max(walkProc, this.stepping);
     if (wk > 0.001) {
       const ph = this.stepPhase;
       const s = Math.sin(ph);
       const c = Math.cos(ph);
-      const A = 0.36 * this.walkW + 0.16 * this.stepping;
+      const A = 0.36 * walkProc + 0.16 * this.stepping;
       const kneeL = 0.75 * Math.max(0, c) + 0.08;
       const kneeR = 0.75 * Math.max(0, -c) + 0.08;
       addRot(pose, 'leftUpperLeg', -A * s, 0, 0);
@@ -443,15 +613,15 @@ export class Avatar {
       addRot(pose, 'rightLowerLeg', kneeR * wk, 0, 0);
       addRot(pose, 'leftFoot', (A * s * 0.3 - kneeL * 0.35) * wk, 0, 0);
       addRot(pose, 'rightFoot', (-A * s * 0.3 - kneeR * 0.35) * wk, 0, 0);
-      const armA = 0.32 * this.walkW;
-      addRot(add, 'leftUpperArm', armA * s, 0, 0);
-      addRot(add, 'rightUpperArm', -armA * s, 0, 0);
-      addRot(pose, 'leftLowerArm', 0, -0.18 * this.walkW * Math.max(0, -s), 0);
-      addRot(pose, 'rightLowerArm', 0, 0.18 * this.walkW * Math.max(0, s), 0);
-      addRot(add, 'hips', 0, -0.09 * s * this.walkW, 0.025 * c * this.walkW);
-      addRot(add, 'spine', 0.04 * this.walkW, 0.06 * s * this.walkW, -0.02 * c * this.walkW);
-      addRot(add, 'chest', 0, 0.04 * s * this.walkW, 0);
-      addRot(add, 'head', 0, 0.03 * s * this.walkW, 0);
+      const armA = 0.32 * walkProc;
+      addRot(pose, 'leftUpperArm', armA * s, 0, 0);
+      addRot(pose, 'rightUpperArm', -armA * s, 0, 0);
+      addRot(pose, 'leftLowerArm', 0, -0.18 * walkProc * Math.max(0, -s), 0);
+      addRot(pose, 'rightLowerArm', 0, 0.18 * walkProc * Math.max(0, s), 0);
+      addRot(pose, 'hips', 0, -0.09 * s * walkProc, 0.025 * c * walkProc);
+      addRot(pose, 'spine', 0.04 * walkProc, 0.06 * s * walkProc, -0.02 * c * walkProc);
+      addRot(pose, 'chest', 0, 0.04 * s * walkProc, 0);
+      addRot(add, 'head', 0, 0.03 * s * walkProc, 0);
       hips.y += (0.018 * Math.cos(2 * ph) - 0.012) * wk;
     }
 
@@ -479,8 +649,11 @@ export class Avatar {
     }
 
     // hands modes
+    let handsW = 0;
     for (const k of Object.keys(this.handW) as (keyof typeof this.handW)[]) {
-      if (this.handW[k] > 0.001) blendInto(pose, HAND_POSES[k], smoothstep(this.handW[k]));
+      const w = smoothstep(this.handW[k]);
+      handsW = Math.max(handsW, w);
+      if (w > 0.001) blendInto(pose, HAND_POSES[k], w);
     }
     const busyW = this.handsBusy || (this.status === 'working' && this.handsMode === 'desk') ? 1 : 0;
     const typing = (this.handW.desk + this.handW.keys) * busyW;
@@ -504,6 +677,18 @@ export class Avatar {
       }
     }
 
+    // activity (procedural; skipped when a captured clip plays it)
+    let act: ActivityFrame | null = null;
+    const actW = this.shownActivity && !this.activityClip ? smoothstep(this.activityW) : 0;
+    if (actW > 0.001 && this.shownActivity) {
+      act = { abs: {}, add: {}, ik: {}, hips: new THREE.Vector3(), legs: 0, arms: 0 };
+      sampleActivity(this.shownActivity, this.activityT, m, this.sitW > 0.5, act);
+      blendInto(pose, act.abs, actW);
+      hips.addScaledVector(act.hips, actW);
+    }
+    const kneelW = act ? act.legs * actW : 0;
+    const actArmsW = act ? act.arms * actW : 0;
+
     // status flavour
     if (asleep) {
       addRot(add, 'neck', 0.18, 0, 0.05);
@@ -513,14 +698,103 @@ export class Avatar {
       addRot(add, 'head', -0.04, 0, -0.1 + 0.02 * Math.sin(t * 1.1));
     }
 
-    // gestures
-    const lift = this.gestures.update(dt, pose, add);
-    hips.y += lift;
+    // ---- to quaternions; motion capture over the procedural base ------------------
 
-    // head look (additive, after gestures)
-    this.applyLook(dt, add, asleep);
+    const rot = this.frameRot;
+    for (const [b, q] of rot) {
+      const r = pose[b];
+      if (r) quatOf(r, q);
+      else q.identity();
+    }
 
-    this.rig.apply(pose, add, hips);
+    const looked = asleep ? null : this.resolveLook();
+    const lookTarget = looked ? this.lookTmp.copy(looked) : null;
+    this.lookW = damp(this.lookW, lookTarget ? 1 : 0, 3, dt);
+    if (mo && mw > 0.001) {
+      mo.update(dt, mocapWalk > 0 ? this.walkW : 0, this.stepPhase);
+      const moving = mocapWalk > 0 ? 1 : 1 - this.walkW;
+      const steppingOnly = Math.min(1, this.stepping * 1.8) * (1 - this.walkW);
+      const legsBase = mocapIdle * (1 - this.sitW) * (1 - kneelW) * (1 - steppingOnly) * moving;
+      const armsBase = mocapIdle * (1 - handsW) * (1 - actArmsW) * moving;
+      const spineBase = mocapIdle * (1 - 0.6 * this.sitW) * (1 - 0.5 * kneelW) * (asleep ? 0.5 : 1) * moving;
+      const headBase = spineBase * (asleep ? 0 : 1) * (1 - 0.6 * this.lookW);
+      const g = mo.overlayWeight * mw;
+      const standing = (1 - this.sitW) * (1 - kneelW) * (1 - this.walkW);
+      const legsOver = g * standing;
+      const spineOver = g * (1 - 0.5 * this.walkW);
+      const headOver = spineOver * (1 - 0.4 * this.lookW);
+      // an arm the gesture does not use stays on the desk / instrument when the hands are busy
+      const busyArms = Math.max(handsW, actArmsW);
+      const armOver = (side: 'left' | 'right') => {
+        const active = mo.overlayArmWeight(side) * mw;
+        return active + (g - active) * (1 - busyArms);
+      };
+      const armsOver = { left: armOver('left'), right: armOver('right') };
+      for (const b of MOTION_BONES) {
+        const q = rot.get(b);
+        if (!q) continue;
+        const cat = LEG_BONES.has(b) ? 'legs' : ARM_BONES.has(b) ? 'arms' : HEAD_BONES.has(b) ? 'head' : 'spine';
+        const wb = cat === 'legs' ? legsBase : cat === 'arms' ? armsBase : cat === 'head' ? headBase : spineBase;
+        if (wb > 0.001) q.slerp(this.clipLocal(b, (x) => mo.baseRotation(x), tmpQ), wb);
+        const wo =
+          cat === 'legs' ? legsOver
+          : cat === 'arms' ? armsOver[b.startsWith('left') ? 'left' : 'right']
+          : cat === 'head' ? headOver
+          : spineOver;
+        if (wo > 0.001) q.slerp(this.clipLocal(b, (x) => mo.overlayRotation(x), tmpQ), wo);
+      }
+      const baseHips = tmpV.copy(mo.baseHips()).multiplyScalar(m.hipsY);
+      hips.lerp(baseHips, legsBase);
+      const overHips = tmpV.copy(mo.overlayHips()).multiplyScalar(m.hipsY);
+      hips.lerp(overHips, legsOver);
+      // anime models have fuller thighs than the actors: open the captured legs a little so the knees
+      // and feet don't cross into each other, keeping the soles level
+      const spread = LEG_SPREAD * Math.max(legsBase, legsOver) * (1 - 0.5 * this.walkW);
+      if (spread > 0.001) {
+        rot.get('leftUpperLeg')?.premultiply(tmpQ.setFromAxisAngle(AXIS_Z, spread));
+        rot.get('rightUpperLeg')?.premultiply(tmpQ.setFromAxisAngle(AXIS_Z, -spread));
+        rot.get('leftFoot')?.premultiply(tmpQ.setFromAxisAngle(AXIS_Z, -spread));
+        rot.get('rightFoot')?.premultiply(tmpQ.setFromAxisAngle(AXIS_Z, spread));
+      }
+    }
+
+    // activity lean, then arms (IK, after the capture so the hands land on the instrument;
+    // a captured gesture takes the arms over while it plays)
+    if (act && actW > 0.001) {
+      for (const k in act.add) {
+        const q = rot.get(k as Bone);
+        const r = act.add[k as Bone]!;
+        if (q) q.premultiply(quatOf([r[0] * actW, r[1] * actW, r[2] * actW], tmpQ2));
+      }
+      const taken = (side: 'left' | 'right') => (mo ? mo.overlayArmWeight(side) * mw : 0);
+      if (act.ik.left) solveArm(this.rig, 'left', rot, hips, act.ik.left, actW * (1 - taken('left')));
+      if (act.ik.right) solveArm(this.rig, 'right', rot, hips, act.ik.right, actW * (1 - taken('right')));
+    }
+
+    // procedural gestures (fallbacks and head gestures) on top
+    const samples: GestureSample[] = this.gestures.update(dt);
+    for (const s of samples) {
+      for (const k in s.abs) {
+        const q = rot.get(k as Bone);
+        if (q) q.slerp(quatOf(s.abs[k as Bone]!, tmpQ2), s.w);
+      }
+      for (const k in s.add) {
+        const r = s.add[k as Bone]!;
+        addRot(add, k as Bone, r[0] * s.w, r[1] * s.w, r[2] * s.w);
+      }
+      if (s.ik.left) solveArm(this.rig, 'left', rot, hips, s.ik.left, s.w);
+      if (s.ik.right) solveArm(this.rig, 'right', rot, hips, s.ik.right, s.w);
+      hips.y += s.lift * s.w;
+    }
+
+    // head look (additive, after gestures), then all additive offsets
+    this.applyLook(dt, add, lookTarget);
+    for (const k in add) {
+      const q = rot.get(k as Bone);
+      if (q) q.premultiply(quatOf(add[k as Bone]!, tmpQ2));
+    }
+
+    this.rig.applyFrame(rot, hips);
   }
 
   private resolveLook(): THREE.Vector3 | null {
@@ -534,10 +808,9 @@ export class Avatar {
     return this.defaultLook;
   }
 
-  private applyLook(dt: number, add: PoseMap, asleep: boolean): void {
+  private applyLook(dt: number, add: PoseMap, target: THREE.Vector3 | null): void {
     let yaw = 0;
     let pitch = 0;
-    const target = asleep ? null : this.resolveLook();
     const head = this.rig.nodes.get('head');
     if (target && head) {
       if (!this.hasLookPoint) {

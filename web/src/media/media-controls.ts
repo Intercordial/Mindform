@@ -72,6 +72,8 @@ export class MediaControls {
   private glancing = false;
   private captionTimer: number | undefined;
   private captionHeld = false;
+  /** Keeps what the owner says in order when a fresh frame has to be grabbed first. */
+  private sendChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly opts: MediaControlsOptions) {
     const pet = opts.variant === 'pet';
@@ -295,8 +297,37 @@ export class MediaControls {
       this.flash({ kind: 'error', text: '她说话时听到的声音没有发送' }, 2500);
       return;
     }
-    const ok = this.opts.send({ type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs });
+    const ok = this.connected;
+    if (ok) this.withFreshFrame(() => this.opts.send({ type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs }));
     this.flash(ok ? { kind: 'sent', text } : { kind: 'error', text: '还没连上房间，这句话没有发出去' }, 2500);
+  }
+
+  /**
+   * Send what the owner typed. While continuous observation is on, a fresh
+   * frame goes out first, so the minds see what the owner is talking about.
+   * Returns false when not connected.
+   */
+  sendText(text: string): boolean {
+    if (!this.connected) return false;
+    this.withFreshFrame(() => this.opts.send({ type: 'user_say', text }));
+    return true;
+  }
+
+  private withFreshFrame(send: () => boolean): void {
+    this.sendChain = this.sendChain.then(async () => {
+      if (this.watcher.running) {
+        try {
+          const frame = await Promise.race([
+            this.watcher.freshFrame(),
+            new Promise<null>((r) => window.setTimeout(() => r(null), 1500)),
+          ]);
+          if (frame) this.opts.send({ type: 'watch_frame', image: frame.image });
+        } catch (err) {
+          console.warn('[watch] fresh frame failed', err);
+        }
+      }
+      send();
+    });
   }
 
   private caption(c: Caption | null): void {

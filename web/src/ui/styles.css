@@ -34,6 +34,32 @@ body {
   inset: 0;
 }
 
+/* night sky behind the (transparent) world canvas: stars and a moon fade in after dusk */
+#sky {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--night, 0);
+  transition: opacity 3s linear;
+}
+#sky .stars {
+  position: absolute;
+  inset: 0 0 35% 0;
+  background-repeat: repeat;
+  mask-image: linear-gradient(to bottom, #000 40%, transparent);
+  -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
+}
+#sky .moon {
+  position: absolute;
+  left: 27%;
+  top: 9%;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 36%, #fffdf3 0%, #fbf3d6 55%, #eadfb8 100%);
+  box-shadow: 0 0 40px 12px rgba(255, 245, 210, 0.35), 0 0 160px 60px rgba(190, 180, 255, 0.16);
+}
+
 #app canvas {
   position: absolute;
   inset: 0;
@@ -389,12 +415,63 @@ body {
   white-space: pre;
 }
 
+/* ---- area switch (工作室 / 庭院) --------------------------------------------- */
+.area-switch {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1.5px solid rgba(43, 42, 76, 0.18);
+  border-radius: 999px;
+  box-shadow: 0 6px 18px -10px rgba(43, 42, 76, 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: 2;
+}
+.area-switch[hidden] { display: none; }
+.area-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 14px 6px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+.area-btn:hover { background: rgba(43, 42, 76, 0.07); }
+.area-btn:focus-visible { outline: 2px solid var(--you); outline-offset: 1px; }
+.area-btn[aria-pressed='true'] { background: var(--ink); color: #fff; }
+.area-dots { display: inline-flex; gap: 3px; }
+.area-dots:empty { display: none; }
+.area-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(43, 42, 76, 0.75);
+}
+.area-btn[aria-pressed='true'] .area-dots i { border-color: #fff; }
+
+/* characters in the other area: their tags fade back (their bubbles still show: you hear them) */
+.mf-avatar[data-away='true'] .mf-tag { opacity: 0.5; scale: 0.88; }
+
 @media (max-width: 760px) {
   .hud { left: 16px; right: 16px; top: 14px; }
   .hud-title { font-size: 20px; }
   .chat { left: 16px; right: 16px; width: auto; bottom: 64px; }
   .transcript { max-height: 24vh; }
   .credit { left: 16px; right: 16px; bottom: 10px; max-width: none; text-align: left; font-size: 10.5px; }
+  .area-switch { top: 62px; left: 16px; transform: none; }
+  .area-btn { font-size: 14px; padding: 4px 12px 5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -5,8 +5,15 @@ import { AvatarOverlay, OverlayLayer } from '../character/overlay';
 import { characterStyle, resolveModelUrls, type CharacterStyle } from '../characters';
 import { presentSay } from '../media/present';
 import type { SpeechPlayer } from '../media/speech-player';
-import type { AgentInfo, AgentStatus, Expression, Layout, ServerMsg, TranscriptItem, Zone } from '../protocol';
-import { buildRoom, type Room } from './room';
+import type { Activity, AgentInfo, AgentStatus, AmbientMsg, Expression, Layout, PlayMsg, ServerMsg, TranscriptItem, Zone } from '../protocol';
+import { buildStage, type Stage } from './stage';
+import { REFLECT_LAYER } from './water';
+
+/** Area of a zone (zones without one belong to the first area). */
+export function zoneArea(layout: Layout, zoneId: string): string {
+  const z = layout.zones.find((zz) => zz.id === zoneId);
+  return z?.area ?? layout.areas?.[0]?.id ?? 'studio';
+}
 
 export interface TranscriptEntry {
   /** `note`: a quiet system line (observation started, ...). */
@@ -33,7 +40,15 @@ export interface WorldViewOptions {
   /** Recent talk from a snapshot (oldest first): for the transcript only, no bubbles or audio. */
   onHistory?: (entries: TranscriptEntry[]) => void;
   onDaylight?: (d: number, iso?: string) => void;
-  onLayout?: (layout: Layout, room: Room) => void;
+  onLayout?: (layout: Layout, stage: Stage) => void;
+  /** A `play` message: synthesize it (the view only animates). */
+  onPlay?: (msg: PlayMsg) => void;
+  /** An `ambient` message (the view renders the effect; sounds belong to the page). */
+  onAmbient?: (msg: AmbientMsg) => void;
+  /** Who is in which area changed (agent ids per area). */
+  onAreas?: (members: Record<string, string[]>) => void;
+  /** Renderer, for the pond's reflection pass. */
+  renderer?: THREE.WebGLRenderer | null;
   /** Model loading progress: still loading, standing in with the placeholder, failed entirely. */
   onModels?: (state: { loading: string[]; placeholders: string[]; failed: string[] }) => void;
   /** Fixed daylight (testing); ignores server time. */
@@ -49,8 +64,16 @@ interface AgentView {
   style: CharacterStyle;
   info: AgentInfo;
   avatar: Avatar | null;
+  /** Moves the avatar up and down with the floor (engawa, garden, bridge). */
+  carrier: THREE.Group;
   overlay: AvatarOverlay;
   zone: string;
+  /**
+   * Instrument or object use in progress. Its clock starts when the character
+   * arrives (the avatar defers the activity until the walk ends), so a long
+   * walk does not eat a short piece.
+   */
+  activity: { name: Activity; seconds: number; until: number } | null;
   slot: number;
   /** server-requested look persists until the next move */
   serverLook: boolean;
@@ -60,22 +83,28 @@ interface AgentView {
   model: 'loading' | 'ready' | 'failed';
 }
 
-/** Renders the world state: room + agents, driven by protocol messages. */
+/** Renders the world state: studio, garden and agents, driven by protocol messages. */
 export class WorldView {
   layout: Layout;
-  room: Room;
+  stage: Stage;
   private agents = new Map<string, AgentView>();
   private daylight = 1;
   private clock = 0;
   private keyboardPlaying = false;
+  /** Instruments sounding now (from `play`), and until when. */
+  private playingUntil = { piano: 0, koto: 0 };
   /** Latest object states (kept apart from the layout so layouts compare cleanly). */
   private objectState = new Map<string, Record<string, unknown>>();
+  private areaKey = '';
+  /** The area the camera shows: characters elsewhere get a faded tag. */
+  private viewArea = '';
 
   constructor(private readonly opts: WorldViewOptions, layout: Layout) {
     this.layout = layout;
-    this.room = buildRoom(layout);
-    opts.scene.add(this.room.group);
-    opts.onLayout?.(layout, this.room);
+    this.stage = buildStage(layout, opts.renderer ?? null);
+    opts.scene.add(this.stage.group);
+    this.applyInitialObjects();
+    opts.onLayout?.(layout, this.stage);
   }
 
   get agentIds(): string[] {
@@ -101,7 +130,7 @@ export class WorldView {
   setDaylight(d: number, iso?: string): void {
     const v = this.opts.daylightOverride ?? d;
     this.daylight = v;
-    this.room.setDaylight(v);
+    this.stage.setDaylight(v);
     this.opts.onDaylight?.(v, iso);
   }
 
@@ -122,7 +151,7 @@ export class WorldView {
         this.look(msg.agent, msg.target);
         break;
       case 'say':
-        this.say(msg.agent, msg.text, msg.audio);
+        this.say(msg.agent, msg.text, msg.audio, msg.tone);
         break;
       case 'emote': {
         const a = this.agents.get(msg.agent);
@@ -135,7 +164,15 @@ export class WorldView {
         this.setStatus(msg.agent, msg.status);
         break;
       case 'object':
-        this.applyObject(msg.id, msg.state);
+        this.applyObject(msg.id, msg.state, msg.agent);
+        if (msg.event) this.objectEvent(msg.id, msg.event, msg.agent);
+        break;
+      case 'play':
+        this.play(msg);
+        break;
+      case 'ambient':
+        this.stage.ambient(msg.effect);
+        this.opts.onAmbient?.(msg);
         break;
       case 'user_said':
       case 'heard':
@@ -150,27 +187,101 @@ export class WorldView {
 
   update(dt: number): void {
     this.clock += dt;
+    let nearDoor = false;
+    const door = this.stage.doorCentre;
     for (const a of this.agents.values()) {
       if (a.glanceUntil && this.clock > a.glanceUntil) {
         a.glanceUntil = 0;
         if (!a.serverLook) a.avatar?.look(null);
       }
-      a.avatar?.update(dt);
+      const av = a.avatar;
+      if (a.activity && a.activity.until === Infinity && !av?.isWalking) a.activity.until = this.clock + a.activity.seconds;
+      if (a.activity && this.clock > a.activity.until) {
+        a.activity = null;
+        av?.setActivity(null);
+        this.updateHandsBusy();
+      }
+      if (av) {
+        av.update(dt);
+        const p = av.position;
+        const y = this.stage.floorY(p.x, p.z);
+        const c = a.carrier.position;
+        c.y += (y - c.y) * (1 - Math.exp(-14 * dt));
+        if (av.isWalking && Math.abs(p.x - door.x) < 1.3 && Math.abs(p.z - door.z) < 1.4) nearDoor = true;
+      }
     }
-    this.room.update(dt);
+    this.stage.setDoor(this.objectState.get('window')?.open === true, nearDoor);
+    for (const inst of ['piano', 'koto'] as const) {
+      if (this.playingUntil[inst] && this.clock > this.playingUntil[inst]) {
+        this.playingUntil[inst] = 0;
+        if (inst === 'piano') this.stage.setKeyboardPlaying(this.keyboardPlaying);
+        else this.stage.setKotoPlaying(false);
+      }
+    }
+    this.stage.update(dt);
   }
 
   // ---- layout ------------------------------------------------------------------
 
   private setLayout(layout: Layout): void {
-    this.room.dispose();
+    this.stage.dispose();
     this.layout = layout;
-    this.room = buildRoom(layout);
-    this.opts.scene.add(this.room.group);
-    this.room.setDaylight(this.daylight);
-    // re-apply known object states (screen text, keyboard) to the new room
+    this.stage = buildStage(layout, this.opts.renderer ?? null);
+    this.opts.scene.add(this.stage.group);
+    this.stage.setDaylight(this.daylight);
+    this.applyInitialObjects();
+    // re-apply known object states (screen text, keyboard, lanterns) to the new stage
     for (const [id, state] of this.objectState) this.applyObject(id, state);
-    this.opts.onLayout?.(layout, this.room);
+    for (const a of this.agents.values()) a.carrier.position.y = 0;
+    this.opts.onLayout?.(layout, this.stage);
+  }
+
+  /** Object states written in the layout itself (e.g. the lanterns start unlit). */
+  private applyInitialObjects(): void {
+    for (const o of this.layout.objects) {
+      if (o.kind === 'stone_lantern') this.stage.setLanterns(o.state?.lit === true, true);
+    }
+  }
+
+  /** Characters per area, by the zone they are in or heading to (for the area switch). */
+  areaMembers(): Record<string, string[]> {
+    const members: Record<string, string[]> = {};
+    for (const area of this.layout.areas ?? []) members[area.id] = [];
+    for (const a of [...this.agents.values()].sort((x, y) => x.id.localeCompare(y.id))) {
+      const id = zoneArea(this.layout, a.zone);
+      (members[id] ??= []).push(a.id);
+    }
+    return members;
+  }
+
+  /** Which area the camera shows. */
+  setViewArea(id: string): void {
+    this.viewArea = id;
+    this.markAway();
+  }
+
+  private markAway(): void {
+    for (const a of this.agents.values()) {
+      const area = zoneArea(this.layout, a.zone);
+      const away = !!this.viewArea && area !== this.viewArea;
+      if (away) a.overlay.el.dataset.away = 'true';
+      else delete a.overlay.el.dataset.away;
+      // only characters in the garden can show in the pond
+      const reflect = area !== 'studio';
+      if (a.avatar && a.avatar.root.userData.reflect !== reflect) {
+        a.avatar.root.userData.reflect = reflect;
+        a.avatar.root.traverse((o) => (reflect ? o.layers.enable(REFLECT_LAYER) : o.layers.disable(REFLECT_LAYER)));
+      }
+    }
+  }
+
+  private reportAreas(): void {
+    this.markAway();
+    const members = this.areaMembers();
+    const key = JSON.stringify(members);
+    if (key === this.areaKey) return;
+    this.areaKey = key;
+    this.opts.onAreas?.(members);
   }
 
   private zone(id: string): Zone | undefined {
@@ -217,6 +328,7 @@ export class WorldView {
       if (!keep.has(id)) {
         a.disposed = true;
         a.avatar?.dispose();
+        a.carrier.removeFromParent();
         this.opts.overlays.overlays.delete(a.overlay);
         a.overlay.dispose();
         this.agents.delete(id);
@@ -236,18 +348,24 @@ export class WorldView {
       if (info.expression) a.avatar?.emote(info.expression);
       this.setStatus(a.id, info.status ?? 'idle');
     }
+    this.reportAreas();
   }
 
   private createAgent(info: AgentInfo): AgentView {
     const style = characterStyle(info.id, info.name);
     const overlay = new AvatarOverlay(this.opts.overlays.root, { name: style.name, color: style.color });
     this.opts.overlays.overlays.add(overlay);
+    const carrier = new THREE.Group();
+    carrier.name = `carrier:${info.id}`;
+    this.opts.scene.add(carrier);
     const view: AgentView = {
       id: info.id,
       style,
       info,
       avatar: null,
+      carrier,
       overlay,
+      activity: null,
       zone: info.zone,
       slot: 0,
       serverLook: false,
@@ -265,8 +383,9 @@ export class WorldView {
         avatar.root.name = `agent:${info.id}`;
         view.avatar = avatar;
         overlay.attach(avatar);
-        this.opts.scene.add(avatar.root);
+        carrier.add(avatar.root);
         this.placeAt(view);
+        this.markAway();
         avatar.emote(view.info.expression ?? 'neutral');
         avatar.setStatus(view.info.status ?? 'idle');
         view.model = 'ready';
@@ -295,6 +414,8 @@ export class WorldView {
     const target = this.arrivalFor(a.zone, a.slot);
     if (!target || !a.avatar) return;
     a.avatar.teleport(target.pos, target.arrival);
+    const p = a.avatar.position;
+    a.carrier.position.y = this.stage.floorY(p.x, p.z);
   }
 
   private move(agentId: string, zoneId: string): void {
@@ -308,13 +429,15 @@ export class WorldView {
     a.zone = zoneId;
     a.info.zone = zoneId;
     a.slot = this.takeSlot(agentId, zoneId);
+    a.activity = null; // a new walk ends whatever she was doing (the avatar stops it too)
     a.serverLook = false;
     a.glanceUntil = 0;
     const target = this.arrivalFor(zoneId, a.slot);
     if (!target || !a.avatar) return;
-    const path = this.room.nav.findPath(a.avatar.position, target.pos);
+    const path = this.stage.nav.findPath(a.avatar.position, target.pos);
     a.avatar.walkTo(path, target.arrival);
     this.updateHandsBusy();
+    this.reportAreas();
   }
 
   private resolveTarget(target: string, self: string): THREE.Vector3 | THREE.Object3D | (() => THREE.Vector3 | null) | null {
@@ -324,12 +447,12 @@ export class WorldView {
       const v = new THREE.Vector3();
       return () => (other.avatar ? other.avatar.getHeadAnchor(v, -0.08) : null);
     }
-    const anchor = this.room.anchors.get(target);
+    const anchor = this.stage.anchors.get(target);
     if (anchor) return anchor;
     const zone = this.zone(target);
     if (zone) {
       const obj = this.layout.objects.find((o) => o.zone === zone.id);
-      const a = obj && this.room.anchors.get(obj.id);
+      const a = obj && this.stage.anchors.get(obj.id);
       return a ?? new THREE.Vector3(...zone.face);
     }
     return null;
@@ -367,10 +490,13 @@ export class WorldView {
     return { kind: 'user', who: 'user', name: t.from || '你', text: t.text, voice: t.type === 'heard', key: talkKey(t), ts: t.ts };
   }
 
-  private say(agentId: string, text: string, audio?: string): void {
+  private say(agentId: string, text: string, audio?: string, tone?: string): void {
     const a = this.agents.get(agentId);
     this.opts.onTranscript?.(this.historyEntry({ type: 'say', agent: agentId, text }));
     if (!a) return;
+    // the bubble's look follows the tone (styled in ui/styles.css)
+    if (tone && tone !== 'neutral') a.overlay.el.dataset.tone = tone;
+    else delete a.overlay.el.dataset.tone;
     const url = audio ? (this.opts.resolveUrl?.(audio) ?? audio) : null;
     presentSay(a, text, url, this.opts.speech ?? null, (timing) => {
       // the others glance at whoever is talking
@@ -401,13 +527,19 @@ export class WorldView {
     a.avatar?.setStatus(status);
   }
 
-  private applyObject(id: string, state: Record<string, unknown>): void {
+  private applyObject(id: string, state: Record<string, unknown>, agent?: string): void {
     const obj = this.layout.objects.find((o) => o.id === id);
     if (!obj) return;
     this.objectState.set(id, { ...(this.objectState.get(id) ?? obj.state ?? {}), ...state });
     switch (obj.kind) {
       case 'computer':
-        this.room.screen?.setState(state);
+        this.stage.screen?.setState(state);
+        break;
+      case 'stone_lantern':
+        if (typeof state.lit === 'boolean') {
+          this.stage.setLanterns(state.lit);
+          if (agent) this.briefActivity(agent, 'light', 3);
+        }
         break;
       case 'window':
         if (typeof state.daylight === 'number') this.setDaylight(state.daylight);
@@ -415,17 +547,61 @@ export class WorldView {
       case 'keyboard_instrument':
         if (typeof state.playing === 'boolean') {
           this.keyboardPlaying = state.playing;
-          this.room.setKeyboardPlaying(state.playing);
+          this.stage.setKeyboardPlaying(state.playing || this.playingUntil.piano > 0);
           this.updateHandsBusy();
         }
         break;
     }
   }
 
+  /** One-off events of object uses: feeding the koi. */
+  private objectEvent(id: string, event: string, agent?: string): void {
+    const obj = this.layout.objects.find((o) => o.id === id);
+    if (!obj) return;
+    if (event === 'feed' || obj.kind === 'koi_pond') {
+      const who = (agent && this.agents.get(agent)) || this.agentInZone(obj.zone);
+      const at = who?.avatar ? who.avatar.position.clone() : undefined;
+      this.stage.feed(at);
+      if (who) this.briefActivity(who.id, 'feed', 3.5);
+    }
+  }
+
+  private agentInZone(zone?: string): AgentView | undefined {
+    if (!zone) return undefined;
+    return [...this.agents.values()].find((a) => a.zone === zone);
+  }
+
+  /** Show an activity (feeding, lighting) for a few seconds. */
+  private briefActivity(agentId: string, name: Activity, seconds: number): void {
+    const a = this.agents.get(agentId);
+    if (!a) return;
+    a.activity = { name, seconds, until: Infinity };
+    a.avatar?.setActivity(name);
+  }
+
+  /** A character plays: notes rise from the instrument and the character plays along (audio is the page's). */
+  private play(msg: PlayMsg): void {
+    const seconds = Math.max(0.5, (msg.duration_ms ?? 0) / 1000);
+    const inst = msg.instrument === 'koto' ? 'koto' : 'piano';
+    this.playingUntil[inst] = this.clock + seconds;
+    if (inst === 'piano') this.stage.setKeyboardPlaying(true);
+    else this.stage.setKotoPlaying(true);
+    const a = this.agents.get(msg.agent);
+    if (a) {
+      a.activity = { name: inst, seconds, until: Infinity };
+      a.avatar?.setActivity(inst);
+      this.updateHandsBusy();
+    }
+    this.opts.onPlay?.(msg);
+  }
+
   /** Whoever stands at the keyboard plays when the instrument says it's playing. */
   private updateHandsBusy(): void {
     const kbZone = this.layout.objects.find((o) => o.kind === 'keyboard_instrument')?.zone;
-    for (const a of this.agents.values()) a.avatar?.setHandsBusy(this.keyboardPlaying && a.zone === kbZone);
+    for (const a of this.agents.values()) {
+      const playing = a.activity?.name === 'piano' || a.activity?.name === 'koto';
+      a.avatar?.setHandsBusy((this.keyboardPlaying && a.zone === kbZone) || playing);
+    }
   }
 
   /** Expression currently shown for an agent (for tests/debug). */

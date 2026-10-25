@@ -4,20 +4,52 @@
 export type Vec3 = [number, number, number];
 
 export type Expression = 'neutral' | 'happy' | 'sad' | 'angry' | 'surprised' | 'relaxed';
-export type Gesture = 'none' | 'wave' | 'nod' | 'shake_head' | 'think' | 'bow' | 'cheer';
+export type Gesture =
+  | 'none'
+  | 'wave'
+  | 'nod'
+  | 'shake_head'
+  | 'think'
+  | 'bow'
+  | 'cheer'
+  | 'clap'
+  | 'stretch'
+  | 'dance'
+  | 'shy'
+  | 'laugh';
 export type AgentStatus = 'idle' | 'thinking' | 'speaking' | 'sleeping' | 'working';
 
 export const EXPRESSIONS: readonly Expression[] = ['neutral', 'happy', 'sad', 'angry', 'surprised', 'relaxed'];
-export const GESTURES: readonly Gesture[] = ['none', 'wave', 'nod', 'shake_head', 'think', 'bow', 'cheer'];
+export const GESTURES: readonly Gesture[] = [
+  'none', 'wave', 'nod', 'shake_head', 'think', 'bow', 'cheer', 'clap', 'stretch', 'dance', 'shy', 'laugh',
+];
+/** Tone of a line of speech (M6): the bubble may be styled by it. */
+export type Tone = 'neutral' | 'cheerful' | 'excited' | 'gentle' | 'sad' | 'serious' | 'shy' | 'angry' | 'fearful';
+export type Instrument = 'piano' | 'koto';
+/** Sustained activity of a character while playing or using something. */
+export type Activity = Instrument | 'feed' | 'light';
+export type AmbientEffect = 'petal_gust' | 'koi_splash' | 'bird' | 'wind_chime' | 'lantern_flicker' | 'none';
 export const STATUSES: readonly AgentStatus[] = ['idle', 'thinking', 'speaking', 'sleeping', 'working'];
 
 /** How a character holds itself once it arrives in a zone (client-side presentation hint). */
 export type Posture = 'stand' | 'sit';
 export type Hands = 'rest' | 'lap' | 'desk' | 'keys';
 
+export interface Area {
+  id: string;
+  label: string;
+  /** `room` or `garden`. */
+  kind?: string;
+  note?: string;
+}
+
 export interface Zone {
   id: string;
   label: string;
+  /** Area the zone is in (default: the first area). */
+  area?: string;
+  /** Instrument played here (`world.play`). */
+  instrument?: Instrument | string;
   /** Where the character stands (or approaches from, when sitting). y is ignored. */
   pos: Vec3;
   /** World-space point the character faces and looks at by default. */
@@ -31,11 +63,21 @@ export interface Zone {
   slot_spacing?: number;
 }
 
+/** One thing a mind can do with an object (M6): patch its state and/or fire an event. */
+export interface ObjectUse {
+  id: string;
+  label: string;
+  set?: Record<string, unknown>;
+  event?: string;
+}
+
 export interface LayoutObject {
   id: string;
   label: string;
+  area?: string;
   zone?: string;
   kind: string;
+  uses?: ObjectUse[];
   pos?: Vec3;
   /** Degrees around +Y; at 0 the object's front (user side) faces +Z. */
   yaw?: number;
@@ -52,6 +94,7 @@ export interface Decor {
 export interface Layout {
   id: string;
   title: string;
+  areas?: Area[];
   room?: { size: Vec3 };
   zones: Zone[];
   objects: LayoutObject[];
@@ -103,10 +146,34 @@ export interface SayMsg {
   /** Synthesized speech, e.g. "/audio/<id>.mp3" (only when some viewer has audio on). */
   audio?: string;
   duration_ms?: number;
+  tone?: Tone;
 }
 export interface EmoteMsg { type: 'emote'; agent: string; expression?: Expression; gesture?: Gesture }
 export interface StatusMsg { type: 'status'; agent: string; status: AgentStatus }
-export interface ObjectMsg { type: 'object'; id: string; state: Record<string, unknown> }
+export interface ObjectMsg {
+  type: 'object';
+  id: string;
+  state: Record<string, unknown>;
+  /** One-off event of a use (e.g. `feed`: the koi gather). */
+  event?: string;
+  /** The character who used the object, if any. */
+  agent?: string;
+}
+/** One note or chord: start `t` and length `d` in beats, MIDI pitches, optional velocity 0..1. */
+export interface PlayNote { t: number; d: number; midi: number[]; v?: number }
+/** A character plays an instrument (synthesized by the viewer). */
+export interface PlayMsg {
+  type: 'play';
+  agent: string;
+  instrument: Instrument;
+  bpm: number;
+  notes: PlayNote[];
+  duration_ms: number;
+  title?: string;
+  id?: string;
+}
+/** A small event in the world (petals in the wind, a koi jumping, ...). */
+export interface AmbientMsg { type: 'ambient'; area?: string; effect: AmbientEffect; text?: string }
 export interface UserSaidMsg { type: 'user_said'; text: string; from?: string }
 export interface TimeMsg { type: 'time'; iso: string; daylight: number }
 /** The owner's recognized speech, as it was passed to the minds. */
@@ -128,7 +195,9 @@ export type ServerMsg =
   | TimeMsg
   | HeardMsg
   | WatchingMsg
-  | ErrorMsg;
+  | ErrorMsg
+  | PlayMsg
+  | AmbientMsg;
 
 // ---- client -> server ------------------------------------------------------
 
@@ -160,6 +229,7 @@ export interface VoiceConfig {
 
 const SERVER_TYPES = new Set([
   'snapshot', 'move', 'look', 'say', 'emote', 'status', 'object', 'user_said', 'time', 'heard', 'watching', 'error',
+  'play', 'ambient',
 ]);
 
 /** Parse and minimally validate one server message; returns null for anything unusable. */

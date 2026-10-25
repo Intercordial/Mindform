@@ -1,17 +1,21 @@
 import 'lxgw-wenkai-webfont/lxgwwenkai-regular.css';
 import 'lxgw-wenkai-webfont/lxgwwenkai-bold.css';
 import './ui/styles.css';
+import './ui/tones.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import studio from '../../world/studio.json';
 import { OverlayLayer } from './character/overlay';
 import { backdropFor, daylightAt } from './daylight';
+import { characterStyle } from './characters';
+import { InstrumentPlayer } from './media/instruments';
 import { MediaControls } from './media/media-controls';
 import { WorldClient, resolveHttpBase, resolveWorldUrl } from './net/world-client';
-import type { Layout } from './protocol';
+import type { AmbientMsg, Layout, PlayMsg } from './protocol';
+import { AreaSwitch } from './ui/area-switch';
 import { Chat } from './ui/chat';
 import { Hud } from './ui/hud';
-import type { Room } from './world/room';
+import { CameraRig } from './world/camera-rig';
 import { WorldView } from './world/world-view';
 
 const params = new URLSearchParams(location.search);
@@ -54,7 +58,8 @@ const viewerName = params.get('name') || safeStorage('mindform.viewer') || '访�
 if (params.get('name')) safeStore('mindform.viewer', viewerName);
 
 const hud = new Hud(app, () => client.retryNow());
-const chat = new Chat(app, (text) => client.send({ type: 'user_say', text }));
+// typed lines go through the media controls: with observation on, a fresh frame goes first (M6)
+const chat = new Chat(app, (text) => media.sendText(text));
 // microphone, speech audio, "让她看看" and continuous observation (M5)
 const media = new MediaControls({
   variant: 'studio',
@@ -67,6 +72,8 @@ const media = new MediaControls({
 });
 chat.mountMic(media.micButton);
 chat.mountTools(media.el);
+const instruments = new InstrumentPlayer(media.player);
+const areaSwitch = new AreaSwitch(app, (id) => goView(id));
 
 const daylightOverride = params.has('daylight') ? THREE.MathUtils.clamp(Number(params.get('daylight')), 0, 1) : null;
 let lastServerTime = 0;
@@ -77,87 +84,86 @@ function applyBackdrop(d: number): void {
   s.setProperty('--sky-top', b.top);
   s.setProperty('--sky-bottom', b.bottom);
   s.setProperty('--hud-ink', b.ink);
+  s.setProperty('--night', String(1 - THREE.MathUtils.smoothstep(d, 0.06, 0.32)));
 }
 
-// ---- camera framing ----------------------------------------------------------------
-// A fixed 3/4 view. The distance is solved so the whole diorama fits in the part
-// of the screen not covered by the HUD and the chat column, then the projection
-// window is shifted to centre it there.
-const CAM = { az: THREE.MathUtils.degToRad(36), el: THREE.MathUtils.degToRad(27) };
-let currentRoom: Room | null = null;
+/** A field of small stars for the night sky behind the canvas (drawn once). */
+function paintStars(): void {
+  const el = document.querySelector('#sky .stars') as HTMLElement | null;
+  if (!el) return;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 384;
+  const g = c.getContext('2d')!;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 160; i++) {
+    const r = rnd() < 0.9 ? 0.6 + rnd() * 0.6 : 1.3 + rnd() * 0.6;
+    g.fillStyle = `rgba(255, ${235 + rnd() * 20}, ${210 + rnd() * 45}, ${0.35 + rnd() * 0.6})`;
+    g.beginPath();
+    g.arc(rnd() * 512, rnd() * 384, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  el.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
+}
+paintStars();
 
+// ---- camera ------------------------------------------------------------------------
+// One viewpoint per area (studio, garden), each solved so the area fits the part
+// of the screen not covered by the HUD and the chat column.
 function safeArea(w: number, h: number): { x0: number; y0: number; x1: number; y1: number } {
   const chatEl = document.querySelector('.chat') as HTMLElement | null;
   const chat = chatEl?.getBoundingClientRect();
   if (w > 980) {
-    // wide: the room sits to the right of the chat column (it may tuck behind its lower part)
-    return { x0: (chat?.right ?? 420) - 120, y0: 44, x1: w - 24, y1: h - 58 };
+    // wide: the scene sits to the right of the chat column (it may tuck behind its lower part)
+    return { x0: (chat?.right ?? 420) - 120, y0: 64, x1: w - 24, y1: h - 58 };
   }
-  // narrow: the room sits above the chat
-  return { x0: 12, y0: 64, x1: w - 12, y1: (chat?.top ?? h * 0.6) - 8 };
+  // narrow: the scene sits above the chat
+  return { x0: 12, y0: 96, x1: w - 12, y1: (chat?.top ?? h * 0.6) - 8 };
 }
+const rig = new CameraRig(camera, controls, safeArea);
+const startView = params.get('view') ?? safeStorage('mindform.view') ?? 'studio';
 
-function frameCamera(room: Room): void {
-  currentRoom = room;
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  const safe = safeArea(w, h);
-  const t = room.focus;
-  const dir = new THREE.Vector3(Math.sin(CAM.az) * Math.cos(CAM.el), Math.sin(CAM.el), Math.cos(CAM.az) * Math.cos(CAM.el));
-  const s = room.size;
-  const T = 0.14;
-  const corners: THREE.Vector3[] = [];
-  for (const x of [-s.x / 2 - T, s.x / 2]) for (const y of [-0.18, s.y]) for (const z of [-s.z / 2 - T, s.z / 2]) corners.push(new THREE.Vector3(x, y, z));
-  camera.clearViewOffset();
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  const bounds = (dist: number) => {
-    camera.position.copy(t).addScaledVector(dir, dist);
-    camera.lookAt(t);
-    camera.updateMatrixWorld(true);
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const c of corners) {
-      const p = c.clone().project(camera);
-      const px = (p.x * 0.5 + 0.5) * w;
-      const py = (-p.y * 0.5 + 0.5) * h;
-      x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
-    }
-    return { x0, y0, x1, y1 };
-  };
-  let lo = 4, hi = 60;
-  for (let i = 0; i < 30; i++) {
-    const mid = (lo + hi) / 2;
-    const b = bounds(mid);
-    if (b.x1 - b.x0 <= safe.x1 - safe.x0 && b.y1 - b.y0 <= safe.y1 - safe.y0) hi = mid;
-    else lo = mid;
-  }
-  const dist = hi;
-  const b = bounds(dist);
-  const dx = (safe.x0 + safe.x1) / 2 - (b.x0 + b.x1) / 2;
-  const dy = (safe.y0 + safe.y1) / 2 - (b.y0 + b.y1) / 2;
-  camera.setViewOffset(w, h, -dx, -dy, w, h);
-  camera.updateProjectionMatrix();
-  controls.target.copy(t);
-  controls.minDistance = dist * 0.55;
-  controls.maxDistance = dist * 1.15;
-  controls.minAzimuthAngle = CAM.az - 0.55;
-  controls.maxAzimuthAngle = CAM.az + 0.45;
-  controls.minPolarAngle = Math.PI / 2 - CAM.el - 0.3;
-  controls.maxPolarAngle = Math.PI / 2 - CAM.el + 0.22;
-  controls.update();
+function goView(id: string): void {
+  if (!view.stage.views[id]) return;
+  rig.go(id);
+  areaSwitch.setCurrent(id);
+  view.setViewArea(id);
+  safeStore('mindform.view', id);
 }
 
 function resize(): void {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
-  if (currentRoom) frameCamera(currentRoom);
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  view?.stage.setPixelScale(size.y / 2);
+  rig.reframe();
+}
+
+function note(text: string): void {
+  chat.add({ kind: 'note', who: 'system', name: '', text });
+}
+
+const INSTRUMENT_NAMES: Record<string, string> = { piano: '键盘', koto: '筝' };
+function onPlay(msg: PlayMsg): void {
+  void instruments.play(msg);
+  const who = characterStyle(msg.agent).name;
+  const title = msg.title ? `《${msg.title}》` : '一段曲子';
+  note(`♪ ${who}在${INSTRUMENT_NAMES[msg.instrument] ?? msg.instrument}上弹了${title}`);
+}
+
+function onAmbient(msg: AmbientMsg): void {
+  if (msg.effect === 'wind_chime') void instruments.windChime();
+  else if (msg.effect === 'bird') void instruments.birdCall();
+  if (msg.text) note(msg.text);
 }
 
 // ---- world -------------------------------------------------------------------------
-const view = new WorldView(
+const view: WorldView = new WorldView(
   {
     scene,
     camera,
     overlays,
+    renderer,
     daylightOverride,
     onTranscript: (e) => chat.add(e),
     onHistory: (entries) => chat.mergeHistory(entries),
@@ -165,19 +171,62 @@ const view = new WorldView(
       applyBackdrop(d);
       if (iso) hud.setTime(iso);
     },
-    onLayout: (layout, room) => {
+    onLayout: (layout, stage) => {
       hud.setTitle(layout.title);
-      frameCamera(room);
+      areaSwitch.setAreas(layout.areas ?? []);
+      rig.setViews(stage.views);
+      const id = rig.current && stage.views[rig.current] ? rig.current : stage.views[startView] ? startView : 'studio';
+      rig.go(id, true);
+      areaSwitch.setCurrent(id);
+      stage.setViewBlend(rig.gardenBlend);
+      queueMicrotask(() => view.setViewArea(id));
     },
+    onPlay,
+    onAmbient,
+    onAreas: (members) => areaSwitch.setMembers(members),
     onModels: (state) => hud.setModels(state),
     speech: media.player,
     resolveUrl: (path) => new URL(path, httpBase).href,
   },
   structuredClone(studio) as unknown as Layout,
 );
+rig.onBlend = (k) => view.stage.setViewBlend(k);
+view.stage.setViewBlend(rig.gardenBlend);
 resize();
 window.addEventListener('resize', resize);
 view.spawnDefaults();
+// debugging and screenshots: ?spawn=sora:engawa,yui:pond places characters (offline),
+// ?lanterns=1 lights the lanterns, ?cam=x,y,z,tx,ty,tz fixes the camera
+const spawnParam = params.get('spawn');
+if (spawnParam) {
+  const where = new Map(spawnParam.split(',').map((p) => p.split(':') as [string, string]));
+  view.handle({
+    type: 'snapshot',
+    agents: Object.keys(view.layout.spawn).map((id) => ({
+      id,
+      name: characterStyle(id).name,
+      zone: where.get(id) ?? view.layout.spawn[id],
+      expression: 'happy',
+      status: 'idle',
+    })),
+  });
+}
+if (params.get('lanterns') === '1') view.handle({ type: 'object', id: 'lanterns', state: { lit: true } });
+if (params.get('door') === 'open') view.handle({ type: 'object', id: 'window', state: { open: true } });
+const camParam = params.get('cam')?.split(',').map(Number);
+if (camParam?.length === 6 && camParam.every(Number.isFinite)) {
+  camera.clearViewOffset();
+  camera.position.set(camParam[0], camParam[1], camParam[2]);
+  controls.target.set(camParam[3], camParam[4], camParam[5]);
+  controls.minDistance = 0.1;
+  controls.maxDistance = 100;
+  controls.minAzimuthAngle = -Infinity;
+  controls.maxAzimuthAngle = Infinity;
+  controls.minPolarAngle = 0;
+  controls.maxPolarAngle = Math.PI;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
 view.setDaylight(daylightAt(new Date()));
 
 // local clock keeps the window honest until (or unless) the server sends time
@@ -246,6 +295,7 @@ timer.connect(document);
 function frame(time: number): void {
   timer.update(time);
   const dt = Math.min(timer.getDelta(), 0.1);
+  rig.update(dt);
   view.update(dt);
   if (focusId) {
     const av = view.avatarOf(focusId);
@@ -253,7 +303,7 @@ function frame(time: number): void {
       camera.clearViewOffset();
       av.getHeadAnchor(focusTmp, focusY);
       controls.target.copy(focusTmp);
-      const az = Number.isFinite(focusAz) ? focusAz : CAM.az;
+      const az = Number.isFinite(focusAz) ? focusAz : (view.stage.views[rig.current]?.az ?? 0.6);
       const dir = new THREE.Vector3(Math.sin(az) * Math.cos(0.12), Math.sin(0.12), Math.cos(az) * Math.cos(0.12));
       camera.position.copy(controls.target).addScaledVector(dir, focusDist);
       controls.minDistance = 0.3;
@@ -261,7 +311,7 @@ function frame(time: number): void {
       controls.maxAzimuthAngle = Infinity;
     }
   }
-  controls.update();
+  if (!rig.transitioning) controls.update();
   renderer.render(scene, camera);
   overlays.update(camera, window.innerWidth, window.innerHeight);
   if (statsEl) {
@@ -279,4 +329,4 @@ function frame(time: number): void {
 requestAnimationFrame(frame);
 
 // handy for debugging from the console / automated screenshots
-Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls } });
+Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls, rig, instruments, goView } });

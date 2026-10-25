@@ -59,20 +59,32 @@ export interface RigMetrics {
   ankleY: number;
   headY: number;
   height: number;
+  /** Rest height of the hips bone above the soles (scales motion-capture hips offsets). */
+  hipsY: number;
+  /** Rest height of the shoulder joints (upper arms) above the soles. */
+  shoulderY: number;
 }
 
 const tmpQ = new THREE.Quaternion();
 const tmpE = new THREE.Euler();
+const tmpV = new THREE.Vector3();
 
 /**
  * Thin wrapper over the VRM normalized humanoid: caches bone nodes and
  * composes a frame's pose from layers. Every frame the caller fills `pose`
  * (absolute rotations), optionally `additive` (premultiplied offsets), then
- * calls `apply()`.
+ * calls `apply()` — or computes quaternions itself and calls `applyFrame()`.
+ *
+ * All rotations are given in the VRM 1.0 convention (+Z forward, +X left);
+ * VRM 0.x models (whose normalized rig is turned 180°) are converted here.
  */
 export class Rig {
   readonly nodes = new Map<Bone, THREE.Object3D>();
   readonly metrics: RigMetrics;
+  /** VRM 0.x: normalized rig faces -Z, so rotations and hips offsets are mirrored about Y. */
+  readonly flip: boolean;
+  /** Parent bone in this model's normalized hierarchy (null for hips). */
+  readonly parents = new Map<Bone, Bone | null>();
   private readonly restHipsPos = new THREE.Vector3();
 
   constructor(readonly vrm: VRM) {
@@ -81,6 +93,10 @@ export class Rig {
       const node = vrm.humanoid.getNormalizedBoneNode(n);
       if (node) this.nodes.set(n, node);
     }
+    this.flip = vrm.meta?.metaVersion === '0';
+    const byNode = new Map<THREE.Object3D, Bone>();
+    for (const [b, n] of this.nodes) byNode.set(n, b);
+    for (const [b, n] of this.nodes) this.parents.set(b, (n.parent && byNode.get(n.parent)) ?? null);
     const hips = this.nodes.get('hips');
     if (hips) this.restHipsPos.copy(hips.position);
     this.metrics = this.measure();
@@ -88,6 +104,35 @@ export class Rig {
 
   has(b: Bone): boolean {
     return this.nodes.has(b);
+  }
+
+  /** Rest offset of a bone from its normalized parent (in VRM 1.0 axes). */
+  restOffset(b: Bone, out: THREE.Vector3): THREE.Vector3 {
+    const n = this.nodes.get(b);
+    if (!n) return out.set(0, 0, 0);
+    out.copy(b === 'hips' ? this.restHipsPos : n.position);
+    if (this.flip) out.set(-out.x, out.y, -out.z);
+    return out;
+  }
+
+  /**
+   * Forward kinematics for a pose that is about to be applied: world (root-local)
+   * rotation and position of `b`, from local rotations `rot` and the hips offset.
+   */
+  worldOf(b: Bone, rot: Map<Bone, THREE.Quaternion>, hipsOffset: THREE.Vector3, outQ: THREE.Quaternion, outP: THREE.Vector3): boolean {
+    const chain: Bone[] = [];
+    for (let c: Bone | null | undefined = b; c; c = this.parents.get(c)) chain.unshift(c);
+    if (!chain.length || !this.nodes.has(b)) return false;
+    outQ.identity();
+    outP.set(0, 0, 0);
+    const off = new THREE.Vector3();
+    for (const c of chain) {
+      if (c === 'hips' || !this.parents.get(c)) outP.copy(this.restOffset(c, off)).add(hipsOffset);
+      else outP.add(this.restOffset(c, off).applyQuaternion(outQ));
+      const q = rot.get(c);
+      if (q) outQ.multiply(q);
+    }
+    return true;
   }
 
   private measure(): RigMetrics {
@@ -101,13 +146,17 @@ export class Rig {
     const ll = wp('leftLowerLeg');
     const ft = wp('leftFoot');
     const head = wp('head');
+    const hp = wp('hips');
     const legJointY = (ul?.y ?? 0.8) - root.y;
     const thigh = ul && ll ? ul.distanceTo(ll) : 0.38;
     const shin = ll && ft ? ll.distanceTo(ft) : 0.36;
     const ankleY = (ft?.y ?? 0.08) - root.y;
     const headY = (head?.y ?? 1.35) - root.y;
+    const hipsY = (hp?.y ?? legJointY + 0.05) - root.y;
+    const ua = wp('leftUpperArm');
+    const shoulderY = (ua?.y ?? headY * 0.92) - root.y;
     const box = new THREE.Box3().setFromObject(this.vrm.scene);
-    return { legJointY, thigh, shin, ankleY, headY, height: box.max.y - box.min.y };
+    return { legJointY, thigh, shin, ankleY, headY, height: box.max.y - box.min.y, hipsY, shoulderY };
   }
 
   /** Write absolute rotations from `pose`, then premultiply `additive` offsets. */
@@ -118,9 +167,32 @@ export class Rig {
       else node.quaternion.identity();
       const a = additive[bone];
       if (a) node.quaternion.premultiply(tmpQ.setFromEuler(tmpE.set(a[0], a[1], a[2])));
+      if (this.flip) this.flipQuat(node.quaternion);
     }
+    this.setHips(hipsOffset);
+  }
+
+  /** Write final local rotations (missing bones get the identity) and the hips offset in metres. */
+  applyFrame(rot: Map<Bone, THREE.Quaternion>, hipsOffset: THREE.Vector3): void {
+    for (const [bone, node] of this.nodes) {
+      const q = rot.get(bone);
+      if (q) node.quaternion.copy(q);
+      else node.quaternion.identity();
+      if (this.flip) this.flipQuat(node.quaternion);
+    }
+    this.setHips(hipsOffset);
+  }
+
+  private setHips(offset: THREE.Vector3): void {
     const hips = this.nodes.get('hips');
-    if (hips) hips.position.copy(this.restHipsPos).add(hipsOffset);
+    if (!hips) return;
+    tmpV.copy(offset);
+    if (this.flip) tmpV.set(-tmpV.x, tmpV.y, -tmpV.z);
+    hips.position.copy(this.restHipsPos).add(tmpV);
+  }
+
+  private flipQuat(q: THREE.Quaternion): void {
+    q.set(-q.x, q.y, -q.z, q.w);
   }
 }
 
@@ -153,4 +225,9 @@ export function clonePose(p: PoseMap): PoseMap {
     out[k as Bone] = [r[0], r[1], r[2]];
   }
   return out;
+}
+
+/** Quaternion for an XYZ Euler triple. */
+export function quatOf(r: Rot, out = new THREE.Quaternion()): THREE.Quaternion {
+  return out.setFromEuler(tmpE.set(r[0], r[1], r[2]));
 }

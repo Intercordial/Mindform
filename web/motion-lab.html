@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Motion lab</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #e9eef2; font: 12px system-ui, sans-serif; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+      #info { position: fixed; left: 8px; top: 6px; color: #334; white-space: pre; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <!-- Development page (not linked from the app): renders one character in a given state for review.
+         See web/src/motion-lab.ts for the URL parameters. -->
+    <canvas id="c"></canvas>
+    <div id="info"></div>
+    <script type="module" src="/src/motion-lab.ts"></script>
+  </body>
+</html>

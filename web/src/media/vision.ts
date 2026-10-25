@@ -16,6 +16,8 @@ export const MAX_DATA_URL = 1_500_000;
 const THUMB_W = 200;
 /** Continuous observation: one frame this often. */
 export const WATCH_INTERVAL_MS = 30_000;
+/** The server accepts one watch frame per 3 s; frames closer together are not sent. */
+export const WATCH_MIN_GAP_MS = 3100;
 
 export function visionSupport(): { camera: boolean; screen: boolean } {
   const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
@@ -195,8 +197,23 @@ export class Watcher {
   private loop = 0;
   private paused = false;
   private pending = false;
+  /** performance.now() of the last frame sent (periodic or fresh). */
+  private lastSent = -Infinity;
 
   constructor(private readonly opts: WatcherOptions) {}
+
+  /**
+   * A fresh frame to send right before something the owner says (M6): null
+   * when not observing, paused, or a frame went out less than 3 s ago.
+   */
+  async freshFrame(): Promise<Frame | null> {
+    const g = this.grabber;
+    if (!g?.live || this.paused || performance.now() - this.lastSent < WATCH_MIN_GAP_MS) return null;
+    const frame = await g.grab();
+    if (this.grabber !== g || this.paused) return null;
+    this.lastSent = performance.now();
+    return frame;
+  }
 
   get source(): VisionSource | null {
     return this.grabber?.source ?? null;
@@ -282,8 +299,14 @@ export class Watcher {
     if (!current()) return;
     let sent = true;
     try {
-      const frame = await grabber.grab();
-      if (current()) sent = this.opts.sendFrame(frame.image);
+      // a fresh frame just went out with something the owner said: this one would be dropped
+      if (performance.now() - this.lastSent >= WATCH_MIN_GAP_MS) {
+        const frame = await grabber.grab();
+        if (current()) {
+          sent = this.opts.sendFrame(frame.image);
+          if (sent) this.lastSent = performance.now();
+        }
+      }
     } catch (err) {
       if (current()) console.warn('[watch] frame failed', err); // not when stopped mid-capture
     }

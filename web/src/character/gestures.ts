@@ -1,16 +1,20 @@
-import type { Gesture } from '../protocol';
-import { addRot, blendInto, fingerCurl, type PoseMap } from './rig';
+import * as THREE from 'three';
+import type { ArmTarget } from './ik';
+import { addRot, fingerCurl, type PoseMap } from './rig';
 
 /**
- * Procedural gesture clips. Each clip writes absolute targets (`abs`, blended
- * over the base pose by the clip envelope) and additive offsets (`add`,
- * premultiplied after the look layer) for time t in seconds.
+ * Procedural gesture clips: the fallback when no motion-capture clip is
+ * available, and the only source for small head gestures (nod, shake_head).
+ * Each clip writes absolute targets (`abs`, blended over the body pose by the
+ * clip envelope), additive offsets (`add`, premultiplied after the look
+ * layer) and optional wrist targets for the arm IK, for time t in seconds.
  */
 export interface GestureFrame {
   abs: PoseMap;
   add: PoseMap;
   /** Vertical hip offset in metres (e.g. a little hop). */
   lift: number;
+  ik: { left?: ArmTarget; right?: ArmTarget };
 }
 
 export interface GestureClip {
@@ -20,8 +24,31 @@ export interface GestureClip {
   sample(t: number, f: GestureFrame): void;
 }
 
+/** Every gesture the world protocol knows (besides "none"). */
+export const GESTURE_NAMES = [
+  'wave',
+  'nod',
+  'shake_head',
+  'think',
+  'bow',
+  'cheer',
+  'clap',
+  'stretch',
+  'dance',
+  'shy',
+  'laugh',
+] as const;
+export type GestureName = (typeof GESTURE_NAMES)[number];
+
+export function isGestureName(g: string): g is GestureName {
+  return (GESTURE_NAMES as readonly string[]).includes(g);
+}
+
 const TAU = Math.PI * 2;
 const smooth = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+/** 0 -> 1 over [a, a+da], back to 0 over [b, b+db]. */
+const hold = (t: number, a: number, da: number, b: number, db: number) => smooth((t - a) / da) * (1 - smooth((t - b) / db));
+const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 const wave: GestureClip = {
   duration: 2.6,
@@ -69,15 +96,12 @@ const think: GestureClip = {
   fadeIn: 0.5,
   fadeOut: 0.6,
   sample(t, f) {
-    // right hand to chin, left arm folded under it, head tilted up and aside
-    // (for a lowered arm: y twists it; + on the right / - on the left folds the forearm inward)
-    f.abs.rightUpperArm = [-0.55, 0.55, 1.2];
-    f.abs.rightLowerArm = [0, 2.3, 0];
-    f.abs.rightHand = [0, 0.2, -0.45];
+    // right hand to the chin, left forearm across the waist under the right elbow, head tilted up and aside
+    f.ik.right = { pos: v3(-0.03, 0.0, 0.16), pole: v3(-0.3, -1, 0) };
+    f.ik.left = { pos: v3(-0.09, -0.3, 0.15), pole: v3(0.6, -1, -0.2) };
+    f.abs.rightHand = [0, 0.25, 0.55];
     fingerCurl('right', 0.55, f.abs);
-    f.abs.leftUpperArm = [-0.3, -0.85, -1.3];
-    f.abs.leftLowerArm = [0, -1.55, 0];
-    f.abs.leftHand = [0, -0.1, 0];
+    f.abs.leftHand = [0, -0.2, 0];
     const bob = Math.sin(t * 1.6) * 0.02;
     addRot(f.add, 'head', -0.12 + bob, 0.12, -0.14);
     addRot(f.add, 'neck', -0.04, 0.04, -0.04);
@@ -89,18 +113,16 @@ const bow: GestureClip = {
   fadeIn: 0.45,
   fadeOut: 0.6,
   sample(t, f) {
-    const hold = smooth(t / 0.5) * (1 - smooth((t - 1.3) / 0.6));
-    addRot(f.add, 'spine', 0.32 * hold, 0, 0);
-    addRot(f.add, 'chest', 0.18 * hold, 0, 0);
-    addRot(f.add, 'neck', 0.1 * hold, 0, 0);
-    addRot(f.add, 'head', 0.12 * hold, 0, 0);
-    // hands together in front
-    f.abs.leftUpperArm = [-0.3, -0.55, -1.32];
-    f.abs.rightUpperArm = [-0.3, 0.55, 1.32];
-    f.abs.leftLowerArm = [0, -0.9, 0];
-    f.abs.rightLowerArm = [0, 0.9, 0];
-    f.abs.leftHand = [0, -0.25, 0];
-    f.abs.rightHand = [0, 0.25, 0];
+    const k = hold(t, 0, 0.5, 1.3, 0.6);
+    addRot(f.add, 'spine', 0.32 * k, 0, 0);
+    addRot(f.add, 'chest', 0.18 * k, 0, 0);
+    addRot(f.add, 'neck', 0.1 * k, 0, 0);
+    addRot(f.add, 'head', 0.12 * k, 0, 0);
+    // hands together in front of the hips
+    f.ik.left = { pos: v3(0.03, -0.52, 0.12) };
+    f.ik.right = { pos: v3(-0.03, -0.52, 0.12) };
+    f.abs.leftHand = [0, -0.3, 0];
+    f.abs.rightHand = [0, 0.3, 0];
   },
 };
 
@@ -123,31 +145,160 @@ const cheer: GestureClip = {
   },
 };
 
-export const GESTURE_CLIPS: Record<Exclude<Gesture, 'none'>, GestureClip> = {
+const clap: GestureClip = {
+  duration: 2.4,
+  fadeIn: 0.3,
+  fadeOut: 0.4,
+  sample(t, f) {
+    // four claps in front of the chest
+    const open = 0.5 + 0.5 * Math.cos(Math.max(0, t - 0.3) * TAU * 2.4);
+    const gap = 0.045 + 0.1 * open;
+    f.ik.left = { pos: v3(gap, -0.2, 0.25), pole: v3(0.5, -1, -0.4) };
+    f.ik.right = { pos: v3(-gap, -0.2, 0.25), pole: v3(-0.5, -1, -0.4) };
+    // palms facing each other
+    f.abs.leftHand = [-0.7, -0.35, 0];
+    f.abs.rightHand = [-0.7, 0.35, 0];
+    fingerCurl('left', -0.1, f.abs);
+    fingerCurl('right', -0.1, f.abs);
+    addRot(f.add, 'head', 0.05 + 0.03 * (1 - open), 0, 0);
+    addRot(f.add, 'spine', 0.02 * (1 - open), 0, 0);
+  },
+};
+
+const stretch: GestureClip = {
+  duration: 3.4,
+  fadeIn: 0.6,
+  fadeOut: 0.7,
+  sample(t, f) {
+    const up = hold(t, 0.1, 0.8, 2.4, 0.7);
+    const lean = Math.sin(Math.max(0, t - 0.9) * TAU * 0.45) * up;
+    f.ik.left = { pos: v3(0.05, 0.42, 0.05), pole: v3(1, 0.2, -0.2) };
+    f.ik.right = { pos: v3(-0.05, 0.42, 0.05), pole: v3(-1, 0.2, -0.2) };
+    f.abs.leftHand = [0, 0, 0.4];
+    f.abs.rightHand = [0, 0, -0.4];
+    addRot(f.add, 'spine', -0.08 * up, 0, 0.1 * lean);
+    addRot(f.add, 'chest', -0.06 * up, 0, 0.06 * lean);
+    addRot(f.add, 'head', -0.12 * up, 0, 0);
+    f.lift = 0.012 * up;
+  },
+};
+
+const dance: GestureClip = {
+  duration: 4.8,
+  fadeIn: 0.35,
+  fadeOut: 0.5,
+  sample(t, f) {
+    // a light idol step: sway on the beat, arms trade places every two beats
+    const beat = t * 2.2;
+    const sway = Math.sin(beat * Math.PI);
+    const bounce = Math.abs(Math.sin(beat * Math.PI));
+    const side = Math.floor(beat / 2) % 2 === 0 ? 1 : -1;
+    addRot(f.add, 'hips', 0, 0.1 * sway, 0.07 * sway);
+    addRot(f.add, 'spine', 0, -0.06 * sway, -0.08 * sway);
+    addRot(f.add, 'head', 0.05 * bounce, 0.08 * sway, 0.12 * sway);
+    f.abs.leftUpperLeg = [-0.12 * Math.max(0, sway), 0, -0.04];
+    f.abs.rightUpperLeg = [-0.12 * Math.max(0, -sway), 0, 0.04];
+    f.abs.leftLowerLeg = [0.3 * Math.max(0, sway), 0, 0];
+    f.abs.rightLowerLeg = [0.3 * Math.max(0, -sway), 0, 0];
+    f.lift = -0.025 * bounce;
+    const upPos = v3(0.22, 0.3, 0.14);
+    const hipPos = v3(0.17, -0.42, -0.02);
+    const point = side > 0 ? 'left' : 'right';
+    const rest = side > 0 ? 'right' : 'left';
+    const s = (k: 'left' | 'right') => (k === 'left' ? 1 : -1);
+    f.ik[point] = { pos: v3(upPos.x * s(point), upPos.y, upPos.z), pole: v3(s(point), -0.3, -0.4) };
+    f.ik[rest] = { pos: v3(hipPos.x * s(rest), hipPos.y, hipPos.z), pole: v3(s(rest), 0, -0.6) };
+    fingerCurl(rest, 0.8, f.abs);
+  },
+};
+
+const shy: GestureClip = {
+  duration: 3,
+  fadeIn: 0.45,
+  fadeOut: 0.6,
+  sample(t, f) {
+    const k = hold(t, 0, 0.5, 2.2, 0.6);
+    const sway = Math.sin(t * TAU * 0.7) * k;
+    // hands clasped low in front, shoulders up, head down and aside, one knee in
+    f.ik.left = { pos: v3(0.03, -0.5, 0.15), pole: v3(0.5, -1, -0.2) };
+    f.ik.right = { pos: v3(-0.03, -0.5, 0.15), pole: v3(-0.5, -1, -0.2) };
+    f.abs.leftHand = [0, -0.4, 0.2];
+    f.abs.rightHand = [0, 0.4, -0.2];
+    addRot(f.add, 'leftShoulder', 0, 0, 0.12 * k);
+    addRot(f.add, 'rightShoulder', 0, 0, -0.12 * k);
+    addRot(f.add, 'neck', 0.12 * k, 0, 0);
+    addRot(f.add, 'head', 0.2 * k, 0.15 * k, 0.16 * k);
+    addRot(f.add, 'spine', 0.03 * k, 0.06 * sway, 0);
+    addRot(f.add, 'hips', 0, 0.05 * sway, 0);
+    f.abs.leftUpperLeg = [-0.1 * k, 0.12 * k, 0.04 * k];
+    f.abs.leftLowerLeg = [0.25 * k, 0, 0];
+    f.abs.leftFoot = [-0.1 * k, 0, 0];
+  },
+};
+
+const laugh: GestureClip = {
+  duration: 2.6,
+  fadeIn: 0.25,
+  fadeOut: 0.5,
+  sample(t, f) {
+    const k = hold(t, 0, 0.3, 1.9, 0.6);
+    const chuckle = Math.abs(Math.sin(t * TAU * 2.6)) * k;
+    // right hand near the mouth, left hand on the tummy; head back, then a bouncing chuckle
+    f.ik.right = { pos: v3(-0.03, 0.0, 0.17), pole: v3(-0.4, -1, -0.1) };
+    f.ik.left = { pos: v3(0.05, -0.36, 0.15), pole: v3(0.8, -1, -0.3) };
+    f.abs.rightHand = [0, 0.3, 0.4];
+    fingerCurl('right', 0.4, f.abs);
+    addRot(f.add, 'head', -0.14 * k + 0.06 * chuckle, 0, 0.06 * k);
+    addRot(f.add, 'spine', -0.04 * k + 0.05 * chuckle, 0, 0);
+    addRot(f.add, 'leftShoulder', 0, 0, 0.05 * chuckle);
+    addRot(f.add, 'rightShoulder', 0, 0, -0.05 * chuckle);
+  },
+};
+
+export const GESTURE_CLIPS: Record<GestureName, GestureClip> = {
   wave,
   nod,
   shake_head: shakeHead,
   think,
   bow,
   cheer,
+  clap,
+  stretch,
+  dance,
+  shy,
+  laugh,
 };
 
-/** Plays one gesture at a time; a new gesture cross-fades from the old one. */
+export interface GestureSample extends GestureFrame {
+  /** envelope weight */
+  w: number;
+}
+
+/** Plays one procedural gesture at a time; a new gesture cross-fades from the old one. */
 export class GesturePlayer {
   private clip: GestureClip | null = null;
   private t = 0;
   private prev: { clip: GestureClip; t: number; w: number } | null = null;
 
-  play(name: Gesture): void {
-    if (name === 'none') return;
+  play(name: string): boolean {
+    if (!isGestureName(name)) return false;
     const clip = GESTURE_CLIPS[name];
-    if (!clip) return;
     if (this.clip) {
       const w = this.weight(this.clip, this.t);
       if (w > 0.05) this.prev = { clip: this.clip, t: this.t, w };
     }
     this.clip = clip;
     this.t = 0;
+    return true;
+  }
+
+  /** Fade out what is playing. */
+  stop(): void {
+    if (this.clip) {
+      const w = this.weight(this.clip, this.t);
+      if (w > 0.05) this.prev = { clip: this.clip, t: this.t, w };
+      this.clip = null;
+    }
   }
 
   get active(): boolean {
@@ -158,35 +309,26 @@ export class GesturePlayer {
     return smooth(t / c.fadeIn) * (1 - smooth((t - (c.duration - c.fadeOut)) / c.fadeOut));
   }
 
-  /**
-   * Advance and blend into the frame's pose: absolute targets are blended into
-   * `pose` by the clip envelope, additive offsets are accumulated into `add`.
-   * Returns the vertical hip lift in metres.
-   */
-  update(dt: number, pose: PoseMap, add: PoseMap): number {
-    let lift = 0;
+  /** Advance and return the frames to blend (the fading-out one first). */
+  update(dt: number): GestureSample[] {
+    const out: GestureSample[] = [];
     if (this.prev) {
       this.prev.t += dt;
       this.prev.w -= dt * 2.5;
       if (this.prev.w <= 0 || this.prev.t >= this.prev.clip.duration) this.prev = null;
-      else lift += this.blend(this.prev.clip, this.prev.t, this.prev.w, pose, add);
+      else out.push(this.sample(this.prev.clip, this.prev.t, this.prev.w));
     }
     if (this.clip) {
       this.t += dt;
       if (this.t >= this.clip.duration) this.clip = null;
-      else lift += this.blend(this.clip, this.t, this.weight(this.clip, this.t), pose, add);
+      else out.push(this.sample(this.clip, this.t, this.weight(this.clip, this.t)));
     }
-    return lift;
+    return out;
   }
 
-  private blend(clip: GestureClip, t: number, w: number, pose: PoseMap, add: PoseMap): number {
-    const f: GestureFrame = { abs: {}, add: {}, lift: 0 };
+  private sample(clip: GestureClip, t: number, w: number): GestureSample {
+    const f: GestureSample = { abs: {}, add: {}, lift: 0, ik: {}, w };
     clip.sample(t, f);
-    blendInto(pose, f.abs, w);
-    for (const k in f.add) {
-      const r = f.add[k as keyof PoseMap]!;
-      addRot(add, k as keyof PoseMap, r[0] * w, r[1] * w, r[2] * w);
-    }
-    return f.lift * w;
+    return f;
   }
 }

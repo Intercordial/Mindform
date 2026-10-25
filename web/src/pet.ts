@@ -9,14 +9,16 @@
 import 'lxgw-wenkai-webfont/lxgwwenkai-regular.css';
 import 'lxgw-wenkai-webfont/lxgwwenkai-bold.css';
 import './pet.css';
+import './ui/tones.css';
 import * as THREE from 'three';
 import { Avatar, AvatarOverlay, OverlayLayer, loadVRM, tintHair } from './character';
 import { characterStyle, resolveModelUrls } from './characters';
 import { ICONS } from './media/icons';
+import { InstrumentPlayer } from './media/instruments';
 import { MediaControls, type Caption } from './media/media-controls';
 import { presentSay } from './media/present';
 import { WorldClient, resolveHttpBase, resolveWorldUrl, type ConnectionState } from './net/world-client';
-import type { AgentInfo, Gesture, ServerMsg } from './protocol';
+import type { Activity, AgentInfo, Gesture, ServerMsg } from './protocol';
 
 /** Bridge exposed by pet/preload.js when running inside the Electron app. */
 interface PetBridge {
@@ -166,6 +168,12 @@ const media = new MediaControls({
   rememberAudioKey: bridge ? 'mindform.pet.audio' : undefined,
 });
 bar.append(media.el);
+// her music (`play`), when sound is on
+const instruments = new InstrumentPlayer(media.player);
+let activityTimer: number | undefined;
+function setActivity(name: Activity | null): void {
+  speaker.avatar?.setActivity(name);
+}
 if (bridge) {
   const more = document.createElement('button');
   more.type = 'button';
@@ -235,7 +243,17 @@ function handle(msg: ServerMsg): void {
     }
     case 'say': {
       const url = msg.audio ? new URL(msg.audio, httpBase).href : null;
+      if (msg.tone && msg.tone !== 'neutral') overlay.el.dataset.tone = msg.tone;
+      else delete overlay.el.dataset.tone;
       presentSay(speaker, msg.text, url, media.player);
+      break;
+    }
+    case 'play': {
+      void instruments.play(msg);
+      setActivity(msg.instrument);
+      window.clearTimeout(activityTimer);
+      activityTimer = window.setTimeout(() => setActivity(null), Math.max(500, msg.duration_ms || 0));
+      if (msg.title) echo(`${style.name}：♪《${msg.title}》`);
       break;
     }
     case 'status':
@@ -263,6 +281,8 @@ function handle(msg: ServerMsg): void {
     case 'error':
       media.serverError(msg.error);
       break;
+    default:
+      break; // the room's other news (objects, ambient events, ...) has no place on the desktop
   }
 }
 

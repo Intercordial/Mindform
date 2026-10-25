@@ -2,8 +2,11 @@
 
 Serves the built viewer (web/dist) and the character models (assets/models),
 accepts viewers on /ws, sends a snapshot, then loops a scripted scene in the
-studio: the three minds walk between zones, talk, emote and use the computer.
-A viewer's `user_say` is echoed back as `user_said` and Sora answers with a
+house (M6: the studio and the spring garden behind it): the three minds walk
+between the areas, talk with tones, gesture, play the keyboard and the koto
+(`play`), feed the koi and light the stone lanterns (`object` uses with
+`event`/`agent`), and the garden has small ambient events (`ambient`). A
+viewer's `user_say` is echoed back as `user_said` and Sora answers with a
 canned line.
 
 M5 (voice, vision): `GET /voice/config` issues a real Azure Speech token when
@@ -81,10 +84,43 @@ WS_MAX_MSG = 2 * 1024 * 1024  # room for one image message
 AUDIO_TTL_S = 600
 TOKEN_REUSE_S = 480  # Azure tokens live 10 minutes; hand out a fresh one well before that
 MIN_GLANCE_INTERVAL_S = 3.0  # same limits as the real world server
-MIN_WATCH_INTERVAL_S = 10.0
+MIN_WATCH_INTERVAL_S = 3.0  # M6: a fresh frame may come with each thing the owner says
 COALESCE_QUIET_S = 1.2
 COALESCE_MAX_S = 8.0
 PAUSES = set("，。！？、；：…,.!?;:~～")
+
+NOTE_NAMES = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+def parse_notes(text: str) -> tuple[list[dict[str, Any]], float]:
+    """`C4 E4+G4:2 R | ...` (the world.play notation) -> protocol notes and total beats."""
+    notes: list[dict[str, Any]] = []
+    t = 0.0
+    for tok in text.replace("|", " ").split():
+        pitch, _, beats = tok.partition(":")
+        d = float(beats) if beats else 1.0
+        if pitch.upper() != "R":
+            midi = []
+            for p in pitch.split("+"):
+                m = re.fullmatch(r"([A-Ga-g])([#b]?)(-?\d)", p)
+                if not m:
+                    raise ValueError(f"bad pitch {p!r}")
+                n = NOTE_NAMES[m.group(1).upper()] + (1 if m.group(2) == "#" else -1 if m.group(2) == "b" else 0)
+                midi.append(12 * (int(m.group(3)) + 1) + n)
+            notes.append({"t": round(t, 4), "d": d, "midi": midi})
+        t += d
+    return notes, t
+
+
+SAKURA = (
+    "A4 A4 B4:2 | A4 A4 B4:2 | A4 B4 C5 B4 | A4 B4:0.5 A4:0.5 F4:2 | E4 C4 E4 F4 | E4 E4:0.5 C4:0.5 B3:2 | "
+    "A4 B4 C5 B4 | A4 B4:0.5 A4:0.5 F4:2 | E4 C4 E4 F4 | E4 E4:0.5 C4:0.5 B3:2 | A4 A4 B4:2 | A4 A4 B4:2 | "
+    "E4 F4 B4:0.5 A4:0.5 F4 | E4:3"
+)
+TWINKLE = (
+    "C4+C5 C5 G4+G5 G5 | A4+A5 A5 E4+G5:2 | F4+F5 F5 C4+E5 E5 | G3+D5 D5 C4+E4+C5:2 | "
+    "G4+G5 G5 F4+F5 F5 | C4+E5 E5 G3+D5:2 | G4+G5 G5 F4+F5 F5 | C4+E5 E5 G3+B3+D5:2 | C4+E4+G4+C5:3"
+)
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:
@@ -332,7 +368,9 @@ class World:
 
     # ---- helpers for the script ------------------------------------------------
 
-    async def say(self, agent: str, text: str, expression: str | None = None, gesture: str = "none") -> None:
+    async def say(
+        self, agent: str, text: str, expression: str | None = None, gesture: str = "none", tone: str | None = None
+    ) -> None:
         prev = self.agents[agent]["status"]
         if expression or gesture != "none":
             await self.send(
@@ -344,6 +382,8 @@ class World:
                 }
             )
         msg: dict[str, Any] = {"type": "say", "agent": agent, "text": text, "id": f"s{next(self.ids)}"}
+        if tone:
+            msg["tone"] = tone
         seconds = 1.2 + 0.15 * len(text)
         if self.audio_viewers:
             speech = await self.speech(agent, text)
@@ -403,60 +443,119 @@ class World:
     async def screen(self, text: str, title: str = "lyrics.txt") -> None:
         await self.send({"type": "object", "id": "computer", "state": {"on": True, "title": title, "text": text}})
 
+    # ---- M6: instruments, object uses, ambient events ---------------------------------
+
+    def zone_of(self, kind: str, value: str) -> str | None:
+        for z in self.layout["zones"]:
+            if z.get(kind) == value:
+                return z["id"]
+        return None
+
+    async def play(self, agent: str, instrument: str, notation: str, bpm: int = 96, title: str | None = None) -> None:
+        """Walk to the instrument, then play (holds the floor for the length of the piece)."""
+        zone = self.zone_of("instrument", instrument)
+        if zone and self.agents[agent]["zone"] != zone:
+            await self.move(agent, zone, 7)
+        notes, beats = parse_notes(notation)
+        ms = round(beats * 60000 / bpm)
+        msg: dict[str, Any] = {
+            "type": "play",
+            "agent": agent,
+            "instrument": instrument,
+            "bpm": bpm,
+            "notes": notes,
+            "duration_ms": ms,
+            "id": f"p{next(self.ids)}",
+        }
+        if title:
+            msg["title"] = title
+        await self.send(msg)
+        # the floor is held for the real length of the piece (viewers play all of it)
+        await asyncio.sleep(ms / 1000 + 1.0)
+
+    async def use(self, agent: str, obj: str, use: str) -> None:
+        """`world.use`: walk to the object's zone, apply `set`, broadcast `object` (with `event`, `agent`)."""
+        o = next(o for o in self.layout["objects"] if o["id"] == obj)
+        u = next(u for u in o.get("uses", []) if u["id"] == use)
+        zone = o.get("zone")
+        if zone and self.agents[agent]["zone"] != zone:
+            await self.move(agent, zone, 7)
+        msg: dict[str, Any] = {"type": "object", "id": obj, "state": dict(u.get("set") or {}), "agent": agent}
+        if u.get("event"):
+            msg["event"] = u["event"]
+        await self.send(msg)
+        await self.wait(2.5)
+
+    async def ambient(self, effect: str, text: str, area: str = "garden") -> None:
+        await self.send({"type": "ambient", "area": area, "effect": effect, "text": text})
+
     # ---- scripted scene -----------------------------------------------------------
 
     async def scene(self) -> None:
-        """One pass of the demo loop (~2.5 minutes at speed 1)."""
+        """One pass of the demo loop (~4 minutes at speed 1): the studio, then the garden, then home."""
+        # -- in the studio
         await self.status("sora", "working")
-        await self.screen("今天的歌词草稿\n窗外的光一点点变暖")
+        await self.screen("今天的歌词草稿\n窗外的樱花一点点变暖")
         await self.wait(2)
-        await self.screen("今天的歌词草稿\n窗外的光一点点变暖\n我把它写进第一句")
-        await self.say("yui", "今天外面的天好好啊，要不要出去走走？", "happy", "wave")
+        await self.say("yui", "今天外面的天好好啊，樱花全开了！", "happy", "wave", tone="excited")
         await self.look("nana", "yui")
-        await self.say("nana", "等我把这一章乐理看完。", "relaxed", "nod")
+        await self.say("nana", "等我把这一章乐理看完。", "relaxed", "nod", tone="gentle")
         await self.status("sora", "idle")
         await self.look("sora", "yui")
-        await self.say("sora", "铃，先帮我听听这段旋律吧！", "happy")
-        await self.move("sora", "keyboard", 5)
-        await self.send({"type": "object", "id": "keyboard_instrument", "state": {"playing": True}})
+        await self.say("sora", "铃，先帮我听听这段旋律吧！", "happy", tone="cheerful")
         await self.move("yui", "center", 4)
-        await self.say("yui", "好耶！我来当第一个听众～", "happy", "cheer")
+        await self.play("sora", "piano", TWINKLE, bpm=104, title="小星星")
+        await self.emote("yui", "happy", "clap")
+        await self.say("yui", "好耶！我来当第一个听众～", "happy", "cheer", tone="excited")
+        await self.look("nana", "sora")
+        await self.say("nana", "副歌那里可以再降半个音试试。", "neutral", "think", tone="serious")
+        await self.say("sora", "啊，真的！谢谢奈奈～", "happy", "bow", tone="cheerful")
+        await self.look("sora", None)
+        # -- out into the garden
+        await self.use("yui", "window", "open")
+        await self.say("yui", "走吧，去庭院看枝垂樱！", "happy", "wave", tone="cheerful")
+        await self.move("yui", "cherry", 9)
+        await self.ambient("petal_gust", "一阵风吹过，枝垂樱的花瓣纷纷落在池面上。")
+        await self.emote("yui", "happy", "laugh")
+        await self.say("yui", "哇——花瓣像雪一样！", "happy", "stretch", tone="excited")
+        await self.move("nana", "pond", 10)
+        await self.use("nana", "pond", "feed")
+        await self.ambient("koi_splash", "一尾锦鲤跃出水面，又扑通一声落回池里。")
+        await self.say("nana", "锦鲤们都游过来了呢。", "relaxed", "nod", tone="gentle")
+        await self.move("sora", "engawa", 9)
+        await self.say("sora", "我也来坐坐～", "relaxed", tone="gentle")
+        await self.ambient("bird", "一只绣眼鸟停在樱花枝上，啾啾叫了两声。")
         await self.wait(3)
-        await self.look("nana", "sora")
-        await self.say("nana", "副歌那里可以再降半个音试试。", "neutral", "think")
-        await self.send({"type": "object", "id": "keyboard_instrument", "state": {"playing": False}})
-        await self.say("sora", "啊，真的！这样顺耳多了。", "surprised")
-        await self.look("sora", "nana")
-        await self.say("sora", "谢谢奈奈～", "happy", "bow")
-        await self.look("sora", None)
-        await self.move("nana", "window", 5)
-        await self.say("nana", "天色变了呢。", "relaxed")
-        await self.move("yui", "sofa", 6)
+        await self.play("sora", "koto", SAKURA, bpm=76, title="さくら さくら")
+        await self.emote("nana", "happy", "clap")
+        await self.say("nana", "是《さくら さくら》呀，真应景。", "happy", "nod", tone="gentle")
+        await self.say("sora", "嘿嘿，被夸了……", "happy", "shy", tone="shy")
+        await self.ambient("wind_chime", "檐下的风铃叮铃作响。")
+        await self.use("yui", "lanterns", "light")
+        await self.say("yui", "天快黑了，点上石灯笼吧。", "happy", "dance", tone="cheerful")
+        await self.ambient("lantern_flicker", "石灯笼里的火光轻轻摇曳。")
+        await self.move("yui", "bridge", 8)
+        await self.say("yui", "从桥上看，倒影好漂亮！", "surprised", tone="excited")
+        await self.move("nana", "corridor", 9)
+        await self.say("nana", "回廊里很安静，适合读书。", "relaxed", tone="gentle")
+        await self.wait(20)
+        # -- home again
+        await self.use("yui", "lanterns", "douse")
+        await self.move("sora", "desk", 12)
+        await self.status("sora", "working")
+        await self.screen("第二段\n枝垂樱的影子落在水面\n像在等谁回家", "lyrics.txt")
+        await self.move("yui", "sofa", 12)
+        await self.use("yui", "window", "close")
         await self.status("yui", "sleeping")
-        await self.move("sora", "desk", 6)
-        await self.status("sora", "working")
-        await self.screen("副歌：降半音  ✓\n下一步：写第二段歌词\n", "notes.md")
-        await self.status("nana", "thinking")
-        await self.emote("nana", "neutral", "think")
-        await self.wait(4)
-        await self.status("nana", "idle")
-        await self.look("nana", "sora")
-        await self.say("nana", "第二段可以写写窗外的城市灯光。")
-        await self.status("sora", "idle")
-        await self.look("sora", "nana")
-        await self.say("sora", "好主意！", "happy", "nod")
-        await self.look("sora", None)
-        await self.status("sora", "working")
-        await self.screen("第二段\n城市的灯一盏一盏亮起来\n像在等谁回家", "lyrics.txt")
+        await self.move("nana", "bookshelf", 12)
+        await self.look("nana", None)
         await self.wait(5)
         await self.status("yui", "idle")
-        await self.say("yui", "诶？我刚才睡着了吗……", "surprised")
-        await self.say("nana", "才睡了一小会儿。", "relaxed", "shake_head")
-        await self.emote("yui", "happy")
-        await self.move("nana", "bookshelf", 6)
-        await self.look("nana", None)
+        await self.say("yui", "诶？我刚才睡着了吗……", "surprised", tone="shy")
+        await self.say("nana", "才睡了一小会儿。", "relaxed", "shake_head", tone="gentle")
         await self.emote("yui", "neutral")
         await self.emote("nana", "neutral")
+        await self.status("sora", "idle")
         await self.wait(6)
 
     async def run_scene_forever(self) -> None:

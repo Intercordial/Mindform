@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { Kit } from './kit';
+import { Kit, mergeStatic } from './kit';
 import { BOOK_COLORS, PALETTE as P, toon } from './materials';
 import { ComputerScreen } from './screen';
-import { createSkyMaterial } from './sky';
+import { DOOR } from './plan';
 import { clockTexture, glowTexture, keysTexture, posterTexture, rng, rugTexture, vinylTexture } from './textures';
 
 /** Floor footprint for navigation, in the item's local frame. */
@@ -23,7 +23,7 @@ export interface Built {
   footprint?: Footprint;
   night?: NightLight[];
   screen?: ComputerScreen;
-  sky?: THREE.ShaderMaterial;
+  door?: GardenDoor;
   clock?: { draw(d: Date): void };
   keyboard?: THREE.Group;
   notes?: MusicNotes;
@@ -186,46 +186,73 @@ export function buildComputer(): Built {
   return { group: k.group, footprint: { hx: 0.68, hz: 0.32 }, night, screen };
 }
 
+/** The sliding glass doors' state: 0 = closed .. 1 = open (the panels slide into the wall). */
+export interface GardenDoor {
+  setOpen(k: number): void;
+}
+
+/**
+ * The studio's garden window: floor-length sliding glass doors (hakidashi-mado)
+ * onto the engawa, with a light wooden lattice and the old curtains. Local
+ * origin at the bottom centre of the opening, the room-side wall face at z = 0
+ * (the wall extends to z = -0.14).
+ */
 export function buildWindow(): Built {
   const k = new Kit();
-  const W = 1.5;
-  const H = 1.35;
+  const W = DOOR.w;
+  const H = DOOR.h;
   const frame = toon(P.trim);
   const t = 0.06;
-  // frame (local origin at the bottom centre of the opening, wall face at z = 0)
-  k.box(W + t * 2, t, 0.16, frame, 0, -t, -0.04);
-  k.box(W + t * 2, t, 0.16, frame, 0, H, -0.04);
-  k.box(t, H, 0.16, frame, -W / 2 - t / 2, 0, -0.04);
-  k.box(t, H, 0.16, frame, W / 2 + t / 2, 0, -0.04);
-  k.box(0.035, H, 0.06, frame, 0, 0, -0.06);
-  k.box(W, 0.035, 0.06, frame, 0, H * 0.62, -0.06);
-  k.box(W + 0.3, 0.04, 0.24, frame, 0, -0.06, 0.06, { round: 0.01 });
-  // glass: a faint sheen
-  const glass = new THREE.MeshBasicMaterial({ color: '#e8f6ff', transparent: true, opacity: 0.07, depthWrite: false });
-  k.plane(W, H, glass, 0, H / 2, -0.07, { receive: false, dynamic: true });
-  // outside view
-  const sky = createSkyMaterial();
-  // just behind the opening and only a bit larger, so it never peeks out around the walls
-  k.plane(W + 1.0, H + 0.7, sky, 0, H / 2, -0.45, { receive: false, dynamic: true, name: 'sky' });
-  // curtains: soft folds from a rod
+  k.box(W + t * 2, t, 0.16, frame, 0, H, -0.07);
+  k.box(t, H, 0.16, frame, -W / 2 - t / 2, 0, -0.07);
+  k.box(t, H, 0.16, frame, W / 2 + t / 2, 0, -0.07);
+  k.box(W, 0.02, 0.16, toon('#c9b08a'), 0, 0, -0.07, { cast: false }); // threshold rail
+  // two panels in their tracks, sliding into the wall pockets
+  const glass = new THREE.MeshBasicMaterial({ color: '#e8f6ff', transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
+  const wood = toon('#d8c09a');
+  const panels: THREE.Group[] = [];
+  for (const side of [-1, 1]) {
+    const pk = new Kit();
+    const pw = W / 2 + 0.03;
+    const ph = H - 0.02;
+    pk.box(pw, 0.05, 0.035, wood, 0, 0.0, 0);
+    pk.box(pw, 0.05, 0.035, wood, 0, ph - 0.05, 0);
+    pk.box(0.045, ph, 0.035, wood, -pw / 2 + 0.022, 0, 0);
+    pk.box(0.045, ph, 0.035, wood, pw / 2 - 0.022, 0, 0);
+    // a low wooden kick panel and a light lattice (kumiko) in the upper glass
+    pk.box(pw - 0.06, 0.32, 0.02, wood, 0, 0.05, 0);
+    for (const y of [0.37, 1.2, 1.6]) pk.box(pw - 0.06, 0.018, 0.022, wood, 0, y, 0, { cast: false });
+    pk.box(0.018, ph - 0.42, 0.022, wood, 0, 0.37, 0, { cast: false });
+    pk.plane(pw - 0.07, ph - 0.42, glass, 0, 0.37 + (ph - 0.42) / 2, 0, { receive: false });
+    mergeStatic(pk.group);
+    const g = pk.group;
+    g.position.set(side * (W / 4 + 0.008), 0.01, side < 0 ? -0.045 : -0.095);
+    g.userData.dynamic = true;
+    g.userData.side = side;
+    k.group.add(g);
+    panels.push(g);
+  }
+  // curtains: soft folds from a rod, floor length
   const rodY = H + 0.24;
-  k.cyl(0.015, 0.015, W + 0.9, toon(P.brass), 0, rodY - (W + 0.9) / 2 + 0.0, 0.12, { rz: Math.PI / 2 });
+  k.cyl(0.015, 0.015, W + 0.9, toon(P.brass), 0, rodY - (W + 0.9) / 2, 0.12, { rz: Math.PI / 2 });
   const cur = toon(P.curtain);
-  const curH = rodY + 0.85 - 0.08;
+  const curH = rodY - 0.03;
   for (const side of [-1, 1]) {
     for (let i = 0; i < 5; i++) {
       const x = side * (W / 2 + 0.06 + i * 0.07);
       k.cyl(0.042, 0.05 + (i % 2) * 0.008, curH, cur, x, rodY - curH, 0.1 + (i % 2) * 0.025, { seg: 8 });
     }
-    // tie-back
-    k.cyl(0.19, 0.19, 0.035, toon(P.sora), side * (W / 2 + 0.2), 0.35, 0.115, { seg: 12, open: true });
+    k.cyl(0.19, 0.19, 0.035, toon(P.sora), side * (W / 2 + 0.2), 0.95, 0.115, { seg: 12, open: true });
   }
-  // sill plant
-  k.cyl(0.07, 0.055, 0.1, toon(P.ceramic), 0.5, -0.02, 0.07);
-  leaves(k, 0.5, 0.12, 0.07, 7, 0.08, 0.06, 5);
-  k.cyl(0.05, 0.04, 0.07, toon(P.terracotta), -0.52, -0.02, 0.06);
-  k.sphere(0.05, toon('#9cc98a'), -0.52, 0.1, 0.06, { detail: 0, sy: 1.3 });
-  return { group: k.group, sky };
+  const door: GardenDoor = {
+    setOpen(kk) {
+      for (const g of panels) {
+        const side = g.userData.side as number;
+        g.position.x = side * (W / 4 + 0.008 + kk * (W / 2 - 0.02));
+      }
+    },
+  };
+  return { group: k.group, door };
 }
 
 export function buildBookshelf(): Built {
