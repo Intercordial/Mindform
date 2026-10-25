@@ -35,7 +35,7 @@ cd /data/Mindform
 ## 2. 在 Mac 上看工作室
 
 ```bash
-ssh -L 8770:localhost:8770 example-host
+ssh -N -L 8770:localhost:8770 example-host
 ```
 
 保持这个连接，然后在浏览器打开 http://localhost:8770/ 。
@@ -55,14 +55,16 @@ ssh -L 8770:localhost:8770 example-host
 ## 3. 桌面宠物（在 Mac 上运行）
 
 ```bash
-brew install node                      # 没有 Node 的话
+brew install node                      # 没有 Node 的话（需要 20 以上）
 git clone https://github.com/Intercordial/Mindform.git && cd Mindform/pet
 npm install
-npm start                              # 需要保持上面的 ssh -L 端口转发
+npm start                              # 需要保持上面的 ssh -L 端口转发；第一次会下载约 100 MB 的 Electron
+MINDFORM_AGENT=yui npm start           # 换成铃（或 nana）
 ```
 
 - 桌宠是一个透明、置顶、可以拖动的小窗口。它和网页是同一个天野、同一个事件流，所以状态一致：睡着、思考、说话、工作。
-- 可以按住说话，可以让她看看。
+- 可以按住说话，可以让她看看；共享屏幕时每次都由你选择共享哪个屏幕或窗口，不会悄悄共享整个桌面。
+- 网页和桌宠同时打开声音的话会听到两遍，只在一处打开就好。
 - 详细说明见 `pet/README.md`，用 `MINDFORM_URL` 可以连别的地址。
 
 ## 4. 放入角色模型
