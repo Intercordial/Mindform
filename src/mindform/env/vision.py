@@ -20,7 +20,46 @@ from mindform.perception import Modality, StreamSpec, Trust
 from mindform.world import World
 
 MAX_IMAGE_BYTES = 1_500_000
+MAX_SIDE_PX = 4096
 KEEP_IMAGES = 20
+
+
+def image_size(media_type: str, raw: bytes) -> tuple[int, int] | None:
+    """(width, height) read from the image header, or None if the bytes are not a well-formed image of that type."""
+    if media_type == "image/png":
+        if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+            return None
+        return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+    if media_type == "image/jpeg":
+        if raw[:2] != b"\xff\xd8":
+            return None
+        i = 2
+        while i + 9 < len(raw):
+            if raw[i] != 0xFF:
+                return None
+            marker = raw[i + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            length = int.from_bytes(raw[i + 2 : i + 4], "big")
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                return int.from_bytes(raw[i + 7 : i + 9], "big"), int.from_bytes(raw[i + 5 : i + 7], "big")
+            if length < 2:
+                return None
+            i += 2 + length
+        return None
+    if media_type == "image/webp":
+        if raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+            return None
+        if raw[12:16] == b"VP8X" and len(raw) >= 30:
+            return int.from_bytes(raw[24:27], "little") + 1, int.from_bytes(raw[27:30], "little") + 1
+        if raw[12:16] == b"VP8 " and len(raw) >= 30:
+            return int.from_bytes(raw[26:28], "little") & 0x3FFF, int.from_bytes(raw[28:30], "little") & 0x3FFF
+        if raw[12:16] == b"VP8L" and len(raw) >= 25:
+            b = int.from_bytes(raw[21:25], "little")
+            return (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
+        return None
+    return None
 
 
 def decode_data_url(data_url: str) -> tuple[str, bytes] | None:
@@ -36,6 +75,9 @@ def decode_data_url(data_url: str) -> tuple[str, bytes] | None:
     except (binascii.Error, ValueError):
         return None
     if not raw or len(raw) > MAX_IMAGE_BYTES:
+        return None
+    size = image_size(media_type, raw)
+    if size is None or not (0 < size[0] <= MAX_SIDE_PX and 0 < size[1] <= MAX_SIDE_PX):
         return None
     return media_type, raw
 

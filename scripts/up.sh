@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Start the Mindform demo: Sora, Yui and Nana in the shared studio.
+#
+#   ./scripts/up.sh                 # demo profile: Claude Opus 5.5 for conversation, Haiku 5.5 in the background
+#   ./scripts/up.sh --profile dev   # DeepSeek for everything (cheap)
+#   ./scripts/up.sh --profile test  # offline stand-in backend (free; minds only echo)
+#
+# Run it from your normal (interactive) shell on the server so the API keys from ~/.bashrc are present.
+# Then, on your Mac:  ssh -L 8770:localhost:8770 <server>   and open http://localhost:8770/
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+uv sync -q
+for m in sora yui nana; do
+  [ -f "var/minds/$m/mind.toml" ] || uv run mindform birth "$m"
+done
+if ! docker image inspect mindform-sandbox:0.1 >/dev/null 2>&1; then
+  echo "building the sandbox image (once)…"
+  docker build -q -t mindform-sandbox:0.1 sandbox/ >/dev/null
+fi
+if [ ! -f web/dist/index.html ]; then
+  echo "building the web view (once)…"
+  (cd web && npm install --silent && npm run build --silent)
+fi
+[ -f assets/models/placeholder.vrm ] || bash web/scripts/fetch-placeholder.sh >/dev/null
+for f in sora yui nana; do
+  [ -f "assets/models/$f.vrm" ] || missing="${missing:-} $f.vrm"
+done
+[ -n "${missing:-}" ] && echo "note: character models missing in assets/models/:${missing} (placeholders are used; see docs/GUIDE.md)"
+
+exec uv run mindform up sora yui nana --profile demo --chat sora "$@"

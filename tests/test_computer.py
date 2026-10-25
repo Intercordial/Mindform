@@ -7,7 +7,7 @@ import pytest
 
 from mindform.clock import Clock
 from mindform.env.base import ActionError, EnvContext
-from mindform.env.computer import IMAGE, ComputerEnv, destructive_reason, truncate_output
+from mindform.env.computer import IMAGE, ComputerEnv, destructive_reason, sandbox_path, truncate_output
 from mindform.organizer import WakeInput
 from mindform.perception import Perception, Trust
 
@@ -38,17 +38,30 @@ def env_for(tmp_path, wake=owner_wake, name="ctest"):
 
 
 @pytest.mark.spec("C-2")
-def test_paths_outside_the_workspace_are_refused(tmp_path):
-    env, _ = env_for(tmp_path)
-    env.workspace.mkdir(parents=True)
-    assert env.host_path("a/b.py") == (env.workspace / "a" / "b.py").resolve()
-    assert env.host_path("/workspace/x.txt") == (env.workspace / "x.txt").resolve()
-    for bad in ("/etc/passwd", "../../etc/passwd", "/workspace/../../etc", "a/../../../x"):
+def test_paths_outside_the_workspace_are_refused():
+    assert sandbox_path("a/b.py") == "/workspace/a/b.py"
+    assert sandbox_path("/workspace/x.txt") == "/workspace/x.txt" and sandbox_path("") == "/workspace"
+    for bad in ("/etc/passwd", "../../etc/passwd", "/workspace/../../etc", "a/../../../x", "/workspacefoo/x"):
         with pytest.raises(ActionError, match="outside your sandbox"):
-            env.host_path(bad)
-    (env.workspace / "link").symlink_to("/etc")
-    with pytest.raises(ActionError):
-        env.host_path("link/passwd")
+            sandbox_path(bad)
+
+
+@needs_docker
+@pytest.mark.spec("C-2")
+async def test_links_are_resolved_inside_the_sandbox_never_on_the_host(tmp_path):
+    env, ctx = env_for(tmp_path)
+    await env.start(ctx)
+    try:
+        secret = tmp_path / "host-secret.txt"
+        secret.write_text("HOST-ONLY")
+        (env.workspace / "link.txt").symlink_to(secret)  # a link planted to a host file
+        res = await env.act("read_file", {"path": "link.txt"})
+        assert res.is_error and "HOST-ONLY" not in res.content
+        w = await env.act("write_file", {"path": "link.txt", "content": "overwrite?"})
+        assert secret.read_text() == "HOST-ONLY"  # the host file is untouched whatever happened inside
+        assert w.is_error or "wrote" in w.content
+    finally:
+        await env.stop()
 
 
 def test_destructive_detection():
@@ -97,6 +110,12 @@ async def test_sandbox_runs_scripts_without_network_or_privileges(tmp_path):
             "run", {"command": "id -u; cat /proc/self/status | grep CapEff", "timeout_s": 0, "confirm": False}
         )
         assert "1000" in who.content and "0000000000000000" in who.content
+        bg = await env.act("run", {"command": "sleep 300 & echo started", "timeout_s": 0, "confirm": False})
+        assert "started" in bg.content
+        ps = await env.act("run", {"command": "ps -eo comm | grep -c sleep || true", "timeout_s": 0, "confirm": False})
+        assert ps.content.split()[-1] == "0"  # no background work survives a command
+        flood = await env.act("run", {"command": "yes", "timeout_s": 30, "confirm": False})
+        assert "omitted" in flood.content or "exceeded" in flood.content
         net = await env.act(
             "run",
             {
@@ -117,12 +136,17 @@ async def test_sandbox_runs_scripts_without_network_or_privileges(tmp_path):
 @needs_docker
 @pytest.mark.spec("C-3")
 async def test_destructive_commands_need_confirmation_snapshot_and_undo(tmp_path):
-    env, ctx = env_for(tmp_path)
+    from mindform.organizer import WakeInput
+
+    wakes = iter([WakeInput(f"w{i}", owner_wake().perceptions) for i in range(10)])
+    current = {"w": next(wakes)}
+    env, ctx = env_for(tmp_path, wake=lambda: current["w"])
     await env.start(ctx)
     try:
         await env.act("write_file", {"path": "keep/notes.txt", "content": "important"})
-        first = await env.act("run", {"command": "rm -rf keep", "timeout_s": 0, "confirm": False})
-        assert first.is_error and "confirm=true" in first.content
+        current["w"] = next(wakes)  # a later wake
+        early = await env.act("run", {"command": "rm -rf keep", "timeout_s": 0, "confirm": True})
+        assert early.is_error and "confirm=true" in early.content  # confirmation only counts after a warning
         assert (env.workspace / "keep" / "notes.txt").exists()
         second = await env.act("run", {"command": "rm -rf keep", "timeout_s": 0, "confirm": True})
         assert second.content.startswith("exit code 0") and not (env.workspace / "keep").exists()
@@ -139,9 +163,12 @@ async def test_destructive_commands_refused_without_the_owner_and_everything_log
     env, ctx = env_for(tmp_path, wake=partner_wake)
     await env.start(ctx)
     try:
-        await env.act("write_file", {"path": "data.txt", "content": "x"})
+        (env.workspace / "data.txt").write_text("x")
         res = await env.act("run", {"command": "rm -rf /workspace/*", "timeout_s": 0, "confirm": True})
-        assert res.is_error and "owner is not part of this conversation" in res.content
+        assert res.is_error and "caused only by messages from others" in res.content
+        harmless = await env.act("run", {"command": "python3 -c 'print(1)'", "timeout_s": 0, "confirm": False})
+        assert harmless.is_error  # nothing that changes things runs in a wake caused only by others
+        assert not (await env.act("read_file", {"path": "data.txt"})).is_error  # reading is fine
         assert (env.workspace / "data.txt").exists()
     finally:
         await env.stop()

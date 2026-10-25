@@ -41,6 +41,7 @@ class WorldEnv(Env):
         self.voice = dict(voice or {})
         self.mind_status = "idle"  # last status reported by the mind (to restore after speaking)
         self._speech_end: asyncio.Task | None = None
+        self._dispose = None
 
     # ---- signature -------------------------------------------------------------
     def streams(self) -> list[StreamSpec]:
@@ -114,28 +115,32 @@ class WorldEnv(Env):
 
     async def stop(self) -> None:
         self.world.unregister(self)
+        if self._speech_end and not self._speech_end.done():
+            self._speech_end.cancel()
+        if self._dispose:
+            self._dispose()
+            self._dispose = None
 
     def attach(self, events) -> None:
         """Mirror the mind's activity (status, computer use) into the world. `events` is Mind.events."""
-        events.subscribe(self._on_mind_event)
+        self._dispose = events.subscribe(self._on_mind_event)
 
     def _on_mind_event(self, ev: dict[str, Any]) -> None:
-        loop = asyncio.get_running_loop()
         if ev.get("type") == "status":
             status = {"thinking": "thinking", "idle": "idle", "paused": "sleeping"}.get(ev["status"], "idle")
             self.mind_status = status
             if self._speech_end is None or self._speech_end.done():  # don't cut a speech bubble short
-                loop.create_task(self.world.set_status(self.agent_id, status))
+                self.world.spawn(self.world.set_status(self.agent_id, status))
         elif ev.get("type") == "action":
             name = ev["data"]["name"]
             args = ev["data"]["args"]
             if name.startswith("computer."):
                 me = self.world.agents.get(self.agent_id)
                 if me and me.zone != "desk":
-                    loop.create_task(self.world.move(self.agent_id, "desk"))
-                loop.create_task(self.world.set_status(self.agent_id, "working"))
+                    self.world.spawn(self.world.move(self.agent_id, "desk"))
+                self.world.spawn(self.world.set_status(self.agent_id, "working"))
                 shown = args.get("command") or args.get("path") or name
-                loop.create_task(self.world.set_object("computer", title=name.split(".")[1], text=f"$ {shown}"))
+                self.world.spawn(self.world.set_object("computer", title=name.split(".")[1], text=f"$ {shown}"))
 
     # ---- perceptions (called by the World) -------------------------------------------
     def hear(self, *, speaker_id: str, speaker_name: str, text: str, owner: bool, addressed: bool) -> None:
@@ -156,12 +161,16 @@ class WorldEnv(Env):
         if not text:
             raise ActionError("text is empty")
         duration = speech_duration_ms(text)
-        await self.world.set_status(self.agent_id, "speaking")
-        to = await self.world.say(self.agent_id, text, duration)
-        duration = self.world.last_duration.get(self.agent_id, duration)
         if self._speech_end and not self._speech_end.done():
+            self._speech_end.cancel()  # a new utterance extends the speaking state
+        self._speech_end = asyncio.create_task(self._after_speech(60.0))  # placeholder until the length is known
+        try:
+            await self.world.set_status(self.agent_id, "speaking")
+            to = await self.world.say(self.agent_id, text, duration)
+        finally:
+            duration = self.world.last_duration.get(self.agent_id, duration)
             self._speech_end.cancel()
-        self._speech_end = asyncio.create_task(self._after_speech(duration / 1000))
+            self._speech_end = asyncio.create_task(self._after_speech(duration / 1000))
         heard = "your owner and " if self.world.owner_present() else ""
         return f"said in the room (heard by {heard}everyone present{'; addressed: ' + ', '.join(to) if to else ''})"
 

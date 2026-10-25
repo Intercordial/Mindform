@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import secrets
 import signal
 import sys
 import textwrap
@@ -95,10 +96,12 @@ def cmd_up(a: argparse.Namespace) -> int:
         frontends=fronts,
         world_port=None if a.no_world else a.world_port,
         world_host=a.host,
+        world_token=None if a.host in ("127.0.0.1", "::1", "localhost") else secrets.token_urlsafe(18),
     )
     print(
         f"starting {', '.join(a.names)} with a relay on port {a.relay_port}"
         + ("" if a.no_world else f"; the studio is at http://{a.host}:{a.world_port}/")
+        + (f"?token={house.world_token}" if house.world_token and not a.no_world else "")
         + (f"; you are chatting with {a.chat} here" if a.chat else "")
         + ". Ctrl-C to stop.",
         flush=True,

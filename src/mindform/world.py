@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
 import logging
 import math
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,6 +41,11 @@ EXPRESSIONS = ("neutral", "happy", "sad", "angry", "surprised", "relaxed")
 GESTURES = ("none", "wave", "nod", "shake_head", "think", "bow", "cheer")
 STATUSES = ("idle", "thinking", "speaking", "sleeping", "working")
 MAX_VIEWER_TEXT = 2000
+SEND_TIMEOUT_S = 5.0
+MAX_AUDIO_FILES = 60
+MIN_GLANCE_INTERVAL_S = 3.0
+MIN_WATCH_INTERVAL_S = 10.0
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
 AUDIO_KEEP_S = 600
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 
@@ -102,6 +109,17 @@ class World:
     _audio: dict[str, tuple[bytes, float]] = field(default_factory=dict)
     _ear: Coalescer | None = None
     last_duration: dict[str, int] = field(default_factory=dict)  # agent -> duration of its last speech (ms)
+    access_token: str | None = None  # required (?token= or cookie) when serving beyond localhost
+    _tasks: set[asyncio.Task] = field(default_factory=set)
+    _last_frame: dict[str, float] = field(default_factory=dict)
+
+    def spawn(self, coro) -> asyncio.Task:
+        """Run a coroutine in the background, keeping a reference until it is done (cancelled on stop)."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
     _runner: web.AppRunner | None = None
     _ticker: asyncio.Task | None = None
 
@@ -207,8 +225,10 @@ class World:
         except Exception as exc:  # noqa: BLE001 - no audio is better than no bubble
             log.warning("speech synthesis failed for %s: %s", agent.id, exc)
             return None
+        self._prune_audio()
+        while len(self._audio) >= MAX_AUDIO_FILES:
+            self._audio.pop(next(iter(self._audio)))
         now = time.time()
-        self._audio = {k: v for k, v in self._audio.items() if now - v[1] < AUDIO_KEEP_S}
         aid = f"{agent.id}-{time.time_ns():x}"
         self._audio[aid] = (data, now)
         return f"/audio/{aid}.mp3", mp3_duration_ms(data)
@@ -241,14 +261,22 @@ class World:
 
     # ---- viewers ---------------------------------------------------------------
     async def broadcast(self, msg: dict[str, Any]) -> None:
-        dead = []
-        for ws in list(self.viewers):
+        """Send to every viewer concurrently; a viewer that cannot keep up within a few seconds is dropped."""
+        data = json.dumps(msg, ensure_ascii=False)
+
+        async def send(ws: web.WebSocketResponse) -> web.WebSocketResponse | None:
             try:
-                await ws.send_json(msg)
-            except (ConnectionError, RuntimeError):
-                dead.append(ws)
-        for ws in dead:
-            self.viewers.discard(ws)
+                await asyncio.wait_for(ws.send_str(data), SEND_TIMEOUT_S)
+                return None
+            except (ConnectionError, RuntimeError, TimeoutError):
+                return ws
+
+        viewers = list(self.viewers)
+        for ws in await asyncio.gather(*(send(v) for v in viewers)):
+            if ws is not None:
+                self.viewers.discard(ws)
+                self._audio_viewers.discard(ws)
+                self.spawn(ws.close())
 
     async def user_say(self, text: str, source: str = "web") -> None:
         text = text.strip()[:MAX_VIEWER_TEXT]
@@ -274,8 +302,8 @@ class World:
         self._ear.push(text)
 
     def _utterance(self, parts: list[str]) -> None:
-        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in parts).rstrip("，,")
-        asyncio.get_running_loop().create_task(self._dispatch_utterance(text))
+        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in parts[:40]).rstrip("，,")
+        self.spawn(self._dispatch_utterance(text[:MAX_VIEWER_TEXT]))
 
     async def _dispatch_utterance(self, text: str) -> None:
         await self.broadcast({"type": "heard", "text": text, "from": self.owner})
@@ -284,15 +312,21 @@ class World:
             return
         to = self.addressed(text)
         host = self.host_agent()
-        for agent_id, env in self.voices.items():
-            env.utterance(text, addressed=agent_id in to if to else agent_id == host)
-        for env in self.envs.values():  # the others overhear it in the room
-            if env.agent_id not in self.voices or not (env.agent_id in to if to else env.agent_id == host):
-                env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=False)
+        for env in self.envs.values():
+            addressed = env.agent_id in to if to else env.agent_id == host
+            voice = self.voices.get(env.agent_id)
+            if addressed and voice is not None:
+                voice.utterance(text, addressed=True)
+            else:  # addressed minds without a voice module hear it as speech; the others overhear it
+                env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed)
 
     def frame(self, kind: str, source: str, image: str) -> bool:
         from mindform.env.vision import decode_data_url
 
+        now = time.monotonic()
+        interval = MIN_GLANCE_INTERVAL_S if kind == "glance" else MIN_WATCH_INTERVAL_S
+        if now - self._last_frame.get(kind, 0.0) < interval:
+            return False
         decoded = decode_data_url(image)
         if decoded is None:
             return False
@@ -308,6 +342,7 @@ class World:
                 return False
             for w in self.watchers.values():
                 w.frame(source, media_type, raw)
+        self._last_frame[kind] = now  # rate limit counts delivered frames only
         return True
 
     async def set_watching(self, enabled: bool) -> None:
@@ -356,8 +391,29 @@ class World:
         return ws
 
     # ---- server --------------------------------------------------------------
+    @web.middleware
+    async def _guard(self, request: web.Request, handler):
+        """Viewers are untrusted: same-origin only (no cross-site WebSocket hijacking), and a token beyond localhost."""
+        origin = request.headers.get("Origin")
+        if origin:
+            from urllib.parse import urlsplit
+
+            if urlsplit(origin).netloc != request.host:
+                raise web.HTTPForbidden(text="cross-origin requests are not allowed")
+        if self.access_token:
+            given = request.query.get("token") or request.cookies.get("mindform_token")
+            if not given or not hmac.compare_digest(given, self.access_token):
+                raise web.HTTPForbidden(text="open the URL with ?token=… printed by `mindform up`")
+            response = await handler(request)
+            if request.query.get("token") and isinstance(response, web.StreamResponse) and not response.prepared:
+                response.set_cookie("mindform_token", self.access_token, httponly=True, samesite="Strict")
+            return response
+        return await handler(request)
+
     async def start(self) -> None:
-        app = web.Application()
+        if self.host not in LOOPBACK and not self.access_token:
+            self.access_token = secrets.token_urlsafe(18)
+        app = web.Application(middlewares=[self._guard], client_max_size=4 * 1024 * 1024)
         app.router.add_get("/ws", self._handle_ws)
         app.router.add_get("/models/index.json", self._model_index)
         app.router.add_get("/voice/config", self._voice_config)
@@ -377,10 +433,15 @@ class World:
         log.info("world at http://%s:%d/", self.host, self.port)
 
     async def stop(self) -> None:
-        if self._ticker:
-            self._ticker.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._ticker
+        if self._ear is not None and self._ear._timer:
+            self._ear._timer.cancel()  # a half-heard utterance is dropped, not delivered after shutdown
+        for t in [self._ticker, *self._tasks]:
+            if t:
+                t.cancel()
+        for t in [self._ticker, *list(self._tasks)]:
+            if t:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await t
         for ws in list(self.viewers):
             await ws.close()
         if self._runner:
@@ -416,7 +477,12 @@ class World:
             headers={"Cache-Control": "no-store"},
         )
 
+    def _prune_audio(self) -> None:
+        now = time.time()
+        self._audio = {k: v for k, v in self._audio.items() if now - v[1] < AUDIO_KEEP_S}
+
     async def _audio_file(self, request: web.Request) -> web.Response:
+        self._prune_audio()
         name = request.match_info["name"]
         entry = self._audio.get(name.removesuffix(".mp3"))
         if entry is None or not name.endswith(".mp3"):
@@ -431,8 +497,8 @@ class World:
         name = request.match_info["name"]
         if "/" in name or ".." in name or not name.endswith(".vrm"):
             raise web.HTTPNotFound()
-        path = self.models_dir / name
-        if not path.is_file():
+        path = (self.models_dir / name).resolve()
+        if not path.is_file() or self.models_dir.resolve() not in path.parents:
             raise web.HTTPNotFound()
         return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 

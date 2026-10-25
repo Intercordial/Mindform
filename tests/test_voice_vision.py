@@ -15,7 +15,12 @@ from mindform.perception import Modality, Trust
 from mindform.rx import Coalescer
 from mindform.world import World
 
-JPEG = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0fakejpeg").decode()
+# a real 1x1 JPEG (progressive)
+JPEG_B64 = (
+    "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////////////////////////////////////////////////////////"
+    "//////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="
+)
+JPEG = "data:image/jpeg;base64," + JPEG_B64
 
 
 async def test_coalescer_merges_by_pauses_and_caps_waiting():
@@ -83,6 +88,7 @@ async def test_glance_wakes_with_the_picture_and_watch_only_keeps_the_latest(wor
     p = glanced[0]
     assert p.stream == "image" and p.modality == Modality.IMAGE and p.trust == Trust.OWNER
     assert open(p.payload["image_path"], "rb").read().startswith(b"\xff\xd8")
+    assert not world.frame("glance", "camera", JPEG)  # rate-limited: at most one glance every few seconds
     assert not world.frame("watch", "screen", JPEG)  # observation is off
     await world.set_watching(True)
     assert world.frame("watch", "screen", JPEG)
@@ -97,6 +103,13 @@ async def test_glance_wakes_with_the_picture_and_watch_only_keeps_the_latest(wor
     seg = next(s for s in segs if s.key == "perceptions")
     assert seg.tier == Tier.DYNAMIC and seg.images and seg.images[0]["media_type"] == "image/jpeg"
     assert not decode_data_url("data:text/plain;base64,aGk=") and not decode_data_url("nonsense")
+    fake = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0not really a jpeg").decode()
+    assert decode_data_url(fake) is None  # header checked, not just the declared type
+    from mindform.env.vision import image_size
+
+    big_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (9000).to_bytes(4, "big") + (10).to_bytes(4, "big")
+    assert image_size("image/png", big_png) == (9000, 10)
+    assert decode_data_url("data:image/png;base64," + base64.b64encode(big_png).decode()) is None
 
 
 async def test_watching_stops_when_the_last_viewer_leaves(world, tmp_path):

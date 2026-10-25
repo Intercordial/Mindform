@@ -6,30 +6,50 @@ studio: the three minds walk between zones, talk, emote and use the computer.
 A viewer's `user_say` is echoed back as `user_said` and Sora answers with a
 canned line.
 
+M5 (voice, vision): `GET /voice/config` issues a real Azure Speech token when
+AZURE_SPEECH_KEY / AZURE_SPEECH_REGION are set (run via `bash -ic` so ~/.bashrc
+provides them), else answers enabled=false. `voice` finals are coalesced (1.2 s
+quiet / 8 s max) and echoed as `heard`, then Sora answers. While a viewer has
+`audio_on`, every `say` carries an `audio` URL: a synthetic "babble" WAV by
+default (free, offline; good enough for lip sync), or real Azure TTS with
+`--tts azure`. `glance` / `watch_frame` images are validated (JPEG, size) and
+logged (optionally saved with `--save-frames DIR`); `watch` is broadcast as
+`watching` to every viewer.
+
     cd web && npm run build && cd ..
     uv run python scripts/world_mock.py            # http://127.0.0.1:8770
     uv run python scripts/world_mock.py --port 9000 --daylight 0.3 --speed 2
+    bash -ic 'uv run python scripts/world_mock.py --tts azure'   # real voice token + TTS
 
-This is a stand-in for the real world environment (M4); nothing here is used
+This is a stand-in for the real world environment (M4/M5); nothing here is used
 by the minds themselves.
 """
 
 from __future__ import annotations
 
 import argparse
+import array
 import asyncio
+import base64
+import binascii
 import contextlib
 import contextvars
 import datetime as dt
+import io
 import itertools
 import json
 import logging
 import math
+import os
 import random
 import re
+import time
+import wave
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +72,154 @@ REPLIES = [
     "要不要一起听听我们刚写的旋律？",
 ]
 
+# D7: one Azure neural voice per character (never a clone of the original voice actress)
+VOICES = {"sora": "zh-CN-XiaoyiNeural", "yui": "zh-CN-XiaomengNeural", "nana": "zh-CN-XiaohanNeural"}
+
+MAX_IMAGE_CHARS = 1_500_000  # protocol limit for one data URL
+WS_MAX_MSG = 2 * 1024 * 1024  # room for one image message
+AUDIO_TTL_S = 600
+TOKEN_REUSE_S = 480  # Azure tokens live 10 minutes; hand out a fresh one well before that
+COALESCE_QUIET_S = 1.2
+COALESCE_MAX_S = 8.0
+PAUSES = set("，。！？、；：…,.!?;:~～")
+
+
+def jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height from the first SOF marker of a JPEG, or None."""
+    if data[:3] != b"\xff\xd8\xff":
+        return None
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker == 0xFF:
+            i += 1
+            continue
+        if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        length = int.from_bytes(data[i + 2 : i + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            h = int.from_bytes(data[i + 5 : i + 7], "big")
+            w = int.from_bytes(data[i + 7 : i + 9], "big")
+            return w, h
+        i += 2 + length
+    return None
+
+
+def decode_image(value: Any) -> tuple[bytes, int, int]:
+    """Validate a `data:image/jpeg;base64,...` frame; returns (jpeg, width, height)."""
+    prefix = "data:image/jpeg;base64,"
+    if not isinstance(value, str) or not value.startswith(prefix):
+        raise ValueError("not a data:image/jpeg;base64 URL")
+    if len(value) > MAX_IMAGE_CHARS:
+        raise ValueError(f"too large ({len(value)} chars > {MAX_IMAGE_CHARS})")
+    try:
+        data = base64.b64decode(value[len(prefix) :], validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise ValueError(f"bad base64: {e}") from None
+    size = jpeg_size(data)
+    if not size:
+        raise ValueError("not a JPEG")
+    return data, size[0], size[1]
+
+
+# harmonic weights roughly shaped like the formants of a / i / u at a ~230 Hz voice
+VOWEL_PROFILES = [
+    [(1, 0.45), (2, 0.6), (3, 0.9), (4, 1.0), (5, 0.75), (6, 0.35), (8, 0.15)],
+    [(1, 1.0), (2, 0.3), (9, 0.45), (10, 0.55), (11, 0.4), (13, 0.15)],
+    [(1, 1.0), (2, 0.75), (3, 0.5), (4, 0.2)],
+]
+
+
+def babble_wav(text: str, seed: str, rate: int = 16000) -> tuple[bytes, int]:
+    """A speech-like WAV (one voiced syllable per character, pauses at punctuation).
+
+    Not words: just something with a syllable rhythm and changing vowels, so the
+    client's playback and lip sync can be tested without a TTS service.
+    """
+    rng = random.Random(seed)
+    base = 225 + (sum(map(ord, seed)) % 40)
+    out = array.array("h")
+    two_pi = 2 * math.pi
+    for ch in text:
+        if ch in PAUSES:
+            out.extend([0] * int(0.2 * rate))
+            continue
+        if ch.isspace():
+            out.extend([0] * int(0.06 * rate))
+            continue
+        n = int((0.16 + rng.uniform(-0.025, 0.04)) * rate)
+        profile = VOWEL_PROFILES[rng.randrange(len(VOWEL_PROFILES))]
+        norm = sum(a for _, a in profile)
+        f0 = base * (1 + rng.uniform(-0.06, 0.09))
+        glide = rng.uniform(-0.08, 0.05)
+        loud = rng.uniform(0.55, 0.85)
+        phase = 0.0
+        for k in range(n):
+            x = k / n
+            phase += two_pi * f0 * (1 + glide * x) / rate
+            env = math.sin(math.pi * x) ** 0.7
+            v = sum(a * math.sin(h * phase) for h, a in profile) / norm
+            out.append(int(max(-1.0, min(1.0, v * env * loud)) * 26000))
+        out.extend([0] * int(0.035 * rate))
+    out.extend([0] * int(0.15 * rate))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(out.tobytes())
+    return buf.getvalue(), round(len(out) * 1000 / rate)
+
+
+class Azure:
+    """Azure Speech via REST with the subscription key from the environment (never logged)."""
+
+    def __init__(self, key: str | None, region: str | None) -> None:
+        self.key = key
+        self.region = region
+        self.session: aiohttp.ClientSession | None = None
+        self._token: tuple[str, float] | None = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.key and self.region)
+
+    async def token(self) -> tuple[str, int]:
+        """A cached STS token and its remaining lifetime in seconds."""
+        async with self._lock:
+            now = time.monotonic()
+            if self._token is None or now - self._token[1] > TOKEN_REUSE_S:
+                url = f"https://{self.region}.api.cognitive.microsoft.com/sts/v1.0/issueToken"
+                assert self.session and self.key
+                async with self.session.post(
+                    url, headers={"Ocp-Apim-Subscription-Key": self.key, "Content-Length": "0"}
+                ) as r:
+                    if r.status != 200:
+                        raise RuntimeError(f"issueToken failed: HTTP {r.status}")
+                    self._token = (await r.text(), now)
+                log.info("voice: issued an Azure Speech token (region %s)", self.region)
+            return self._token[0], int(600 - (now - self._token[1]))
+
+    async def tts(self, voice: str, text: str) -> bytes:
+        url = f"https://{self.region}.tts.speech.microsoft.com/cognitiveservices/v1"
+        ssml = f"<speak version='1.0' xml:lang='zh-CN'><voice name='{voice}'>{xml_escape(text)}</voice></speak>"
+        assert self.session and self.key
+        headers = {
+            "Ocp-Apim-Subscription-Key": self.key,
+            "Content-Type": "application/ssml+xml",
+            "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+            "User-Agent": "mindform-world-mock",
+        }
+        async with self.session.post(url, data=ssml.encode("utf-8"), headers=headers) as r:
+            if r.status != 200:
+                raise RuntimeError(f"TTS failed: HTTP {r.status}")
+            return await r.read()
+
 
 def daylight_at(t: dt.datetime) -> float:
     """Same curve as src/mindform/world.py: cosine dawn 5-8 h, dusk 16-19 h."""
@@ -66,7 +234,17 @@ def daylight_at(t: dt.datetime) -> float:
 
 
 class World:
-    def __init__(self, layout: dict[str, Any], daylight: float | None, speed: float) -> None:
+    def __init__(
+        self,
+        layout: dict[str, Any],
+        daylight: float | None,
+        speed: float,
+        *,
+        azure: Azure | None = None,
+        voice: bool = True,
+        tts: str = "babble",
+        save_frames: Path | None = None,
+    ) -> None:
         self.layout = layout
         self.daylight_override = daylight
         self.speed = speed
@@ -86,6 +264,17 @@ class World:
         self.ids = itertools.count(1)
         # held while Sora answers a viewer; the scripted scene waits for it
         self.conversation = asyncio.Lock()
+        # M5
+        self.azure = azure or Azure(None, None)
+        self.voice_enabled = voice
+        self.tts_mode = tts
+        self.save_frames = save_frames
+        self.audio_viewers: set[web.WebSocketResponse] = set()
+        self.audio: dict[str, tuple[bytes, str, float]] = {}  # id -> (data, content type, created)
+        self.audio_cache: dict[tuple[str, str], tuple[str, str, int]] = {}  # (agent, text) -> (id, url, ms)
+        self.watching = False
+        self.watch_owner: web.WebSocketResponse | None = None
+        self.frames = itertools.count(1)
 
     # ---- state -------------------------------------------------------------
 
@@ -144,10 +333,46 @@ class World:
                     "gesture": gesture,
                 }
             )
+        msg: dict[str, Any] = {"type": "say", "agent": agent, "text": text, "id": f"s{next(self.ids)}"}
+        seconds = 1.2 + 0.15 * len(text)
+        if self.audio_viewers:
+            speech = await self.speech(agent, text)
+            if speech:
+                msg["audio"], msg["duration_ms"] = speech
+                seconds = max(seconds, speech[1] / 1000 + 0.8)
         await self.send({"type": "status", "agent": agent, "status": "speaking"})
-        await self.send({"type": "say", "agent": agent, "text": text, "id": f"s{next(self.ids)}"})
-        await self.wait(1.2 + 0.15 * len(text))
+        await self.send(msg)
+        await self.wait(seconds)
         await self.send({"type": "status", "agent": agent, "status": "idle" if prev == "speaking" else prev})
+
+    # ---- M5: speech audio ------------------------------------------------------------
+
+    async def speech(self, agent: str, text: str) -> tuple[str, int] | None:
+        """URL and duration of `text` spoken by `agent` (synthesized once, then cached)."""
+        now = time.monotonic()
+        for k, (_, _, created) in list(self.audio.items()):
+            if now - created > AUDIO_TTL_S:
+                del self.audio[k]
+        self.audio_cache = {k: v for k, v in self.audio_cache.items() if v[0] in self.audio}
+        cached = self.audio_cache.get((agent, text))
+        if cached:
+            return cached[1], cached[2]
+        try:
+            if self.tts_mode == "azure" and self.azure.configured:
+                data = await self.azure.tts(VOICES.get(agent, VOICES["sora"]), text)
+                ext, ctype = "mp3", "audio/mpeg"
+                ms = round(len(data) * 8 / 48_000 * 1000)  # 48 kbit/s CBR
+            else:
+                data, ms = await asyncio.to_thread(babble_wav, text, agent)
+                ext, ctype = "wav", "audio/wav"
+        except Exception as e:  # the bubble still works without audio
+            log.warning("speech synthesis failed: %s", e)
+            return None
+        aid = f"{agent}-{next(self.ids)}"
+        self.audio[aid] = (data, ctype, now)
+        url = f"/audio/{aid}.{ext}"
+        self.audio_cache[(agent, text)] = (aid, url, ms)
+        return url, ms
 
     async def emote(self, agent: str, expression: str | None = None, gesture: str = "none") -> None:
         msg: dict[str, Any] = {"type": "emote", "agent": agent, "gesture": gesture}
@@ -238,9 +463,9 @@ class World:
             await asyncio.sleep(30)
             await self.send({"type": "time", **self.time_msg()})
 
-    async def answer(self, text: str, name: str) -> None:
+    async def answer(self, text: str, name: str, echo: str = "user_said") -> None:
         IN_CONVERSATION.set(True)
-        await self.send({"type": "user_said", "text": text, "from": name})
+        await self.send({"type": echo, "text": text, "from": name})
         async with self.conversation:
             await self.wait(0.6)
             await self.look("sora", "viewer")
@@ -253,18 +478,82 @@ class World:
             await self.wait(1.5)
             await self.look("sora", None)
 
+    async def react(self, line: str, expression: str = "happy", gesture: str = "nod") -> None:
+        """Sora acknowledges something the owner showed or switched on."""
+        IN_CONVERSATION.set(True)
+        async with self.conversation:
+            await self.look("sora", "viewer")
+            prev = self.agents["sora"]["status"]
+            await self.status("sora", "thinking")
+            await self.wait(1.2)
+            await self.say("sora", line, expression, gesture)
+            await self.status("sora", prev if prev != "thinking" else "idle")
+            await self.wait(1.0)
+            await self.look("sora", None)
+
+    # ---- M5: vision ---------------------------------------------------------------------
+
+    def keep_frame(self, kind: str, data: bytes) -> None:
+        if not self.save_frames:
+            return
+        self.save_frames.mkdir(parents=True, exist_ok=True)
+        (self.save_frames / f"{kind}-{next(self.frames):04d}.jpg").write_bytes(data)
+        (self.save_frames / f"{kind}-latest.jpg").write_bytes(data)
+
+    async def set_watching(self, enabled: bool, owner: web.WebSocketResponse | None) -> None:
+        changed = enabled != self.watching
+        self.watching = enabled
+        self.watch_owner = owner if enabled else None
+        await self.send({"type": "watching", "enabled": enabled})
+        if changed:
+            log.info("watching: %s", "on" if enabled else "off")
+
+
+class Coalescer:
+    """Joins one viewer's final voice segments into an utterance (quiet window + max wait)."""
+
+    def __init__(self, flush) -> None:
+        self.flush = flush
+        self.parts: list[str] = []
+        self.first = 0.0
+        self.task: asyncio.Task | None = None
+
+    def add(self, text: str) -> None:
+        if not self.parts:
+            self.first = time.monotonic()
+        self.parts.append(text)
+        if self.task:
+            self.task.cancel()
+        wait = 0.0 if time.monotonic() - self.first >= COALESCE_MAX_S else COALESCE_QUIET_S
+        self.task = asyncio.create_task(self._later(wait))
+
+    async def _later(self, wait: float) -> None:
+        await asyncio.sleep(wait)
+        text, self.parts = "".join(self.parts).strip(), []
+        self.task = None
+        if text:
+            await self.flush(text)
+
 
 # ---- HTTP ------------------------------------------------------------------------------
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     world: World = request.app["world"]
-    ws = web.WebSocketResponse(heartbeat=25)
+    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=WS_MAX_MSG)
     await ws.prepare(request)
     name = "访客"
     world.viewers[ws] = name
     log.info("viewer connected (%d)", len(world.viewers))
     await ws.send_str(json.dumps(world.snapshot(), ensure_ascii=False))
+    if world.watching:
+        await ws.send_str(json.dumps({"type": "watching", "enabled": True}))
+
+    async def heard(text: str) -> None:
+        log.info("heard (voice) from %s: %s", name, text)
+        await world.answer(text, name, echo="heard")
+
+    voice = Coalescer(heard)
     try:
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
@@ -273,17 +562,81 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 data = json.loads(msg.data)
             except ValueError:
                 continue
-            if data.get("type") == "hello":
+            kind = data.get("type")
+            if kind == "hello":
                 name = str(data.get("name") or name)[:40]
                 world.viewers[ws] = name
-            elif data.get("type") == "user_say":
+            elif kind == "user_say":
                 text = str(data.get("text") or "").strip()[:500]
                 if text:
                     asyncio.create_task(world.answer(text, name))
+            elif kind == "voice":
+                text = str(data.get("text") or "").strip()[:500]
+                if text and data.get("final") is True:
+                    log.info("voice segment from %s (%s): %s", name, data.get("lang", "?"), text)
+                    voice.add(text)
+            elif kind == "audio_on":
+                if data.get("enabled") is True:
+                    world.audio_viewers.add(ws)
+                else:
+                    world.audio_viewers.discard(ws)
+                log.info("audio %s for %s (%d listening)", "on" if ws in world.audio_viewers else "off", name,
+                         len(world.audio_viewers))  # fmt: skip
+            elif kind in ("glance", "watch_frame"):
+                try:
+                    jpeg, w, h = decode_image(data.get("image"))
+                except ValueError as e:
+                    log.warning("%s from %s rejected: %s", kind, name, e)
+                    continue
+                source = data.get("source") if kind == "glance" else (world.watch_owner and "watch")
+                log.info("%s from %s: %s JPEG %dx%d, %.0f KB", kind, name, source, w, h, len(jpeg) / 1024)
+                world.keep_frame(kind, jpeg)
+                if kind == "glance":
+                    what = "屏幕" if data.get("source") == "screen" else "摄像头"
+                    asyncio.create_task(world.react(f"我看到了！是你{what}的画面，{w}×{h}，很清楚哦。", "surprised"))
+                elif not world.watching:
+                    log.warning("watch_frame while observation is off")
+            elif kind == "watch":
+                on = data.get("enabled") is True
+                was = world.watching
+                await world.set_watching(on, ws)
+                if on != was:
+                    line = "好，我会时不时看一眼～" if on else "嗯，不看啦。"
+                    asyncio.create_task(world.react(line, "happy" if on else "relaxed", "nod"))
     finally:
         world.viewers.pop(ws, None)
+        world.audio_viewers.discard(ws)
+        if world.watch_owner is ws:
+            # observation stops when the page that sent the frames goes away
+            await world.set_watching(False, None)
         log.info("viewer left (%d)", len(world.viewers))
     return ws
+
+
+async def voice_config(request: web.Request) -> web.Response:
+    """`GET /voice/config`: a short-lived Azure token (the key never leaves the server)."""
+    world: World = request.app["world"]
+    headers = {"Cache-Control": "no-store"}
+    off = {"enabled": False, "lang": "zh-CN"}
+    if not world.voice_enabled or not world.azure.configured:
+        return web.json_response(off, headers=headers)
+    try:
+        token, expires_in = await world.azure.token()
+    except Exception as e:
+        log.warning("voice: %s", e)
+        return web.json_response(off, headers=headers)
+    body = {"enabled": True, "region": world.azure.region, "token": token, "expires_in": expires_in, "lang": "zh-CN"}
+    return web.json_response(body, headers=headers)
+
+
+async def audio_file(request: web.Request) -> web.Response:
+    world: World = request.app["world"]
+    m = re.fullmatch(r"([\w-]+)\.(mp3|wav)", request.match_info["name"])
+    item = world.audio.get(m.group(1)) if m else None
+    if not item:
+        raise web.HTTPNotFound()
+    data, ctype, _ = item
+    return web.Response(body=data, content_type=ctype, headers={"Cache-Control": "max-age=600"})
 
 
 async def index(_: web.Request) -> web.StreamResponse:
@@ -321,12 +674,15 @@ def make_app(world: World) -> web.Application:
     app.router.add_get("/index.html", index)
     app.router.add_get("/pet.html", pet_page)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/voice/config", voice_config)
+    app.router.add_get("/audio/{name}", audio_file)
     app.router.add_get("/models/index.json", model_index)
     app.router.add_get("/models/{name}", model)
     if (DIST / "assets").is_dir():
         app.router.add_static("/assets", DIST / "assets")
 
     async def background(app: web.Application):
+        world.azure.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
         tasks = [asyncio.create_task(world.run_scene_forever()), asyncio.create_task(world.tick_time())]
         yield
         for t in tasks:
@@ -334,6 +690,7 @@ def make_app(world: World) -> web.Application:
         for t in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await t
+        await world.azure.session.close()
 
     app.cleanup_ctx.append(background)
     return app
@@ -345,11 +702,33 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8770, help="port (default 8770)")
     ap.add_argument("--daylight", type=float, default=None, help="fix daylight 0..1 instead of using the local clock")
     ap.add_argument("--speed", type=float, default=1.0, help="scene speed multiplier (2 = twice as fast)")
+    ap.add_argument("--no-voice", action="store_true", help="answer /voice/config with enabled=false")
+    ap.add_argument(
+        "--tts",
+        choices=["babble", "azure"],
+        default="babble",
+        help="speech audio for `say` while a viewer has audio on: synthetic babble (default) or Azure TTS",
+    )
+    ap.add_argument("--save-frames", type=Path, default=None, help="save received glance/watch JPEGs here")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     layout = json.loads(LAYOUT.read_text(encoding="utf-8"))
-    world = World(layout, args.daylight, max(0.1, args.speed))
+    azure = Azure(os.environ.get("AZURE_SPEECH_KEY"), os.environ.get("AZURE_SPEECH_REGION"))
+    world = World(
+        layout,
+        args.daylight,
+        max(0.1, args.speed),
+        azure=azure,
+        voice=not args.no_voice,
+        tts=args.tts,
+        save_frames=args.save_frames,
+    )
     log.info("serving %s on http://%s:%d (models from %s)", DIST, args.host, args.port, MODELS)
+    log.info(
+        "voice input: %s; speech audio: %s",
+        "Azure token" if azure.configured and not args.no_voice else "disabled",
+        "Azure TTS" if args.tts == "azure" and azure.configured else "babble",
+    )
     web.run_app(make_app(world), host=args.host, port=args.port, print=None)
 
 

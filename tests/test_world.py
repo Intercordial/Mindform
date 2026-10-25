@@ -143,3 +143,61 @@ async def test_minds_run_without_the_world(home, journal, ledger):
         assert "world" not in names and "user" in names and house.world is None
     finally:
         await house.stop()
+
+
+async def test_cross_origin_viewers_are_rejected(world):
+    async with aiohttp.ClientSession() as s:
+        with pytest.raises(aiohttp.WSServerHandshakeError):
+            await s.ws_connect(url(world), headers={"Origin": "https://evil.example"})
+        r = await s.get(url(world, "/voice/config"), headers={"Origin": "https://evil.example"})
+        assert r.status == 403
+        ok = await s.ws_connect(url(world), headers={"Origin": f"http://127.0.0.1:{world.port}"})
+        assert (await ok.receive_json())["type"] == "snapshot"
+        await ok.close()
+
+
+async def test_a_token_is_required_beyond_localhost(tmp_path):
+    w = World.load(clock=Clock(), host="127.0.0.2", port=0, static_dir=tmp_path / "nodist")
+    await w.start()
+    try:
+        assert w.access_token
+        base = f"http://127.0.0.2:{w.port}"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as s:  # like a browser
+            assert (await s.get(base + "/")).status == 403
+            with pytest.raises(aiohttp.WSServerHandshakeError):
+                await s.ws_connect(base + "/ws")
+            r = await s.get(base + f"/?token={w.access_token}")
+            assert r.status == 200
+            ws = await s.ws_connect(base + "/ws")  # the cookie set by the first page load is enough now
+            assert (await ws.receive_json())["type"] == "snapshot"
+            await ws.close()
+    finally:
+        await w.stop()
+
+
+async def test_model_symlinks_out_of_the_models_dir_are_not_served(world, tmp_path):
+    world.models_dir = tmp_path / "models"
+    world.models_dir.mkdir()
+    secret = tmp_path / "secret.vrm"
+    secret.write_bytes(b"SECRET")
+    (world.models_dir / "evil.vrm").symlink_to(secret)
+    async with aiohttp.ClientSession() as s:
+        assert (await s.get(url(world, "/models/evil.vrm"))).status == 404
+
+
+async def test_addressed_mind_without_voice_module_still_hears_it(world, tmp_path):
+    from mindform.env.voice import VoiceEnv
+    from mindform.rx import Coalescer
+
+    _, mg = await body(world, "sora", "天野空", ("空",), tmp_path)
+    _, rg = await body(world, "yui", "白石结衣", ("小衣",), tmp_path)
+    mv = []
+    voice = VoiceEnv(world, "sora")
+    d = tmp_path / "mv"
+    d.mkdir()
+    await voice.start(EnvContext(mind="sora", emit=mv.append, clock=Clock(), state_dir=d))
+    world._ear = Coalescer(world._utterance, quiet_s=0.05, max_wait_s=1.0)
+    await world.voice("小铃，帮我开灯")
+    await asyncio.sleep(0.15)
+    assert rg and rg[-1].stream == "speech" and rg[-1].trust == Trust.OWNER  # yui has no voice module
+    assert mv == [] and mg[-1].stream == "overheard"
