@@ -53,7 +53,7 @@ then bundles; `npm run preview` serves the build.
 
 | param | effect |
 |---|---|
-| `ws=ws://host:port/ws` | world server URL (default: same origin `/ws`) |
+| `ws=wss://host/ws` | world server URL (default: same origin `/ws`); plain `ws://` only to localhost or the page's own host |
 | `name=...` | your name in `hello` (remembered) |
 | `daylight=0..1` | fix the time of day (testing) |
 | `offline` | don't connect; show the default cast at their spawn points |

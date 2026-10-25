@@ -22,12 +22,51 @@ export function visionSupport(): { camera: boolean; screen: boolean } {
   return { camera: !!md?.getUserMedia, screen: !!md?.getDisplayMedia };
 }
 
+/** Whether a capture is still wanted after an await (page visible, not cancelled, not superseded). */
+export type Wanted = () => boolean;
+
+/** Thrown when a capture was cancelled while waiting for permission or the picker. */
+export class CaptureCancelled extends Error {
+  constructor() {
+    super('capture cancelled');
+    this.name = 'CaptureCancelled';
+  }
+}
+
+export function stopTracks(stream: MediaStream): void {
+  stream.getTracks().forEach((t) => t.stop());
+}
+
+interface CaptureControllerLike {
+  setFocusBehavior(behavior: 'focus-capturing-application' | 'no-focus-change'): void;
+}
+
 export async function openSource(source: VisionSource): Promise<MediaStream> {
   const md = navigator.mediaDevices;
   if (source === 'camera') {
     return md.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false });
   }
-  return md.getDisplayMedia({ video: { frameRate: { ideal: 5, max: 15 } }, audio: false });
+  // Chrome would switch to a shared tab, which hides this page (and hiding stops capture): keep focus here
+  const Controller = (window as unknown as { CaptureController?: new () => CaptureControllerLike }).CaptureController;
+  const controller = Controller ? new Controller() : undefined;
+  const options = { video: { frameRate: { ideal: 5, max: 15 } }, audio: false, controller } as DisplayMediaStreamOptions;
+  const stream = await md.getDisplayMedia(options);
+  try {
+    controller?.setFocusBehavior('no-focus-change');
+  } catch {
+    /* only allowed for tab/window captures, right after the promise resolves */
+  }
+  return stream;
+}
+
+/** Open a source; if it is no longer wanted once permission/picker returns, release it at once. */
+async function openWanted(source: VisionSource, wanted: Wanted): Promise<MediaStream> {
+  const stream = await openSource(source);
+  if (!wanted()) {
+    stopTracks(stream);
+    throw new CaptureCancelled();
+  }
+  return stream;
 }
 
 /** A hidden <video> playing a stream, from which frames can be grabbed. */
@@ -45,6 +84,7 @@ export class FrameGrabber {
     this.video.style.cssText = 'position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none';
     document.body.appendChild(this.video);
     this.ready = this.video.play().then(() => waitForFrame(this.video));
+    this.ready.catch(() => undefined); // stopped before playing: reported by grab() if anyone asks
   }
 
   get live(): boolean {
@@ -60,17 +100,22 @@ export class FrameGrabber {
   }
 
   stop(): void {
-    this.stream.getTracks().forEach((t) => t.stop());
+    stopTracks(this.stream);
     this.video.srcObject = null;
     this.video.remove();
   }
 }
 
-/** Open the source, take one frame, release the device. */
-export async function captureOnce(source: VisionSource): Promise<Frame> {
-  const grabber = new FrameGrabber(await openSource(source), source);
+/**
+ * Open the source, take one frame, release the device. Throws CaptureCancelled
+ * when `wanted()` turns false while waiting (the page was hidden, ...).
+ */
+export async function captureOnce(source: VisionSource, wanted: Wanted): Promise<Frame> {
+  const grabber = new FrameGrabber(await openWanted(source, wanted), source);
   try {
-    return await grabber.grab();
+    const frame = await grabber.grab();
+    if (!wanted()) throw new CaptureCancelled();
+    return frame;
   } finally {
     grabber.stop();
   }
@@ -128,16 +173,28 @@ export interface WatcherOptions {
   sendFrame(image: string): boolean;
   /** The source ended by itself (user stopped sharing, camera unplugged). */
   onEnded(): void;
+  /** A frame could not be sent (disconnected): the caller should stop observing. */
+  onSendFailed(): void;
 }
 
 /**
  * Continuous observation: keeps the chosen source open and sends one frame
  * every WATCH_INTERVAL_MS (the first one right away). Stop it when the page
- * is hidden or the server says observation is off.
+ * is hidden or the server says observation is off; pause it while
+ * disconnected.
+ *
+ * Every start() and stop() bumps a generation, so a start still waiting for
+ * permission or the screen picker is cancelled by a later stop()/start(): its
+ * stream is released as soon as it arrives instead of being used or leaked.
  */
 export class Watcher {
   private grabber: FrameGrabber | null = null;
   private timer: number | undefined;
+  private generation = 0;
+  /** Identifies the current tick chain; pause()/resume()/start() end older chains. */
+  private loop = 0;
+  private paused = false;
+  private pending = false;
 
   constructor(private readonly opts: WatcherOptions) {}
 
@@ -149,11 +206,32 @@ export class Watcher {
     return this.grabber !== null;
   }
 
-  async start(source: VisionSource): Promise<void> {
-    this.stop();
-    const stream = await openSource(source);
+  /** A start() is waiting for permission or the picker. */
+  get starting(): boolean {
+    return this.pending;
+  }
+
+  /**
+   * Open `source` and start sending. Resolves to false when cancelled meanwhile
+   * (stop(), a newer start(), or `wanted()` turned false); the stream is then
+   * already stopped. Rejects with the capture error otherwise.
+   */
+  async start(source: VisionSource, wanted: Wanted): Promise<boolean> {
+    const gen = ++this.generation;
+    this.release();
+    this.pending = true;
+    let stream: MediaStream;
+    try {
+      stream = await openWanted(source, () => gen === this.generation && wanted());
+    } catch (err) {
+      if (gen === this.generation) this.pending = false;
+      if (err instanceof CaptureCancelled) return false;
+      throw err;
+    }
+    this.pending = false;
     const grabber = new FrameGrabber(stream, source);
     this.grabber = grabber;
+    this.paused = false;
     for (const t of stream.getVideoTracks()) {
       t.addEventListener('ended', () => {
         if (this.grabber !== grabber) return;
@@ -161,28 +239,59 @@ export class Watcher {
         this.opts.onEnded();
       });
     }
-    void this.tick(grabber);
+    void this.tick(grabber, ++this.loop);
+    return true;
   }
 
   /** One frame from the open source (used by "让她看看" while watching the same source). */
   async grab(): Promise<Frame | null> {
-    return this.grabber?.live ? this.grabber.grab() : null;
+    return this.grabber?.live && !this.paused ? this.grabber.grab() : null;
   }
 
+  /** Stop sending and release the source; also cancels a start() still waiting. */
   stop(): void {
+    this.generation++;
+    this.pending = false;
+    this.release();
+  }
+
+  /** Keep the source but send nothing (while disconnected). */
+  pause(): void {
+    this.paused = true;
+    this.loop++;
     window.clearTimeout(this.timer);
+  }
+
+  /** Continue after pause(), with a frame right away. */
+  resume(): void {
+    if (!this.paused || !this.grabber) return;
+    this.paused = false;
+    void this.tick(this.grabber, ++this.loop);
+  }
+
+  private release(): void {
+    window.clearTimeout(this.timer);
+    this.loop++;
     this.grabber?.stop();
     this.grabber = null;
+    this.paused = false;
   }
 
-  private async tick(grabber: FrameGrabber): Promise<void> {
-    if (this.grabber !== grabber) return;
+  private async tick(grabber: FrameGrabber, loop: number): Promise<void> {
+    const current = () => this.grabber === grabber && this.loop === loop && !this.paused;
+    if (!current()) return;
+    let sent = true;
     try {
       const frame = await grabber.grab();
-      if (this.grabber === grabber) this.opts.sendFrame(frame.image);
+      if (current()) sent = this.opts.sendFrame(frame.image);
     } catch (err) {
-      console.warn('[watch] frame failed', err);
+      if (current()) console.warn('[watch] frame failed', err); // not when stopped mid-capture
     }
-    if (this.grabber === grabber) this.timer = window.setTimeout(() => void this.tick(grabber), WATCH_INTERVAL_MS);
+    if (!current()) return;
+    if (!sent) {
+      this.opts.onSendFailed();
+      return;
+    }
+    this.timer = window.setTimeout(() => void this.tick(grabber, loop), WATCH_INTERVAL_MS);
   }
 }

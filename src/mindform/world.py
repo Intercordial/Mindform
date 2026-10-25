@@ -363,9 +363,9 @@ class World:
         if enabled != self.watching:
             self.watching = enabled
             await self.broadcast({"type": "watching", "enabled": enabled})
-        elif by is not None and not enabled:  # e.g. no watch module: tell the asking viewer right away
+        elif by is not None:  # unchanged (already on after a reconnect, or no watch module): confirm to the asker
             with contextlib.suppress(ConnectionError, RuntimeError):
-                await by.send_json({"type": "watching", "enabled": False})
+                await by.send_json({"type": "watching", "enabled": enabled})
 
     async def _handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_FRAME_BYTES)

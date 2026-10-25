@@ -198,6 +198,7 @@ client = new WorldClient({
   onState: (s) => {
     hud.setConnection(s);
     chat.setConnected(s.kind === 'open');
+    media.setConnected(s.kind === 'open');
   },
   onOpen: () => media.onOpen(),
 });

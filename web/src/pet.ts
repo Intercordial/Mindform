@@ -270,7 +270,10 @@ client = new WorldClient({
   url: worldUrl,
   name: params.get('name') || '桌宠',
   onMessage: handle,
-  onState: showConnection,
+  onState: (s) => {
+    showConnection(s);
+    media.setConnected(s.kind === 'open');
+  },
   onOpen: () => media.onOpen(),
 });
 

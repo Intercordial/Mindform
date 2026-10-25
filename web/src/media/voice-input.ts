@@ -47,6 +47,10 @@ export class VoiceInput {
   private sdk: Promise<Sdk> | null = null;
   private session: Session | null = null;
   private refreshTimer: number | undefined;
+  /** The refresh in flight, so concurrent callers share it instead of racing. */
+  private refreshing: Promise<void> | null = null;
+  /** Only the latest refresh may install a token and schedule the next one. */
+  private refreshGen = 0;
   private restartTimer: number | undefined;
   private failures = 0;
   private handsFree = false;
@@ -72,38 +76,74 @@ export class VoiceInput {
   /** Fetch the voice config (and token). Resolves to whether voice input is available. */
   async init(): Promise<boolean> {
     await this.refresh();
-    if (this.enabled) this.sdk ??= import('microsoft-cognitiveservices-speech-sdk');
+    if (this.enabled) void this.loadSdk().catch(() => undefined); // prefetch; errors surface on use
     return this.enabled;
   }
 
-  private async refresh(): Promise<void> {
+  /** The SDK chunk; a failed import is forgotten so the next attempt retries. */
+  private loadSdk(): Promise<Sdk> {
+    this.sdk ??= import('microsoft-cognitiveservices-speech-sdk').catch((err: unknown) => {
+      this.sdk = null;
+      throw err;
+    });
+    return this.sdk;
+  }
+
+  /** Re-fetch the config and token; concurrent calls share one request. */
+  private refresh(): Promise<void> {
+    this.refreshing ??= this.fetchConfig().finally(() => {
+      this.refreshing = null;
+    });
+    return this.refreshing;
+  }
+
+  private async fetchConfig(): Promise<void> {
+    const gen = ++this.refreshGen;
     window.clearTimeout(this.refreshTimer);
-    let next = 30;
+    let next = 30; // retry soon after a network error, keeping the old token meanwhile
+    let disabled = false;
     try {
       const r = await fetch(this.opts.configUrl, { cache: 'no-store' });
       if (r.status === 404) {
-        // a world server without voice support
-        this.config = { enabled: false };
-        this.opts.onConfig?.(false);
-        return;
-      }
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const cfg = (await r.json()) as VoiceConfig;
-      this.config = cfg && typeof cfg === 'object' ? cfg : { enabled: false };
-      if (this.config.enabled && this.config.token) {
-        next = Math.max(15, (this.config.expires_in ?? 600) - REFRESH_EARLY_S);
-        // a running recognizer uses the new token when it reconnects
-        const rec = this.session?.recognizer;
-        if (rec) rec.authorizationToken = this.config.token;
+        disabled = true; // a world server without voice support
       } else {
-        next = 0;
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const cfg = (await r.json()) as VoiceConfig;
+        if (gen !== this.refreshGen) return;
+        const valid = !!cfg && typeof cfg === 'object' && cfg.enabled === true && !!cfg.token && !!cfg.region;
+        if (valid) {
+          this.config = cfg;
+          next = Math.max(15, (cfg.expires_in ?? 600) - REFRESH_EARLY_S);
+          // a running recognizer uses the new token when it reconnects
+          const rec = this.session?.recognizer;
+          if (rec) rec.authorizationToken = cfg.token!;
+        } else {
+          disabled = true;
+        }
       }
     } catch (err) {
-      // keep the old token (it may still be valid) and try again soon
       console.warn('[voice] could not fetch /voice/config', err);
     }
+    if (gen !== this.refreshGen) return;
+    if (disabled) {
+      next = 0;
+      this.config = { enabled: false };
+      this.shutDown();
+    }
     this.opts.onConfig?.(this.enabled);
+    window.clearTimeout(this.refreshTimer);
     if (next > 0) this.refreshTimer = window.setTimeout(() => void this.refresh(), next * 1000);
+  }
+
+  /** Voice was switched off on the server: stop listening now and leave hands-free. */
+  private shutDown(): void {
+    this.handsFree = false;
+    window.clearTimeout(this.restartTimer);
+    const s = this.session;
+    if (s) {
+      s.stopRequested = true;
+      this.finish(s, false);
+    }
   }
 
   /** Push-to-talk pressed. */
@@ -155,21 +195,22 @@ export class VoiceInput {
     };
     this.session = s;
     this.opts.onState('starting', mode);
+    /** Released, switched off, torn down or disabled while we were waiting. */
+    const cancelled = () => s.finished || s.stopRequested || this.session !== s || !this.enabled;
     try {
-      const [sdk, stream] = await Promise.all([
-        (this.sdk ??= import('microsoft-cognitiveservices-speech-sdk')),
-        navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-          video: false,
-        }),
-      ]);
-      s.stream = stream;
-      if (s.stopRequested && mode === 'ptt') {
-        // a tap, not a hold
-        this.finish(s);
-        this.opts.onError('按住按钮说话，说完再松开');
+      // one step at a time, so the microphone is never left open by a failure elsewhere
+      const sdk = await this.loadSdk();
+      if (cancelled()) return this.endEarly(s);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        video: false,
+      });
+      if (s.finished || this.session !== s) {
+        stopTracks(stream); // torn down while the permission prompt was open
         return;
       }
+      s.stream = stream;
+      if (cancelled()) return this.endEarly(s);
       const cfg = sdk.SpeechConfig.fromAuthorizationToken(this.config.token!, this.config.region!);
       cfg.speechRecognitionLanguage = this.lang;
       const rec = new sdk.SpeechRecognizer(cfg, sdk.AudioConfig.fromStreamInput(stream));
@@ -204,14 +245,27 @@ export class VoiceInput {
       rec.sessionStopped = () => this.finish(s);
       await new Promise<void>((resolve, reject) => rec.startContinuousRecognitionAsync(resolve, (e) => reject(new Error(e))));
       if (s.finished) return;
+      if (s.stopRequested || this.session !== s || !this.enabled) {
+        // released or switched off while connecting: PTT keeps its tail, hands-free stops now
+        window.setTimeout(() => void this.stopSession(s), mode === 'ptt' && this.enabled ? PTT_TAIL_MS : 0);
+        return;
+      }
       this.opts.onState('listening', mode);
-      if (s.stopRequested) window.setTimeout(() => void this.stopSession(s), mode === 'ptt' ? PTT_TAIL_MS : 0);
     } catch (err) {
-      console.warn('[voice] could not start', err);
-      this.opts.onError(describeStartError(err));
-      this.failures++;
-      this.finish(s);
+      if (!s.finished) {
+        console.warn('[voice] could not start', err);
+        this.opts.onError(describeStartError(err));
+        this.failures++;
+      }
+      this.finish(s); // stops the microphone if it was opened
     }
+  }
+
+  /** Wind down a session cancelled before recognition started. */
+  private endEarly(s: Session): void {
+    const tap = s.mode === 'ptt' && s.stopRequested && !s.finished && this.enabled;
+    this.finish(s, false);
+    if (tap) this.opts.onError('按住按钮说话，说完再松开');
   }
 
   private async stopSession(s: Session): Promise<void> {
@@ -229,11 +283,11 @@ export class VoiceInput {
   }
 
   /** Tear a session down exactly once; restart hands-free if it ended by itself. */
-  private finish(s: Session): void {
+  private finish(s: Session, flush = true): void {
     if (s.finished) return;
     s.finished = true;
     // a phrase that never got its final result (stopped mid-word) is still worth sending
-    const pending = s.pending.trim();
+    const pending = flush ? s.pending.trim() : '';
     if (pending) {
       this.opts.onInterim('');
       this.opts.onFinal(pending, { offsetMs: 0, startedAt: s.phraseStart || performance.now(), lang: this.lang });
@@ -251,11 +305,11 @@ export class VoiceInput {
         /* already closed */
       }
     }
-    s.stream?.getTracks().forEach((t) => t.stop());
+    if (s.stream) stopTracks(s.stream);
     s.stream = null;
     if (this.session === s) this.session = null;
     this.opts.onState('idle', null);
-    if (this.handsFree && !(s.mode === 'handsfree' && s.stopRequested)) {
+    if (this.handsFree && this.enabled && !(s.mode === 'handsfree' && s.stopRequested)) {
       if (this.failures >= 3) {
         this.handsFree = false;
         this.opts.onError('语音识别连续失败，免提已关闭');
@@ -264,10 +318,14 @@ export class VoiceInput {
       }
       const delay = s.mode === 'ptt' ? 0 : 1500 * 2 ** this.failures;
       this.restartTimer = window.setTimeout(() => {
-        if (this.handsFree && !this.session) void this.start('handsfree');
+        if (this.handsFree && this.enabled && !this.session) void this.start('handsfree');
       }, delay);
     }
   }
+}
+
+function stopTracks(stream: MediaStream): void {
+  stream.getTracks().forEach((t) => t.stop());
 }
 
 function hasMic(): boolean {

@@ -2,7 +2,7 @@ import type { ClientMsg, VisionSource } from '../protocol';
 import type { TranscriptEntry } from '../world/world-view';
 import { ICONS } from './icons';
 import { SpeechPlayer } from './speech-player';
-import { captureOnce, visionSupport, Watcher } from './vision';
+import { CaptureCancelled, captureOnce, visionSupport, Watcher } from './vision';
 import { VoiceInput, type VoiceState } from './voice-input';
 import './media.css';
 
@@ -37,6 +37,8 @@ const SOURCE_LABEL: Record<VisionSource, string> = { camera: '摄像头', screen
 const GLANCE_COOLDOWN_MS = 3200;
 /** How long to wait for the server's `watching: true` before giving up on observation. */
 const WATCH_CONFIRM_MS = 5000;
+/** Observation survives a short disconnection (paused); after this the source is released. */
+const WATCH_DISCONNECT_GRACE_MS = 15_000;
 /** Hands-free: drop phrases that overlapped her own voice by this margin (speaker echo). */
 const ECHO_MARGIN_MS = 800;
 
@@ -63,6 +65,10 @@ export class MediaControls {
   private menuPick: ((s: VisionSource) => void) | null = null;
   private watchOn = false;
   private watchConfirmTimer: number | undefined;
+  private watchGraceTimer: number | undefined;
+  /** Bumped when the page is hidden: a glance waiting for permission/picker is then dropped. */
+  private glanceGen = 0;
+  private connected = false;
   private glancing = false;
   private captionTimer: number | undefined;
   private captionHeld = false;
@@ -123,11 +129,13 @@ export class MediaControls {
       onConfig: (enabled) => {
         this.micButton.hidden = !enabled;
         this.handsFreeBtn.hidden = !enabled;
+        if (!enabled) this.renderVoice('idle'); // VoiceInput already stopped the mic and hands-free
       },
     });
     this.watcher = new Watcher({
       sendFrame: (image) => this.opts.send({ type: 'watch_frame', image }),
       onEnded: () => this.stopWatch(true),
+      onSendFailed: () => this.stopWatch(false, '连接断开，持续观察已停止'),
     });
 
     this.bindMic();
@@ -160,13 +168,11 @@ export class MediaControls {
         this.glanceBtn.focus();
       }
     });
-    // observation ends when the owner leaves the page
+    // capture ends when the owner leaves the page, including captures still waiting for permission
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && this.watcher.running) this.stopWatch(true, '页面被隐藏，持续观察已停止');
+      if (document.visibilityState === 'hidden') this.cancelCaptures('页面被隐藏，持续观察已停止');
     });
-    window.addEventListener('pagehide', () => {
-      if (this.watcher.running) this.stopWatch(true);
-    });
+    window.addEventListener('pagehide', () => this.cancelCaptures('持续观察已关闭'));
   }
 
   /** Fetch the voice config; restore a remembered audio choice where autoplay is allowed. */
@@ -182,9 +188,31 @@ export class MediaControls {
 
   /** After every (re)connect: the server forgets per-viewer state. */
   onOpen(): void {
+    this.connected = true;
+    window.clearTimeout(this.watchGraceTimer);
     if (this.player.enabled) this.opts.send({ type: 'audio_on', enabled: true });
-    if (this.watcher.running) this.opts.send({ type: 'watch', enabled: true });
+    if (this.watcher.running) {
+      if (this.opts.send({ type: 'watch', enabled: true })) {
+        this.armWatchConfirm(); // the server must confirm again, as on a fresh start
+        this.watcher.resume();
+      } else {
+        this.stopWatch(false, '连接断开，持续观察已停止');
+      }
+    }
     if (!this.voice.enabled) void this.voice.init();
+  }
+
+  /** Connection state: observation pauses while disconnected and stops if that lasts. */
+  setConnected(open: boolean): void {
+    if (open || !this.connected) return; // reconnects are handled in onOpen (after `hello`)
+    this.connected = false;
+    if (!this.watcher.running && !this.watcher.starting) return;
+    this.watcher.pause();
+    window.clearTimeout(this.watchConfirmTimer);
+    window.clearTimeout(this.watchGraceTimer);
+    this.watchGraceTimer = window.setTimeout(() => {
+      if (!this.connected) this.stopWatch(false, '连接断开太久，持续观察已停止');
+    }, WATCH_DISCONNECT_GRACE_MS);
   }
 
   /** A server `error` reply (e.g. a glance that was not delivered): say so politely. */
@@ -199,12 +227,25 @@ export class MediaControls {
   /** Server's `watching` state (from any viewer). */
   setWatching(enabled: boolean): void {
     window.clearTimeout(this.watchConfirmTimer);
-    if (!enabled && this.watcher.running) {
-      this.watcher.stop();
-      this.note('持续观察已关闭');
+    if (!enabled) {
+      const mine = this.watcher.running;
+      this.watcher.stop(); // also cancels a start still waiting for permission or the picker
+      if (mine) this.note('持续观察已关闭');
     }
     this.watchOn = enabled;
     this.renderWatch();
+  }
+
+  /** The page was hidden or closed: drop pending glances and stop observation. */
+  private cancelCaptures(why: string): void {
+    this.glanceGen++;
+    if (this.watcher.running || this.watcher.starting) this.stopWatch(true, why);
+  }
+
+  /** Is a capture started now still wanted after an await? */
+  private wantedNow(): () => boolean {
+    const gen = this.glanceGen;
+    return () => gen === this.glanceGen && document.visibilityState === 'visible';
   }
 
   // ---- microphone -------------------------------------------------------------
@@ -328,8 +369,11 @@ export class MediaControls {
     if (this.glancing) return;
     this.glancing = true;
     this.glanceBtn.dataset.busy = 'true';
+    const wanted = this.wantedNow();
     try {
-      const frame = (this.watcher.source === source ? await this.watcher.grab() : null) ?? (await captureOnce(source));
+      if (!wanted()) return;
+      const frame = (this.watcher.source === source ? await this.watcher.grab() : null) ?? (await captureOnce(source, wanted));
+      if (!wanted()) return; // hidden while capturing: don't send
       if (!this.opts.send({ type: 'glance', source, image: frame.image })) {
         this.flash({ kind: 'error', text: '还没连上房间，画面没有发出去' }, 3000);
         return;
@@ -343,6 +387,7 @@ export class MediaControls {
       });
       await new Promise((r) => window.setTimeout(r, GLANCE_COOLDOWN_MS)); // the server's rate limit
     } catch (err) {
+      if (err instanceof CaptureCancelled) return;
       console.warn('[glance] failed', err);
       const msg = describeVisionError(err, source);
       if (msg) this.flash({ kind: 'error', text: msg }, 4000);
@@ -353,8 +398,14 @@ export class MediaControls {
   }
 
   private async startWatch(source: VisionSource): Promise<void> {
+    if (!this.connected) {
+      this.flash({ kind: 'error', text: '还没连上房间，没法开始持续观察' }, 3000);
+      return;
+    }
+    // still wanted once permission/picker returns: page visible, connected, not stopped meanwhile
+    const visible = this.wantedNow();
     try {
-      await this.watcher.start(source);
+      if (!(await this.watcher.start(source, () => visible() && this.connected))) return;
     } catch (err) {
       console.warn('[watch] could not open', source, err);
       const msg = describeVisionError(err, source);
@@ -369,7 +420,11 @@ export class MediaControls {
     this.watchOn = true;
     this.renderWatch();
     this.note(`开始持续观察${SOURCE_LABEL[source]}，每 30 秒一帧`);
-    // the server confirms with `watching: true`; without it (no observation module) stop again
+    this.armWatchConfirm();
+  }
+
+  /** The server confirms with `watching: true`; without it (no observation module) stop again. */
+  private armWatchConfirm(): void {
     window.clearTimeout(this.watchConfirmTimer);
     this.watchConfirmTimer = window.setTimeout(() => {
       if (!this.watcher.running) return;
@@ -380,6 +435,7 @@ export class MediaControls {
 
   private stopWatch(notify: boolean, why = '持续观察已关闭'): void {
     window.clearTimeout(this.watchConfirmTimer);
+    window.clearTimeout(this.watchGraceTimer);
     const mine = this.watcher.running;
     this.watcher.stop();
     if (notify) this.opts.send({ type: 'watch', enabled: false });

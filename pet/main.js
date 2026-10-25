@@ -4,10 +4,11 @@
 // page speaks the same WebSocket protocol as the studio, so both show the same
 // mind at the same moment.
 //
-//   MINDFORM_URL    world server (default http://localhost:8770, e.g. via `ssh -L 8770:localhost:8770 <server>`)
+//   MINDFORM_URL    world server (default http://localhost:8770, e.g. via `ssh -L 8770:localhost:8770 <server>`);
+//                   must be https://, or http:// to this machine: speech, frames and the token travel over it
 //   MINDFORM_AGENT  which character (default sora)
 //   MINDFORM_TOKEN  access token, only needed when the server listens beyond localhost
-//                   (it may also be given as MINDFORM_URL=http://host:8770/?token=...)
+//                   (it may also be given as MINDFORM_URL=https://host/?token=...)
 
 const {
   app,
@@ -26,15 +27,27 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const AGENT = process.env.MINDFORM_AGENT || 'sora';
+const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 let base;
 try {
   base = new URL(process.env.MINDFORM_URL || 'http://localhost:8770');
 } catch {
-  console.error(`MINDFORM_URL is not a valid URL: ${process.env.MINDFORM_URL}`);
+  console.error('MINDFORM_URL is not a valid URL'); // not echoed: it may contain the token
   process.exit(1);
 }
-// the server turns ?token= into an httponly cookie on the first page load; the page keeps working from there
+if (!(base.protocol === 'https:' || (base.protocol === 'http:' && LOOPBACK_HOST.test(base.hostname)))) {
+  console.error(
+    `Refusing ${base.protocol}//${base.host}: the token, your speech and camera/screen frames would travel unencrypted.\n` +
+      'Use https://, or forward the port over SSH and keep the default:\n' +
+      '  ssh -N -L 8770:localhost:8770 <server>   (then MINDFORM_URL=http://localhost:8770)',
+  );
+  process.exit(1);
+}
+// The token never goes into a URL the pet loads (Electron logs failed URLs): it is installed as the
+// server's access cookie instead. Only the studio opened in the browser gets ?token= (the server
+// turns that into the same cookie there).
 const TOKEN = process.env.MINDFORM_TOKEN || base.searchParams.get('token') || '';
+const TOKEN_COOKIE = 'mindform_token';
 base.search = '';
 base.hash = '';
 if (!base.pathname.endsWith('/')) base.pathname += '/';
@@ -47,8 +60,21 @@ function withToken(url) {
 }
 const petUrl = new URL('pet.html', base);
 petUrl.searchParams.set('agent', AGENT);
-const PET_URL = withToken(petUrl);
+const PET_URL = petUrl.href;
 const STUDIO_URL = withToken(new URL('./', base));
+
+async function installToken() {
+  if (!TOKEN) return;
+  await session.defaultSession.cookies.set({
+    url: `${ORIGIN}/`,
+    name: TOKEN_COOKIE,
+    value: TOKEN,
+    path: '/',
+    httpOnly: true,
+    secure: base.protocol === 'https:',
+    sameSite: 'strict',
+  });
+}
 const DEFAULT_SIZE = { width: 320, height: 480 };
 const RETRY_MS = 5000;
 
@@ -194,48 +220,98 @@ function createTray() {
 
 // ---- permissions: microphone, camera and screen, only for the world server's page --------
 
+/** The pet window's top-level page, loaded from the world server. */
+function isPetMainFrame(contents, isMainFrame, url) {
+  return !!win && !win.isDestroyed() && contents === win.webContents && isMainFrame === true && fromPetOrigin(url);
+}
+
+function isPetFrame(frame) {
+  if (!frame || !win || win.isDestroyed()) return false;
+  const main = win.webContents.mainFrame;
+  return frame === main || (frame.processId === main.processId && frame.routingId === main.routingId);
+}
+
 async function macMediaAccess(mediaTypes) {
   if (process.platform !== 'darwin') return true;
-  const kinds = (mediaTypes && mediaTypes.length ? mediaTypes : ['audio']).map((t) =>
-    t === 'video' ? 'camera' : 'microphone',
-  );
-  for (const kind of new Set(kinds)) {
+  for (const kind of new Set(mediaTypes.map((t) => (t === 'video' ? 'camera' : 'microphone')))) {
     if (systemPreferences.getMediaAccessStatus(kind) === 'granted') continue;
     if (!(await systemPreferences.askForMediaAccess(kind))) return false;
   }
   return true;
 }
 
+/**
+ * Let the owner pick what to share: a small native menu of screens and windows
+ * (used where the macOS system picker is not available). Resolves to the
+ * chosen source, or null when dismissed.
+ */
+async function chooseSource() {
+  const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+  const own = win && !win.isDestroyed() ? win.getMediaSourceId() : '';
+  const screens = sources.filter((s) => s.id.startsWith('screen:'));
+  const windows = sources.filter((s) => s.id.startsWith('window:') && s.id !== own && s.name.trim()).slice(0, 12);
+  const label = (text) => (text.length > 48 ? `${text.slice(0, 47)}…` : text);
+  return new Promise((resolve) => {
+    let picked = null;
+    const item = (source, text) => ({ label: label(text), click: () => (picked = source) });
+    const template = [
+      { label: '给她看哪个画面？', enabled: false },
+      ...screens.map((s, i) => item(s, screens.length > 1 ? `整个屏幕 ${i + 1}` : '整个屏幕')),
+      ...(windows.length ? [{ type: 'separator' }, ...windows.map((s) => item(s, `窗口：${s.name}`))] : []),
+      ...(sources.length ? [] : [{ label: '没有可分享的画面（请在系统设置里允许录屏）', enabled: false }]),
+      { type: 'separator' },
+      { label: '取消', click: () => (picked = null) },
+    ];
+    // the click handler can run just after the menu-closed callback on some platforms
+    Menu.buildFromTemplate(template).popup({ window: win, callback: () => setTimeout(() => resolve(picked), 50) });
+  });
+}
+
 function setUpPermissions() {
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
-    const url = details.requestingUrl || contents.getURL();
-    if (!fromPetOrigin(url)) return callback(false);
+    if (!isPetMainFrame(contents, details.isMainFrame, details.requestingUrl)) return callback(false);
     if (permission === 'media') {
-      macMediaAccess(details.mediaTypes).then(callback, () => callback(false));
+      const types = details.mediaTypes || [];
+      if (!types.length || types.some((t) => t !== 'audio' && t !== 'video')) return callback(false);
+      macMediaAccess(types).then(callback, () => callback(false));
       return;
     }
+    // the actual screen source is chosen by the owner in the display-media handler below
     callback(permission === 'display-capture');
   });
-  ses.setPermissionCheckHandler((_contents, permission, requestingOrigin) => {
-    return requestingOrigin === ORIGIN && (permission === 'media' || permission === 'display-capture');
+  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    return (
+      permission === 'media' &&
+      requestingOrigin === ORIGIN &&
+      !!contents &&
+      isPetMainFrame(contents, details.isMainFrame, details.requestingUrl || requestingOrigin)
+    );
   });
-  // getDisplayMedia ("让她看看" -> 屏幕): share the display the pet is on, without a picker
-  ses.setDisplayMediaRequestHandler((request, callback) => {
-    const origin = request.securityOrigin || (request.frame && request.frame.url) || '';
-    if (!fromPetOrigin(origin)) return callback({});
-    desktopCapturer
-      .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
-      .then((sources) => {
-        const here = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
-        const source = sources.find((s) => s.display_id === String(here.id)) || sources[0];
-        callback(source ? { video: source } : {});
-      })
-      .catch((err) => {
-        console.warn('[pet] screen capture unavailable:', err.message);
-        callback({});
-      });
-  });
+  // getDisplayMedia ("让她看看" -> 屏幕): only from the pet page, only after a click, and the owner chooses
+  ses.setDisplayMediaRequestHandler(
+    (request, callback) => {
+      const answer = (streams) => {
+        try {
+          callback(streams);
+        } catch (err) {
+          console.warn('[pet] screen capture request ended:', err.message); // the frame went away
+        }
+      };
+      const origin = request.securityOrigin || (request.frame && request.frame.url) || '';
+      if (!isPetFrame(request.frame) || !fromPetOrigin(origin) || !request.userGesture || !request.videoRequested) {
+        return answer(null);
+      }
+      chooseSource().then(
+        (source) => answer(source ? { video: source } : null),
+        (err) => {
+          console.warn('[pet] screen capture unavailable:', err.message);
+          answer(null);
+        },
+      );
+    },
+    { useSystemPicker: true }, // macOS 15+: the system picker (then the handler above is not called)
+  );
 }
 
 // ---- the window --------------------------------------------------------------------------
@@ -254,9 +330,22 @@ function offlinePage(reason) {
 <small>SSH 隧道开着吗？ <code>ssh -L 8770:localhost:8770 &lt;server&gt;</code><br>每 ${RETRY_MS / 1000} 秒自动重试，右键有菜单。</small></div>`;
 }
 
+/** The offline card we are showing (the only non-server page the window may display). */
+let offlineUrl = '';
+
 function load() {
   clearTimeout(retryTimer);
+  offlineUrl = '';
   if (win) win.loadURL(PET_URL).catch(() => undefined); // failures arrive via did-fail-load
+}
+
+function showOffline(reason) {
+  offlineUrl = `data:text/html;charset=utf-8,${encodeURIComponent(offlinePage(reason))}`;
+  if (win) win.loadURL(offlineUrl).catch(() => undefined);
+}
+
+function allowedNavigation(url) {
+  return fromPetOrigin(url) || (!!offlineUrl && url === offlineUrl);
 }
 
 function createWindow() {
@@ -300,7 +389,7 @@ function createWindow() {
   contents.on('did-fail-load', (_e, code, description, _url, isMainFrame) => {
     if (!isMainFrame || code === -3) return; // -3: aborted by a newer navigation
     console.warn(`[pet] cannot load ${BASE}: ${description} (${code})`);
-    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(offlinePage(description))}`).catch(() => undefined);
+    showOffline(description);
     clearTimeout(retryTimer);
     retryTimer = setTimeout(load, RETRY_MS);
   });
@@ -323,26 +412,45 @@ if (!app.requestSingleInstanceLock()) {
     win.show();
   });
 
-  // remote content: no new windows, no navigation away from the world server
+  // remote content: no new windows, and the window never leaves the world server (links, redirects)
   app.on('web-contents-created', (_e, contents) => {
     contents.setWindowOpenHandler(({ url }) => {
-      openExternal(url);
+      if (fromPetOrigin(url)) openExternal(STUDIO_URL); // the only page it may open: the studio, in the browser
       return { action: 'deny' };
     });
-    contents.on('will-navigate', (e, url) => {
-      if (fromPetOrigin(url)) return;
-      e.preventDefault();
-      openExternal(url);
+    const guard = (e, legacyUrl) => {
+      const url = (e && e.url) || legacyUrl || '';
+      if (!allowedNavigation(url)) e.preventDefault();
+    };
+    // these run in the navigation throttle and cancel cleanly (did-start-navigation fires earlier,
+    // and stopping a navigation from inside it crashes Electron)
+    contents.on('will-navigate', guard);
+    contents.on('will-frame-navigate', guard);
+    contents.on('will-redirect', guard);
+    // backstop: if anything still committed elsewhere, go back to the pet page (outside the event)
+    contents.on('did-navigate', (e, legacyUrl) => {
+      const url = (e && e.url) || legacyUrl || '';
+      if (allowedNavigation(url)) return;
+      console.warn('[pet] left the world server; reloading the pet page');
+      setImmediate(() => {
+        if (win && !win.isDestroyed() && contents === win.webContents) load();
+      });
     });
     contents.on('will-attach-webview', (e) => e.preventDefault());
   });
 
   ipcMain.on('pet:menu', (e) => {
-    if (win && e.sender === win.webContents && fromPetOrigin(e.senderFrame ? e.senderFrame.url : '')) popupMenu();
+    const frame = e.senderFrame;
+    if (win && e.sender === win.webContents && isPetFrame(frame) && fromPetOrigin(frame.url)) popupMenu();
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     setUpPermissions();
+    try {
+      await installToken();
+    } catch (err) {
+      console.error('[pet] could not install the access token:', err.message);
+    }
     createWindow();
     createTray();
     app.on('activate', () => {

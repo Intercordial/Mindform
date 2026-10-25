@@ -19,8 +19,15 @@ const worldProxy = {
 /** Serve /models/* from assets/models (gitignored; real VRMs are placed by hand). */
 function serveModels(): Plugin {
   const handler: Connect.NextHandleFunction = (req, res, next) => {
-    const url = new URL(req.url ?? '/', 'http://x');
-    const name = decodeURIComponent(url.pathname.replace(/^\/models\//, ''));
+    let name: string;
+    try {
+      const url = new URL(req.url ?? '/', 'http://x');
+      name = decodeURIComponent(url.pathname.replace(/^\/models\//, ''));
+    } catch {
+      res.statusCode = 400; // malformed escape such as /models/%E0%A4
+      res.end();
+      return;
+    }
     if (name === 'index.json') {
       // which model files exist, so the client can fall back without 404 noise
       let models: string[] = [];

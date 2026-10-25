@@ -180,3 +180,21 @@ async def test_watch_request_without_a_watch_module_is_answered(world):
         await ws.receive_json()
         await ws.send_json({"type": "watch", "enabled": True})
         assert (await ws.receive_json()) == {"type": "watching", "enabled": False}
+
+
+async def test_reconnecting_viewer_gets_watching_confirmed(world, tmp_path):
+    await attach(world, WatchEnv, "sora", tmp_path)
+    base = f"http://127.0.0.1:{world.port}/ws"
+    async with aiohttp.ClientSession() as s:
+        a = await s.ws_connect(base)
+        await a.receive_json()
+        await a.send_json({"type": "watch", "enabled": True})
+        assert (await a.receive_json()) == {"type": "watching", "enabled": True}
+        b = await s.ws_connect(base)
+        await b.receive_json()
+        await b.send_json({"type": "watch", "enabled": True})  # e.g. b reconnected and resumes its observation
+        assert (await b.receive_json()) == {"type": "watching", "enabled": True}
+        await a.close()  # ownership moved to b, so observation continues
+        await asyncio.sleep(0.1)
+        assert world.watching
+        await b.close()

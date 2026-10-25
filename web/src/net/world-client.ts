@@ -17,12 +17,28 @@ export interface WorldClientOptions {
 const MIN_DELAY = 500;
 const MAX_DELAY = 15_000;
 
-/** Resolve the world server URL: `?ws=` query parameter, else same-origin `/ws`. */
+const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+
+/**
+ * Resolve the world server URL: same-origin `/ws`, or a `?ws=` override. The
+ * override must be encrypted (wss:) unless it points at this machine (an SSH
+ * tunnel) or the page's own host: speech text and camera frames travel over it.
+ */
 export function resolveWorldUrl(loc: Location = window.location): string {
-  const fromQuery = new URLSearchParams(loc.search).get('ws');
-  if (fromQuery) return fromQuery;
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${loc.host}/ws`;
+  const sameOrigin = `${proto}//${loc.host}/ws`;
+  const fromQuery = new URLSearchParams(loc.search).get('ws');
+  if (!fromQuery) return sameOrigin;
+  try {
+    const u = new URL(fromQuery, loc.href);
+    if (u.protocol === 'wss:' || (u.protocol === 'ws:' && (LOOPBACK_HOST.test(u.hostname) || u.host === loc.host))) {
+      return u.href;
+    }
+    console.warn('[world] ignoring ?ws=: use wss://, or ws:// to localhost (SSH tunnel)');
+  } catch {
+    console.warn('[world] ignoring an invalid ?ws= URL');
+  }
+  return sameOrigin;
 }
 
 /**
@@ -56,6 +72,7 @@ export class WorldClient {
 
   constructor(private readonly opts: WorldClientOptions) {}
 
+  /** Connect (again). Idempotent: a previous socket and any pending retry are dropped first. */
   start(): void {
     this.stopped = false;
     this.connect();
@@ -63,9 +80,7 @@ export class WorldClient {
 
   stop(): void {
     this.stopped = true;
-    window.clearTimeout(this.timer);
-    this.ws?.close();
-    this.ws = null;
+    this.dropSocket();
   }
 
   get connection(): ConnectionState {
@@ -82,7 +97,6 @@ export class WorldClient {
   /** Skip the remaining backoff and try again now. */
   retryNow(): void {
     if (this.state.kind !== 'waiting') return;
-    window.clearTimeout(this.timer);
     this.connect();
   }
 
@@ -91,7 +105,16 @@ export class WorldClient {
     this.opts.onState?.(s);
   }
 
+  /** Forget the current socket: its handlers check identity and go quiet. */
+  private dropSocket(): void {
+    window.clearTimeout(this.timer);
+    const old = this.ws;
+    this.ws = null;
+    if (old && old.readyState !== WebSocket.CLOSED) old.close();
+  }
+
   private connect(): void {
+    this.dropSocket();
     if (this.stopped) return;
     this.setState({ kind: 'connecting', attempt: this.attempt });
     let ws: WebSocket;
@@ -104,6 +127,7 @@ export class WorldClient {
     }
     this.ws = ws;
     ws.addEventListener('open', () => {
+      if (this.ws !== ws) return; // superseded by a newer start()
       this.attempt = 0;
       this.setState({ kind: 'open' });
       ws.send(JSON.stringify({ type: 'hello', role: 'viewer', name: this.opts.name } satisfies ClientMsg));
@@ -114,6 +138,7 @@ export class WorldClient {
       }
     });
     ws.addEventListener('message', (ev) => {
+      if (this.ws !== ws) return;
       if (typeof ev.data !== 'string') return; // the protocol is JSON text only
       const msg = parseServerMsg(ev.data);
       if (!msg) {
@@ -141,6 +166,7 @@ export class WorldClient {
     this.attempt += 1;
     const retryAt = Date.now() + delay;
     this.setState({ kind: 'waiting', retryAt, attempt: this.attempt });
+    window.clearTimeout(this.timer);
     this.timer = window.setTimeout(() => this.connect(), delay);
   }
 }
