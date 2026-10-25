@@ -18,4 +18,4 @@
 - 更新 vault 记录 `~/vault/assets/1-projects/Mindform.md` 的 `remote` 和 `backed-up` 两个字段（如果还没改）。
 
 ## 花费
-`uv run mindform cost`（账本 `var/ledger.jsonl`）。截至 M6 交付：$8.14 / $50。
+`uv run mindform cost`（账本 `var/ledger.jsonl`）。截至 M6 交付：$8.54 / $50。
