@@ -167,7 +167,6 @@ class WorldEnv(Env):
             self._speech_end.cancel()  # a new utterance extends the speaking state
         self._speech_end = asyncio.create_task(self._after_speech(60.0))  # placeholder until the length is known
         try:
-            await self.world.set_status(self.agent_id, "speaking")
             to = await self.world.say(self.agent_id, text, duration)
         finally:
             duration = self.world.last_duration.get(self.agent_id, duration)

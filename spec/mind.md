@@ -3,7 +3,8 @@
 - **[M-1]** Before a perception enters the mind it passes a trust gate:
   `suspicious` perceptions go to a quarantine area and `stranger` perceptions to
   a pending area; neither wakes the mind nor enters its context automatically.
-- **[M-2]** A rate gate bounds wakes per source and globally per hour. It counts
+- **[M-2]** A rate gate bounds wakes per source and globally per hour (the owner is exempt
+  from both and only has a generous safety bound; the budget cap bounds the cost). It counts
   wakes, not perceptions (a burst merged into one wake costs one slot), and
   system perceptions (heartbeats, alarms) count against the global bound.
   Beyond the bound, perceptions are queued and a wake is scheduled for when

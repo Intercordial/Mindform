@@ -16,5 +16,9 @@ clients of the world's WebSocket protocol (`docs/design/world-protocol.md`).
 - **[W-3]** A mind's activity is mirrored into the world (thinking status;
   using its computer walks it to the desk and shows the command on the
   screen), so real-world actions have a visible counterpart in the virtual one.
+- **[W-5]** One speaker at a time: a line waits for the floor, so all viewers
+  hear speech in order and other minds perceive it when it is said. Minds
+  addressing each other cool down (a bounded number of wakes per listener in
+  a time window, reset when the owner speaks).
 - **[W-4]** The world is an ordinary environment module: without it, a mind
   runs unchanged with its other environments (e.g. the terminal).

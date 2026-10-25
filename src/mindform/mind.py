@@ -82,6 +82,9 @@ PARK_PER_SENDER_PER_HOUR = 20
 PARK_GLOBAL_PER_HOUR = 200
 
 
+OWNER_WAKES_PER_HOUR = 600  # a safety bound only (e.g. a broken client); the budget cap bounds the owner's cost
+
+
 def rate_key(p: Perception) -> str | None:
     """System perceptions (heartbeats, alarms) only count against the global limit."""
     return None if p.trust == Trust.SYSTEM else f"{p.source}:{p.sender or ''}"
@@ -91,6 +94,8 @@ class TrustGate:
     def __init__(self, streams: dict[str, StreamSpec], limiter: RateLimiter) -> None:
         self.streams = streams
         self.limiter = limiter
+        # the owner talking to the mind is never throttled like other sources, only bounded against runaways
+        self.owner_limiter = RateLimiter(OWNER_WAKES_PER_HOUR, OWNER_WAKES_PER_HOUR, limiter.clock)
 
     def decide(self, p: Perception) -> tuple[Decision, float]:
         """Returns the decision and, for rate-limited perceptions, when a wake becomes possible."""
@@ -103,7 +108,10 @@ class TrustGate:
             return Decision.PENDING, 0.0
         if not spec.wake:
             return Decision.QUEUE, 0.0
-        wait = self.limiter.retry_after(rate_key(p))
+        if p.trust == Trust.OWNER:
+            wait = self.owner_limiter.retry_after("owner")
+        else:
+            wait = self.limiter.retry_after(rate_key(p))
         return (Decision.WAKE, 0.0) if wait <= 0 else (Decision.QUEUE, wait)
 
 
@@ -387,7 +395,10 @@ class Mind:
         started = self.clock.now()
         route = self._route(batch)
         backend = self.router.pick(route)
-        self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
+        if any(p.trust == Trust.OWNER for p in batch.perceptions):
+            self.gate.owner_limiter.consume({"owner"})  # owner conversations don't use up the shared bounds
+        else:
+            self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
         outcome = WakeOutcome(model=backend.name)
         error: str | None = None
         requeue = False

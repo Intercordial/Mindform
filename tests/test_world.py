@@ -201,3 +201,38 @@ async def test_addressed_mind_without_voice_module_still_hears_it(world, tmp_pat
     await asyncio.sleep(0.15)
     assert rg and rg[-1].stream == "speech" and rg[-1].trust == Trust.OWNER  # yui has no voice module
     assert mv == [] and mg[-1].stream == "overheard"
+
+
+@pytest.mark.spec("W-5")
+async def test_one_speaker_at_a_time(world, tmp_path):
+    sora, _ = await body(world, "sora", "天野空", (), tmp_path)
+    yui, _ = await body(world, "yui", "白石结衣", (), tmp_path)
+    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
+        await recv_until(ws, "snapshot")
+        t0 = asyncio.get_running_loop().time()
+        # both speak at once; the second line waits until the first one has been said
+        await asyncio.gather(sora.act("say", {"text": "一二三四五六七"}), yui.act("say", {"text": "好"}))
+        first = await recv_until(ws, "say")
+        second = await recv_until(ws, "say")
+        dt = asyncio.get_running_loop().time() - t0
+        assert {first["agent"], second["agent"]} == {"sora", "yui"}
+        assert dt >= first["duration_ms"] / 1000  # the second line came after the first one ended
+
+
+@pytest.mark.spec("W-5")
+async def test_minds_talking_to_each_other_cool_down(world, tmp_path, monkeypatch):
+    import mindform.world as world_mod
+
+    monkeypatch.setattr(world_mod, "FLOOR_GAP_S", 0.0)
+    monkeypatch.setattr(world, "_floor_free_at", 0.0)
+    sora, _ = await body(world, "sora", "天野空", ("空",), tmp_path)
+    yui, rg = await body(world, "yui", "白石结衣", ("小衣",), tmp_path)
+    for i in range(6):
+        world._floor_free_at = 0.0
+        await world.say("sora", f"小铃{i}", duration_ms=1)
+    streams = [p.stream for p in rg if p.payload.get("sender") == "sora"]
+    assert streams == ["speech"] * 4 + ["overheard"] * 2
+    await world.user_say("大家继续聊吧")  # the owner joins: the minds may answer each other again
+    world._floor_free_at = 0.0
+    await world.say("sora", "小铃，再来", duration_ms=1)
+    assert rg[-1].stream == "speech"

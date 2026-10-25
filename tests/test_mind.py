@@ -115,17 +115,21 @@ async def test_rate_limit_queues_instead_of_waking(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger)
     mind.gate.limiter.per_key = 2
 
-    def msg(i):
-        return Perception("user", "message", "message", {"text": str(i), "sender": "owner"}, trust=Trust.OWNER)
+    def msg(i, trust=Trust.KNOWN, sender="yui"):
+        return Perception("user", "message", "message", {"text": str(i), "sender": sender}, trust=trust)
 
     # a burst merged into one wake costs one slot
     assert [mind.perceive(msg(i)) for i in range(3)] == [Decision.WAKE] * 3
-    mind.gate.limiter.consume({"user:owner"})
+    mind.gate.limiter.consume({"user:yui"})
     assert mind.perceive(msg(3)) == Decision.WAKE
-    mind.gate.limiter.consume({"user:owner"})
+    mind.gate.limiter.consume({"user:yui"})
     assert mind.perceive(msg(4)) == Decision.QUEUE
     assert mind._deferred is not None  # the queued message will still get a wake later
     mind._deferred.cancel()
+    # the owner is never throttled like other sources
+    for _ in range(40):
+        mind.gate.owner_limiter.consume({"owner"})
+    assert mind.perceive(msg(5, Trust.OWNER, "owner")) == Decision.WAKE
 
 
 @pytest.mark.spec("P-1")

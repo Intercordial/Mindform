@@ -42,6 +42,10 @@ EXPRESSIONS = ("neutral", "happy", "sad", "angry", "surprised", "relaxed")
 GESTURES = ("none", "wave", "nod", "shake_head", "think", "bow", "cheer")
 STATUSES = ("idle", "thinking", "speaking", "sleeping", "working")
 MAX_VIEWER_TEXT = 2000
+FLOOR_GAP_S = 0.4  # pause between two speakers
+MAX_FLOOR_WAIT_S = 45.0
+MIND_TALK_WAKES = 4
+MIND_TALK_WINDOW_S = 180.0
 SEND_TIMEOUT_S = 5.0
 MAX_AUDIO_FILES = 60
 MIN_GLANCE_INTERVAL_S = 3.0
@@ -115,6 +119,8 @@ class World:
     transcript: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=40))  # recent talk, for snapshots
     _last_frame: dict[str, float] = field(default_factory=dict)
     _watch_owner: web.WebSocketResponse | None = None
+    _floor_free_at: float = 0.0
+    _mind_talk: dict[str, list[float]] = field(default_factory=dict)
 
     def spawn(self, coro) -> asyncio.Task:
         """Run a coroutine in the background, keeping a reference until it is done (cancelled on stop)."""
@@ -207,6 +213,8 @@ class World:
         await self.broadcast({"type": "look", "agent": agent_id, "target": target})
 
     async def say(self, agent_id: str, text: str, duration_ms: int | None = None) -> list[str]:
+        """Speak in the room. One speaker at a time: the line waits for the floor, so every viewer plays the
+        speech in order and the others hear it when it is actually said."""
         a = self.agents[agent_id]
         msg: dict[str, Any] = {"type": "say", "agent": agent_id, "text": text, "id": f"{agent_id}-{time.time_ns()}"}
         if duration_ms:
@@ -214,15 +222,33 @@ class World:
         audio = await self._tts(a, text)
         if audio:
             msg["audio"], msg["duration_ms"] = audio
+        length = int(msg.get("duration_ms") or 0) or duration_ms or 0
+        now = time.monotonic()
+        start = max(now, self._floor_free_at)
+        self._floor_free_at = start + length / 1000 + FLOOR_GAP_S
+        if start > now:
+            await asyncio.sleep(min(start - now, MAX_FLOOR_WAIT_S))
+        await self.set_status(agent_id, "speaking")
         self.transcript.append({"type": "say", "agent": agent_id, "text": text, "ts": time.time()})
-        self.last_duration[agent_id] = int(msg.get("duration_ms") or 0) or duration_ms or 0
+        self.last_duration[agent_id] = length
         await self.broadcast(msg)
         to = self.addressed(text, exclude=agent_id)
         for env in self.envs.values():
             if env.agent_id != agent_id:
-                env.hear(speaker_id=agent_id, speaker_name=a.name, text=text, owner=False,
-                         addressed=env.agent_id in to)  # fmt: skip
+                addressed = env.agent_id in to and self._may_wake(env.agent_id)
+                env.hear(speaker_id=agent_id, speaker_name=a.name, text=text, owner=False, addressed=addressed)
         return to
+
+    def _may_wake(self, listener: str) -> bool:
+        """Minds addressing each other in the room cool down: at most MIND_TALK_WAKES wakes of one listener per
+        MIND_TALK_WINDOW_S; beyond that the line is overheard until the window frees or the owner speaks."""
+        now = time.monotonic()
+        recent = [t for t in self._mind_talk.get(listener, []) if now - t < MIND_TALK_WINDOW_S]
+        if len(recent) >= MIND_TALK_WAKES:
+            self._mind_talk[listener] = recent
+            return False
+        self._mind_talk[listener] = [*recent, now]
+        return True
 
     async def _tts(self, agent: Agent, text: str) -> tuple[str, int] | None:
         """Speech audio for a bubble, only when someone listens and the agent has a voice."""
@@ -291,6 +317,7 @@ class World:
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
+        self._mind_talk.clear()  # the owner joined the conversation: the minds may answer each other again
         await self.broadcast({"type": "user_said", "text": text, "from": self.owner})
         self.transcript.append({"type": "user_said", "text": text, "from": self.owner, "ts": time.time()})
         for fn in self.on_user_say:
@@ -316,6 +343,7 @@ class World:
         self.spawn(self._dispatch_utterance(text[:MAX_VIEWER_TEXT]))
 
     async def _dispatch_utterance(self, text: str) -> None:
+        self._mind_talk.clear()
         await self.broadcast({"type": "heard", "text": text, "from": self.owner})
         self.transcript.append({"type": "heard", "text": text, "from": self.owner, "ts": time.time()})
         if not self.voices:  # no voice module: still let the owner be heard, as speech in the room

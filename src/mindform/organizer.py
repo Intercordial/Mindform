@@ -46,6 +46,7 @@ NOT_STABLE = {"history:recent"}
 INT_PARAMS = {"min", "max", "days", "limit"}
 MAX_BREAKPOINTS = 3
 MAX_IMAGES = 3
+STALE_FRAME_S = 180
 CONSTITUTION = "asset:constitution"
 PERCEPTIONS = "wake:perceptions"
 
@@ -235,9 +236,12 @@ class Organizer:
     def _images(self, wake: WakeInput) -> tuple[dict[str, str], ...]:
         """Pictures carried by this wake's perceptions (newest last, at most MAX_IMAGES), as image blocks."""
         out = []
+        now = self.clock.now()
         for p in wake.perceptions:
             path = p.payload.get("image_path")
             if p.modality != Modality.IMAGE or not path:
+                continue
+            if p.stream == "frame" and now - p.ts > STALE_FRAME_S:  # an old observation frame is described, not shown
                 continue
             try:
                 data = Path(path).read_bytes()
@@ -352,6 +356,8 @@ def render_perception(p: Perception, clock: Clock) -> str:
     origin = f"from {one_line(who, 40)} ({p.trust})" if who else f"({p.trust})"
     body = p.text or json.dumps({k: v for k, v in p.payload.items() if k != "text"}, ensure_ascii=False, sort_keys=True)
     extra = p.payload.get("note_for_mind")
+    if p.stream == "frame" and clock.now() - p.ts > STALE_FRAME_S:
+        extra = f"this frame is {int((clock.now() - p.ts) // 60)} minutes old and is not shown; it is not the present"
     line = f"[{t}] {p.source}.{p.stream} {origin}: {quoted(body, str(p.trust))}"
     return line + (f" — {one_line(extra, 300)}" if extra else "")
 
