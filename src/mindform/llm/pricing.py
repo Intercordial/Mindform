@@ -58,9 +58,9 @@ def _deepseek(miss: float, hit: float, out: float) -> Price:
 PRICES: dict[str, Price] = {
     # Anthropic
     "claude-opus-5-5": _anthropic(4.00, 20.00, 0.20),
-    "claude-sonnet-5-5": _anthropic(2.00, 10.00, 0.10),
+    "claude-sonnet-5-5": _anthropic(2.00, 10.00, 0.20),
     "claude-haiku-5-5": _anthropic(0.10, 0.50, 0.01),  # prompts <= 100K tokens
-    # Possible server-side refusal-fallback targets for Opus 5.5 (billed at their own rates).
+    # Possible server-side refusal-fallback targets for Opus 5.5 / Sonnet 5.5 (billed at their own rates).
     "claude-opus-5": _anthropic(5.00, 25.00, 0.50),
     "claude-opus-4-8": _anthropic(5.00, 25.00, 0.50),
     "claude-sonnet-5": _anthropic(2.00, 10.00, 0.20),

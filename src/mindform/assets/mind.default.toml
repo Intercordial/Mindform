@@ -29,22 +29,21 @@ interactive = "deepseek:deepseek-flash"
 background = "deepseek:deepseek-flash"
 
 [llm.profiles.demo]
-interactive = "anthropic:claude-opus-5-5"
+interactive = "anthropic:claude-sonnet-5-5"
 background = "anthropic:claude-haiku-5-5"
 
 [llm.profiles.accept]
-interactive = "anthropic:claude-opus-5-5"
-background = "anthropic:claude-opus-5-5"
+interactive = "anthropic:claude-sonnet-5-5"
+background = "anthropic:claude-sonnet-5-5"
 
 [llm.params.interactive]
 effort = "medium"
 max_tokens = 16000
 thinking_display = "summarized"
 
-# spoken conversation (voice.utterance): same backend as interactive, tuned for latency
+# spoken conversation (voice.utterance): same backend as interactive, tuned for latency (no fast mode: cost)
 [llm.params.voice]
 effort = "low"
-speed = "fast"   # Opus fast mode for spoken replies (2x price, much faster output); ignored by other backends
 max_tokens = 4000
 thinking_display = "summarized"
 

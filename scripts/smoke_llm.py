@@ -145,7 +145,7 @@ async def main() -> int:
     print(f"ledger total before: ${ledger.total():.6f} (cap ${ledger.cap:.2f})")
     backends = [
         AnthropicBackend("claude-haiku-5-5"),
-        AnthropicBackend("claude-opus-5-5"),
+        AnthropicBackend("claude-sonnet-5-5"),
         DeepSeekBackend("deepseek-flash"),
     ]
     spent = [0.0]

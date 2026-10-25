@@ -39,7 +39,7 @@ def make_backend(spec: str) -> LLMBackend:
     if kind == "anthropic":
         from mindform.llm.anthropic import AnthropicBackend
 
-        return AnthropicBackend(model or "claude-opus-5-5")
+        return AnthropicBackend(model or "claude-sonnet-5-5")
     raise ValueError(f"unknown backend spec {spec!r}")
 
 

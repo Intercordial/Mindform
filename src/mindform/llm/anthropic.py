@@ -19,7 +19,7 @@ Request mapping (see docs/design/M0.md section 5):
   temperature/top_p/top_k: SDK 2.x sends anthropic-version 2026-10-21, where
   any sampling parameter is a 400. No tool_choice: forced tool choice is a 400
   on Opus 5.5.
-- Refusal fallback: on claude-opus-5-5 (and claude-opus-5) the request goes
+- Refusal fallback: on claude-opus-5-5, claude-opus-5 and claude-sonnet-5-5 the request goes
   through `client.beta.messages` with `fallbacks="default"` and the beta header
   `server-side-fallback-2026-07-01`, so a classifier decline is re-run
   server-side on Anthropic's recommended fallback model. Not on Haiku 5.5,
@@ -70,7 +70,7 @@ FAST_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"}
 FAST_PRICE_MULTIPLIER = 2.0  # fast mode on Opus 5.5 is $8 / $40 per MTok, twice the standard rates
 DISPLAY_UPDATES_BETA = "thinking-display-updates-2026-08-18"
 # Models that get the server-side refusal fallback by default.
-FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-opus-5"})
+FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"})
 # Block types that may carry cache_control (thinking blocks may not).
 CACHEABLE_TYPES = frozenset({"text", "image", "tool_use", "tool_result", "document"})
 EMPTY_USER_TEXT = "(no new context)"

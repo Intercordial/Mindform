@@ -26,7 +26,7 @@ cd /data/Mindform
 
 | 命令 | 对话 | 后台（心跳、伙伴消息） | 花费 |
 |---|---|---|---|
-| `./scripts/up.sh`（demo） | Claude Opus 5.5，语音时开 fast mode | Claude Haiku 5.5 | 三人常驻一天约 $1；每次对话约 $0.02–0.05 |
+| `./scripts/up.sh`（demo） | Claude Sonnet 5.5（不开 fast mode） | Claude Haiku 5.5 | 三人常驻一天约 $0.5；每次对话约 $0.01–0.03 |
 | `./scripts/up.sh --profile dev` | DeepSeek V4.1 Flash | DeepSeek | 几乎不花钱 |
 | `./scripts/up.sh --profile test` | 离线替身（只会复读） | 同左 | 免费 |
 

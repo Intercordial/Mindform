@@ -13,6 +13,13 @@
 - 理由：Opus 只在有人互动时花钱。按估算，3 个心智体、10 分钟心跳常驻一天约 $0.5 以内。
 - 改回：改心智体配置里的 `llm.routes`。
 
+## 2026-10-25 D2 修订：改用 Sonnet，关闭 fast mode（成本控制）
+- 选择：对话路由（demo、accept）改用 Claude Sonnet 5.5（`claude-sonnet-5-5`），后台仍是 Haiku 5.5；语音参数去掉 `speed = "fast"`，effort 保持 low。Sonnet 5.5 同样走服务端拒答回退（`fallbacks="default"`，回退到 Sonnet 5）。
+- 实测：语音往返稳态 5.7 秒（Opus fast 是 3.9 秒），仍在 3–6 秒的目标内；M5 真实验收一次 $0.06（Opus fast 约 $0.2）。
+- 理由：用户要求控制成本。Sonnet 单价是 Opus 5.5 的一半，fast mode 又是标准价的 2 倍。
+- 顺带：Sonnet 5.5 的缓存读价格按 skill 文档改为 $0.20/MTok（原来写的 $0.10），账本宁可多算。
+- 改回：`mind.toml` 的 `[llm.profiles.*]` 和 `[llm.params.voice]`。
+
 ## 2026-10-25 D2 预算
 - 选择：真实 API 总预算硬上限 **$50**（用户把默认的 $100 调低了）。累计 $25 时在报告里提醒；到 $50 时代码层面拒绝所有真实调用，并向用户提问。
 - 理由：用户选择。
@@ -105,7 +112,3 @@
 - 选择：3D 工作室和 relay 默认绑定 127.0.0.1，Mac 上通过 SSH 端口转发访问。
 - 理由：浏览器只在 localhost 或 HTTPS 下允许使用麦克风和摄像头；也不把一个能指挥心智体的接口暴露到网络上。
 - 改回：`mindform up --host 0.0.0.0`（不推荐）。
-
-## 2026-10-25 codex 的用法
-- 选择：本机装的 codex 0.130.0 和服务端的模型列表不兼容，它的 bubblewrap 沙箱在这台机器上也跑不起来。审查时用 `npx @openai/codex@latest exec`（不改全局安装），把代码加上行号后通过 stdin 交给它。
-- 建议：你可以把全局的 codex 升级一下（`npm i -g @openai/codex@latest`）。
