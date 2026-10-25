@@ -8,6 +8,7 @@ social module itself does not change.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass
@@ -38,9 +39,9 @@ class Opened:
 class Codec(Protocol):
     name: str
 
-    def seal(self, me: str, to: Contact, text: str) -> dict[str, Any]: ...
+    async def seal(self, me: str, to: Contact, text: str) -> dict[str, Any]: ...
 
-    def open(self, envelope: dict[str, Any], contacts: dict[str, Contact]) -> Opened: ...
+    async def open(self, envelope: dict[str, Any], contacts: dict[str, Contact]) -> Opened: ...
 
 
 class PlainCodec:
@@ -48,10 +49,10 @@ class PlainCodec:
 
     name = "plain"
 
-    def seal(self, me: str, to: Contact, text: str) -> dict[str, Any]:
+    async def seal(self, me: str, to: Contact, text: str) -> dict[str, Any]:
         return {"v": 1, "codec": "plain", "id": new_id("m"), "from": me, "to": to.name, "ts": time.time(), "body": text}
 
-    def open(self, envelope: dict[str, Any], contacts: dict[str, Contact]) -> Opened:
+    async def open(self, envelope: dict[str, Any], contacts: dict[str, Contact]) -> Opened:
         body = envelope.get("body")
         sender = envelope.get("from")
         if not isinstance(body, str) or not isinstance(sender, str):
@@ -74,9 +75,10 @@ class SocialEnv(Env):
         self.me = me
         self.relay_url = relay_url
         self.contacts = dict(sorted(contacts.items()))
-        self.codec: Codec = codec or PlainCodec()
         self.identity = identity
+        self.codec: Codec = codec or (identity.codec() if identity is not None else PlainCodec())
         self.client: RelayClient | None = None
+        self._receiving: set[asyncio.Task] = set()
         self.sent = 0
         self.received = 0
 
@@ -138,7 +140,15 @@ class SocialEnv(Env):
 
     # ---- incoming --------------------------------------------------------------------
     def _on_envelope(self, envelope: dict[str, Any]) -> None:
-        opened = self.codec.open(envelope, self.contacts)
+        task = asyncio.get_running_loop().create_task(self._receive(envelope))
+        self._receiving.add(task)
+        task.add_done_callback(self._receiving.discard)
+
+    async def _receive(self, envelope: dict[str, Any]) -> None:
+        try:
+            opened = await self.codec.open(envelope, self.contacts)
+        except Exception as exc:  # noqa: BLE001 - a hostile envelope becomes a suspicious perception
+            opened = Opened("unknown", "", str(envelope.get("id", "")), False, f"cannot open: {type(exc).__name__}")
         self.received += 1
         contact = self.contacts.get(opened.sender)
         if opened.problem:
@@ -169,7 +179,10 @@ class SocialEnv(Env):
         if not text:
             raise ActionError("text is empty")
         assert self.client is not None
-        envelope = self.codec.seal(self.me, self.contacts[to], text)
+        try:
+            envelope = await self.codec.seal(self.me, self.contacts[to], text)
+        except ValueError as exc:
+            raise ActionError(str(exc)) from None
         now = await self.client.send(to, envelope)
         self.sent += 1
         return f"sent to {to}" if now else f"queued for {to} (relay not connected yet)"

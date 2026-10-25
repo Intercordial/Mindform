@@ -8,10 +8,12 @@ from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.compose import Composite
+from mindform.env.identity import IdentityEnv
 from mindform.env.self import SelfEnv
 from mindform.env.social import SocialEnv, contacts_from_config
 from mindform.env.time import TimeEnv
 from mindform.env.user import Frontend, UserEnv
+from mindform.identity import Signer, directory_from_minds, ensure_identity
 from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
 from mindform.llm.fake import FakeBackend, FakeReply
@@ -61,6 +63,13 @@ def build_envs(
     relay_url: str | None = None,
 ) -> Composite:
     modules: list[Env] = []
+    identity: IdentityEnv | None = None
+    if "identity" in config.envs:
+        ensure_identity(home.keystore_dir, home.ontology.root / "self" / "identity.toml")
+        policy = config.get("identity.policy", {"social": "auto", "*": "ask"})
+        identity = IdentityEnv(
+            Signer.load(home.keystore_dir, policy), config.name, directory_from_minds(home.path.parent)
+        )
     for name in config.envs:
         if name == "time":
             hb = (
@@ -73,12 +82,16 @@ def build_envs(
             )
         elif name == "self":
             modules.append(SelfEnv(home.ontology))
+        elif name == "identity":
+            assert identity is not None
+            modules.append(identity)
         elif name == "social":
             modules.append(
                 SocialEnv(
                     config.name,
                     relay_url or config.get("social.relay", DEFAULT_RELAY),
                     contacts_from_config(config.get("social.contacts")),
+                    identity=identity,
                 )
             )
         else:

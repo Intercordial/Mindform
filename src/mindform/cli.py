@@ -119,7 +119,9 @@ def cmd_cost(a: argparse.Namespace) -> int:
     led = Ledger()
     total = led.total()
     print(f"total real spend: ${total:.4f} of ${led.cap:.2f} cap")
-    for k, v in led.summary().items():
+    summary = led.summary()
+    summary["by_tag"] = {k: v for k, v in summary["by_tag"].items() if not k.startswith("w-")}  # skip wake ids
+    for k, v in summary.items():
         if v:
             print(f"{k}:")
             for name, c in sorted(v.items(), key=lambda kv: -kv[1]):

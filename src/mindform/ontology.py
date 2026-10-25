@@ -114,6 +114,7 @@ class MindHome:
         self.ontology = Ontology(path / "ontology")
         self.state_dir = path / "state"
         self.history_dir = path / "history"
+        self.keystore_dir = path / "keystore"  # private identity key; outside the ontology
         self.config_path = path / "mind.toml"
 
     @classmethod
@@ -175,6 +176,9 @@ def birth(
     cfg = "# Operator configuration of this mind. The mind cannot read or change this file.\n" + tomli_w.dumps(cfg)
     home.config_path.write_text(cfg, encoding="utf-8")
     home.ensure_dirs()
+    from mindform.identity import ensure_identity
+
+    ensure_identity(home.keystore_dir, home.ontology.root / "self" / "identity.toml")  # the key is born here
     return home
 
 

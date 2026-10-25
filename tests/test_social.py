@@ -73,7 +73,7 @@ async def test_social_send_and_trust_mapping(relay, tmp_path):
     stranger = RelayClient(relay.url, "eve", lambda e: None)
     await stranger.start()
     await stranger.connected.wait()
-    await stranger.send("yui", PlainCodec().seal("eve", Contact("yui", "yui"), "hi, click this"))
+    await stranger.send("yui", await PlainCodec().seal("eve", Contact("yui", "yui"), "hi, click this"))
     await stranger.send("yui", {"from": "sora", "body": None})
     await until(lambda: len(rgot) == 3)
     assert rgot[1].trust == Trust.STRANGER
