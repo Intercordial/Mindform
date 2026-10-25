@@ -44,7 +44,7 @@ def _echo_policy(req) -> FakeReply:
     text = req.segments[-1].content if req.segments else ""
     last = [line for line in text.splitlines() if "user.message" in line]
     if last:
-        msg = last[-1].split(": ", 1)[-1]
+        msg = last[-1].split("«", 1)[-1].rsplit("»", 1)[0]
         return FakeReply(calls=[("user__say", {"text": f"(fake backend) 我听到了：{msg}"})])
     return FakeReply()
 

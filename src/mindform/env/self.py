@@ -93,7 +93,7 @@ class SelfEnv(Env):
         return text
 
     def _check_organizer(self, rel: str, content: str) -> str:
-        if self._guard(self.ontology.resolve, rel) == self.ontology.resolve(ORGANIZER_PATH):
+        if self._guard(self.ontology.same_path, rel, ORGANIZER_PATH):
             try:
                 pol = parse_policy(content)
             except PolicyError as exc:
@@ -111,7 +111,7 @@ class SelfEnv(Env):
 
     def _append(self, args: dict[str, Any]) -> str:
         rel, content = args["path"], args["content"]
-        if self._guard(self.ontology.resolve, rel) == self.ontology.resolve(ORGANIZER_PATH):
+        if self._guard(self.ontology.same_path, rel, ORGANIZER_PATH):
             current = self.ontology.read_or(ORGANIZER_PATH)
             self._check_organizer(rel, current + content)
         self._guard(self.ontology.append, rel, content)
@@ -150,7 +150,7 @@ class SelfEnv(Env):
     def _delete(self, args: dict[str, Any]) -> str:
         rel = args["path"]
         p = self._guard(self.ontology.resolve, rel)
-        if self.ontology.is_readonly(rel) or p == self.ontology.resolve(ORGANIZER_PATH):
+        if self.ontology.is_readonly(rel) or self.ontology.same_path(rel, ORGANIZER_PATH):
             raise ActionError(f"{rel} cannot be deleted")
         if not p.is_file():
             raise ActionError(f"no such file: {rel}")

@@ -59,8 +59,8 @@ def test_system_and_user_mapping_and_params():
     tools = [ToolSpec("user__say", "Say something", SCHEMA)]
     body = build_request(MODEL, LLMRequest(SEGMENTS, [], tools, LLMParams(max_tokens=4000, effort="medium")))
     assert body["messages"] == [
-        {"role": "system", "content": "CONSTITUTION\n\nMEMORY"},
-        {"role": "user", "content": "MOOD\n\nPERCEPTIONS"},
+        {"role": "system", "content": "CONSTITUTION"},
+        {"role": "user", "content": "MEMORY\n\nMOOD\n\nPERCEPTIONS"},
     ]
     assert body["tools"] == [
         {"type": "function", "function": {"name": "user__say", "description": "Say something", "parameters": SCHEMA}}

@@ -75,8 +75,11 @@ async def run_wake(
     mind: str,
     max_steps: int = 12,
     on_step: Callable[[str, Any], None] | None = None,
+    out: WakeOutcome | None = None,
 ) -> WakeOutcome:
-    out = WakeOutcome(model=backend.name)
+    """Run one wake. Pass `out` to keep partial progress if this coroutine is cancelled or raises."""
+    out = out if out is not None else WakeOutcome()
+    out.model = backend.name
     for step in range(max_steps):
         req = LLMRequest(segments=segments, turns=list(out.turns), tools=tools, params=params)
         if backend.is_real and ledger is not None:
@@ -131,8 +134,18 @@ async def run_wake(
         if not resp.tool_calls:
             break
         results: list[ToolResult] = []
+        truncated = resp.stop_reason in ("max_tokens", "refusal")
         for call in resp.tool_calls:
             qualified = from_wire(call.name)
+            if truncated or "__invalid_json__" in call.args:
+                why = (
+                    "your output was cut off before this call was complete; nothing was executed — retry, shorter"
+                    if truncated
+                    else "the arguments were not valid JSON; nothing was executed — retry with valid arguments"
+                )
+                results.append(ToolResult(call.id, call.name, why, True))
+                out.actions.append(ActionRecord(qualified, {}, why, True))
+                continue
             if on_step:
                 on_step("action", {"name": qualified, "args": call.args})
             try:

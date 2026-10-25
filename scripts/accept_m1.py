@@ -35,7 +35,7 @@ from mindform.house import House
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
-from mindform.ontology import MindHome, birth
+from mindform.ontology import birth
 from mindform.paths import REPO_ROOT, runs_dir
 
 PARTNER = {"sora": ("yui", "结衣"), "yui": ("sora", "空")}
@@ -61,9 +61,16 @@ def fake_policy(me: str):
                 calls.append(("social__send", {"to": other, "text": f"第{n + 1}句：（{me}写的歌词）"}))
             if n >= 6 and not state["noted"]:
                 state["noted"] = True
-                calls.append(("self__write", {"path": f"memory/notes/{other}.md",
-                                              "content": f"---\nname: {other}\ndescription: 伙伴\ntype: about-other\n"
-                                                         f"---\n{other} 和我一起写了秋天的歌。\n"}))
+                calls.append(
+                    (
+                        "self__write",
+                        {
+                            "path": f"memory/notes/{other}.md",
+                            "content": f"---\nname: {other}\ndescription: 伙伴\ntype: about-other\n"
+                            f"---\n{other} 和我一起写了秋天的歌。\n",
+                        },
+                    )
+                )
             return FakeReply(calls=calls)
         if "user.message" in percs:
             return FakeReply(calls=[("user__say", {"text": "我在呢！"})])
@@ -110,8 +117,11 @@ class Scenario:
         state = self.homes["sora"].state_dir / "time"
         state.mkdir(parents=True, exist_ok=True)
         due = self.clock.now() + (20 if self.real else 30)
-        data = {"last_heartbeat": None, "heartbeats": 0,
-                "alarms": [{"id": "alarm-seed", "due": due, "note": SEED, "set_at": self.clock.now() - 3600}]}
+        data = {
+            "last_heartbeat": None,
+            "heartbeats": 0,
+            "alarms": [{"id": "alarm-seed", "due": due, "note": SEED, "set_at": self.clock.now() - 3600}],
+        }
         (state / "time.json").write_text(json.dumps(data))
 
     def notes_about_other(self, name: str) -> list[str]:
@@ -126,40 +136,68 @@ class Scenario:
     async def run(self) -> bool:
         before = {n: self.notes_about_other(n) for n in self.homes}
         self.seed_alarm()
-        house = House(list(self.homes.values()), relay_port=0, heartbeat_seconds=self.heartbeat, clock=self.clock,
-                      backends={n: self.backends(n) for n in self.homes}, journals=self.journals, ledger=self.ledger)
+        house = House(
+            list(self.homes.values()),
+            relay_port=0,
+            heartbeat_seconds=self.heartbeat,
+            clock=self.clock,
+            backends={n: self.backends(n) for n in self.homes},
+            journals=self.journals,
+            ledger=self.ledger,
+        )
         await house.start()
         minds = house.minds
         t_limit = 900 if self.real else 30
 
         def msg_wakes() -> int:
-            return sum(1 for m in minds.values() for ep in m.history.all()
-                       if any(p["source"] == "social" for p in ep["perceptions"]))
+            return sum(
+                1
+                for m in minds.values()
+                for ep in m.history.all()
+                if any(p["source"] == "social" for p in ep["perceptions"])
+            )
 
         try:
             await until(lambda: msg_wakes() >= 5, t_limit)
             # give both a quiet moment (and, in real mode, a heartbeat) to tend memory
             if self.real:
                 hb0 = {n: m.env.get("time").heartbeats for n, m in minds.items()}
-                await until(lambda: all(m.env.get("time").heartbeats > hb0[n] for n, m in minds.items())
-                            and not any(m.busy for m in minds.values()), 400)
+                await until(
+                    lambda: (
+                        all(m.env.get("time").heartbeats > hb0[n] for n, m in minds.items())
+                        and not any(m.busy for m in minds.values())
+                    ),
+                    400,
+                )
             else:
                 await until(lambda: all(self.notes_about_other(n) for n in self.homes), 15)
             await until(lambda: not any(m.busy for m in minds.values()), 120)
         finally:
             await house.stop()
         n_msg = msg_wakes()
-        senders = {n: sum(1 for ep in m.history.all() for a in ep["actions"] if a["name"] == "social.send")
-                   for n, m in minds.items()}
-        self.check("1 unattended exchange", n_msg >= 5 and all(senders.values()),
-                   f"{n_msg} wakes triggered by partner messages; messages sent: {senders}")
+        senders = {
+            n: sum(1 for ep in m.history.all() for a in ep["actions"] if a["name"] == "social.send")
+            for n, m in minds.items()
+        }
+        self.check(
+            "1 unattended exchange",
+            n_msg >= 5 and all(senders.values()),
+            f"{n_msg} wakes triggered by partner messages; messages sent: {senders}",
+        )
         after = {n: self.notes_about_other(n) for n in self.homes}
         new = {n: sorted(set(after[n]) - set(before[n])) or after[n] for n in self.homes}
-        self.check("2 memory of each other", all(after.values()) and not any(before.values()),
-                   f"notes mentioning the partner: {new}")
+        self.check(
+            "2 memory of each other",
+            all(after.values()) and not any(before.values()),
+            f"notes mentioning the partner: {new}",
+        )
 
-        r = subprocess.run([sys.executable, "-m", "pytest", "-q", str(REPO_ROOT / "tests" / "test_compose.py")],
-                           capture_output=True, text=True, cwd=REPO_ROOT)
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", str(REPO_ROOT / "tests" / "test_compose.py")],
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+        )
         last = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-200:]
         self.check("3 composition tests", r.returncode == 0, last)
 
@@ -167,8 +205,11 @@ class Scenario:
         spent = self.ledger.total() - self.spend0
         ok = all(r[1] for r in self.results)
         self.runs.mkdir(parents=True, exist_ok=True)
-        (self.runs / "report.json").write_text(json.dumps(
-            {"real": self.real, "results": self.results, "spend_usd": round(spent, 4)}, ensure_ascii=False, indent=2))
+        (self.runs / "report.json").write_text(
+            json.dumps(
+                {"real": self.real, "results": self.results, "spend_usd": round(spent, 4)}, ensure_ascii=False, indent=2
+            )
+        )
         print(f"\n{'ALL PASS' if ok else 'SOME CHECKS FAILED'} · spend ${spent:.4f} · logs {self.runs}")
         if not self.real and not self.keep and ok:
             shutil.rmtree(self.root, ignore_errors=True)
@@ -181,11 +222,24 @@ class Scenario:
         if self.real:
             be = self.backends("sora")
         else:
-            fb = FakeBackend(lambda req: FakeReply() if req.turns else
-                             FakeReply(calls=[("user__say", {"text": "我在呢，只是现在联系不上伙伴们。"})]))
+            fb = FakeBackend(
+                lambda req: (
+                    FakeReply()
+                    if req.turns
+                    else FakeReply(calls=[("user__say", {"text": "我在呢，只是现在联系不上伙伴们。"})])
+                )
+            )
             be = {"interactive": fb, "background": fb}
-        mind = build_mind(self.homes["sora"], frontends=[fe], backends=be, clock=self.clock, heartbeat_seconds=0,
-                          journal=self.journals["sora"], ledger=self.ledger, without=["social"])
+        mind = build_mind(
+            self.homes["sora"],
+            frontends=[fe],
+            backends=be,
+            clock=self.clock,
+            heartbeat_seconds=0,
+            journal=self.journals["sora"],
+            ledger=self.ledger,
+            without=["social"],
+        )
         await mind.start()
         try:
             await until(lambda: fe._on_message is not None, 5)

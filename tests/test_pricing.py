@@ -41,9 +41,12 @@ def test_backend_prefix_is_accepted():
     assert cost_usd("anthropic:claude-opus-5-5", u) == pytest.approx(4.0)
 
 
-def test_unknown_model_raises():
+def test_unknown_model_raises_when_strict_and_is_charged_dearly_otherwise():
     with pytest.raises(UnknownModel):
-        cost_usd("gpt-9", Usage(input_tokens=1))
+        cost_usd("gpt-9", Usage(input_tokens=1), strict=True)
+    # a response that was already billed (e.g. by a fallback model) is still accounted, at the dearest rate
+    u = Usage(input_tokens=1_000_000)
+    assert cost_usd("gpt-9", u) >= max(cost_usd(m, u) for m in ("claude-opus-5-5", "claude-haiku-5-5"))
 
 
 def test_deepseek_peak_and_off_peak():

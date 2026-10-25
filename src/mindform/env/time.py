@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime
 from typing import Any
 
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
 from mindform.perception import Modality, StreamSpec, new_id
 
+log = logging.getLogger("mindform.env.time")
+
+MAX_SLEEP_CHUNK_S = 60.0
 MIN_ALARM_S = 30
 MAX_ALARM_S = 30 * 86400
 
@@ -141,19 +145,24 @@ class TimeEnv(Env):
         clock = self.ctx.clock
         if self.heartbeat_seconds <= 0:
             return
-        first = True
+        due = self._next_heartbeat_at()
+        assert due is not None
+        if due <= clock.now():
+            due = clock.now() + self.startup_delay  # overdue after downtime: beat soon after start
         while True:
-            due = self._next_heartbeat_at()
-            assert due is not None
-            wait = due - clock.now()
-            if first and wait <= 0:
-                wait = self.startup_delay  # overdue after downtime: beat soon after start
-            first = False
-            await clock.sleep(wait)
-            self.heartbeats += 1
-            self.last_heartbeat = clock.now()
-            self._save()
-            self.emit("heartbeat", "tick", {"text": "heartbeat", "n": self.heartbeats})
+            try:
+                # sleep in short chunks against the wall clock, so suspend/resume cannot delay a beat for hours
+                while (remaining := due - clock.now()) > 0:
+                    await clock.sleep(min(remaining, MAX_SLEEP_CHUNK_S))
+                self.heartbeats += 1
+                self.last_heartbeat = clock.now()
+                self._save()
+                self.emit("heartbeat", "tick", {"text": "heartbeat", "n": self.heartbeats})
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a failing beat must not stop future beats
+                log.exception("heartbeat failed")
+            due = max(self._next_heartbeat_at() or 0.0, clock.now() + 1.0)
 
     _started_at: float = 0.0
 
@@ -176,7 +185,7 @@ class TimeEnv(Env):
                 continue
             nxt = min((a["due"] for a in self.alarms), default=None)
             self._alarm_changed.clear()
-            timeout = None if nxt is None else max(0.0, nxt - now)
+            timeout = MAX_SLEEP_CHUNK_S if nxt is None else min(max(0.0, nxt - now), MAX_SLEEP_CHUNK_S)
             sleeper = asyncio.create_task(clock.sleep(timeout)) if timeout is not None else None
             waiter = asyncio.create_task(self._alarm_changed.wait())
             _done, pending = await asyncio.wait(

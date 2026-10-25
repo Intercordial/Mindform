@@ -17,8 +17,9 @@ byte-identical between wakes.
   so the mind can change how its own context is assembled (recursive
   self-modification through the self environment).
 - **[O-2]** Segments are emitted in tier order: all `stable`, then all `semi`,
-  then all `dynamic`. Stable and semi segments form the system prompt; dynamic
-  segments form the first user message of the wake.
+  then all `dynamic`. Only stable segments (framework- and mind-authored text)
+  form the system prompt; semi and dynamic segments, in that order, open the
+  first user message of the wake. Cache breakpoints work the same in both.
 - **[O-3]** The constitution segment is always first, whatever the policy says.
 - **[O-4]** A policy must contain the `wake:perceptions` source. A policy that
   fails validation is rejected when written through the self environment
@@ -31,10 +32,11 @@ byte-identical between wakes.
 - **[O-6]** Stable segments must be byte-identical across wakes unless the
   underlying files or environment configuration changed: no timestamps,
   random ids or unordered collections in them.
-- **[O-8]** Sources whose content changes every wake or comes from outside the
-  mind (the perceptions, environment state, recalled notes, today's diary) are
-  only allowed in the dynamic tier, so external text never becomes part of the
-  system prompt.
+- **[O-8]** External text never becomes part of the system prompt: sources
+  whose content changes every wake or comes from outside the mind (the
+  perceptions, environment state, recalled notes, today's diary) are only
+  allowed in the dynamic tier, the history source may not be stable, and text
+  from others is rendered as quoted, single-line, length-capped data.
 - **[O-7]** The recent-history source is incremental: one segment per past
   wake with absolute timestamps, inside a window whose start only moves in
   jumps, so between most consecutive wakes the earlier history segments are

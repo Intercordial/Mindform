@@ -27,6 +27,7 @@ and search/fetch charges, none of which Mindform uses.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -120,9 +121,19 @@ def price_for(model: str, usage: Usage | None = None, *, at: datetime | None = N
     return price
 
 
-def cost_usd(model: str, usage: Usage, *, at: datetime | None = None) -> float:
-    """Cost of one request. `at` (default: now) only matters for time-of-day pricing."""
-    p = price_for(model, usage, at=at)
+def cost_usd(model: str, usage: Usage, *, at: datetime | None = None, strict: bool = False) -> float:
+    """Cost of one request. `at` (default: now) only matters for time-of-day pricing.
+
+    For a model without a price (e.g. a server-side fallback target) the most expensive known rates are used
+    and a warning is logged, so a response that was already billed is never left out of the ledger.
+    """
+    try:
+        p = price_for(model, usage, at=at)
+    except UnknownModel:
+        if strict:
+            raise
+        logging.getLogger("mindform.llm.pricing").warning("no price for %r; charging the dearest known rates", model)
+        p = max((price_for(m, usage, at=at) for m in PRICES), key=lambda x: x.output)
     write_1h = min(usage.cache_write_1h_tokens, usage.cache_write_tokens)
     write_5m = usage.cache_write_tokens - write_1h
     total = (

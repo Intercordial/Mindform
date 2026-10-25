@@ -156,6 +156,10 @@ class Env:
                 out = await out
         except ActionError as exc:
             return ActionResult(str(exc), is_error=True)
+        except (KeyError, TypeError, ValueError) as exc:  # malformed arguments from the model
+            return ActionResult(
+                f"invalid arguments for {self.name}.{action}: {type(exc).__name__}: {exc}", is_error=True
+            )
         return out if isinstance(out, ActionResult) else ActionResult(str(out))
 
 

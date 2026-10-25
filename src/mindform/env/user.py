@@ -30,11 +30,16 @@ class StdioFrontend(Frontend):
 
     async def run(self, on_message: Callable[[str], None]) -> None:
         loop = asyncio.get_running_loop()
-        while True:
-            line = await loop.run_in_executor(None, sys.stdin.readline)
-            if not line:
-                return
-            line = line.strip()
+        reader = asyncio.StreamReader()
+        try:  # a cancellable reader, so stopping never waits for the next Enter
+            await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+        except (ValueError, OSError):  # stdin is not a pipe/tty (e.g. a file): fall back to a thread
+            while line := await loop.run_in_executor(None, sys.stdin.readline):
+                if line.strip():
+                    on_message(line.strip())
+            return
+        while raw := await reader.readline():
+            line = raw.decode("utf-8", errors="replace").strip()
             if line:
                 on_message(line)
 

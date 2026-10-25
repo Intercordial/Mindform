@@ -37,8 +37,17 @@ class House:
     extra_envs: dict[str, list[Env]] = field(default_factory=dict)
     relay: RelayServer | None = None
     minds: dict[str, Mind] = field(default_factory=dict)
+    _started: list[Mind] = field(default_factory=list)
 
     async def start(self) -> None:
+        """Start the relay and all minds; if anything fails, stop what already started and re-raise."""
+        try:
+            await self._start()
+        except BaseException:
+            await self.stop()
+            raise
+
+    async def _start(self) -> None:
         if len(self.homes) > MAX_RESIDENT_MINDS:
             raise ValueError(f"at most {MAX_RESIDENT_MINDS} resident minds")
         relay_url = f"ws://{self.relay_host}:{self.relay_port}/relay"
@@ -62,12 +71,15 @@ class House:
             self.minds[home.name] = mind
         for mind in self.minds.values():
             await mind.start()
+            self._started.append(mind)
 
     async def stop(self) -> None:
-        for mind in self.minds.values():
+        for mind in reversed(self._started):
             await mind.stop()
+        self._started.clear()
         if self.relay:
             await self.relay.stop()
+            self.relay = None
 
     async def run_forever(self) -> None:
         await self.start()

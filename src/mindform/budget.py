@@ -35,16 +35,22 @@ class Ledger:
         self.cap = cap_usd if cap_usd is not None else float(env_cap) if env_cap else DEFAULT_CAP_USD
         self.margin = margin_usd if margin_usd is not None else min(DEFAULT_MARGIN_USD, self.cap / 10)
         self._warned = False
+        self._cached: tuple[int, float] = (-1, 0.0)
 
     def total(self) -> float:
+        """Sum of all recorded spend; cached by file size (the ledger is append-only)."""
         if not self.path.exists():
             return 0.0
+        size = self.path.stat().st_size
+        if size == self._cached[0]:
+            return self._cached[1]
         total = 0.0
-        with self.path.open() as f:
+        with self.path.open(encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:
                     total += float(json.loads(line).get("cost_usd", 0.0))
+        self._cached = (size, total)
         return total
 
     def check(self) -> float:
@@ -69,7 +75,7 @@ class Ledger:
             "cost_usd": round(cost_usd, 8),
             "tag": tag,
         }
-        with self.path.open("a") as f:
+        with self.path.open("a", encoding="utf-8") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             f.write(json.dumps(entry, sort_keys=True) + "\n")
             fcntl.flock(f, fcntl.LOCK_UN)

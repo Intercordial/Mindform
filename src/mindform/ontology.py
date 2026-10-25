@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import tempfile
 import tomllib
@@ -21,6 +22,7 @@ import tomli_w
 from mindform.paths import assets_dir, minds_dir, prefab_dir
 
 READONLY_PATHS = frozenset({"self/identity.toml"})
+MIND_NAME_RE = re.compile(r"^[a-z][a-z0-9_\-]{0,31}$")
 ORGANIZER_PATH = "organizer.toml"
 
 
@@ -43,7 +45,19 @@ class Ontology:
         return p.resolve().relative_to(self.root).as_posix()
 
     def is_readonly(self, rel: str) -> bool:
-        return self.relpath(self.resolve(rel)) in READONLY_PATHS
+        return self.same_path(rel, *READONLY_PATHS)
+
+    def same_path(self, rel: str, *candidates: str) -> bool:
+        """Path equality that also holds on case-insensitive filesystems (macOS): casefold + samefile."""
+        p = self.resolve(rel)
+        key = self.relpath(p).casefold()
+        for c in candidates:
+            q = self.resolve(c)
+            if key == self.relpath(q).casefold():
+                return True
+            if p.exists() and q.exists() and os.path.samefile(p, q):
+                return True
+        return False
 
     def read(self, rel: str) -> str:
         p = self.resolve(rel)
@@ -59,7 +73,7 @@ class Ontology:
 
     def write(self, rel: str, content: str) -> Path:
         p = self.resolve(rel)
-        if self.relpath(p) in READONLY_PATHS:
+        if self.is_readonly(rel):
             raise OntologyError(f"{rel} is read-only")
         if p == self.root or p.is_dir():
             raise OntologyError(f"{rel} is a directory")
@@ -77,7 +91,7 @@ class Ontology:
 
     def append(self, rel: str, content: str) -> Path:
         p = self.resolve(rel)
-        if self.relpath(p) in READONLY_PATHS:
+        if self.is_readonly(rel):
             raise OntologyError(f"{rel} is read-only")
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as f:
@@ -140,6 +154,10 @@ def birth(
     now: datetime | None = None,
 ) -> MindHome:
     """Create a new mind home from a prefab directory (`prefab/<id>/ontology`)."""
+    if not MIND_NAME_RE.match(name):
+        raise ValueError(
+            f"invalid mind name {name!r}: use 1-32 lowercase letters, digits, '_' or '-', starting with a letter"
+        )
     home = MindHome.named(name, root)
     if home.path.exists():
         if not force:
@@ -168,6 +186,12 @@ def birth(
     for k, v in {"name": name, "owner": owner, "display_name": display}.items():
         cfg_text = cfg_text.replace("{{" + k + "}}", _toml_escape(v))
     cfg = tomllib.loads(cfg_text)
+    from mindform.clock import local_timezone_name
+
+    if "timezone" not in cfg and (tzname := local_timezone_name()):
+        cfg["timezone"] = (
+            tzname  # explicit, so local time keeps daylight-saving rules; edit if the owner lives elsewhere
+        )
     if meta.get("voice"):
         cfg["voice"] = {k: v for k, v in meta["voice"].items() if isinstance(v, (str, int, float))}
     extra = src / "mind.extra.toml"

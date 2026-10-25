@@ -77,6 +77,11 @@ class RateLimiter:
                 self._keys.setdefault(k, deque()).append(now)
 
 
+PARK_MAX_LINES = 1000  # per parking file (pending / quarantine)
+PARK_PER_SENDER_PER_HOUR = 20
+PARK_GLOBAL_PER_HOUR = 200
+
+
 def rate_key(p: Perception) -> str | None:
     """System perceptions (heartbeats, alarms) only count against the global limit."""
     return None if p.trust == Trust.SYSTEM else f"{p.source}:{p.sender or ''}"
@@ -141,6 +146,12 @@ class Inbox:
         return WakeInput(wake_id, [p for _, p in items], coalesced, dropped)
 
 
+def _describe_error(error: str | None, requeued: bool) -> str | None:
+    if error and requeued:
+        return error + " — perceptions requeued"
+    return error
+
+
 @dataclass
 class Router:
     """Chooses a backend per wake: interactive (owner conversation) or background."""
@@ -192,6 +203,10 @@ class Mind:
         self.paused_reason: str | None = None
         self._task: asyncio.Task | None = None
         self._deferred: asyncio.Task | None = None
+        self._failures = 0  # consecutive wakes that failed before acting (for retry backoff)
+        self._parked: dict[str, int] = {}
+        self._park_dropped = 0
+        self._park_limiter = RateLimiter(PARK_PER_SENDER_PER_HOUR, PARK_GLOBAL_PER_HOUR, self.clock)
         self._stopping = False
         self.wake_listeners: list[Callable[[Episode], None]] = []
 
@@ -211,7 +226,11 @@ class Mind:
             )
 
         self._restore_inbox()
-        await self.env.start(make_ctx)
+        try:
+            await self.env.start(make_ctx)
+        except BaseException:
+            await self.env.stop()  # stop the modules that did start
+            raise
         self.journal.event("start", envs=[m.name for m in self.env.modules])
         self._task = asyncio.create_task(self._loop(), name=f"mind:{self.name}")
 
@@ -241,20 +260,30 @@ class Mind:
         """Perceptions still buffered at shutdown (e.g. a fired alarm) are handed to the next run."""
         batch = self.inbox.drain("persist")
         if batch.perceptions:
-            with self._inbox_path().open("w", encoding="utf-8") as f:
-                for p in batch.perceptions:
-                    f.write(dumps(p.to_json()) + "\n")
+            tmp = self._inbox_path().with_suffix(".tmp")
+            tmp.write_text("".join(dumps(p.to_json()) + "\n" for p in batch.perceptions), encoding="utf-8")
+            tmp.replace(self._inbox_path())
 
     def _restore_inbox(self) -> None:
         path = self._inbox_path()
         if not path.exists():
             return
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
+        bad = 0
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
                 p = Perception.from_json(json.loads(line))
-                if f"{p.source}.{p.stream}" in self.inbox.buffers:
-                    self.inbox.put(p, wake=True)
-        path.unlink()
+            except (ValueError, KeyError, TypeError):
+                bad += 1
+                continue
+            if f"{p.source}.{p.stream}" in self.inbox.buffers:
+                self.inbox.put(p, wake=True)
+        if bad:
+            log.warning("%s: %d unreadable buffered perceptions kept in inbox.jsonl.bad", self.name, bad)
+            path.replace(path.with_suffix(".jsonl.bad"))
+        else:
+            path.unlink()
 
     # ---- perception -------------------------------------------------------------
     def perceive(self, p: Perception) -> Decision:
@@ -264,12 +293,43 @@ class Mind:
             if retry > 0:
                 self._wake_later(retry)
         elif decision in (Decision.PENDING, Decision.QUARANTINE):
-            path = self.home.state_dir / f"{decision}.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as f:
-                f.write(dumps(p.to_json()) + "\n")
-        self.journal.event("perception", decision=str(decision), perception=p.to_json())
+            if not self._park(decision, p):
+                decision = Decision.DROP
+        record = p.to_json()
+        if decision != Decision.WAKE and decision != Decision.QUEUE:
+            record["payload"] = {k: (v[:500] if isinstance(v, str) else v) for k, v in p.payload.items()}
+        self.journal.event("perception", decision=str(decision), perception=record)
         return decision
+
+    def _park(self, decision: Decision, p: Perception) -> bool:
+        """Store a stranger/suspicious perception, within flood limits (per sender, global, file size)."""
+        path = self.home.state_dir / f"{decision}.jsonl"
+        if str(decision) not in self._parked:
+            self._parked[str(decision)] = (
+                sum(1 for _ in path.open(encoding="utf-8", errors="replace")) if path.exists() else 0
+            )
+        if self._parked[str(decision)] >= PARK_MAX_LINES and path.exists():  # entries may have been read since
+            self._parked[str(decision)] = sum(1 for _ in path.open(encoding="utf-8", errors="replace"))
+        if self._parked[str(decision)] >= PARK_MAX_LINES or self._park_limiter.retry_after(rate_key(p)) > 0:
+            self._park_dropped += 1
+            if self._park_dropped in (1, 10, 100) or self._park_dropped % 1000 == 0:
+                log.warning("%s: dropped %d parked perceptions (flood limit)", self.name, self._park_dropped)
+            return False
+        self._park_limiter.consume({rate_key(p)})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(dumps(p.to_json()) + "\n")
+        self._parked[str(decision)] += 1
+        return True
+
+    def _requeue(self, batch: WakeInput) -> None:
+        """Put a batch back (front of the queue order is kept by arrival sequence) and retry with backoff."""
+        self._failures += 1
+        for p in batch.perceptions:
+            if f"{p.source}.{p.stream}" in self.inbox.buffers:
+                self.inbox.put(p, wake=False)
+        if not self._stopping:
+            self._wake_later(min(60.0 * 2 ** (self._failures - 1), 1800.0))
 
     def _wake_later(self, delay: float) -> None:
         """A rate-limited perception still gets handled: wake once the limit allows."""
@@ -318,8 +378,9 @@ class Mind:
         route = self._route(batch)
         backend = self.router.pick(route)
         self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
-        outcome: WakeOutcome | None = None
+        outcome = WakeOutcome(model=backend.name)
         error: str | None = None
+        requeue = False
         try:
             segments = self.organizer.organize(batch)
             self.journal.event(
@@ -345,14 +406,25 @@ class Mind:
                 mind=self.name,
                 max_steps=self.max_steps,
                 on_step=on_step,
+                out=outcome,
             )
             if outcome.budget_exceeded:
                 self.paused_reason = outcome.error
                 log.error("%s: %s", self.name, outcome.error)
+            # nothing was done (e.g. the provider was down): give the perceptions back and try again later
+            # (also on budget exhaustion: the perceptions wait in the inbox while the mind is paused)
+            requeue = bool(outcome.error) and not outcome.actions
+        except asyncio.CancelledError:
+            error = "interrupted (the mind was stopped during this wake)"
+            requeue = not outcome.actions
+            raise
         except Exception as exc:  # noqa: BLE001 - recorded in the episode, the mind keeps running
             log.exception("%s: wake %s crashed", self.name, batch.wake_id)
             error = f"internal error: {type(exc).__name__}: {exc}"
+            requeue = not outcome.actions
         finally:
+            if requeue:
+                self._requeue(batch)
             ep = Episode(
                 wake_id=batch.wake_id,
                 started=started,
@@ -360,15 +432,17 @@ class Mind:
                 route=route,
                 model=backend.name,
                 perceptions=[p.to_json() for p in batch.perceptions],
-                actions=outcome.actions if outcome else [],
-                thoughts=outcome.thoughts if outcome else [],
-                usage=outcome.usage.to_json() if outcome else {},
-                cost_usd=outcome.cost_usd if outcome else 0.0,
-                steps=outcome.steps if outcome else 0,
-                error=error or (outcome.error if outcome else None),
+                actions=outcome.actions,
+                thoughts=outcome.thoughts,
+                usage=outcome.usage.to_json(),
+                cost_usd=outcome.cost_usd,
+                steps=outcome.steps,
+                error=_describe_error(error or outcome.error, requeue),
                 coalesced=batch.coalesced,
                 dropped=batch.dropped,
             )
+            if not requeue:
+                self._failures = 0
             self.history.append(ep)
             self.wakes += 1
             self.journal.event(

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
+import signal
 import sys
 import textwrap
 
@@ -27,6 +29,22 @@ def _setup_logging(mind: str | None, verbose: bool) -> None:
     sh.setLevel(logging.INFO if verbose else logging.WARNING)
     handlers.append(sh)
     logging.basicConfig(level=logging.INFO, handlers=handlers, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+def run_graceful(coro_factory) -> None:
+    """Run until done, Ctrl-C or SIGTERM; cancellation lets minds stop cleanly (and persist their inbox)."""
+
+    async def main() -> None:
+        task = asyncio.create_task(coro_factory())
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with contextlib.suppress(NotImplementedError, RuntimeError):
+                loop.add_signal_handler(sig, task.cancel)
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(main())
 
 
 def cmd_birth(a: argparse.Namespace) -> int:
@@ -52,10 +70,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         "Type to talk; Ctrl-C to stop.",
         flush=True,
     )
-    try:
-        asyncio.run(mind.run_forever())
-    except KeyboardInterrupt:
-        pass
+    run_graceful(mind.run_forever)
     return 0
 
 
@@ -79,10 +94,7 @@ def cmd_up(a: argparse.Namespace) -> int:
         + ". Ctrl-C to stop.",
         flush=True,
     )
-    try:
-        asyncio.run(house.run_forever())
-    except KeyboardInterrupt:
-        pass
+    run_graceful(house.run_forever)
     return 0
 
 

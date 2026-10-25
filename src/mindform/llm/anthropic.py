@@ -154,10 +154,14 @@ def _enforce_breakpoint_rules(system: list[dict[str, Any]], messages: list[dict[
     sys_bps = [b for b in system if "cache_control" in b]
     msg_bps = [b for m in messages for b in m["content"] if "cache_control" in b]
     while len(sys_bps) + len(msg_bps) > MAX_BREAKPOINTS:
-        # Drop the earliest message breakpoint, but keep the moving one (the last) while possible;
-        # only then the earliest system breakpoint.
-        droppable = len(msg_bps) - (1 if moving else 0)
-        victim = msg_bps.pop(0) if droppable > 0 else sys_bps.pop(0)
+        # Drop a non-moving message breakpoint first (5m ones before 1h ones, earliest first), keeping the moving
+        # one (the last) while possible; only then the earliest system breakpoint.
+        candidates = msg_bps[:-1] if moving else list(msg_bps)
+        if candidates:
+            victim = next((b for b in candidates if _ttl_of(b) == "5m"), candidates[0])
+            msg_bps.remove(victim)
+        else:
+            victim = sys_bps.pop(0)
         del victim["cache_control"]
         log.debug("dropped a cache breakpoint to stay within %d", MAX_BREAKPOINTS)
     later_1h = False
@@ -181,10 +185,12 @@ def build_request(
     system: list[dict[str, Any]] = []
     first_user: list[dict[str, Any]] = []
     for seg in ordered(req.segments):
-        if seg.tier == Tier.DYNAMIC:
-            _add_segment(first_user, seg, allow_images=True)
-        else:
+        # Only stable segments (framework- and mind-authored, no outside text) form the system prompt; semi and
+        # dynamic segments open the first user message, semi first, so their breakpoints still cache a prefix.
+        if seg.tier == Tier.STABLE:
             _add_segment(system, seg, allow_images=False)
+        else:
+            _add_segment(first_user, seg, allow_images=seg.tier == Tier.DYNAMIC)
 
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": first_user or [{"type": "text", "text": EMPTY_USER_TEXT}]}

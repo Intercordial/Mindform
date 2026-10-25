@@ -18,7 +18,7 @@ def reply_policy(req):
     if req.turns:
         return FakeReply()
     text = req.segments[-1].content
-    msgs = [line.split(": ", 1)[1] for line in text.splitlines() if "user.message" in line]
+    msgs = [line.split("«", 1)[1].rsplit("»", 1)[0] for line in text.splitlines() if "user.message" in line]
     if msgs:
         return FakeReply(calls=[("user__say", {"text": "收到: " + " | ".join(msgs)})])
     return FakeReply(text="(rest)")

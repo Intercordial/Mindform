@@ -58,23 +58,44 @@ class Episode:
 
 
 class History:
+    """Episode records, parsed once and then kept in memory (reloaded if the file changes behind our back)."""
+
     def __init__(self, dir: Path) -> None:
         self.dir = dir
         self.path = dir / "episodes.jsonl"
+        self._cache: list[dict[str, Any]] = []
+        self._size = -1
+
+    def _load(self) -> list[dict[str, Any]]:
+        size = self.path.stat().st_size if self.path.exists() else 0
+        if size != self._size:
+            self._cache = []
+            if size:
+                for line in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.strip():
+                        try:
+                            self._cache.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            continue  # a torn last line from a crash
+            self._size = size
+        return self._cache
 
     def append(self, ep: Episode) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
+        self._load()
+        line = dumps(ep.to_json()) + "\n"
         with self.path.open("a", encoding="utf-8") as f:
-            f.write(dumps(ep.to_json()) + "\n")
+            f.write(line)
+        self._cache.append(json.loads(line))
+        self._size = self.path.stat().st_size
 
     def recent(self, n: int) -> list[dict[str, Any]]:
-        if n <= 0 or not self.path.exists():
+        if n <= 0:
             return []
-        lines = self.path.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines[-n:] if line.strip()]
+        return list(self._load()[-n:])
 
     def all(self) -> list[dict[str, Any]]:
-        return self.recent(10**9)
+        return list(self._load())
 
     def last_wake_ts(self) -> float | None:
         last = self.recent(1)

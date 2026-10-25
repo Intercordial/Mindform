@@ -106,8 +106,8 @@ def build_request(model: str, req: LLMRequest, *, thinking: bool = True) -> dict
     user_parts: list[dict[str, Any]] = []
     has_images = False
     for seg in ordered(req.segments):
-        if seg.tier == Tier.DYNAMIC:
-            for img in seg.images:
+        if seg.tier != Tier.STABLE:  # semi + dynamic open the user message; only stable is system
+            for img in seg.images if seg.tier == Tier.DYNAMIC else ():
                 has_images = True
                 url = f"data:{img['media_type']};base64,{img['data']}"
                 user_parts.append({"type": "image_url", "image_url": {"url": url}})

@@ -66,16 +66,16 @@ class Journal:
 
     def llm_call(self, entry: dict[str, Any]) -> None:
         entry = {"ts": time.time(), "mind": self.mind, **entry}
-        with self.llm_path.open("a") as f:
+        with self.llm_path.open("a", encoding="utf-8") as f:
             f.write(dumps(entry) + "\n")
 
     def event(self, kind: str, **data: Any) -> None:
         entry = {"ts": time.time(), "mind": self.mind, "kind": kind, **data}
-        with self.events_path.open("a") as f:
+        with self.events_path.open("a", encoding="utf-8") as f:
             f.write(dumps(entry) + "\n")
 
     def last_calls(self, n: int = 1) -> list[dict[str, Any]]:
         if not self.llm_path.exists():
             return []
-        lines = self.llm_path.read_text().splitlines()
+        lines = self.llm_path.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines[-n:] if line.strip()]

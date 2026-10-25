@@ -87,22 +87,30 @@ def loop_turns(provider=NAME):
 
 def test_segments_map_to_system_blocks_and_first_user_message():
     kw = build_request(OPUS, LLMRequest(default_segments(), [], []))
+    # only stable segments form the system prompt; semi opens the first user message
     assert kw["system"] == [
         {"type": "text", "text": "CONSTITUTION"},
         {"type": "text", "text": "ENV DOCS", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
-        {"type": "text", "text": "MEMORY INDEX", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
     ]
     assert kw["messages"] == [
-        {"role": "user", "content": [{"type": "text", "text": "MOOD"}, {"type": "text", "text": "PERCEPTIONS"}]}
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "MEMORY INDEX", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+                {"type": "text", "text": "MOOD"},
+                {"type": "text", "text": "PERCEPTIONS"},
+            ],
+        }
     ]
     # no turns -> no moving breakpoint
-    assert breakpoints(kw) == [("system[1]", "1h"), ("system[2]", "1h")]
+    assert breakpoints(kw) == [("system[1]", "1h"), ("messages[0][0]", "1h")]
 
 
 def test_segments_are_tier_ordered_defensively():
     segs = [seg("dynamic", "wake", "W"), seg("semi", "m", "M"), seg("stable", "c", "C")]
     kw = build_request(OPUS, LLMRequest(segs, [], []))
-    assert [b["text"] for b in kw["system"]] == ["C", "M"]
+    assert [b["text"] for b in kw["system"]] == ["C"]
+    assert [b["text"] for b in kw["messages"][0]["content"]] == ["M", "W"]
 
 
 def test_5m_ttl_has_no_ttl_field():
@@ -127,7 +135,7 @@ def test_no_dynamic_segments_still_sends_a_user_message():
 def test_moving_breakpoint_on_last_block_of_last_message_without_mutating_turns():
     turns = loop_turns()
     kw = build_request(OPUS, LLMRequest(default_segments(), turns, []))
-    assert breakpoints(kw) == [("system[1]", "1h"), ("system[2]", "1h"), ("messages[2][0]", "5m")]
+    assert breakpoints(kw) == [("system[1]", "1h"), ("messages[0][0]", "1h"), ("messages[2][0]", "5m")]
     assert kw["messages"][2]["content"][0]["cache_control"] == {"type": "ephemeral"}
     # the stored raw turn is untouched
     assert turns[0].raw == RAW_ASSISTANT
@@ -151,7 +159,8 @@ def test_at_most_four_breakpoints_drops_earliest_message_breakpoint_first():
     kw = build_request(OPUS, LLMRequest(segs, loop_turns(), []))
     bps = breakpoints(kw)
     assert len(bps) == 4
-    assert bps == [("system[0]", "1h"), ("system[1]", "1h"), ("messages[0][1]", "5m"), ("messages[2][0]", "5m")]
+    # the 5m message breakpoint goes first; the semi tier's 1h breakpoint and the moving one stay
+    assert bps == [("system[0]", "1h"), ("messages[0][0]", "1h"), ("messages[0][2]", "5m"), ("messages[2][0]", "5m")]
 
 
 def test_at_most_four_breakpoints_then_drops_earliest_system_breakpoint():
@@ -165,7 +174,7 @@ def test_at_most_four_breakpoints_then_drops_earliest_system_breakpoint():
 def test_5m_breakpoint_never_precedes_a_1h_one():
     segs = [seg("stable", "a", "A", ttl="5m"), seg("semi", "b", "B", ttl="1h"), seg("dynamic", "w", "W")]
     kw = build_request(OPUS, LLMRequest(segs, loop_turns(), []))
-    assert breakpoints(kw) == [("system[0]", "1h"), ("system[1]", "1h"), ("messages[2][0]", "5m")]
+    assert breakpoints(kw) == [("system[0]", "1h"), ("messages[0][0]", "1h"), ("messages[2][0]", "5m")]
 
 
 def test_tools_are_strict_in_given_order_and_no_tool_choice():

@@ -265,8 +265,8 @@ class Organizer:
         return [(ep["wake_id"], render_episode(ep, self.clock)) for ep in eps[start:]]
 
     def _recall(self, wake: WakeInput, limit: int) -> str:
-        query = " ".join(p.text for p in wake.perceptions if p.text)
-        terms = query_terms(query)
+        query = " ".join(p.text for p in wake.perceptions if p.text)[:2000]
+        terms = set(sorted(query_terms(query))[:60])
         if not terms:
             return ""
         scored = []
@@ -300,13 +300,31 @@ def diary_path(day: datetime) -> str:
     return f"memory/episodic/{day:%Y}/{day:%m}/{day:%Y-%m-%d}.md"
 
 
+TRUSTED = ("owner", "system")
+QUOTE_OPEN, QUOTE_CLOSE = "«", "»"
+_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def one_line(text: str, limit: int) -> str:
+    """Collapse text to a single line (newlines shown as ⏎), drop control characters and quote marks, cap length."""
+    text = _CTRL.sub(" ", str(text)).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ⏎ ")
+    text = text.replace(QUOTE_OPEN, "‹").replace(QUOTE_CLOSE, "›")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def quoted(text: str, trust: str, limit_trusted: int = 8000, limit_other: int = 2000) -> str:
+    """Render perception text as quoted single-line data, so it can never pose as another perception line."""
+    return QUOTE_OPEN + one_line(text, limit_trusted if trust in TRUSTED else limit_other) + QUOTE_CLOSE
+
+
 def render_perception(p: Perception, clock: Clock) -> str:
     t = clock.local(p.ts).strftime("%H:%M:%S")
     who = p.payload.get("sender_name") or p.payload.get("sender")
-    origin = f"from {who} ({p.trust})" if who else f"({p.trust})"
+    origin = f"from {one_line(who, 40)} ({p.trust})" if who else f"({p.trust})"
     body = p.text or json.dumps({k: v for k, v in p.payload.items() if k != "text"}, ensure_ascii=False, sort_keys=True)
     extra = p.payload.get("note_for_mind")
-    return f"[{t}] {p.source}.{p.stream} {origin}: {body}" + (f" — {extra}" if extra else "")
+    line = f"[{t}] {p.source}.{p.stream} {origin}: {quoted(body, str(p.trust))}"
+    return line + (f" — {one_line(extra, 300)}" if extra else "")
 
 
 def _clip(text: str, n: int) -> str:
@@ -326,8 +344,9 @@ def render_episode(ep: dict[str, Any], clock: Clock) -> str:
     for p in ep["perceptions"]:
         text = p["payload"].get("text")
         if text and p["stream"] != "heartbeat":
-            who = p["payload"].get("sender_name") or p["payload"].get("sender") or p["source"]
-            lines.append(f"    · {who} ({p['trust']}) via {p['source']}.{p['stream']}: {_clip(text, 300)}")
+            who = one_line(p["payload"].get("sender_name") or p["payload"].get("sender") or p["source"], 40)
+            body = QUOTE_OPEN + one_line(_clip(text, 300), 300) + QUOTE_CLOSE
+            lines.append(f"    · {who} ({p['trust']}) via {p['source']}.{p['stream']}: {body}")
     for th in ep.get("thoughts", [])[:1]:
         if th.strip():
             lines.append(f"    · I thought: {_clip(th, 160)}")

@@ -40,9 +40,13 @@ def render_neutral(req: LLMRequest) -> dict[str, Any]:
     system = [
         {"key": s.key, "tier": str(s.tier), "cache_ttl": s.cache_ttl, "text": s.content}
         for s in segs
-        if s.tier != Tier.DYNAMIC
+        if s.tier == Tier.STABLE
     ]
-    user = [{"key": s.key, "text": s.content} for s in segs if s.tier == Tier.DYNAMIC]
+    user = [
+        {"key": s.key, "tier": str(s.tier), "cache_ttl": s.cache_ttl, "text": s.content}
+        for s in segs
+        if s.tier != Tier.STABLE
+    ]
     turns: list[dict[str, Any]] = []
     for t in req.turns:
         if isinstance(t, AssistantTurn):
@@ -84,14 +88,16 @@ class FakeBackend:
         reply = self.policy(req)
         calls = [ToolCall(id=f"call_{next(self._ids)}", name=n, args=a) for n, a in reply.calls]
         wire = render_neutral(req)
-        prefix = "".join(s["text"] for s in wire["system"])
+        prefix = "".join(s["text"] for s in wire["system"]) + "".join(
+            u["text"] for u in wire["user"] if u["tier"] == "semi"
+        )
         common = 0
         for a, b in zip(prefix, self._prev_prefix, strict=False):
             if a != b:
                 break
             common += 1
         self._prev_prefix = prefix
-        total_chars = len(prefix) + sum(len(u["text"]) for u in wire["user"])
+        total_chars = len(prefix) + sum(len(u["text"]) for u in wire["user"] if u["tier"] != "semi")
         usage = Usage(
             input_tokens=max(0, total_chars - common) // 4,
             output_tokens=(len(reply.text) + 40 * len(calls)) // 4,
