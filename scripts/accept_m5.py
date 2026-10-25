@@ -124,7 +124,7 @@ class Scenario:
         assert world is not None
         if not self.real:  # no Azure offline: a stand-in synthesizer of the right shape
 
-            async def fake_synth(text, voice, style=None, lang="zh-CN"):
+            async def fake_synth(text, voice, style=None, lang="zh-CN", **kw):
                 return b"\x00" * 6000 * max(1, len(text) // 7)
 
             world.speech._key, world.speech.region = "offline", "offline"
