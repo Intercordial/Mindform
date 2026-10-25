@@ -312,8 +312,9 @@ class ComputerEnv(Env):
         wake = self._wake()
         if wake is None:
             return {"wake_id": None, "sources": [], "owner_present": False, "own_initiative": False}
-        sources = sorted({f"{p.source}.{p.stream}:{p.trust}" for p in wake.perceptions})
-        trusts = {p.trust for p in wake.perceptions}
+        causes = getattr(wake, "causes", wake.perceptions)  # what woke the mind, not what was merely queued
+        sources = sorted({f"{p.source}.{p.stream}:{p.trust}" for p in causes})
+        trusts = {p.trust for p in causes}
         return {
             "wake_id": wake.wake_id,
             "sources": sources,

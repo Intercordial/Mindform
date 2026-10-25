@@ -130,7 +130,7 @@ async def test_tts_only_when_someone_listens(world, tmp_path, monkeypatch):
     monkeypatch.setattr(world.speech, "region", "test")
     calls = []
 
-    async def fake_synth(text, voice, style=None, lang="zh-CN"):
+    async def fake_synth(text, voice, style=None, lang="zh-CN", **kw):
         calls.append((text, voice))
         return b"\x00" * 6000  # 1 s at 48 kbit/s
 

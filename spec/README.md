@@ -5,8 +5,8 @@ three separable layers:
 
 | Layer | Question | Spec |
 |---|---|---|
-| Internal | How does a mind persist, evolve and stay consistent? | [ontology.md](ontology.md), [organizer.md](organizer.md), [harness.md](harness.md), [mind.md](mind.md) |
-| External | What is the mind's environment and how does it interact with it? | [environment.md](environment.md), [perception.md](perception.md), [identity.md](identity.md), [computer.md](computer.md) |
+| Internal | How does a mind persist, evolve and stay consistent? | [ontology.md](ontology.md), [organizer.md](organizer.md), [harness.md](harness.md), [codec.md](codec.md), [mind.md](mind.md), [design.md](design.md) |
+| External | What is the mind's environment and how does it interact with it? | [environment.md](environment.md), [perception.md](perception.md), [identity.md](identity.md), [computer.md](computer.md), [board.md](board.md), [library.md](library.md), [claude_code.md](claude_code.md) |
 | Interaction | How are the mind and its environments shown to people, and how do people interact with them? | [world.md](world.md), [voice_vision.md](voice_vision.md) |
 
 The layers depend on each other in that order, and the interfaces between them
@@ -23,6 +23,7 @@ are small:
 - Normative statements carry an id in brackets, e.g. **[E-3]**. Every id is
   covered by at least one conformance test, which carries the marker
   `@pytest.mark.spec("E-3")`. `tests/conformance/test_spec_coverage.py` fails
-  if an id has no test, or if a test names an id that does not exist.
+  if an id has no test, if a test names an id that does not exist, or if an
+  id is defined twice.
 - "must" is a requirement; "should" is a recommendation.
 - Names in `code` refer to the reference implementation in `src/mindform/`.

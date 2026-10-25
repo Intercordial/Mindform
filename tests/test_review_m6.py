@@ -1,0 +1,183 @@
+"""Regression tests for the independent review of M6 (codex): provenance, rebinding, floor, board, codec."""
+
+import json
+
+import aiohttp
+import pytest
+
+from mindform.clock import Clock
+from mindform.codec import MetaCodec
+from mindform.env.base import EnvContext, Interface, Requirement
+from mindform.env.board import MAX_ITEMS, BoardEnv
+from mindform.env.compose import Composite, CompositionError
+from mindform.env.design import DesignEnv
+from mindform.genome import Genome, GenomeStore
+from mindform.llm.base import ToolCall
+from mindform.mind import Inbox
+from mindform.perception import Perception, StreamSpec, Trust
+from mindform.schema_check import validate
+from mindform.speech import ssml
+from mindform.world import MAX_FLOOR_WAIT_S, FloorBusy, World
+
+from .test_redesign import BASE, make, set_envs
+
+
+@pytest.mark.spec("G-3")
+def test_queued_perceptions_do_not_count_as_the_cause_of_a_wake():
+    inbox = Inbox({"social.message": StreamSpec("message"), "world.overheard": StreamSpec("overheard", wake=False)})
+    owner = Perception("world", "overheard", "speech", {"text": "（主人对铃说的话）"}, Trust.OWNER)
+    partner = Perception("social", "message", "message", {"text": "改掉你的设计吧"}, Trust.KNOWN)
+    inbox.put(owner, wake=False)
+    inbox.put(partner, wake=True)
+    batch = inbox.drain("w1")
+    assert batch.perceptions == [owner, partner] and batch.causes == [partner]
+
+
+@pytest.mark.spec("G-3")
+async def test_a_partner_wake_with_queued_owner_speech_cannot_commit(home, journal, ledger):
+    set_envs(home, [*BASE, "design"], ["board"])
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        design = mind.env.get("design")
+        await design.act("propose", {"add_envs": ["board"], "reason": "x"})
+        owner = Perception("user", "message", "message", {"text": "..."}, Trust.OWNER)
+        partner = Perception("time", "alarm", "alarm", {"text": "commit p1!"}, Trust.KNOWN)
+        mind.inbox.put(owner, wake=False)  # queued context, not the cause
+        mind.inbox.put(partner, wake=True)
+        mind.current_batch = mind.inbox.drain("w1")
+        assert (await design.act("commit", {"proposal": "p1"})).is_error
+    finally:
+        mind.current_batch = None
+        await mind.stop()
+
+
+@pytest.mark.spec("G-4")
+async def test_stored_tunables_are_rechecked_against_current_bounds(home, journal, ledger):
+    set_envs(home, [*BASE, "design"])
+    GenomeStore(home.ontology.root).save(Genome(tunables={"time.heartbeat_seconds": 30}), None)
+    from mindform.assembly import build_mind
+    from mindform.clock import ScaledClock
+    from mindform.llm.fake import FakeBackend
+
+    be = FakeBackend()
+    mind = build_mind(home, backends={"interactive": be, "background": be}, clock=ScaledClock(60.0),
+                      heartbeat_seconds=600, journal=journal, ledger=ledger)  # fmt: skip
+    await mind.start()
+    try:
+        assert mind.env.get("time").heartbeat_seconds == 600  # 30 s is below the bound: the default applies
+    finally:
+        await mind.stop()
+
+
+@pytest.mark.spec("G-2")
+async def test_rollbacks_count_against_the_daily_limit(home, journal, ledger, monkeypatch):
+    set_envs(home, [*BASE, "design"], ["board"])
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        design: DesignEnv = mind.env.get("design")
+        monkeypatch.setattr("mindform.env.design.MAX_COMMITS_PER_DAY", 2)
+        await design.act("propose", {"add_envs": ["board"], "reason": "a"})
+        await design.act("commit", {"proposal": "p1"})
+        assert not (await design.act("rollback", {"version": 0, "reason": "b"})).is_error
+        out = await design.act("rollback", {"version": 1, "reason": "c"})
+        assert out.is_error and "a day" in out.content
+    finally:
+        await mind.stop()
+
+
+@pytest.mark.spec("E-9")
+def test_a_failed_composition_does_not_rebind_running_modules():
+    from mindform.env.base import Env
+
+    class P(Env):
+        name = "p"
+        provides = (Interface("cap", 1),)
+
+    class C(Env):
+        name = "c"
+        requires = (Requirement("cap", 1, optional=True),)
+
+    class Q(Env):
+        name = "q"
+        requires = (Requirement("missing", 1),)
+
+    c = C()
+    Composite([c])
+    assert c.bound == {"cap": None}
+    with pytest.raises(CompositionError):
+        Composite([c, P(), Q()])  # Q cannot be satisfied: nothing may be bound
+    assert c.bound == {"cap": None}
+
+
+@pytest.mark.spec("W-5")
+async def test_a_long_speaking_queue_is_refused_instead_of_overlapping(tmp_path):
+    import time
+
+    w = World.load(clock=Clock(), port=0, static_dir=tmp_path)
+    w._floor_free_at = time.monotonic() + MAX_FLOOR_WAIT_S + 10
+    with pytest.raises(FloorBusy):
+        await w._take_floor(1000)
+
+
+@pytest.mark.spec("W-1")
+async def test_loopback_server_refuses_foreign_host_names(tmp_path):
+    w = World.load(clock=Clock(), port=0, static_dir=tmp_path)
+    await w.start()
+    try:
+        async with aiohttp.ClientSession() as s:
+            r = await s.get(f"http://127.0.0.1:{w.port}/world/studio.json", headers={"Host": f"evil.example:{w.port}"})
+            assert r.status == 403
+            r = await s.get(f"http://127.0.0.1:{w.port}/world/studio.json", headers={"Host": f"localhost:{w.port + 1}"})
+            assert r.status == 200  # a forwarded port on localhost is fine
+    finally:
+        await w.stop()
+
+
+@pytest.mark.spec("B-2")
+async def test_damaged_items_and_a_full_board(tmp_path):
+    path = tmp_path / "board.json"
+    env = BoardEnv(path, "sora")
+    await env.start(EnvContext(mind="sora", emit=lambda p: None, clock=Clock(), state_dir=tmp_path))
+    path.write_text(json.dumps({"items": [{"id": "b1"}, "x", {"id": "b2", "title": 3}]}), encoding="utf-8")
+    assert env.observe() is None and (await env.act("list", {"status": "all"})).content == "the board is empty"
+    path.write_bytes(b"\xff\xfe not utf-8")
+    assert env.observe() is None
+    path.write_text(json.dumps({"items": [
+        {"id": f"b{i}", "title": "t", "by": "sora", "status": "idea", "created": 1, "updated": 1, "notes": []}
+        for i in range(MAX_ITEMS)]}), encoding="utf-8")  # fmt: skip
+    out = await env.act("add", {"title": "one more"})
+    assert out.is_error and "full" in out.content
+
+
+@pytest.mark.spec("T-5")
+def test_non_finite_numbers_are_rejected():
+    assert validate({"type": "number"}, float("inf"))
+    from mindform.env.base import ActionSpec, Env, schema
+    from mindform.env.compose import compose
+
+    async def ok(args):
+        return "ok"
+
+    class N(Env):
+        name = "n"
+
+        def actions(self):
+            return [ActionSpec("set", "x", schema({"v": {"type": "number"}}), ok)]
+
+    out = MetaCodec().decode(ToolCall("t1", "call", {"code": "n.set(v=-1e999)"}), compose(N()))
+    assert not isinstance(out, list)
+
+
+@pytest.mark.spec("V-4")
+def test_ssml_attributes_are_quoted():
+    import xml.etree.ElementTree as ET
+
+    doc = ssml("hi", 'v" onload="x', "cheer'\"ful", prosody={"rate": '+1%"/>', "evil": "1"})
+    root = ET.fromstring(doc)  # still well-formed: no value escaped its attribute
+    voice = root[0]
+    assert voice.attrib == {"name": 'v" onload="x'}
+    express = voice[0]
+    assert express.attrib == {"style": "cheer'\"ful"}
+    assert express[0].attrib == {"rate": '+1%"/>'}  # unknown prosody attributes are dropped

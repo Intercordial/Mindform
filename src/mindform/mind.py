@@ -9,16 +9,18 @@ import json
 import logging
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
 from mindform.budget import Ledger
 from mindform.clock import Clock
+from mindform.codec import apply_codec, make_codec
 from mindform.config import MindConfig
-from mindform.env.base import EnvContext
-from mindform.env.compose import Composite
-from mindform.harness import WakeOutcome, run_wake, tool_specs
+from mindform.env.base import Env, EnvContext
+from mindform.env.compose import Composite, CompositionError
+from mindform.genome import Genome, GenomeError, GenomeStore
+from mindform.harness import WakeOutcome, run_wake
 from mindform.history import Episode, History
 from mindform.journal import Journal, dumps
 from mindform.llm.base import LLMBackend
@@ -124,11 +126,30 @@ class Inbox:
         }
         self._dropped_at_drain: dict[str, int] = {q: 0 for q in streams}
         self._seq = itertools.count()
+        self._triggers: set[int] = set()
         self.wake_event = asyncio.Event()
 
-    def put(self, p: Perception, wake: bool) -> None:
+    def set_streams(self, streams: dict[str, StreamSpec]) -> int:
+        """Follow a change of the composition: new streams get buffers, removed ones are dropped (returns how
+        many buffered perceptions were lost with them)."""
+        lost = 0
+        for q in [q for q in self.buffers if q not in streams]:
+            lost += len(self.buffers.pop(q))
+            self._dropped_at_drain.pop(q, None)
+        for q, spec in streams.items():
+            if q not in self.buffers:
+                self.buffers[q] = make_buffer(spec.overflow)
+                self._dropped_at_drain[q] = 0
+        return lost
+
+    def put(self, p: Perception, wake: bool, trigger: bool | None = None) -> None:
+        """Buffer a perception; `wake` starts a wake now, `trigger` (default: `wake`) marks it as a cause of the
+        wake that handles it rather than context that was merely queued."""
         q = f"{p.source}.{p.stream}"
-        self.buffers[q].push((next(self._seq), p))
+        seq = next(self._seq)
+        self.buffers[q].push((seq, p))
+        if wake if trigger is None else trigger:
+            self._triggers.add(seq)
         if wake:
             self.wake_event.set()
 
@@ -151,7 +172,9 @@ class Inbox:
                     dropped[q] = lost
         self.wake_event.clear()
         items.sort(key=lambda sp: sp[0])
-        return WakeInput(wake_id, [p for _, p in items], coalesced, dropped)
+        triggers = [p for seq, p in items if seq in self._triggers]
+        self._triggers.clear()
+        return WakeInput(wake_id, [p for _, p in items], coalesced, dropped, triggers)
 
 
 def _describe_error(error: str | None, requeued: bool) -> str | None:
@@ -170,6 +193,15 @@ class Router:
         return self.backends[route]
 
 
+class EnvFactory:
+    """Builds environment modules by name for hot-plugging (provided by the assembly)."""
+
+    names: frozenset[str] = frozenset()
+
+    def __call__(self, name: str) -> Env | None:  # None: not available in this run (e.g. no shared world)
+        raise NotImplementedError
+
+
 class Mind:
     def __init__(
         self,
@@ -181,6 +213,8 @@ class Mind:
         clock: Clock | None = None,
         journal: Journal | None = None,
         ledger: Ledger | None = None,
+        env_factory: EnvFactory | None = None,
+        without: list[str] | None = None,
     ) -> None:
         self.home = home
         self.config = config
@@ -218,31 +252,250 @@ class Mind:
         self._park_limiter = RateLimiter(PARK_PER_SENDER_PER_HOUR, PARK_GLOBAL_PER_HOUR, self.clock)
         self._stopping = False
         self.wake_listeners: list[Callable[[Episode], None]] = []
+        # hot-plug and the genome (M6): environments change only at wake boundaries
+        self.env_factory = env_factory
+        self.without = list(without or [])
+        self.genomes = GenomeStore(home.ontology.root)
+        try:
+            self.genome = self.genomes.current()
+        except (GenomeError, ValueError) as exc:
+            log.error("%s: unreadable genome, using the operator's design: %s", self.name, exc)
+            self.genome = Genome()
+        self._config_mtime = self._mtime()
+        self._unavailable: set[str] = set()
+        self._failed_plan: tuple[tuple[str, ...], int] | None = None
+        self._tuned: dict[str, object] = {}
+        self._applied_genome = self.genome
 
     # ---- lifecycle -------------------------------------------------------------
+    def _make_ctx(self, module: Any) -> EnvContext:
+        state = self.home.state_dir / module.name
+        state.mkdir(parents=True, exist_ok=True)
+        return EnvContext(
+            mind=self.name,
+            emit=self.perceive,
+            clock=self.clock,
+            state_dir=state,
+            log=logging.getLogger(f"mindform.env.{module.name}"),
+            current_wake=lambda: self.current_batch,
+        )
+
+    def _attach(self, module: Env) -> None:
+        attach = getattr(module, "attach", None)
+        if callable(attach):
+            attach(self.events)  # e.g. the world mirrors thinking and computer use
+
     async def start(self) -> None:
         self.home.ensure_dirs()
-
-        def make_ctx(module: Any) -> EnvContext:
-            state = self.home.state_dir / module.name
-            state.mkdir(parents=True, exist_ok=True)
-            return EnvContext(
-                mind=self.name,
-                emit=self.perceive,
-                clock=self.clock,
-                state_dir=state,
-                log=logging.getLogger(f"mindform.env.{module.name}"),
-                current_wake=lambda: self.current_batch,
-            )
-
         self._restore_inbox()
         try:
-            await self.env.start(make_ctx)
+            await self.env.start(self._make_ctx)
         except BaseException:
             await self.env.stop()  # stop the modules that did start
             raise
-        self.journal.event("start", envs=[m.name for m in self.env.modules])
+        for m in self.env.modules:
+            self._attach(m)
+        for problem in self._apply_tunables():
+            log.warning("%s: %s", self.name, problem)
+        self.journal.event("start", envs=[m.name for m in self.env.modules], genome=self.genome.version)
         self._task = asyncio.create_task(self._loop(), name=f"mind:{self.name}")
+
+    # ---- hot-plug ------------------------------------------------------------------
+    def _mtime(self) -> float:
+        try:
+            return self.home.config_path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _reload_config(self) -> None:
+        """The operator may edit mind.toml while the mind runs: environments and parameters follow at the next
+        wake (backends need a restart)."""
+        mtime = self._mtime()
+        if mtime == self._config_mtime:
+            return
+        self._config_mtime = mtime
+        try:
+            config = MindConfig.load(self.home.config_path)
+        except Exception as exc:  # noqa: BLE001 - a broken edit must not stop the mind
+            log.error("%s: mind.toml could not be reloaded, keeping the running config: %s", self.name, exc)
+            return
+        if self.without:
+            config.data.setdefault("envs", {})["enabled"] = [e for e in config.envs if e not in self.without]
+        self.config = config
+        if self.env_factory is not None and hasattr(self.env_factory, "config"):
+            self.env_factory.config = config  # modules built from now on use the new settings
+        self.journal.event("config_reloaded")
+
+    def planned_envs(self, genome: Genome | None = None) -> list[str]:
+        """The environment names a genome yields under the operator's current config."""
+        available = [e for e in self.config.get("envs.available", []) if e not in self.without]
+        return (genome or self.genome).effective_envs(self.config.envs, available)
+
+    def codec_name(self) -> str:
+        """How actions are encoded on the wire: the genome's choice once it has one, else the operator's."""
+        if self.genome.version:
+            return self.genome.codec
+        return str(self.config.get("llm.tools", "native"))
+
+    def tunables(self) -> dict[str, Any]:
+        return {t.key: t for m in self.env.modules for t in m.tunables()}
+
+    def _apply_tunables(self) -> list[str]:
+        """Apply the genome's tunables, each checked against the bounds the modules declare now (the operator may
+        have tightened them since the genome was written). Returns problems; on a failure nothing is changed."""
+        plan: list[tuple[Env, Any, Any]] = []
+        problems: list[str] = []
+        for key, t in self.tunables().items():
+            value = self.genome.tunables.get(key, t.default)
+            try:
+                value = t.check(value)
+            except GenomeError as exc:
+                problems.append(f"{exc}; using {t.default}")
+                value = t.default
+            module = self.env.get(t.env)
+            if module is not None and self._tuned.get(key) != value:
+                plan.append((module, t, value))
+        done: list[tuple[Env, Any, Any]] = []
+        try:
+            for module, t, value in plan:
+                old = self._tuned.get(t.key, t.default)
+                module.tune(t.name, value)
+                done.append((module, t, old))
+                self._tuned[t.key] = value
+        except (KeyError, ValueError, TypeError) as exc:
+            for module, t, old in reversed(done):  # all or nothing
+                with contextlib.suppress(KeyError, ValueError, TypeError):
+                    module.tune(t.name, old)
+                self._tuned[t.key] = old
+            problems.append(f"tunables could not be applied: {exc}")
+            return problems
+        return problems
+
+    def adopt_genome(self, genome: Genome, organizer: str | None = None) -> Genome:
+        """Store a (checked) genome as the next version and make it current; it applies at the next wake.
+        `organizer` replaces organizer.toml (validated by the caller); the version keeps a copy of the policy."""
+        from mindform.ontology import ORGANIZER_PATH
+
+        if organizer is not None:
+            if not self.genomes.versions():  # keep the operator's original policy, to return to it if needed
+                self.genomes.save_baseline(self.home.ontology.read_or(ORGANIZER_PATH) or None)
+            self.home.ontology.write(ORGANIZER_PATH, organizer)
+        saved = self.genomes.save(genome, self.home.ontology.read_or(ORGANIZER_PATH) or None)
+        self.genome = saved
+        self.journal.event("genome", version=saved.version, reason=saved.reason)
+        return saved
+
+    def _revert_genome(self, why: str) -> str | None:
+        """A genome that could not be applied falls back to the last one that was (as a new version)."""
+        if self.genome.version == self._applied_genome.version:
+            return None
+        failed = self.genome.version
+        back = replace(self._applied_genome, reason=f"automatic rollback: v{failed} could not be applied")
+        if self._applied_genome.version:
+            _, organizer = self.genomes.load(self._applied_genome.version)
+        else:
+            organizer = self.genomes.baseline()
+        saved = self.adopt_genome(back, organizer)
+        self._applied_genome = saved
+        return (
+            f"your design v{failed} could not be applied ({why}); you are back on the previous design "
+            f"(v{saved.version})"
+        )
+
+    def _tell_self(self, text: str) -> None:
+        me = self.env.get("self")
+        if me is not None and me.ctx is not None and "self.changed" in self.streams:
+            me.emit("changed", "event", {"text": text})
+
+    async def replan(self) -> list[str]:
+        """Bring the composition in line with the operator's config and the genome. Runs between wakes only, so
+        one wake always sees one fixed set of tools and streams. Returns notes (also told to the mind)."""
+        self._reload_config()
+        notes: list[str] = []
+        if self.env_factory is not None:
+            notes, ok = await self._replug()
+            if not ok and (back := self._revert_genome(notes[-1] if notes else "refused")):
+                notes.append(back)
+                more, _ = await self._replug()
+                notes += more
+        problems = self._apply_tunables()
+        failed = [x for x in problems if x.startswith("tunables could not be applied")]
+        if failed and (back := self._revert_genome(failed[0])):
+            problems += [back, *self._apply_tunables()]
+        notes += problems
+        if self.genome.version != self._applied_genome.version:
+            notes.append(f"design version {self.genome.version} is in effect: {self.genome.reason}")
+            self._applied_genome = self.genome
+        for n in notes:
+            self._tell_self(n)
+        return notes
+
+    async def _replug(self) -> tuple[list[str], bool]:
+        """(notes, ok): ok is False when a wanted change was refused or failed."""
+        assert self.env_factory is not None
+        target = [n for n in self.planned_envs() if n not in self._unavailable]
+        current = [m.name for m in self.env.modules]
+        add = [n for n in target if n not in current]
+        remove = [n for n in current if n not in target and n in self.env_factory.names]
+        if not add and not remove:
+            return [], True
+        plan = (tuple(target), int(self._config_mtime * 1000) + self.genome.version)
+        if plan == self._failed_plan:
+            return [], True  # already tried and refused; wait for the next change
+        notes: list[str] = []
+        added: list[Env] = []
+        try:
+            for name in add:
+                module = self.env_factory(name)
+                if module is None:
+                    self._unavailable.add(name)
+                    notes.append(f"environment {name} is not available in this run")
+                    continue
+                added.append(module)
+            keep = [m for m in self.env.modules if m.name not in remove]
+            new = Composite([*keep, *added])
+        except (CompositionError, ValueError, KeyError) as exc:
+            self._failed_plan = plan
+            log.error("%s: environment change refused: %s", self.name, exc)
+            self.journal.event("replan_failed", add=add, remove=remove, error=str(exc))
+            change = f"add {add or '-'}, remove {remove or '-'}"
+            return [*notes, f"the environment change ({change}) was refused: {exc}"], False
+        started: list[Env] = []  # every module whose start was attempted (a failing start may have half-started)
+        try:
+            for m in new.modules:  # dependency order
+                if m in added:
+                    started.append(m)
+                    await m.start(self._make_ctx(m))
+        except BaseException as exc:
+            for m in reversed(started):
+                with contextlib.suppress(Exception):
+                    await m.stop()
+            with contextlib.suppress(CompositionError):
+                Composite(self.env.modules)  # restore the running modules' bindings
+            if not isinstance(exc, Exception):
+                raise  # cancelled (the mind is stopping): cleaned up, now let it through
+            self._failed_plan = plan
+            log.exception("%s: an added environment failed to start", self.name)
+            self.journal.event("replan_failed", add=add, remove=remove, error=str(exc))
+            return [*notes, f"attaching {', '.join(m.name for m in added)} failed: {exc}"], False
+        for m in reversed(self.env.modules):
+            if m.name in remove:
+                with contextlib.suppress(Exception):
+                    await m.stop()
+        self.env = new
+        self.organizer.env = new
+        self.streams = new.streams()
+        self.gate.streams = self.streams
+        lost = self.inbox.set_streams(self.streams)
+        for m in started:
+            self._attach(m)
+        done_add = [m.name for m in started]
+        self.journal.event("replan", added=done_add, removed=remove, lost=lost)
+        for m in started:
+            notes.append(f"environment {m.name} attached" + (f": {m.instructions()}" if m.instructions() else ""))
+        for name in remove:
+            notes.append(f"environment {name} detached" + (f" ({lost} buffered perceptions dropped)" if lost else ""))
+        return notes, True
 
     async def stop(self) -> None:
         self._stopping = True
@@ -271,7 +524,9 @@ class Mind:
         batch = self.inbox.drain("persist")
         if batch.perceptions:
             tmp = self._inbox_path().with_suffix(".tmp")
-            tmp.write_text("".join(dumps(p.to_json()) + "\n" for p in batch.perceptions), encoding="utf-8")
+            causes = {id(p) for p in batch.causes}
+            lines = [dumps({**p.to_json(), "_trigger": id(p) in causes}) + "\n" for p in batch.perceptions]
+            tmp.write_text("".join(lines), encoding="utf-8")
             tmp.replace(self._inbox_path())
 
     def _restore_inbox(self) -> None:
@@ -283,12 +538,14 @@ class Mind:
             if not line.strip():
                 continue
             try:
-                p = Perception.from_json(json.loads(line))
-            except (ValueError, KeyError, TypeError):
+                data = json.loads(line)
+                trigger = bool(data.pop("_trigger", True))
+                p = Perception.from_json(data)
+            except (ValueError, KeyError, TypeError, AttributeError):
                 bad += 1
                 continue
             if f"{p.source}.{p.stream}" in self.inbox.buffers:
-                self.inbox.put(p, wake=True)
+                self.inbox.put(p, wake=True, trigger=trigger)
         if bad:
             log.warning("%s: %d unreadable buffered perceptions kept in inbox.jsonl.bad", self.name, bad)
             path.replace(path.with_suffix(".jsonl.bad"))
@@ -299,7 +556,8 @@ class Mind:
     def perceive(self, p: Perception) -> Decision:
         decision, retry = self.gate.decide(p)
         if decision in (Decision.WAKE, Decision.QUEUE):
-            self.inbox.put(p, wake=decision == Decision.WAKE)
+            # a rate-limited waking perception still causes the (deferred) wake that handles it
+            self.inbox.put(p, wake=decision == Decision.WAKE, trigger=decision == Decision.WAKE or retry > 0)
             if retry > 0:
                 self._wake_later(retry)
         elif decision in (Decision.PENDING, Decision.QUARANTINE):
@@ -335,9 +593,10 @@ class Mind:
     def _requeue(self, batch: WakeInput) -> None:
         """Put a batch back (front of the queue order is kept by arrival sequence) and retry with backoff."""
         self._failures += 1
+        causes = {id(p) for p in batch.causes}
         for p in batch.perceptions:
             if f"{p.source}.{p.stream}" in self.inbox.buffers:
-                self.inbox.put(p, wake=False)
+                self.inbox.put(p, wake=False, trigger=id(p) in causes)
         if not self._stopping:
             self._wake_later(min(60.0 * 2 ** (self._failures - 1), 1800.0))
 
@@ -366,6 +625,10 @@ class Mind:
                 self._set_status("paused")
                 await self.clock.sleep(60)
                 continue
+            try:
+                await self.replan()  # a wake boundary: environment and genome changes apply here
+            except Exception:  # noqa: BLE001
+                log.exception("%s: replan failed", self.name)
             batch = self.inbox.drain(new_id("w"))
             if not batch.perceptions:
                 continue
@@ -403,7 +666,8 @@ class Mind:
         error: str | None = None
         requeue = False
         try:
-            segments = self.organizer.organize(batch)
+            codec = make_codec(self.codec_name())
+            segments = apply_codec(self.organizer.organize(batch), self.env, codec)
             self.journal.event(
                 "wake_start",
                 wake_id=batch.wake_id,
@@ -418,8 +682,8 @@ class Mind:
             outcome = await run_wake(
                 backend=backend,
                 segments=segments,
-                tools=tool_specs(self.env),
-                act=self.env.act,
+                codec=codec,
+                env=self.env,
                 params=self.config.params(self._params_route(batch, route)),
                 journal=self.journal,
                 ledger=self.ledger,

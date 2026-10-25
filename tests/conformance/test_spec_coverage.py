@@ -22,6 +22,19 @@ def covered_ids() -> set[str]:
     return ids
 
 
+def test_spec_ids_are_unique():
+    seen: dict[str, str] = {}
+    dupes = []
+    for p in sorted((ROOT / "spec").glob("*.md")):
+        if p.name == "README.md":  # explains the id format with an example
+            continue
+        for i in ID.findall(p.read_text(encoding="utf-8")):
+            if i in seen:
+                dupes.append(f"{i} ({seen[i]}, {p.name})")
+            seen[i] = p.name
+    assert not dupes, f"spec ids defined more than once: {dupes}"
+
+
 def test_spec_has_ids():
     assert len(spec_ids()) >= 30
 

@@ -21,7 +21,7 @@ def test_opus_5_5_all_components():
 def test_anthropic_write_multipliers_and_reads():
     p = PRICES["claude-opus-5-5"]
     assert (p.cache_write_5m, p.cache_write_1h, p.cache_read) == (5.0, 8.0, 0.20)
-    assert PRICES["claude-sonnet-5-5"].cache_read == 0.20  # claude-api skill (models.md); the higher figure is the safe side
+    assert PRICES["claude-sonnet-5-5"].cache_read == 0.10  # 0.05x per the pricing page
     h = PRICES["claude-haiku-5-5"]
     assert (h.input, h.output, h.cache_read, h.cache_write_5m, h.cache_write_1h) == pytest.approx(
         (0.10, 0.50, 0.01, 0.125, 0.20)

@@ -12,9 +12,14 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from mindform import music
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
 from mindform.perception import StreamSpec, Trust
-from mindform.world import EXPRESSIONS, GESTURES, World, sky_word
+from mindform.speech import TONES
+from mindform.world import EXPRESSIONS, GESTURES, FloorBusy, World, sky_word
+
+# a line said without a tone takes it from the current facial expression
+EXPRESSION_TONE = {"happy": "cheerful", "sad": "sad", "angry": "angry", "surprised": "excited", "relaxed": "gentle"}
 
 
 def speech_duration_ms(text: str) -> int:
@@ -51,15 +56,25 @@ class WorldEnv(Env):
             StreamSpec("overheard", overflow="keep_all:50", wake=False,
                        description="talk in the room that was not addressed to you"),
             StreamSpec("presence", overflow="keep_all:50", wake=False,
-                       description="people coming, going and moving in the room"),
+                       description="people coming, going, moving and using things around you"),
+            StreamSpec("ambient", overflow="keep_all:10", wake=False,
+                       description="small things happening around you (wind, birds, rain, the koi)"),
+            StreamSpec("arrival", overflow="latest", wake=True,
+                       description="your owner came back to the world after a while away"),
         ]  # fmt: skip
 
     def actions(self) -> list[ActionSpec]:
         zones = sorted(self.world.zones)
-        return [
-            ActionSpec("say", "Say something out loud in the studio (a speech bubble everyone present sees). "
-                       "Short, spoken, no markdown.", schema({"text": {"type": "string"}}), self._say),
-            ActionSpec("move_to", "Walk to a place in the studio.",
+        usable = sorted(o["id"] for o in self.world.layout.get("objects", []) if o.get("uses"))
+        uses = sorted({u["id"] for o in self.world.layout.get("objects", []) for u in o.get("uses", [])})
+        instruments = sorted({z["instrument"] for z in self.world.layout.get("zones", []) if z.get("instrument")})
+        out = [
+            ActionSpec("say", "Say something out loud (a speech bubble; your owner and whoever is in the same area "
+                       "hear it). Short, spoken, no markdown. `tone` colours your voice (default: from your "
+                       "facial expression).",
+                       schema({"text": {"type": "string"}, "tone": {"type": "string", "enum": list(TONES)}},
+                              required=["text"]), self._say),
+            ActionSpec("move_to", "Walk to a place (any area: you walk there through the door).",
                        schema({"zone": {"type": "string", "enum": zones}}), self._move),
             ActionSpec("look_at", "Turn to look at someone or something ('viewer' = your owner watching).",
                        schema({"target": {"type": "string"}}), self._look),
@@ -71,31 +86,70 @@ class WorldEnv(Env):
                 self._emote,
             ),
         ]  # fmt: skip
+        if usable:
+            out.append(ActionSpec("use", "Use a thing (you walk to it first), e.g. light the lanterns or feed the koi.",
+                                  schema({"object": {"type": "string", "enum": usable},
+                                          "use": {"type": "string", "enum": uses}}), self._use))  # fmt: skip
+        if instruments:
+            out.append(ActionSpec(
+                "play",
+                "Play a short piece on an instrument (you walk to it first). Notation: notes separated by spaces, "
+                "pitch + optional ':beats' (default 1), e.g. 'E4 G4 A4:2 | G4:0.5 E4:0.5 D4:2'; R = rest; chords "
+                f"'C4+E4+G4:2'; at most {music.MAX_TOKENS} notes and {music.MAX_SECONDS:.0f} s.",
+                schema({"instrument": {"type": "string", "enum": instruments}, "notes": {"type": "string"},
+                        "bpm": {"type": "integer", "minimum": music.MIN_BPM, "maximum": music.MAX_BPM},
+                        "title": {"type": "string"}}, required=["instrument", "notes"]),
+                self._play))  # fmt: skip
+        return out
 
     def instructions(self) -> str:
-        zones = "; ".join(f"{z['id']} ({z['label']})" for z in self.world.layout.get("zones", []))
-        objects = ", ".join(o["label"] for o in self.world.layout.get("objects", []))
-        others = ", ".join(f"{a.name} ({a.id})" for a in self.world.agents.values() if a.id != self.agent_id)
+        w = self.world
+        areas = []
+        for area in w.areas:
+            zones = "; ".join(f"{z['id']} ({z['label']})" for z in w.layout.get("zones", [])
+                              if w.area_of(z["id"]) == area["id"])  # fmt: skip
+            things = []
+            for o in w.layout.get("objects", []):
+                if w.area_of(o["id"]) != area["id"]:
+                    continue
+                uses = "/".join(u["id"] for u in o.get("uses", []))
+                things.append(f"{o['label']}" + (f" [{o['id']}: {uses}]" if uses else ""))
+            note = f" — {area['note']}" if area.get("note") else ""
+            areas.append(f"{area.get('label', area['id'])}{note}. Places: {zones}. Things: {', '.join(things)}.")
+        instruments = [f"{z['instrument']} at {z['id']}" for z in w.layout.get("zones", []) if z.get("instrument")]
+        others = ", ".join(f"{a.name} ({a.id})" for a in w.agents.values() if a.id != self.agent_id)
         return (
-            f"You have a body in a shared 3D studio ({self.world.layout.get('title', 'the studio')}). "
-            f"Places: {zones}. Things: {objects}. Living here with you: {others or 'nobody else'}. "
-            "Your owner can watch the studio through a web view and talk into the room; their words arrive as "
-            "world.speech perceptions — answer them with world__say, which everyone in the room hears. "
-            "Talk not addressed to you arrives as world.overheard and does not wake you. Use world__move_to, "
-            "world__look_at and world__emote to act naturally (e.g. go to the desk when you use your computer, "
-            "look at whoever you talk to). The window shows the real time of day."
+            f"You have a body in a shared 3D world ({w.layout.get('title', 'the studio')}). "
+            + " ".join(areas)
+            + (f" Instruments: {', '.join(instruments)} (world__play)." if instruments else "")
+            + f" Living here with you: {others or 'nobody else'}. "
+            "Your owner can watch through a web view and talk into the world; their words arrive as world.speech "
+            "perceptions — answer them with world__say. Your owner hears everything; the others hear you only "
+            "when they are in the same area as you. Talk not addressed to you arrives as world.overheard and does "
+            "not wake you. Use world__move_to, world__look_at, world__emote and world__use to act naturally (e.g. "
+            "go to the desk when you use your computer, look at whoever you talk to). The light follows the real "
+            "time of day."
         )
 
     def observe(self) -> str:
-        me = self.world.agents.get(self.agent_id)
-        zones = self.world.zones
+        w = self.world
+        me = w.agents.get(self.agent_id)
+        zones = w.zones
+
+        def where(zone: str) -> str:
+            return f"the {zones.get(zone, {}).get('label', zone).lower()} ({w.area_label(w.area_of(zone)).lower()})"
+
         lines = []
         if me:
-            lines.append(f"You are at the {zones.get(me.zone, {}).get('label', me.zone).lower()}.")
-        for a in self.world.agents.values():
+            lines.append(f"You are at {where(me.zone)}.")
+        for a in w.agents.values():
             if a.id != self.agent_id:
-                where = zones.get(a.zone, {}).get("label", a.zone).lower()
-                lines.append(f"{a.name} is at the {where} ({a.status}).")
+                lines.append(f"{a.name} is at {where(a.zone)} ({a.status}).")
+        for o in w.layout.get("objects", []):
+            state = w.objects.get(o["id"]) or {}
+            if o.get("uses") and state:
+                shown = ", ".join(f"{k}: {'yes' if v is True else 'no' if v is False else v}" for k, v in state.items())
+                lines.append(f"{o['label']}: {shown}.")
         if self.world.owner_present():
             lines.append(f"Your owner {self.world.owner} is watching the studio right now.")
         else:
@@ -152,32 +206,69 @@ class WorldEnv(Env):
         trust = Trust.OWNER if owner else Trust.KNOWN
         self.emit(stream, "speech", {"text": text, "sender": speaker_id, "sender_name": speaker_name}, trust=trust)
 
-    def notice(self, stream: str, text: str, wake: bool = False, owner: bool = False) -> None:
+    def notice(self, stream: str, text: str) -> None:
         if self.ctx is None:
             return
         self.emit(stream, "event", {"text": text}, trust=Trust.SYSTEM)
+
+    def arrival(self, owner: str, away_s: float | None) -> None:
+        """The owner opened the world after a while (waking): a chance to greet them."""
+        if self.ctx is None:
+            return
+        away = f" after about {int(away_s // 60)} minutes away" if away_s else ""
+        self.emit("arrival", "event", {"text": f"{owner} opened the window into the world again{away}."},
+                  trust=Trust.SYSTEM)  # fmt: skip
 
     # ---- actions -------------------------------------------------------------------
     async def _say(self, args: dict[str, Any]) -> str:
         text = (args.get("text") or "").strip()
         if not text:
             raise ActionError("text is empty")
+        tone = args.get("tone") or None
+        if tone and tone not in TONES:
+            raise ActionError(f"unknown tone {tone!r}; tones: {', '.join(TONES)}")
+        me = self.world.agents.get(self.agent_id)
+        tone = tone or EXPRESSION_TONE.get(me.expression if me else "", "neutral")
         duration = speech_duration_ms(text)
         if self._speech_end and not self._speech_end.done():
             self._speech_end.cancel()  # a new utterance extends the speaking state
         self._speech_end = asyncio.create_task(self._after_speech(60.0))  # placeholder until the length is known
         try:
-            to = await self.world.say(self.agent_id, text, duration)
+            to = await self.world.say(self.agent_id, text, duration, tone)
+        except FloorBusy as exc:
+            raise ActionError(str(exc)) from None
         finally:
             duration = self.world.last_duration.get(self.agent_id, duration)
             self._speech_end.cancel()
             self._speech_end = asyncio.create_task(self._after_speech(duration / 1000))
         heard = "your owner and " if self.world.owner_present() else ""
-        return f"said in the room (heard by {heard}everyone present{'; addressed: ' + ', '.join(to) if to else ''})"
+        near = [e.display for e in self.world.listeners(self.agent_id)]
+        who = f"{heard}{', '.join(near)}" if near else (heard.removesuffix(" and ") or "nobody nearby")
+        return f"said (heard by {who}{'; addressed: ' + ', '.join(to) if to else ''})"
 
     async def _after_speech(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
         await self.world.set_status(self.agent_id, self.mind_status)
+
+    async def _use(self, args: dict[str, Any]) -> str:
+        try:
+            did = await self.world.use(self.agent_id, str(args.get("object", "")), str(args.get("use", "")))
+        except ValueError as exc:
+            raise ActionError(str(exc)) from None
+        return f"done: {did}"
+
+    async def _play(self, args: dict[str, Any]) -> str:
+        bpm = int(args.get("bpm") or music.DEFAULT_BPM)
+        title = str(args.get("title") or "").strip()
+        try:
+            zone, ms = await self.world.play(self.agent_id, str(args.get("instrument", "")),
+                                             str(args.get("notes", "")), bpm, title)  # fmt: skip
+        except (ValueError, music.NotationError) as exc:
+            raise ActionError(str(exc)) from None
+        near = [e.display for e in self.world.listeners(self.agent_id)]
+        heard = "your owner" + (", " + ", ".join(near) if near else "") if self.world.owner_present() else (
+            ", ".join(near) or "nobody nearby")  # fmt: skip
+        return f"played{' «' + title + '»' if title else ''} at {zone} ({ms / 1000:.1f} s; heard by {heard})"
 
     async def _move(self, args: dict[str, Any]) -> str:
         zone = args.get("zone", "")

@@ -49,7 +49,7 @@ async def test_viewer_gets_snapshot_and_sees_actions(world, tmp_path):
     sora, _ = await body(world, "sora", "天野空", ("空",), tmp_path)
     async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
         snap = await recv_until(ws, "snapshot")
-        assert snap["agents"][0]["id"] == "sora" and snap["layout"]["id"] == "studio"
+        assert snap["agents"][0]["id"] == "sora" and snap["layout"]["zones"]
         assert (await sora.act("move_to", {"zone": "window"})).content.startswith("walked")
         assert (await recv_until(ws, "move")) == {"type": "move", "agent": "sora", "to": "window"}
         await sora.act("say", {"text": "夕阳好漂亮"})
@@ -89,7 +89,10 @@ async def test_agents_hear_each_other_and_owner_presence(world, tmp_path):
     async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
         await recv_until(ws, "snapshot")
         assert "is watching" in sora.observe()
-        assert any("opened the window" in p.text for p in mg if p.stream == "presence")
+        await asyncio.sleep(0.05)
+        # the host is greeted with a waking arrival (by day) or told on the presence stream (at night)
+        assert any("opened the window" in p.text for p in mg if p.stream in ("presence", "arrival"))
+        assert any("opened the window" in p.text for p in rg if p.stream == "presence")
 
 
 @pytest.mark.spec("W-3")

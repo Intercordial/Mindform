@@ -51,3 +51,25 @@ channels (perceptions in, actions out). A module receives nothing from the mind
 but an `EnvContext` (a push function, a clock, a state directory and a logger).
 How a mind processes a modality (e.g. audio) is the mind's business, not the
 module's.
+
+## Signature types and hot-plug (M6)
+
+- **[E-8]** Besides constructor injection, a module may declare required
+  interfaces (name, major version, optionally a structural protocol) and
+  provided interfaces. Forming a composition resolves every requirement to
+  exactly one member that provides the same name and version and passes the
+  structural check; a missing, ambiguous, wrong-version or structurally
+  incompatible provider is a composition error, and an absent optional one is
+  bound as nothing. Providers start before the modules bound to them. A dry
+  run checks a composition without binding anything.
+- **[E-9]** Environments can be plugged in and out while a mind runs (from the
+  operator's config or the mind's genome). A change is applied only between
+  wakes: the new composition is checked first, added modules start before
+  removed ones stop, inbox and gate follow the new streams, and the mind is
+  told what changed at its next wake. A change that does not compose or
+  whose modules fail to start leaves the running composition untouched and is
+  not retried until something changes.
+- **[E-10]** Within one wake the set of tools and streams is fixed, so the
+  transcript of a wake stays consistent (and provider-side caches and thinking
+  blocks stay valid); changes made during a wake apply at the next boundary.
+

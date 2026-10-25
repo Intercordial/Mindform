@@ -14,3 +14,8 @@
 - **[V-3]** Speech synthesis happens only when some viewer has audio on and uses
   the mind's own configured voice; the speech service key never leaves the
   server (browsers recognize speech with short-lived tokens).
+- **[V-4]** A spoken line has a tone (given, or derived from the current facial
+  expression). It is rendered with a matching speaking style when the mind's
+  voice has one, and otherwise suggested with speaking rate and pitch; every
+  value placed in the synthesis markup is escaped.
+

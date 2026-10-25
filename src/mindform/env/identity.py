@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Interface, schema
 from mindform.identity import SELF, SealedCodec, SignatureDenied, Signer, SignerHandle, b64, fingerprint
 from mindform.perception import StreamSpec, new_id
 
@@ -21,8 +21,23 @@ APPROVAL_TIMEOUT_S = 600
 PREVIEW_CHARS = 2000
 
 
+@runtime_checkable
+class KeyProvider(Protocol):
+    """What dependents need from an identity: the sealed codec, the relay login and a contact directory."""
+
+    @property
+    def public_key(self) -> str: ...
+    def codec(self) -> SealedCodec: ...
+    def relay_handle(self) -> SignerHandle: ...
+    def introduce(self, keys: dict[str, str]) -> None: ...
+
+
+IDENTITY = Interface("identity", 1, KeyProvider)
+
+
 class IdentityEnv(Env):
     name = "identity"
+    provides = (IDENTITY,)
 
     def __init__(self, signer: Signer, me: str, directory: dict[str, str] | None = None) -> None:
         super().__init__()

@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Requirement, schema
+from mindform.env.compose import CompositionError
 from mindform.identity import SignatureDenied, b64, mind_initiated
 from mindform.perception import StreamSpec, Trust, new_id
 from mindform.relay import MAX_FRAME, RelayClient, hello_message
@@ -102,6 +103,8 @@ class SocialEnv(Env):
         self.relay_url = relay_url
         self.contacts = dict(sorted(contacts.items()))
         self.identity = identity
+        # built with an identity, social needs exactly that one in its composition (signature type "identity")
+        self.requires = (Requirement("identity", 1),) if identity is not None else ()
         self.allow_unverified = allow_unverified  # trust unverified sender names (plain mode, tests only)
         self.codec: Codec = codec or (identity.codec() if identity is not None else PlainCodec())
         self._relay_handle = identity.relay_handle() if identity is not None else None
@@ -113,8 +116,11 @@ class SocialEnv(Env):
         self.received = 0
         self.dropped = 0
 
-    def deps(self) -> list[Env]:
-        return [self.identity] if self.identity is not None else []
+    def bind(self, name: str, provider: Env | None) -> None:
+        # the identity is applied at construction (codec, relay login); a composition may not swap it
+        if provider is not None and provider is not self.identity:
+            raise CompositionError("social was built without this identity module; re-create it to use it")
+        super().bind(name, provider)
 
     # ---- signature -------------------------------------------------------------
     def streams(self) -> list[StreamSpec]:

@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import math
+import random
 import secrets
 import time
 from collections import deque
@@ -26,10 +27,11 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from aiohttp import web
 
+from mindform import music
 from mindform.clock import Clock
 from mindform.paths import REPO_ROOT
 from mindform.rx import Coalescer
-from mindform.speech import AzureSpeech, mp3_duration_ms
+from mindform.speech import TONES, AzureSpeech, mp3_duration_ms, voice_params
 
 if TYPE_CHECKING:
     from mindform.env.vision import GlanceEnv, WatchEnv
@@ -39,7 +41,9 @@ if TYPE_CHECKING:
 log = logging.getLogger("mindform.world")
 
 EXPRESSIONS = ("neutral", "happy", "sad", "angry", "surprised", "relaxed")
-GESTURES = ("none", "wave", "nod", "shake_head", "think", "bow", "cheer")
+GESTURES = ("none", "wave", "nod", "shake_head", "think", "bow", "cheer", "clap", "stretch", "dance", "shy", "laugh")
+INSTRUMENTS = ("piano", "koto")
+AMBIENT_EFFECTS = ("petal_gust", "koi_splash", "bird", "wind_chime", "lantern_flicker", "none")
 STATUSES = ("idle", "thinking", "speaking", "sleeping", "working")
 MAX_VIEWER_TEXT = 2000
 FLOOR_GAP_S = 0.4  # pause between two speakers
@@ -49,7 +53,9 @@ MIND_TALK_WINDOW_S = 180.0
 SEND_TIMEOUT_S = 5.0
 MAX_AUDIO_FILES = 60
 MIN_GLANCE_INTERVAL_S = 3.0
-MIN_WATCH_INTERVAL_S = 10.0
+MIN_WATCH_INTERVAL_S = 3.0  # the client also sends a fresh frame with each thing the owner says
+ARRIVAL_ABSENCE_S = 1200.0  # the owner coming back after this long is greeted (at most this often)
+AMBIENT_EVERY_S = (900.0, 2400.0)  # a small ambient event every 15-40 minutes
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 AUDIO_KEEP_S = 600
 MAX_FRAME_BYTES = 2 * 1024 * 1024
@@ -64,6 +70,21 @@ def daylight_at(hour: float) -> float:
     if hour < 16:
         return 1.0
     return 0.5 + 0.5 * math.cos(math.pi * (hour - 16) / 3)
+
+
+class FloorBusy(ValueError):
+    """The room's speaking queue is too long for another line or piece right now."""
+
+
+def time_bucket(hour: float) -> str:
+    """dawn / day / dusk / night, for ambient events."""
+    if 5 <= hour < 8:
+        return "dawn"
+    if 8 <= hour < 17:
+        return "day"
+    if 17 <= hour < 19.5:
+        return "dusk"
+    return "night"
 
 
 def sky_word(daylight: float, hour: float) -> str:
@@ -121,6 +142,11 @@ class World:
     _watch_owner: web.WebSocketResponse | None = None
     _floor_free_at: float = 0.0
     _mind_talk: dict[str, list[float]] = field(default_factory=dict)
+    ambient: list[dict[str, Any]] = field(default_factory=list)  # world/ambient.json
+    rng: random.Random = field(default_factory=random.Random)
+    _next_ambient: float = 0.0
+    _viewers_left_at: float | None = None  # monotonic time the last viewer left (None: never connected yet)
+    _last_arrival: float | None = None
 
     def spawn(self, coro) -> asyncio.Task:
         """Run a coroutine in the background, keeping a reference until it is done (cancelled on stop)."""
@@ -133,17 +159,50 @@ class World:
     _ticker: asyncio.Task | None = None
 
     @classmethod
-    def load(cls, path: Path | None = None, **kw: Any) -> World:
-        layout = json.loads((path or REPO_ROOT / "world" / "studio.json").read_text(encoding="utf-8"))
+    def load(cls, path: Path | None = None, ambient: Path | None = None, **kw: Any) -> World:
+        path = path or REPO_ROOT / "world" / "studio.json"
+        layout = json.loads(path.read_text(encoding="utf-8"))
         w = cls(layout=layout, **kw)
         for obj in layout.get("objects", []):
             w.objects[obj["id"]] = dict(obj.get("state") or {})
+        ambient = ambient or path.parent / "ambient.json"
+        if ambient.exists():
+            events = json.loads(ambient.read_text(encoding="utf-8"))
+            areas = {a["id"] for a in w.areas}
+            w.ambient = [e for e in events if e.get("area") in areas and e.get("text")]
         return w
 
     # ---- model ---------------------------------------------------------------
     @property
     def zones(self) -> dict[str, dict[str, Any]]:
         return {z["id"]: z for z in self.layout.get("zones", [])}
+
+    @property
+    def areas(self) -> list[dict[str, Any]]:
+        """Areas of the world (a layout without `areas` is one area named after the layout)."""
+        return self.layout.get("areas") or [
+            {"id": self.layout.get("id", "studio"), "label": self.layout.get("title", "Studio")}
+        ]
+
+    def area_of(self, zone_or_object: str) -> str:
+        """The area of a zone or object id (default: the first area)."""
+        item = self.zones.get(zone_or_object) or next(
+            (o for o in self.layout.get("objects", []) if o["id"] == zone_or_object), {}
+        )
+        return item.get("area") or self.areas[0]["id"]
+
+    def area_label(self, area: str) -> str:
+        return next((a.get("label", a["id"]) for a in self.areas if a["id"] == area), area)
+
+    def agent_area(self, agent_id: str) -> str:
+        a = self.agents.get(agent_id)
+        return self.area_of(a.zone) if a else self.areas[0]["id"]
+
+    def layout_object(self, obj_id: str) -> dict[str, Any] | None:
+        return next((o for o in self.layout.get("objects", []) if o["id"] == obj_id), None)
+
+    def instrument_zone(self, instrument: str) -> str | None:
+        return next((z["id"] for z in self.layout.get("zones", []) if z.get("instrument") == instrument), None)
 
     def add_agent(
         self, agent_id: str, name: str, aliases: tuple[str, ...] = (), voice: dict[str, Any] | None = None
@@ -171,8 +230,8 @@ class World:
         return bool(self._audio_viewers & self.viewers)
 
     def host_agent(self) -> str | None:
-        """The mind that answers when nobody is named (the first one registered, e.g. Sora)."""
-        return next(iter(self.agents), None)
+        """The mind that answers when nobody is named: the first one with a body here now (e.g. Sora)."""
+        return next((a for a in self.agents if a in self.envs), None) or next(iter(self.agents), None)
 
     def time_info(self) -> dict[str, Any]:
         now = self.clock.local()
@@ -206,38 +265,108 @@ class World:
         old, a.zone = a.zone, zone
         await self.broadcast({"type": "move", "agent": agent_id, "to": zone})
         if old != zone:
-            self._notify("presence", agent_id, f"{a.name} went to the {self.zones[zone]['label'].lower()}", wake=False)
+            where = self.zones[zone]["label"].lower()
+            if self.area_of(old) != self.area_of(zone):
+                where = f"{where} ({self.area_label(self.area_of(zone)).lower()})"
+            self._notify("presence", agent_id, f"{a.name} went to the {where}")
 
     async def look(self, agent_id: str, target: str | None) -> None:
         self.agents[agent_id].look = target
         await self.broadcast({"type": "look", "agent": agent_id, "target": target})
 
-    async def say(self, agent_id: str, text: str, duration_ms: int | None = None) -> list[str]:
+    async def _take_floor(self, length_ms: int) -> None:
+        """One performer at a time: wait until the floor is free, reserving it for `length_ms`. A queue longer
+        than MAX_FLOOR_WAIT_S is refused instead of overlapping."""
+        now = time.monotonic()
+        start = max(now, self._floor_free_at)
+        if start - now > MAX_FLOOR_WAIT_S:
+            raise FloorBusy(f"others are still talking or playing for {start - now:.0f} s; try again a bit later")
+        end = start + length_ms / 1000 + FLOOR_GAP_S
+        self._floor_free_at = end
+        if start > now:
+            try:
+                await asyncio.sleep(start - now)
+            except asyncio.CancelledError:
+                if self._floor_free_at == end:  # still the last reservation: give the time back
+                    self._floor_free_at = start
+                raise
+
+    def listeners(self, agent_id: str) -> list[WorldEnv]:
+        """The other minds in the same area as `agent_id` (who hear what it says or plays)."""
+        area = self.agent_area(agent_id)
+        return [e for e in self.envs.values() if e.agent_id != agent_id and self.agent_area(e.agent_id) == area]
+
+    async def say(self, agent_id: str, text: str, duration_ms: int | None = None, tone: str | None = None) -> list[str]:
         """Speak in the room. One speaker at a time: the line waits for the floor, so every viewer plays the
-        speech in order and the others hear it when it is actually said."""
+        speech in order and the others hear it when it is actually said. Only minds in the same area hear it."""
         a = self.agents[agent_id]
         msg: dict[str, Any] = {"type": "say", "agent": agent_id, "text": text, "id": f"{agent_id}-{time.time_ns()}"}
+        if tone in TONES and tone != "neutral":
+            msg["tone"] = tone
         if duration_ms:
             msg["duration_ms"] = duration_ms
-        audio = await self._tts(a, text)
+        audio = await self._tts(a, text, tone)
         if audio:
             msg["audio"], msg["duration_ms"] = audio
         length = int(msg.get("duration_ms") or 0) or duration_ms or 0
-        now = time.monotonic()
-        start = max(now, self._floor_free_at)
-        self._floor_free_at = start + length / 1000 + FLOOR_GAP_S
-        if start > now:
-            await asyncio.sleep(min(start - now, MAX_FLOOR_WAIT_S))
+        await self._take_floor(length)
         await self.set_status(agent_id, "speaking")
         self.transcript.append({"type": "say", "agent": agent_id, "text": text, "ts": time.time()})
         self.last_duration[agent_id] = length
         await self.broadcast(msg)
-        to = self.addressed(text, exclude=agent_id)
-        for env in self.envs.values():
-            if env.agent_id != agent_id:
-                addressed = env.agent_id in to and self._may_wake(env.agent_id)
-                env.hear(speaker_id=agent_id, speaker_name=a.name, text=text, owner=False, addressed=addressed)
+        near = self.listeners(agent_id)
+        to = [x for x in self.addressed(text, exclude=agent_id) if any(e.agent_id == x for e in near)]
+        for env in near:
+            addressed = env.agent_id in to and self._may_wake(env.agent_id)
+            env.hear(speaker_id=agent_id, speaker_name=a.name, text=text, owner=False, addressed=addressed)
         return to
+
+    async def use(self, agent_id: str, obj_id: str, use_id: str) -> str:
+        """Use an object (layout `uses`): walk to it, apply its state change and/or one-off event."""
+        obj = self.layout_object(obj_id)
+        uses = {u["id"]: u for u in (obj or {}).get("uses", [])}
+        if obj is None or not uses:
+            usable = ", ".join(o["id"] for o in self.layout.get("objects", []) if o.get("uses"))
+            raise ValueError(f"{obj_id!r} cannot be used; usable things: {usable or 'none'}")
+        if use_id not in uses:
+            raise ValueError(f"{obj_id} can be used to: {', '.join(uses)}")
+        use = uses[use_id]
+        a = self.agents[agent_id]
+        if obj.get("zone") and a.zone != obj["zone"]:
+            await self.move(agent_id, obj["zone"])
+        if use.get("set"):
+            self.objects.setdefault(obj_id, {}).update(use["set"])
+        msg: dict[str, Any] = {"type": "object", "id": obj_id, "state": self.objects.get(obj_id, {}), "agent": agent_id}
+        if use.get("event"):
+            msg["event"] = use["event"]
+        await self.broadcast(msg)
+        did = use.get("label", f"{use_id} the {obj['label']}")
+        for env in self.listeners(agent_id):
+            env.notice("presence", f"{a.name}: {did[0].lower() + did[1:]}")
+        return did
+
+    async def play(
+        self, agent_id: str, instrument: str, notes: str, bpm: int = music.DEFAULT_BPM, title: str = ""
+    ) -> tuple[str, int]:
+        """Play a short piece on an instrument of the world (notation: mindform.music). Returns (zone, length ms)."""
+        zone = self.instrument_zone(instrument)
+        if zone is None:
+            have = sorted({z["instrument"] for z in self.layout.get("zones", []) if z.get("instrument")})
+            raise ValueError(f"there is no {instrument} here; instruments: {', '.join(have) or 'none'}")
+        parsed, length = music.parse(notes, bpm)
+        a = self.agents[agent_id]
+        if a.zone != zone:
+            await self.move(agent_id, zone)
+        await self._take_floor(length)
+        msg = {"type": "play", "agent": agent_id, "instrument": instrument, "bpm": bpm, "title": title[:80],
+               "notes": [n.to_json() for n in parsed], "duration_ms": length,
+               "id": f"{agent_id}-{time.time_ns()}"}  # fmt: skip
+        self.transcript.append({"type": "play", "agent": agent_id, "title": title[:80], "ts": time.time()})
+        await self.broadcast(msg)
+        named = f" «{title[:80]}»" if title else ""
+        for env in self.listeners(agent_id):
+            env.notice("overheard", f"{a.name} played{named} on the {instrument} (about {length / 1000:.0f} s)")
+        return zone, length
 
     def _may_wake(self, listener: str) -> bool:
         """Minds addressing each other in the room cool down: at most MIND_TALK_WAKES wakes of one listener per
@@ -250,13 +379,14 @@ class World:
         self._mind_talk[listener] = [*recent, now]
         return True
 
-    async def _tts(self, agent: Agent, text: str) -> tuple[str, int] | None:
+    async def _tts(self, agent: Agent, text: str, tone: str | None = None) -> tuple[str, int] | None:
         """Speech audio for a bubble, only when someone listens and the agent has a voice."""
         voice = agent.voice.get("azure")
         if not (voice and self.audio_on() and self.speech.available):
             return None
+        style, degree, prosody = voice_params(agent.voice, tone)
         try:
-            data = await self.speech.synthesize(text, voice, agent.voice.get("style"))
+            data = await self.speech.synthesize(text, voice, style, degree=degree, prosody=prosody)
         except Exception as exc:  # noqa: BLE001 - no audio is better than no bubble
             log.warning("speech synthesis failed for %s: %s", agent.id, exc)
             return None
@@ -289,10 +419,10 @@ class World:
         self.objects.setdefault(obj_id, {}).update(state)
         await self.broadcast({"type": "object", "id": obj_id, "state": self.objects[obj_id]})
 
-    def _notify(self, stream: str, actor: str, text: str, wake: bool) -> None:
+    def _notify(self, stream: str, actor: str, text: str) -> None:
         for env in self.envs.values():
             if env.agent_id != actor:
-                env.notice(stream, text, wake=wake)
+                env.notice(stream, text)
 
     # ---- viewers ---------------------------------------------------------------
     async def broadcast(self, msg: dict[str, Any]) -> None:
@@ -402,9 +532,14 @@ class World:
         self.viewers.add(ws)
         await ws.send_json(self.snapshot())
         if first:
+            away = None if self._viewers_left_at is None else time.monotonic() - self._viewers_left_at
+            greet = self._arrival()
+            host = self.host_agent()
             for env in self.envs.values():
-                env.notice("presence", f"{self.owner} opened the window into the studio (is watching now)",
-                           wake=False, owner=True)  # fmt: skip
+                if greet and env.agent_id == host:
+                    env.arrival(self.owner, away)
+                else:
+                    env.notice("presence", f"{self.owner} opened the window into the studio (is watching now)")
         try:
             async for raw in ws:
                 if raw.type != aiohttp.WSMsgType.TEXT:
@@ -429,15 +564,29 @@ class World:
             self._audio_viewers.discard(ws)
             if self.watching and (ws is self._watch_owner or not self.viewers):
                 await self.set_watching(False)  # observation never outlives the page that started it
+            if not self.viewers:
+                self._viewers_left_at = time.monotonic()
                 for env in self.envs.values():
-                    env.notice("presence", f"{self.owner} closed the window into the studio", wake=False,
-                               owner=True)  # fmt: skip
+                    env.notice("presence", f"{self.owner} closed the window into the studio")
         return ws
+
+    def _arrival(self) -> bool:
+        """Is the owner opening the world an arrival worth a greeting? Not at night, not after a short absence,
+        at most once per ARRIVAL_ABSENCE_S."""
+        now = time.monotonic()
+        recent = [t for t in (self._viewers_left_at, self._last_arrival) if t is not None]
+        if self.is_night() or any(now - t < ARRIVAL_ABSENCE_S for t in recent):
+            return False
+        self._last_arrival = now
+        return True
 
     # ---- server --------------------------------------------------------------
     @web.middleware
     async def _guard(self, request: web.Request, handler):
         """Viewers are untrusted: same-origin only (no cross-site WebSocket hijacking), and a token beyond localhost."""
+        if not self.access_token and request.host.rsplit(":", 1)[0].strip("[]") not in LOOPBACK:
+            # served on loopback without a token: refuse other host names (DNS rebinding to 127.0.0.1)
+            raise web.HTTPForbidden(text="open the studio via localhost")
         origin = request.headers.get("Origin")
         if origin:
             from urllib.parse import urlsplit
@@ -547,7 +696,37 @@ class World:
         return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 
     async def _tick(self) -> None:
+        self._next_ambient = time.monotonic() + self.rng.uniform(*AMBIENT_EVERY_S)
         while True:
             await asyncio.sleep(60)
             info = self.time_info()
             await self.broadcast({"type": "time", **info})
+            if self.ambient and time.monotonic() >= self._next_ambient:
+                self._next_ambient = time.monotonic() + self.rng.uniform(*AMBIENT_EVERY_S)
+                await self.ambient_event()
+
+    def _ambient_applies(self, ev: dict[str, Any], bucket: str) -> bool:
+        if bucket not in ev.get("times", [bucket]):
+            return False
+        # optional conditions on object state, e.g. {"lanterns.lit": false}
+        for key, want in (ev.get("requires") or {}).items():
+            obj, _, prop = key.partition(".")
+            if self.objects.get(obj, {}).get(prop) != want:
+                return False
+        return True
+
+    async def ambient_event(self, event: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """A small event in one area (world/ambient.json): viewers render its effect, minds there notice it."""
+        if event is None:
+            now = self.clock.local()
+            bucket = time_bucket(now.hour + now.minute / 60)
+            pool = [e for e in self.ambient if self._ambient_applies(e, bucket)]
+            if not pool:
+                return None
+            event = self.rng.choices(pool, weights=[max(0.01, float(e.get("weight", 1))) for e in pool])[0]
+        effect = event.get("effect") if event.get("effect") in AMBIENT_EFFECTS else "none"
+        await self.broadcast({"type": "ambient", "area": event["area"], "effect": effect, "text": event["text"]})
+        for env in self.envs.values():
+            if self.agent_area(env.agent_id) == event["area"]:
+                env.notice("ambient", event["text"])
+        return event

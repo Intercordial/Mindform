@@ -4,6 +4,11 @@ Each step sends the organizer's segments plus the append-only transcript of this
 wake to the backend, executes requested environment actions, and feeds results
 back, until the model stops calling tools or the step limit is hit. Every call
 is journaled; real calls are checked against and recorded in the budget ledger.
+
+A codec (see codec.py) decodes each provider tool call into one or more action
+calls. All calls of a tool use are type-checked against their action schemas
+before any of them runs; they then run in order, and the first failure stops
+the rest. Each provider tool use gets exactly one tool result.
 """
 
 from __future__ import annotations
@@ -15,7 +20,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from mindform.budget import BudgetExceeded, Ledger
-from mindform.env.base import ActionResult, from_wire, to_wire
+from mindform.codec import Call, Codec, CodecError, NativeCodec, Outcome
+from mindform.env.base import WIRE_SEP, ActionResult, from_wire
 from mindform.env.compose import Composite
 from mindform.history import ActionRecord
 from mindform.journal import Journal
@@ -26,12 +32,14 @@ from mindform.llm.base import (
     LLMParams,
     LLMRequest,
     Segment,
+    ToolCall,
     ToolResult,
     ToolResultsTurn,
     ToolSpec,
     Turn,
     Usage,
 )
+from mindform.schema_check import validate
 
 log = logging.getLogger("mindform.harness")
 
@@ -40,11 +48,8 @@ MAX_RESULT_CHARS = 8000
 
 
 def tool_specs(env: Composite) -> list[ToolSpec]:
-    """Tools in deterministic (sorted) order, so the cached prefix stays stable."""
-    return [
-        ToolSpec(name=to_wire(q), description=spec.description, input_schema=spec.params)
-        for q, (_, spec) in env.actions().items()
-    ]
+    """Native tools in deterministic (sorted) order, so the cached prefix stays stable."""
+    return NativeCodec().tools(env)
 
 
 @dataclass
@@ -66,8 +71,8 @@ async def run_wake(
     *,
     backend: LLMBackend,
     segments: list[Segment],
-    tools: list[ToolSpec],
-    act: Act,
+    tools: list[ToolSpec] | None = None,
+    act: Act | None = None,
     params: LLMParams,
     journal: Journal,
     ledger: Ledger | None,
@@ -76,10 +81,26 @@ async def run_wake(
     max_steps: int = 12,
     on_step: Callable[[str, Any], None] | None = None,
     out: WakeOutcome | None = None,
+    codec: Codec | None = None,
+    env: Composite | None = None,
 ) -> WakeOutcome:
-    """Run one wake. Pass `out` to keep partial progress if this coroutine is cancelled or raises."""
+    """Run one wake. Pass `out` to keep partial progress if this coroutine is cancelled or raises.
+
+    With `env`, `tools` default to `codec.tools(env)`, `act` to `env.act`, and calls are type-checked against the
+    env's action schemas. Without it (native only), the schemas come from `tools`. `codec` defaults to native."""
     out = out if out is not None else WakeOutcome()
     out.model = backend.name
+    codec = codec if codec is not None else NativeCodec()
+    if env is not None:
+        tools = tools if tools is not None else codec.tools(env)
+        act = act if act is not None else env.act
+        schemas = {q: spec.params for q, (_, spec) in env.actions().items()}
+    elif codec.name == "native":
+        schemas = {from_wire(t.name): t.input_schema for t in tools or []}
+    else:
+        raise ValueError(f"the {codec.name} codec needs `env` (the action signatures)")
+    if tools is None:
+        raise ValueError("run_wake needs `tools` or `env`")
     for step in range(max_steps):
         req = LLMRequest(segments=segments, turns=list(out.turns), tools=tools, params=params)
         if backend.is_real and ledger is not None:
@@ -136,7 +157,6 @@ async def run_wake(
         results: list[ToolResult] = []
         truncated = resp.stop_reason in ("max_tokens", "refusal")
         for call in resp.tool_calls:
-            qualified = from_wire(call.name)
             if truncated or "__invalid_json__" in call.args:
                 why = (
                     "your output was cut off before this call was complete; nothing was executed — retry, shorter"
@@ -144,21 +164,64 @@ async def run_wake(
                     else "the arguments were not valid JSON; nothing was executed — retry with valid arguments"
                 )
                 results.append(ToolResult(call.id, call.name, why, True))
-                out.actions.append(ActionRecord(qualified, {}, why, True))
+                out.actions.append(ActionRecord(_label(call), {}, why, True))
                 continue
-            if on_step:
-                on_step("action", {"name": qualified, "args": call.args})
-            try:
-                res = await act(qualified, call.args)
-            except Exception as exc:
-                log.exception("action %s crashed", qualified)
-                res = ActionResult(f"internal error in {qualified}: {exc}", is_error=True)
-            content = res.content
-            if len(content) > MAX_RESULT_CHARS:
-                content = content[:MAX_RESULT_CHARS] + f"\n…(truncated, {len(res.content)} chars total)"
-            results.append(ToolResult(call.id, call.name, content, res.is_error))
-            out.actions.append(ActionRecord(qualified, call.args, content, res.is_error))
+            decoded = codec.decode(call, env)
+            if isinstance(decoded, CodecError):
+                results.append(ToolResult(call.id, call.name, decoded.message, True))
+                out.actions.append(ActionRecord(_label(call), dict(call.args), decoded.message, True))
+                continue
+            content, is_error = await _run_calls(decoded, codec, schemas, act, on_step, out)
+            results.append(ToolResult(call.id, call.name, content, is_error))
         out.turns.append(ToolResultsTurn(results))
     else:
         out.error = f"step limit ({max_steps}) reached"
     return out
+
+
+def _label(call: ToolCall) -> str:
+    """The record name of a provider tool call that could not be decoded ("env.action" for native tools)."""
+    return from_wire(call.name) if WIRE_SEP in call.name else call.name
+
+
+async def _run_calls(
+    calls: list[Call],
+    codec: Codec,
+    schemas: dict[str, dict[str, Any]],
+    act: Act | None,
+    on_step: Callable[[str, Any], None] | None,
+    out: WakeOutcome,
+) -> tuple[str, bool]:
+    """Type-check every call, then run them in order until the first failure. Returns (tool result, is_error)."""
+    problems: list[tuple[int, str]] = []
+    for i, c in enumerate(calls, 1):
+        schema = schemas.get(c.name)  # unknown actions are reported by `act`
+        errors = validate(schema, c.args) if schema is not None else []
+        if errors:
+            msg = f"invalid arguments for {c.name}: " + "; ".join(errors)
+            problems.append((i, msg))
+            out.actions.append(ActionRecord(c.name, c.args, msg, True))
+    if problems:
+        return codec.render_rejected(calls, problems), True
+    if act is None:
+        raise ValueError("run_wake needs `act` or `env` to execute actions")
+    outcomes: list[Outcome] = []
+    failed = False
+    for c in calls:
+        if failed:
+            outcomes.append(Outcome(c, None))
+            continue
+        if on_step:
+            on_step("action", {"name": c.name, "args": c.args})
+        try:
+            res = await act(c.name, c.args)
+        except Exception as exc:
+            log.exception("action %s crashed", c.name)
+            res = ActionResult(f"internal error in {c.name}: {exc}", is_error=True)
+        content = res.content
+        if len(content) > MAX_RESULT_CHARS:
+            content = content[:MAX_RESULT_CHARS] + f"\n…(truncated, {len(res.content)} chars total)"
+        outcomes.append(Outcome(c, content, res.is_error))
+        out.actions.append(ActionRecord(c.name, c.args, content, res.is_error))
+        failed = res.is_error
+    return codec.render_results(outcomes), failed

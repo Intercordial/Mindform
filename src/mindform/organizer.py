@@ -164,6 +164,12 @@ class WakeInput:
     perceptions: list[Perception]
     coalesced: dict[str, int] = field(default_factory=dict)  # stream -> perceptions merged away by overflow policy
     dropped: dict[str, int] = field(default_factory=dict)  # stream -> perceptions lost to overflow
+    triggers: list[Perception] | None = None  # the perceptions that caused this wake (None: all of them)
+
+    @property
+    def causes(self) -> list[Perception]:
+        """What woke the mind, as opposed to what was merely queued meanwhile: the basis of provenance checks."""
+        return self.perceptions if self.triggers is None else self.triggers
 
 
 class Organizer:
@@ -191,8 +197,9 @@ class Organizer:
         return pol
 
     # ---- synthesis -----------------------------------------------------------
-    def organize(self, wake: WakeInput) -> list[Segment]:
-        pol = self.policy()
+    def organize(self, wake: WakeInput, policy: Policy | None = None) -> list[Segment]:
+        """The context of a wake (`policy` overrides organizer.toml, e.g. for a dry run of a new design)."""
+        pol = policy or self.policy()
         built: list[tuple[SegmentSpec, str]] = []
         problems: list[str] = []
         for spec in pol.segments:

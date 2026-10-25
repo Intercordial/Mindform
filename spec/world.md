@@ -22,3 +22,19 @@ clients of the world's WebSocket protocol (`docs/design/world-protocol.md`).
   a time window, reset when the owner speaks).
 - **[W-4]** The world is an ordinary environment module: without it, a mind
   runs unchanged with its other environments (e.g. the terminal).
+- **[W-6]** The world may have several areas (e.g. the studio and the spring
+  garden); every zone and object belongs to one. A mind may walk to any zone.
+  What a mind says or plays is perceived only by minds in the same area; the
+  owner is heard by every mind, and viewers see and hear everything.
+- **[W-7]** Objects are used through the uses their layout declares (a state
+  change and/or a one-off event); the user walks to the object first, viewers
+  receive the change, and minds in the same area notice it without waking.
+- **[W-8]** Instruments are played with a bounded melody notation (pitches,
+  rests, chords, beats; limited length, duration and tempo). A performance is
+  validated before it starts, holds the floor like speech, and is overheard by
+  minds in the same area.
+- **[W-9]** The world gives minds occasions to act without commanding them:
+  small ambient events per area and time of day (optionally conditioned on
+  object state) arrive without waking; the owner returning after an absence
+  wakes only the host mind, not at night and at most once per absence window.
+

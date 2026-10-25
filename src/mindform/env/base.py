@@ -2,9 +2,10 @@
 
 An environment module is everything outside the mind that it can perceive or
 act on. A module declares a name (its namespace), the modules it depends on
-(functor parameters, injected at construction), actions (tools), perception
-streams (pushed, with an overflow policy), stable usage instructions and a
-dynamic state snapshot.
+(functor parameters: injected at construction, or required by interface and
+bound when a composition is formed), actions (tools), perception streams
+(pushed, with an overflow policy), stable usage instructions and a dynamic
+state snapshot.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from mindform.clock import Clock
+from mindform.genome import Tunable
 from mindform.perception import Modality, Perception, StreamSpec, Trust
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -74,6 +76,24 @@ def schema(properties: dict[str, Any] | None = None, required: list[str] | None 
     }
 
 
+@dataclass(frozen=True)
+class Interface:
+    """A named, versioned capability a module provides: the signature type its dependents ask for."""
+
+    name: str
+    version: int = 1  # major version: a requirement of version v is met only by a provider of version v
+    protocol: type | None = None  # a runtime_checkable Protocol the provider must satisfy (structural check)
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """A capability a module needs from another member of its composition."""
+
+    name: str
+    version: int = 1
+    optional: bool = False
+
+
 @dataclass
 class EnvContext:
     """What a running module gets from the mind: a push channel and services."""
@@ -91,17 +111,34 @@ class Env:
     """Base class for environment modules. Subclasses override what they need."""
 
     name: str = ""
+    version: int = 1
+    provides: tuple[Interface, ...] = ()
+    requires: tuple[Requirement, ...] = ()
 
     def __init__(self, name: str | None = None) -> None:
         if name is not None:
             self.name = name
         check_name("environment", self.name)
         self.ctx: EnvContext | None = None
+        self.bound: dict[str, Env | None] = {}
 
     # ---- signature -------------------------------------------------------
     def deps(self) -> list[Env]:
-        """Modules injected into this one (functor parameters)."""
+        """Modules this one depends on (functor parameters): by default the providers bound to its requirements."""
+        return [p for p in getattr(self, "bound", {}).values() if p is not None]
+
+    def tunables(self) -> list[Tunable]:
+        """Parameters the mind may tune within bounds through its genome (design environment)."""
         return []
+
+    def tune(self, name: str, value: Any) -> None:
+        """Apply a tunable value (already checked against its bounds)."""
+        raise KeyError(name)
+
+    def bind(self, name: str, provider: Env | None) -> None:
+        """Receive the provider of required interface `name` (None: an absent optional one). Called when a
+        composition is formed; override to use the provider, or raise CompositionError to refuse it."""
+        self.bound[name] = provider
 
     def actions(self) -> list[ActionSpec]:
         return []

@@ -17,7 +17,6 @@
 - 选择：对话路由（demo、accept）改用 Claude Sonnet 5.5（`claude-sonnet-5-5`），后台仍是 Haiku 5.5；语音参数去掉 `speed = "fast"`，effort 保持 low。Sonnet 5.5 同样走服务端拒答回退（`fallbacks="default"`，回退到 Sonnet 5）。
 - 实测：语音往返稳态 5.7 秒（Opus fast 是 3.9 秒），仍在 3–6 秒的目标内；M5 真实验收一次 $0.06（Opus fast 约 $0.2）。
 - 理由：用户要求控制成本。Sonnet 单价是 Opus 5.5 的一半，fast mode 又是标准价的 2 倍。
-- 顺带：Sonnet 5.5 的缓存读价格按 skill 文档改为 $0.20/MTok（原来写的 $0.10），账本宁可多算。
 - 改回：`mind.toml` 的 `[llm.profiles.*]` 和 `[llm.params.voice]`。
 
 ## 2026-10-25 D2 预算

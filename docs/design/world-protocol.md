@@ -86,3 +86,15 @@ viewers have audio on, each plays the speech.
 Desktop pet: `pet.html?agent=sora&ws=ws://localhost:8770/ws` renders one
 character from the same protocol (status, bubbles, speech audio with lip sync)
 and offers push-to-talk and the glance button.
+
+## M6 additions: areas, uses, instruments, ambient
+
+See docs/design/M6.md §1 and §3. In short: the layout has `areas` and every zone
+and object an `area`; zones may have an `instrument` (`piano`, `koto`); objects
+may have `uses` (`{id, label, set?, event?}`). New server messages: `play`
+(`agent`, `instrument`, `bpm`, `notes: [{t, d, midi}]` in beats, `duration_ms`,
+`title`, `id`), `ambient` (`area`, `effect`, `text`); `say` may carry `tone`;
+`object` may carry `event` (e.g. `feed`) and the acting `agent`; gestures add
+`clap`, `stretch`, `dance`, `shy`, `laugh`. `watch_frame` is accepted every 3 s,
+so the client can send a fresh frame with each thing the owner says.
+

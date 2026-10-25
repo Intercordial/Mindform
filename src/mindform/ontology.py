@@ -22,6 +22,7 @@ import tomli_w
 from mindform.paths import assets_dir, minds_dir, prefab_dir
 
 READONLY_PATHS = frozenset({"self/identity.toml"})
+READONLY_DIRS = ("genome",)  # versioned design of the mind: changed only through the design environment
 MIND_NAME_RE = re.compile(r"^[a-z][a-z0-9_\-]{0,31}$")
 ORGANIZER_PATH = "organizer.toml"
 
@@ -45,7 +46,8 @@ class Ontology:
         return p.resolve().relative_to(self.root).as_posix()
 
     def is_readonly(self, rel: str) -> bool:
-        return self.same_path(rel, *READONLY_PATHS)
+        top = self.relpath(self.resolve(rel)).casefold().split("/", 1)[0] if rel and rel.strip("/ ") else ""
+        return self.same_path(rel, *READONLY_PATHS) or top in READONLY_DIRS
 
     def same_path(self, rel: str, *candidates: str) -> bool:
         """Path equality that also holds on case-insensitive filesystems (macOS): casefold + samefile."""

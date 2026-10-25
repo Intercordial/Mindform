@@ -62,6 +62,13 @@ title = "My memory index (memory/MEMORY.md)"
 max_chars = 8000
 
 [[segments]]
+key = "goals"
+tier = "semi"
+source = "file:self/goals.md"
+title = "My goals and projects (self/goals.md)"
+max_chars = 3000
+
+[[segments]]
 key = "diary_recent"
 tier = "semi"
 source = "diary:recent"

@@ -14,6 +14,7 @@ from typing import Any
 from mindform.env.base import ActionError, ActionSpec, Env, schema
 from mindform.ontology import ORGANIZER_PATH, Ontology, OntologyError
 from mindform.organizer import PolicyError, diary_path, parse_policy
+from mindform.perception import StreamSpec
 
 MAX_READ = 20000
 
@@ -24,6 +25,12 @@ class SelfEnv(Env):
     def __init__(self, ontology: Ontology) -> None:
         super().__init__()
         self.ontology = ontology
+
+    def streams(self) -> list[StreamSpec]:
+        return [
+            StreamSpec("changed", overflow="keep_all:20", wake=False,
+                       description="your environments or your design changed (applied at this wake)")
+        ]  # fmt: skip
 
     def actions(self) -> list[ActionSpec]:
         path = {"type": "string", "description": "path relative to your ontology root"}

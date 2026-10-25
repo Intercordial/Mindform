@@ -3,8 +3,11 @@
 - Independent modules compose in parallel: namespaces must not collide; the
   empty composition is the unit.
 - Dependent modules receive their dependencies as constructor arguments
-  (functor style). A composition must contain every dependency of every
-  member, and members start in dependency order (a DAG) and stop in reverse.
+  (functor style), or declare required interfaces (name, major version,
+  optional structural Protocol) that are resolved against the members'
+  provided interfaces when the composition is formed. A composition must
+  contain every dependency of every member, and members start in dependency
+  order (a DAG) and stop in reverse.
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from mindform.env.base import ActionResult, ActionSpec, Env, EnvContext
+from mindform.env.base import ActionResult, ActionSpec, Env, EnvContext, Requirement
 from mindform.perception import StreamSpec
 
 
@@ -20,10 +23,45 @@ class CompositionError(ValueError):
     pass
 
 
+def resolve(modules: list[Env]) -> dict[tuple[str, str], Env | None]:
+    """Match every member's required interfaces to providers among the members (pure: binds nothing).
+
+    Returns {(module name, interface name): provider or None for an absent optional requirement}. Raises
+    CompositionError for a missing, ambiguous, wrong-version or structurally incompatible provider.
+    """
+    out: dict[tuple[str, str], Env | None] = {}
+    for m in modules:
+        for req in m.requires:
+            offers = [(p, i) for p in modules if p is not m for i in p.provides if i.name == req.name]
+            fits = [
+                p for p, i in offers if i.version == req.version and (i.protocol is None or isinstance(p, i.protocol))
+            ]
+            if len(fits) > 1:
+                raise CompositionError(
+                    f"module {m.name!r} requires {_req(req)}, provided by several: {', '.join(p.name for p in fits)}"
+                )
+            if fits:
+                out[(m.name, req.name)] = fits[0]
+            elif offers:
+                p, i = offers[0]
+                why = f"version {i.version}" if i.version != req.version else "an incompatible implementation"
+                raise CompositionError(f"module {m.name!r} requires {_req(req)}, but {p.name!r} offers {why}")
+            elif req.optional:
+                out[(m.name, req.name)] = None
+            else:
+                raise CompositionError(f"module {m.name!r} requires {_req(req)}, which no module provides")
+    return out
+
+
+def _req(req: Requirement) -> str:
+    return f"{req.name} v{req.version}"
+
+
 class Composite:
     """A set of environment modules seen by one mind."""
 
-    def __init__(self, modules: Iterable[Env | Composite] = ()) -> None:
+    def __init__(self, modules: Iterable[Env | Composite] = (), *, bind: bool = True) -> None:
+        """Form a composition. With bind=False it is only checked (a dry run): members are not bound."""
         flat: list[Env] = []
         for m in modules:
             flat.extend(m.modules if isinstance(m, Composite) else [m])
@@ -35,17 +73,30 @@ class Composite:
                 raise CompositionError(f"namespace conflict: two modules are named {m.name!r}")
             names[m.name] = m
         self.modules: list[Env] = list(names.values())
-        self._check_deps()
-        self.modules = self._topo_order()
+        bindings = resolve(self.modules)
+        self._check_deps(bindings)
+        self.modules = self._topo_order(bindings)
+        if bind:  # only a composition that checks out touches its members
+            by_name = {m.name: m for m in self.modules}
+            for (module, iface), provider in sorted(bindings.items()):
+                by_name[module].bind(iface, provider)
 
-    def _check_deps(self) -> None:
+    def _deps(self, m: Env, bindings: dict[tuple[str, str], Env | None]) -> list[Env]:
+        """Constructor dependencies plus the providers this composition resolves (not bindings left over from an
+        earlier composition)."""
+        old = [p for p in getattr(m, "bound", {}).values() if p is not None]
+        static = [d for d in m.deps() if not any(d is o for o in old)]
+        resolved = [p for (name, _), p in bindings.items() if name == m.name and p is not None]
+        return [*static, *(p for p in resolved if not any(p is d for d in static))]
+
+    def _check_deps(self, bindings: dict[tuple[str, str], Env | None]) -> None:
         members = {id(m) for m in self.modules}
         for m in self.modules:
-            for d in m.deps():
+            for d in self._deps(m, bindings):
                 if id(d) not in members:
                     raise CompositionError(f"module {m.name!r} depends on {d.name!r}, which is not in the composition")
 
-    def _topo_order(self) -> list[Env]:
+    def _topo_order(self, bindings: dict[tuple[str, str], Env | None]) -> list[Env]:
         order: list[Env] = []
         state: dict[int, int] = {}  # 1 = visiting, 2 = done
 
@@ -56,7 +107,7 @@ class Composite:
             if s == 1:
                 raise CompositionError(f"dependency cycle through {m.name!r}")
             state[id(m)] = 1
-            for d in m.deps():
+            for d in self._deps(m, bindings):
                 visit(d)
             state[id(m)] = 2
             order.append(m)

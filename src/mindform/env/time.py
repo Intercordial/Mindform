@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.genome import Tunable
 from mindform.perception import Modality, StreamSpec, new_id
 
 log = logging.getLogger("mindform.env.time")
@@ -23,12 +24,26 @@ MIN_ALARM_S = 30
 MAX_ALARM_S = 30 * 86400
 
 
+DAY_NOTE = (
+    "free time: if you feel like it, take one small concrete step on something of your own (self/goals.md, "
+    "the project board) or enjoy the world around you; if nothing calls you, just rest"
+)
+NIGHT_NOTE = "night: sleep; only act if something important happened"
+
+
+def heartbeat_note(hour: int) -> str:
+    """Guidance carried by a heartbeat: initiative by day, rest at night (23-7)."""
+    return NIGHT_NOTE if hour >= 23 or hour < 7 else DAY_NOTE
+
+
 class TimeEnv(Env):
     name = "time"
 
-    def __init__(self, heartbeat_seconds: float = 600, startup_delay: float = 5.0) -> None:
+    def __init__(self, heartbeat_seconds: float = 600, startup_delay: float = 5.0, heartbeat_min: float = 300) -> None:
         super().__init__()
         self.heartbeat_seconds = heartbeat_seconds
+        self.configured_heartbeat = heartbeat_seconds
+        self.heartbeat_min = min(heartbeat_min, heartbeat_seconds) if heartbeat_seconds > 0 else heartbeat_min
         self.startup_delay = startup_delay
         self.alarms: list[dict[str, Any]] = []
         self.last_heartbeat: float | None = None
@@ -37,6 +52,17 @@ class TimeEnv(Env):
         self._alarm_changed = asyncio.Event()
 
     # ---- signature -------------------------------------------------------------
+    def tunables(self) -> list[Tunable]:
+        if self.configured_heartbeat <= 0:
+            return []  # heartbeats switched off by the operator
+        return [Tunable("time", "heartbeat_seconds", int(self.configured_heartbeat), int(self.heartbeat_min), 3600,
+                        "seconds between your heartbeats (free time)")]  # fmt: skip
+
+    def tune(self, name: str, value: Any) -> None:
+        if name != "heartbeat_seconds":
+            raise KeyError(name)
+        self.heartbeat_seconds = float(value)
+
     def streams(self) -> list[StreamSpec]:
         return [
             StreamSpec("heartbeat", Modality.EVENT, overflow="latest", wake=True, description="periodic free time"),
@@ -163,7 +189,7 @@ class TimeEnv(Env):
                     {
                         "text": "heartbeat",
                         "n": self.heartbeats,
-                        "note_for_mind": "free time; if nothing new happened since your last diary entry, just rest",
+                        "note_for_mind": heartbeat_note(clock.local().hour),
                     },
                 )
             except asyncio.CancelledError:
@@ -194,13 +220,13 @@ class TimeEnv(Env):
             nxt = min((a["due"] for a in self.alarms), default=None)
             self._alarm_changed.clear()
             timeout = MAX_SLEEP_CHUNK_S if nxt is None else min(max(0.0, nxt - now), MAX_SLEEP_CHUNK_S)
-            sleeper = asyncio.create_task(clock.sleep(timeout)) if timeout is not None else None
-            waiter = asyncio.create_task(self._alarm_changed.wait())
-            _done, pending = await asyncio.wait(
-                [t for t in (sleeper, waiter) if t is not None], return_when=asyncio.FIRST_COMPLETED
-            )
-            for t in pending:
-                t.cancel()
+            children = [asyncio.create_task(clock.sleep(timeout)), asyncio.create_task(self._alarm_changed.wait())]
+            try:
+                await asyncio.wait(children, return_when=asyncio.FIRST_COMPLETED)
+            finally:  # also when this loop is cancelled: leave no orphan tasks behind
+                for t in children:
+                    t.cancel()
+                await asyncio.gather(*children, return_exceptions=True)
 
     def _set_alarm(self, args: dict[str, Any]) -> str:
         assert self.ctx is not None
