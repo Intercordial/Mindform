@@ -13,6 +13,13 @@ import type { SpeechPlayer } from './speech-player';
 
 const SR = 44100;
 const TAIL = 2.6;
+/** Bounds on synthesis work (the protocol allows 64 tokens, ~200 pitches, 30 s). */
+const MAX_TOKENS = 64;
+const MAX_VOICES = 200;
+const MAX_CHORD = 6;
+const MAX_SECONDS = 30;
+/** Rendered koto strings kept for reuse. */
+const KOTO_CACHE = 48;
 
 const midiHz = (m: number) => 440 * 2 ** ((m - 69) / 12);
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -106,7 +113,12 @@ const kotoCache = new Map<string, AudioBuffer>();
 function kotoBuffer(ctx: BaseAudioContext, m: number, vel: number): AudioBuffer {
   const key = `${m}|${Math.round(vel * 4)}`;
   const hit = kotoCache.get(key);
-  if (hit) return hit;
+  if (hit) {
+    // most recently used last
+    kotoCache.delete(key);
+    kotoCache.set(key, hit);
+    return hit;
+  }
   const f0 = midiHz(m);
   const seconds = clamp(3.2 - (m - 50) * 0.04, 1.2, 3.4);
   const len = Math.round(SR * seconds);
@@ -144,6 +156,7 @@ function kotoBuffer(ctx: BaseAudioContext, m: number, vel: number): AudioBuffer 
   // soft attack edge
   for (let i = 0; i < 64; i++) out[i] *= i / 64;
   kotoCache.set(key, buf);
+  while (kotoCache.size > KOTO_CACHE) kotoCache.delete(kotoCache.keys().next().value!);
   return buf;
 }
 
@@ -167,12 +180,19 @@ function kotoNote(ctx: OfflineAudioContext, out: AudioNode, m: number, t0: numbe
   src.stop(t0 + dur + 2.2);
 }
 
-/** Render a whole piece to a buffer (seconds of audio = duration + tail). */
+/**
+ * Render a whole piece to a buffer. The work is bounded: at most 64 tokens,
+ * 200 voices in all, 6 per chord, and 30 s; `duration_ms` is the piece's
+ * length (notes that would ring past it are cut there, so the sound ends with
+ * the character's playing), plus a short reverb tail.
+ */
 export async function renderPiece(msg: Pick<PlayMsg, 'instrument' | 'bpm' | 'notes' | 'duration_ms'>): Promise<AudioBuffer> {
   const spb = 60 / clamp(msg.bpm || 96, 30, 240);
+  const notes = msg.notes.slice(0, MAX_TOKENS);
   let end = 0;
-  for (const n of msg.notes) end = Math.max(end, (n.t + n.d) * spb);
-  end = Math.min(Math.max(end, (msg.duration_ms || 0) / 1000), 40);
+  for (const n of notes) end = Math.max(end, (n.t + n.d) * spb);
+  if (msg.duration_ms > 0) end = msg.duration_ms / 1000;
+  end = clamp(end, 0.1, MAX_SECONDS);
   const ctx = new OfflineAudioContext(2, Math.ceil((end + TAIL) * SR), SR);
   const master = ctx.createGain();
   master.connect(ctx.destination);
@@ -207,12 +227,15 @@ export async function renderPiece(msg: Pick<PlayMsg, 'instrument' | 'bpm' | 'not
   const noise = ctx.createBuffer(1, Math.round(SR * 0.06), SR);
   const nd = noise.getChannelData(0);
   for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
-  for (const n of msg.notes) {
+  let voices = 0;
+  for (const n of notes) {
     const t0 = 0.05 + Math.max(0, n.t) * spb;
-    const dur = Math.max(0.05, n.d) * spb;
-    if (t0 > end + 0.1) continue;
+    if (t0 >= end) continue;
+    const dur = Math.min(Math.max(0.05, n.d) * spb, end + 0.05 - t0);
     const vel = velocity(n);
-    const chord = n.midi.filter((m) => Number.isFinite(m) && m >= 21 && m <= 108).slice(0, 6);
+    const chord = n.midi.filter((m) => Number.isFinite(m) && m >= 21 && m <= 108).slice(0, Math.min(MAX_CHORD, MAX_VOICES - voices));
+    voices += chord.length;
+    if (!chord.length) continue;
     const scale = 1 / Math.sqrt(Math.max(1, chord.length));
     for (const m of chord) {
       if (koto) kotoNote(ctx, bus, m, t0 + (chord.length > 1 ? (m % 3) * 0.018 : 0), dur, vel * scale);
@@ -299,12 +322,28 @@ async function renderChirp(): Promise<AudioBuffer> {
   return ctx.startRendering();
 }
 
-/** Plays rendered music and ambient sounds through the speech player's AudioContext. */
+interface Active {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+  /** echo-suppression token from the speech player */
+  token: number;
+  music: boolean;
+}
+
+/**
+ * Plays rendered music and ambient sounds through the speech player's
+ * AudioContext. One piece renders at a time; pieces that arrive meanwhile are
+ * coalesced (only the newest is rendered next). Turning sound off (or `stop`)
+ * stops every source and invalidates renders still in flight.
+ */
 export class InstrumentPlayer {
-  private current: { src: AudioBufferSourceNode; id: string } | null = null;
+  private readonly active = new Set<Active>();
   private chime: Promise<AudioBuffer> | null = null;
   private chirp: Promise<AudioBuffer> | null = null;
-  private generation = 0;
+  /** Bumped by stop/disable: anything rendered for an older epoch is discarded. */
+  private epoch = 0;
+  private pending: PlayMsg | null = null;
+  private rendering = false;
 
   constructor(private readonly speech: SpeechPlayer) {
     speech.onDisable(() => this.stop());
@@ -312,44 +351,71 @@ export class InstrumentPlayer {
 
   /** Synthesize and play a piece (only when sound is on). A newer piece replaces an older one. */
   async play(msg: PlayMsg): Promise<void> {
-    const ctx = this.speech.context;
-    if (!this.speech.enabled || !ctx || !Array.isArray(msg.notes) || !msg.notes.length) return;
-    const gen = ++this.generation;
-    let buf: AudioBuffer;
+    if (!this.speech.enabled || !this.speech.context || !msg.notes.length) return;
+    this.pending = msg;
+    if (this.rendering) return; // the running loop picks up the newest piece when it is done
+    this.rendering = true;
     try {
-      buf = await renderPiece(msg);
-    } catch (err) {
-      console.warn('[music] could not render', err);
-      return;
+      while (this.pending) {
+        const next = this.pending;
+        this.pending = null;
+        const epoch = this.epoch;
+        let buf: AudioBuffer;
+        try {
+          buf = await renderPiece(next);
+        } catch (err) {
+          console.warn('[music] could not render', err);
+          continue;
+        }
+        // superseded while rendering, or sound turned off (even if turned on again meanwhile)
+        if (this.pending || epoch !== this.epoch || !this.speech.enabled) continue;
+        this.stopMusic();
+        this.start(buf, 0.9, true);
+      }
+    } finally {
+      this.rendering = false;
     }
-    if (gen !== this.generation || !this.speech.enabled) return;
-    this.stop();
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const g = ctx.createGain();
-    g.gain.value = 0.9;
-    src.connect(g);
-    g.connect(ctx.destination);
-    src.start();
-    this.speech.markBusy(buf.duration * 1000);
-    const cur = { src, id: msg.id ?? '' };
-    this.current = cur;
-    src.onended = () => {
-      if (this.current === cur) this.current = null;
-      src.disconnect();
-      g.disconnect();
-    };
   }
 
+  /** Stop all music and ambient sounds and forget pieces still being rendered. */
   stop(): void {
-    const c = this.current;
-    this.current = null;
-    if (!c) return;
-    try {
-      c.src.stop();
-    } catch {
-      /* already stopped */
+    this.epoch++;
+    this.pending = null;
+    for (const a of [...this.active]) this.end(a, true);
+  }
+
+  private stopMusic(): void {
+    for (const a of [...this.active]) if (a.music) this.end(a, true);
+  }
+
+  private start(buf: AudioBuffer, volume: number, music: boolean): void {
+    const ctx = this.speech.context;
+    if (!ctx) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const gain = ctx.createGain();
+    gain.gain.value = volume;
+    src.connect(gain);
+    gain.connect(ctx.destination);
+    const a: Active = { src, gain, token: this.speech.beginExternal(), music };
+    this.active.add(a);
+    src.onended = () => this.end(a, false);
+    src.start();
+  }
+
+  private end(a: Active, stopNow: boolean): void {
+    if (!this.active.delete(a)) return;
+    a.src.onended = null;
+    if (stopNow) {
+      try {
+        a.src.stop();
+      } catch {
+        /* already stopped */
+      }
     }
+    a.src.disconnect();
+    a.gain.disconnect();
+    this.speech.endExternal(a.token);
   }
 
   /** The wind chime under the eave. */
@@ -365,25 +431,17 @@ export class InstrumentPlayer {
   }
 
   private async ambient(p: Promise<AudioBuffer>, volume: number): Promise<void> {
-    const ctx = this.speech.context;
-    if (!this.speech.enabled || !ctx) return;
+    if (!this.speech.enabled || !this.speech.context) return;
+    const epoch = this.epoch;
     let buf: AudioBuffer;
     try {
       buf = await p;
     } catch {
       return;
     }
-    if (!this.speech.enabled) return;
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const g = ctx.createGain();
-    g.gain.value = volume;
-    src.connect(g);
-    g.connect(ctx.destination);
-    src.start();
-    src.onended = () => {
-      src.disconnect();
-      g.disconnect();
-    };
+    if (epoch !== this.epoch || !this.speech.enabled) return;
+    // one of each ambient sound at a time is plenty
+    if (this.active.size > 6) return;
+    this.start(buf, volume, false);
   }
 }

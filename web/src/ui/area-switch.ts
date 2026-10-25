@@ -2,7 +2,11 @@ import { characterStyle } from '../characters';
 import type { Area } from '../protocol';
 
 /** Chinese names for the known areas (the layout's labels are in English, for the minds). */
-const AREA_NAMES: Record<string, string> = { studio: '工作室', garden: '庭院' };
+const AREA_NAMES = new Map([
+  ['studio', '工作室'],
+  ['garden', '庭院'],
+]);
+const areaName = (id: string, label?: string) => AREA_NAMES.get(id) ?? label ?? id;
 
 /**
  * A small segmented control at the top of the page: which area the camera
@@ -37,9 +41,9 @@ export class AreaSwitch {
       b.type = 'button';
       b.className = 'area-btn';
       b.dataset.area = a.id;
-      b.title = `${AREA_NAMES[a.id] ?? a.label}（按 ${i + 1}）`;
+      b.title = `${areaName(a.id, a.label)}（按 ${i + 1}）`;
       b.innerHTML = `<span class="area-name"></span><span class="area-dots" aria-hidden="true"></span>`;
-      (b.querySelector('.area-name') as HTMLElement).textContent = AREA_NAMES[a.id] ?? a.label;
+      (b.querySelector('.area-name') as HTMLElement).textContent = areaName(a.id, a.label);
       b.addEventListener('click', () => this.onPick(a.id));
       this.el.appendChild(b);
       this.buttons.set(a.id, b);
@@ -56,7 +60,7 @@ export class AreaSwitch {
   setMembers(members: Record<string, string[]>): void {
     for (const [aid, b] of this.buttons) {
       const dots = b.querySelector('.area-dots') as HTMLElement;
-      const ids = members[aid] ?? [];
+      const ids = Object.hasOwn(members, aid) ? members[aid] : [];
       dots.replaceChildren(
         ...ids.map((id) => {
           const s = characterStyle(id);
@@ -67,7 +71,7 @@ export class AreaSwitch {
         }),
       );
       const names = ids.map((id) => characterStyle(id).name).join('、');
-      b.setAttribute('aria-label', `${AREA_NAMES[aid] ?? aid}${names ? `：${names}` : ''}`);
+      b.setAttribute('aria-label', `${areaName(aid)}${names ? `：${names}` : ''}`);
     }
   }
 }

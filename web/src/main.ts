@@ -11,7 +11,7 @@ import { characterStyle } from './characters';
 import { InstrumentPlayer } from './media/instruments';
 import { MediaControls } from './media/media-controls';
 import { WorldClient, resolveHttpBase, resolveWorldUrl } from './net/world-client';
-import type { AmbientMsg, Layout, PlayMsg } from './protocol';
+import { parseLayout, parseServerMsg, type AmbientMsg, type Layout, type PlayMsg } from './protocol';
 import { AreaSwitch } from './ui/area-switch';
 import { Chat } from './ui/chat';
 import { Hud } from './ui/hud';
@@ -69,6 +69,7 @@ const media = new MediaControls({
   onCaption: (c) => chat.setCaption(c),
   onTranscript: (e) => chat.add(e),
   onWatching: (w) => hud.setWatching(w.on, w.source),
+  onUnsent: (text) => chat.restore(text),
 });
 chat.mountMic(media.micButton);
 chat.mountTools(media.el);
@@ -125,7 +126,7 @@ const rig = new CameraRig(camera, controls, safeArea);
 const startView = params.get('view') ?? safeStorage('mindform.view') ?? 'studio';
 
 function goView(id: string): void {
-  if (!view.stage.views[id]) return;
+  if (!Object.hasOwn(view.stage.views, id)) return;
   rig.go(id);
   areaSwitch.setCurrent(id);
   view.setViewArea(id);
@@ -152,8 +153,10 @@ function onPlay(msg: PlayMsg): void {
 }
 
 function onAmbient(msg: AmbientMsg): void {
-  if (msg.effect === 'wind_chime') void instruments.windChime();
-  else if (msg.effect === 'bird') void instruments.birdCall();
+  // the sounds belong to the garden's effects; other areas have none (yet)
+  const garden = msg.area === undefined || msg.area === 'garden';
+  if (garden && msg.effect === 'wind_chime') void instruments.windChime();
+  else if (garden && msg.effect === 'bird') void instruments.birdCall();
   if (msg.text) note(msg.text);
 }
 
@@ -173,9 +176,11 @@ const view: WorldView = new WorldView(
     },
     onLayout: (layout, stage) => {
       hud.setTitle(layout.title);
-      areaSwitch.setAreas(layout.areas ?? []);
+      // only areas with a viewpoint get a button (an unknown area is shown from wherever the camera is)
+      areaSwitch.setAreas((layout.areas ?? []).filter((a) => Object.hasOwn(stage.views, a.id)));
       rig.setViews(stage.views);
-      const id = rig.current && stage.views[rig.current] ? rig.current : stage.views[startView] ? startView : 'studio';
+      const has = (v: string) => Object.hasOwn(stage.views, v);
+      const id = rig.current && has(rig.current) ? rig.current : has(startView) ? startView : 'studio';
       rig.go(id, true);
       areaSwitch.setCurrent(id);
       stage.setViewBlend(rig.gardenBlend);
@@ -183,12 +188,14 @@ const view: WorldView = new WorldView(
     },
     onPlay,
     onAmbient,
+    onReset: () => instruments.stop(),
     onAreas: (members) => areaSwitch.setMembers(members),
     onModels: (state) => hud.setModels(state),
     speech: media.player,
     resolveUrl: (path) => new URL(path, httpBase).href,
   },
-  structuredClone(studio) as unknown as Layout,
+  // normalised like a server layout, so the snapshot's copy compares equal and the stage is not rebuilt
+  parseLayout(structuredClone(studio)) ?? (structuredClone(studio) as unknown as Layout),
 );
 rig.onBlend = (k) => view.stage.setViewBlend(k);
 view.stage.setViewBlend(rig.gardenBlend);
@@ -329,4 +336,4 @@ function frame(time: number): void {
 requestAnimationFrame(frame);
 
 // handy for debugging from the console / automated screenshots
-Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls, rig, instruments, goView } });
+Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls, rig, instruments, goView, parse: parseServerMsg } });

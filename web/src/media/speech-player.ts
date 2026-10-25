@@ -14,6 +14,8 @@ interface Job {
   url: string;
   handlers: SpeechHandlers;
   buffer: Promise<AudioBuffer>;
+  /** Aborts the download (and stops a pending decode from being used). */
+  abort: AbortController;
   queuedAt: number;
 }
 
@@ -24,12 +26,24 @@ interface Playing {
 
 /** A queued line that waited longer than this is stale; skip it instead of talking over the present. */
 const STALE_MS = 45_000;
+/** Lines waiting per character, and in all; beyond that the oldest waiting line falls back to a silent bubble. */
+const MAX_QUEUED_PER_AGENT = 4;
+const MAX_QUEUED = 8;
+/** A download that takes longer than this is abandoned (it would also block that character's queue). */
+const FETCH_TIMEOUT_MS = 15_000;
+/** Larger files or longer audio are not speech we asked for. */
+const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+const MAX_AUDIO_SECONDS = 150;
 
 /**
  * Plays the minds' synthesized speech with Web Audio: one queue per character
  * (overlapping lines of the same character wait their turn; different
  * characters may talk at once), and an AnalyserNode per utterance that drives
- * the VRM mouth.
+ * the VRM mouth. Queues are bounded, downloads have a deadline and size limit,
+ * and dropping a line aborts its download.
+ *
+ * Other audio (the instruments) registers with `beginExternal()` so that
+ * hands-free voice input can tell when the speakers were busy.
  *
  * Browsers only let audio start after a user gesture, so `enable()` must be
  * called from a click handler.
@@ -40,7 +54,11 @@ export class SpeechPlayer {
   private readonly queues = new Map<string, Job[]>();
   private readonly playing = new Map<string, Playing>();
   /** performance.now() when the last utterance ended (for echo suppression). */
-  private lastEnd = -Infinity;
+  private speechLastEnd = -Infinity;
+  /** Other audio playing now (instrument pieces, ambient sounds), and when the last one ended. */
+  private readonly external = new Set<number>();
+  private externalNext = 1;
+  private externalLastEnd = -Infinity;
   private readonly disableListeners: (() => void)[] = [];
 
   get enabled(): boolean {
@@ -57,9 +75,15 @@ export class SpeechPlayer {
     this.disableListeners.push(fn);
   }
 
-  /** Other audio (music) is playing for `ms`: counts as "played" for echo suppression. */
-  markBusy(ms: number): void {
-    this.lastEnd = Math.max(this.lastEnd, performance.now() + ms);
+  /** Other audio starts playing now; call `endExternal` with the token when it really stops. */
+  beginExternal(): number {
+    const id = this.externalNext++;
+    this.external.add(id);
+    return id;
+  }
+
+  endExternal(id: number): void {
+    if (this.external.delete(id)) this.externalLastEnd = Math.max(this.externalLastEnd, performance.now());
   }
 
   /** True while any character is audibly speaking. */
@@ -67,9 +91,9 @@ export class SpeechPlayer {
     return this.playing.size > 0;
   }
 
-  /** Whether speech was playing at any time since `t` (performance.now() clock). */
+  /** Whether speech or other audio was playing at any time since `t` (performance.now() clock). */
   playedSince(t: number): boolean {
-    return this.playing.size > 0 || this.lastEnd >= t;
+    return this.playing.size > 0 || this.external.size > 0 || this.speechLastEnd >= t || this.externalLastEnd >= t;
   }
 
   /** Create/resume the AudioContext (call from a user gesture). Returns whether audio can play. */
@@ -85,32 +109,69 @@ export class SpeechPlayer {
     return this.on;
   }
 
-  /** Stop everything; queued lines fall back to silent bubbles. */
+  /** Stop everything; queued lines fall back to silent bubbles and their downloads are aborted. */
   disable(): void {
     this.on = false;
     for (const fn of this.disableListeners) fn();
     for (const agent of [...this.playing.keys()]) this.stopAgent(agent);
-    for (const q of this.queues.values()) for (const job of q.splice(0)) job.handlers.fail(new Error('audio off'));
+    for (const q of this.queues.values()) for (const job of q.splice(0)) this.drop(job, new Error('audio off'));
   }
 
   /** Queue `url` for `agent`; returns false when audio is off (the caller falls back to a silent bubble). */
   enqueue(agent: string, url: string, handlers: SpeechHandlers): boolean {
     const ctx = this.ctx;
     if (!this.on || !ctx) return false;
-    // fetch and decode right away, so the line is ready when its turn comes
-    const buffer = fetch(url)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status} for ${url}`);
-        return r.arrayBuffer();
-      })
-      .then((data) => ctx.decodeAudioData(data));
-    buffer.catch(() => undefined); // reported when the job runs
-    const job: Job = { url, handlers, buffer, queuedAt: performance.now() };
     let q = this.queues.get(agent);
     if (!q) this.queues.set(agent, (q = []));
+    // bounded: the oldest line still waiting (not the one about to play) makes room
+    if (q.length >= MAX_QUEUED_PER_AGENT) this.drop(q.splice(this.playing.has(agent) ? 0 : 1, 1)[0], new Error('queue full'));
+    if (this.queuedCount() >= MAX_QUEUED) this.dropOldestWaiting();
+    const abort = new AbortController();
+    const queuedAt = performance.now();
+    const timer = window.setTimeout(() => abort.abort(new Error('speech download timed out')), FETCH_TIMEOUT_MS);
+    const buffer = fetch(url, { signal: abort.signal })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status} for ${url}`);
+        const len = Number(r.headers.get('content-length') ?? 0);
+        if (len > MAX_AUDIO_BYTES) throw new Error(`speech file too large (${len} bytes)`);
+        const data = await r.arrayBuffer();
+        if (data.byteLength > MAX_AUDIO_BYTES) throw new Error(`speech file too large (${data.byteLength} bytes)`);
+        if (abort.signal.aborted || performance.now() - queuedAt > STALE_MS) throw new Error('dropped before decoding');
+        return data;
+      })
+      .finally(() => window.clearTimeout(timer))
+      .then((data) => ctx.decodeAudioData(data))
+      .then((buf) => {
+        if (buf.duration > MAX_AUDIO_SECONDS) throw new Error(`speech too long (${Math.round(buf.duration)} s)`);
+        return buf;
+      });
+    buffer.catch(() => undefined); // reported when the job runs
+    const job: Job = { url, handlers, buffer, abort, queuedAt };
     q.push(job);
     if (!this.playing.has(agent) && q.length === 1) void this.next(agent);
     return true;
+  }
+
+  private queuedCount(): number {
+    let n = 0;
+    for (const q of this.queues.values()) n += q.length;
+    return n;
+  }
+
+  /** Drop the oldest waiting line of any character (never one that is about to start). */
+  private dropOldestWaiting(): void {
+    let oldest: { q: Job[]; i: number } | null = null;
+    for (const [agent, q] of this.queues) {
+      const first = this.playing.has(agent) ? 0 : 1;
+      for (let i = first; i < q.length; i++) if (!oldest || q[i].queuedAt < oldest.q[oldest.i].queuedAt) oldest = { q, i };
+    }
+    if (oldest) this.drop(oldest.q.splice(oldest.i, 1)[0], new Error('too many lines waiting'));
+  }
+
+  private drop(job: Job | undefined, why: Error): void {
+    if (!job) return;
+    job.abort.abort(why);
+    job.handlers.fail(why);
   }
 
   private async next(agent: string): Promise<void> {
@@ -129,7 +190,7 @@ export class SpeechPlayer {
       void this.next(agent);
       return;
     }
-    if (q[0] !== job) return; // dropped (and failed) by disable()
+    if (q[0] !== job) return; // dropped (and failed) meanwhile
     q.shift();
     if (!this.on || performance.now() - job.queuedAt > STALE_MS) {
       job.handlers.fail(new Error(this.on ? 'stale' : 'audio off'));
@@ -149,7 +210,7 @@ export class SpeechPlayer {
     source.onended = () => {
       if (this.playing.get(agent) !== playing) return;
       this.playing.delete(agent);
-      this.lastEnd = performance.now();
+      this.speechLastEnd = performance.now();
       source.disconnect();
       analyser.disconnect();
       job.handlers.end();
@@ -163,7 +224,7 @@ export class SpeechPlayer {
     const p = this.playing.get(agent);
     if (!p) return;
     this.playing.delete(agent);
-    this.lastEnd = performance.now();
+    this.speechLastEnd = performance.now();
     p.source.onended = null;
     try {
       p.source.stop();

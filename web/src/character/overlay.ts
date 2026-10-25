@@ -17,6 +17,9 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   working: '用电脑',
 };
 
+/** A bubble shows at most this many characters (long speech is cut; the transcript has it all). */
+const MAX_BUBBLE_CHARS = 280;
+
 const LAPTOP_SVG =
   '<svg viewBox="0 0 20 14" aria-hidden="true"><rect x="3" y="1" width="14" height="9" rx="1.5"/><path d="M1 12.5h18"/><circle class="blink" cx="10" cy="5.5" r="1.3"/></svg>';
 
@@ -79,7 +82,13 @@ export class AvatarOverlay {
 
   /** Show a speech bubble that types out in step with the avatar's mouth. */
   say(text: string, timing: SpeechTiming, now = performance.now()): void {
-    this.speech = { chars: Array.from(text), timing, start: now, shown: -1 };
+    let chars = Array.from(text);
+    if (chars.length > MAX_BUBBLE_CHARS) {
+      chars = chars.slice(0, MAX_BUBBLE_CHARS - 1);
+      chars.push('…');
+      text = chars.join('');
+    }
+    this.speech = { chars, timing, start: now, shown: -1 };
     this.hideAt = now + timing.totalMs;
     this.bubble.hidden = false;
     this.bubble.classList.remove('leaving');
@@ -184,21 +193,30 @@ export class AvatarOverlay {
 /** Positions a set of overlays each frame and keeps their bubbles from overlapping. */
 export class OverlayLayer {
   readonly overlays = new Set<AvatarOverlay>();
+  /** Scratch lists reused every frame. */
+  private readonly list: AvatarOverlay[] = [];
+  private readonly vis: AvatarOverlay[] = [];
 
   constructor(readonly root: HTMLElement) {
     root.classList.add('mf-overlay');
   }
 
   update(camera: THREE.Camera, width: number, height: number, now = performance.now()): void {
-    const list = [...this.overlays];
-    for (const o of list) {
+    const list = this.list;
+    const vis = this.vis;
+    list.length = 0;
+    vis.length = 0;
+    for (const o of this.overlays) {
+      list.push(o);
       o.tick(now);
       o.project(camera, width, height);
       o.lift = 0;
+      if (o.onScreen && o.bubbleVisible) vis.push(o);
     }
     // resolve overlaps between visible bubbles: push the higher one further up
-    const vis = list.filter((o) => o.onScreen && o.bubbleVisible);
-    for (let iter = 0; iter < 4; iter++) {
+    // (pairs far apart horizontally are skipped first; stop early once nothing moves)
+    for (let iter = 0; iter < 4 && vis.length > 1; iter++) {
+      let moved = false;
       for (let i = 0; i < vis.length; i++) {
         for (let j = i + 1; j < vis.length; j++) {
           const a = vis[i];
@@ -216,8 +234,10 @@ export class OverlayLayer {
           // move whichever bubble is already higher
           const up = aTop < bTop ? a : b;
           up.lift += overlapY + 8;
+          moved = true;
         }
       }
+      if (!moved) break;
     }
     for (const o of list) o.place(width);
   }

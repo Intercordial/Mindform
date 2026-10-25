@@ -2,7 +2,7 @@ import type { ClientMsg, VisionSource } from '../protocol';
 import type { TranscriptEntry } from '../world/world-view';
 import { ICONS } from './icons';
 import { SpeechPlayer } from './speech-player';
-import { CaptureCancelled, captureOnce, visionSupport, Watcher } from './vision';
+import { CaptureCancelled, cancelOneShotCaptures, captureOnce, visionSupport, Watcher } from './vision';
 import { VoiceInput, type VoiceState } from './voice-input';
 import './media.css';
 
@@ -30,6 +30,8 @@ export interface MediaControlsOptions {
   onWatching?(w: WatchingState): void;
   /** localStorage key to remember the audio choice (the pet, where autoplay is allowed). */
   rememberAudioKey?: string;
+  /** A typed line that was accepted but could not be sent after all (connection lost meanwhile). */
+  onUnsent?(text: string): void;
 }
 
 const SOURCE_LABEL: Record<VisionSource, string> = { camera: '摄像头', screen: '屏幕' };
@@ -74,6 +76,9 @@ export class MediaControls {
   private captionHeld = false;
   /** Keeps what the owner says in order when a fresh frame has to be grabbed first. */
   private sendChain: Promise<void> = Promise.resolve();
+  private chainLen = 0;
+  /** Bumped on every connect and disconnect: queued lines only go out on the connection they were said on. */
+  private connEpoch = 0;
 
   constructor(private readonly opts: MediaControlsOptions) {
     const pet = opts.variant === 'pet';
@@ -191,6 +196,7 @@ export class MediaControls {
   /** After every (re)connect: the server forgets per-viewer state. */
   onOpen(): void {
     this.connected = true;
+    this.connEpoch++;
     window.clearTimeout(this.watchGraceTimer);
     if (this.player.enabled) this.opts.send({ type: 'audio_on', enabled: true });
     if (this.watcher.running) {
@@ -208,6 +214,7 @@ export class MediaControls {
   setConnected(open: boolean): void {
     if (open || !this.connected) return; // reconnects are handled in onOpen (after `hello`)
     this.connected = false;
+    this.connEpoch++;
     if (!this.watcher.running && !this.watcher.starting) return;
     this.watcher.pause();
     window.clearTimeout(this.watchConfirmTimer);
@@ -241,6 +248,7 @@ export class MediaControls {
   /** The page was hidden or closed: drop pending glances and stop observation. */
   private cancelCaptures(why: string): void {
     this.glanceGen++;
+    cancelOneShotCaptures(); // a camera already open for "让她看看" is released now, not after its frame
     if (this.watcher.running || this.watcher.starting) this.stopWatch(true, why);
   }
 
@@ -297,37 +305,52 @@ export class MediaControls {
       this.flash({ kind: 'error', text: '她说话时听到的声音没有发送' }, 2500);
       return;
     }
-    const ok = this.connected;
-    if (ok) this.withFreshFrame(() => this.opts.send({ type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs }));
+    const msg = { type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs } as const;
+    const unsent = () => this.flash({ kind: 'error', text: '连接断开了，这句话没有发出去' }, 3500);
+    const ok = this.say(() => this.opts.send(msg), unsent);
     this.flash(ok ? { kind: 'sent', text } : { kind: 'error', text: '还没连上房间，这句话没有发出去' }, 2500);
   }
 
   /**
    * Send what the owner typed. While continuous observation is on, a fresh
    * frame goes out first, so the minds see what the owner is talking about.
-   * Returns false when not connected.
+   * Returns false when it was not sent (not connected); a queued line that
+   * fails later is reported through `onUnsent`.
    */
   sendText(text: string): boolean {
-    if (!this.connected) return false;
-    this.withFreshFrame(() => this.opts.send({ type: 'user_say', text }));
-    return true;
+    return this.say(
+      () => this.opts.send({ type: 'user_say', text }),
+      () => this.opts.onUnsent?.(text),
+    );
   }
 
-  private withFreshFrame(send: () => boolean): void {
-    this.sendChain = this.sendChain.then(async () => {
-      if (this.watcher.running) {
-        try {
-          const frame = await Promise.race([
-            this.watcher.freshFrame(),
-            new Promise<null>((r) => window.setTimeout(() => r(null), 1500)),
-          ]);
-          if (frame) this.opts.send({ type: 'watch_frame', image: frame.image });
-        } catch (err) {
-          console.warn('[watch] fresh frame failed', err);
+  /**
+   * Send something the owner said, in order and on the connection it was said
+   * on. Without observation and with nothing queued it goes out at once (and
+   * the result is real); otherwise it waits for the fresh frame, and `unsent`
+   * runs if it can no longer be delivered.
+   */
+  private say(send: () => boolean, unsent: () => void): boolean {
+    if (!this.connected) return false;
+    if (!this.watcher.running && this.chainLen === 0) return send();
+    const epoch = this.connEpoch;
+    this.chainLen++;
+    this.sendChain = this.sendChain
+      .then(async () => {
+        if (epoch === this.connEpoch && this.watcher.running) {
+          await Promise.race([this.watcher.sendFresh(), new Promise<boolean>((r) => window.setTimeout(() => r(false), 1500))]);
         }
-      }
-      send();
-    });
+        // never into a newer connection, and only if it really went out
+        if (epoch !== this.connEpoch || !send()) unsent();
+      })
+      .catch((err) => {
+        console.warn('[say] could not send', err);
+        unsent();
+      })
+      .finally(() => {
+        this.chainLen--;
+      });
+    return true;
   }
 
   private caption(c: Caption | null): void {

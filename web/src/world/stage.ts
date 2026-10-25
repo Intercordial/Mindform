@@ -46,7 +46,8 @@ export interface Stage {
   setLanterns(lit: boolean, instant?: boolean): void;
   setDoor(open: boolean, passing: boolean): void;
   feed(at?: THREE.Vector3): void;
-  ambient(effect: AmbientEffect): void;
+  /** An ambient effect for an area (only the garden has effects today; others are ignored). */
+  ambient(effect: AmbientEffect, area?: string): void;
   setPixelScale(px: number): void;
   update(dt: number): void;
   dispose(): void;
@@ -217,7 +218,7 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
     return out;
   };
   const T = 0.14;
-  const views: Record<string, ViewSpec> = {
+  const views: Record<string, ViewSpec> = Object.assign(Object.create(null) as Record<string, ViewSpec>, {
     studio: {
       id: 'studio',
       az: THREE.MathUtils.degToRad(36),
@@ -236,7 +237,7 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
         new THREE.Vector3(-1.2, HOUSE.wallH + 1.0, HOUSE.z0),
       ],
     },
-  };
+  });
 
   const doorCentre = new THREE.Vector3(winX, 0, -hd - T / 2);
 
@@ -268,7 +269,9 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
     },
     setDoor: (open, passing) => room.setDoor(open, passing),
     feed: (at) => garden.feed(at),
-    ambient: (e) => garden.ambient(e),
+    ambient: (e, area) => {
+      if (area === undefined || area === 'garden') garden.ambient(e);
+    },
     setPixelScale: (px) => garden.setPixelScale(px),
     update(dt) {
       room.update(dt);

@@ -50,7 +50,7 @@ export class CameraRig {
 
   setViews(views: Record<string, ViewSpec>): void {
     this.views = views;
-    if (!this.views[this.current]) this.current = '';
+    if (!Object.hasOwn(this.views, this.current)) this.current = '';
   }
 
   get transitioning(): boolean {
@@ -59,8 +59,8 @@ export class CameraRig {
 
   /** Go to a view (animated unless `instant`). */
   go(id: string, instant = false): void {
+    if (!Object.hasOwn(this.views, id)) return;
     const view = this.views[id];
-    if (!view) return;
     const to = this.solve(view);
     const blendTo = id === 'garden' ? 1 : 0;
     if (instant || !this.current) {
@@ -88,8 +88,8 @@ export class CameraRig {
 
   /** Re-solve the current view (window resized, UI moved). */
   reframe(): void {
+    if (!Object.hasOwn(this.views, this.current)) return;
     const view = this.views[this.current];
-    if (!view) return;
     const to = this.solve(view);
     if (this.transitioning && this.to) {
       this.to = { ...to, az: this.to.az };
@@ -117,8 +117,7 @@ export class CameraRig {
     this.apply(s);
     this.setBlend(THREE.MathUtils.lerp(this.blendFrom, this.blendTo, k));
     if (this.t >= 1) {
-      const view = this.views[this.current];
-      if (view) this.finish(b, view);
+      if (Object.hasOwn(this.views, this.current)) this.finish(b, this.views[this.current]);
       this.controls.enabled = true;
     }
   }

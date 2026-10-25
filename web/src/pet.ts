@@ -227,6 +227,10 @@ function handle(msg: ServerMsg): void {
   if ('agent' in msg && msg.agent !== id) return; // another character's event
   switch (msg.type) {
     case 'snapshot': {
+      // authoritative state after a (re)connect: nothing from before keeps playing
+      instruments.stop();
+      window.clearTimeout(activityTimer);
+      setActivity(null);
       const info = msg.agents.find((a) => a.id === id);
       if (info) applyInfo(info);
       else {

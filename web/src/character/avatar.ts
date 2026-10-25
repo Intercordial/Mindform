@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { VRMUtils, type VRM } from '@pixiv/three-vrm';
 import type { AgentStatus, Expression, Hands } from '../protocol';
-import { isActivityName, sampleActivity, type ActivityFrame, type ActivityName } from './activities';
+import { createActivityFrame, isActivityName, resetActivityFrame, sampleActivity, type ActivityFrame, type ActivityName } from './activities';
 import { GesturePlayer, type GestureSample } from './gestures';
 import { solveArm } from './ik';
 import type { LoadedVRM } from './loader';
@@ -146,6 +146,8 @@ export class Avatar {
 
   // activities
   private activity: ActivityName | null = null;
+  /** Reused every frame for the procedural activity pose. */
+  private readonly actFrame: ActivityFrame = createActivityFrame();
   /** an activity waiting for the current walk to end */
   private pendingActivity: ActivityName | null = null;
   private shownActivity: ActivityName | null = null;
@@ -681,7 +683,8 @@ export class Avatar {
     let act: ActivityFrame | null = null;
     const actW = this.shownActivity && !this.activityClip ? smoothstep(this.activityW) : 0;
     if (actW > 0.001 && this.shownActivity) {
-      act = { abs: {}, add: {}, ik: {}, hips: new THREE.Vector3(), legs: 0, arms: 0 };
+      act = this.actFrame;
+      resetActivityFrame(act);
       sampleActivity(this.shownActivity, this.activityT, m, this.sitW > 0.5, act);
       blendInto(pose, act.abs, actW);
       hips.addScaledVector(act.hips, actW);

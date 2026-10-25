@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { VRMUtils } from '@pixiv/three-vrm';
 import { Avatar, type Arrival } from '../character/avatar';
 import { loadVRM, tintHair } from '../character/loader';
 import { AvatarOverlay, OverlayLayer } from '../character/overlay';
@@ -49,6 +50,8 @@ export interface WorldViewOptions {
   onAreas?: (members: Record<string, string[]>) => void;
   /** Renderer, for the pond's reflection pass. */
   renderer?: THREE.WebGLRenderer | null;
+  /** An authoritative snapshot replaced the world state: stop transient playback (music). */
+  onReset?: () => void;
   /** Model loading progress: still loading, standing in with the placeholder, failed entirely. */
   onModels?: (state: { loading: string[]; placeholders: string[]; failed: string[] }) => void;
   /** Fixed daylight (testing); ignores server time. */
@@ -89,9 +92,8 @@ export class WorldView {
   stage: Stage;
   private agents = new Map<string, AgentView>();
   private daylight = 1;
-  private clock = 0;
   private keyboardPlaying = false;
-  /** Instruments sounding now (from `play`), and until when. */
+  /** Instruments sounding now (from `play`), and until when (seconds on the wall clock, see `now`). */
   private playingUntil = { piano: 0, koto: 0 };
   /** Latest object states (kept apart from the layout so layouts compare cleanly). */
   private objectState = new Map<string, Record<string, unknown>>();
@@ -103,8 +105,17 @@ export class WorldView {
     this.layout = layout;
     this.stage = buildStage(layout, opts.renderer ?? null);
     opts.scene.add(this.stage.group);
-    this.applyInitialObjects();
+    this.reconcileObjects([]);
     opts.onLayout?.(layout, this.stage);
+  }
+
+  /**
+   * One monotonic clock (seconds) for everything timed by the server's music
+   * and uses: the same clock as the audio scheduling, and it keeps running when
+   * the tab is hidden and frames stop (the audio does too).
+   */
+  private now(): number {
+    return performance.now() / 1000;
   }
 
   get agentIds(): string[] {
@@ -137,9 +148,12 @@ export class WorldView {
   handle(msg: ServerMsg): void {
     switch (msg.type) {
       case 'snapshot': {
+        // an authoritative state: nothing transient from before (a disconnect) survives it
         if (msg.layout && layoutKey(msg.layout) !== layoutKey(this.layout)) this.setLayout(msg.layout);
+        else if (msg.layout) this.layout = msg.layout; // same geometry; object defaults may differ
+        this.resetTransient();
         this.applyAgents(msg.agents ?? []);
-        for (const o of msg.objects ?? []) this.applyObject(o.id, o.state);
+        this.reconcileObjects(msg.objects ?? []);
         if (msg.time) this.setDaylight(msg.time.daylight, msg.time.iso);
         if (Array.isArray(msg.transcript)) this.opts.onHistory?.(msg.transcript.map((t) => this.historyEntry(t)));
         break;
@@ -171,7 +185,7 @@ export class WorldView {
         this.play(msg);
         break;
       case 'ambient':
-        this.stage.ambient(msg.effect);
+        this.stage.ambient(msg.effect, msg.area);
         this.opts.onAmbient?.(msg);
         break;
       case 'user_said':
@@ -186,17 +200,17 @@ export class WorldView {
   }
 
   update(dt: number): void {
-    this.clock += dt;
+    const now = this.now();
     let nearDoor = false;
     const door = this.stage.doorCentre;
     for (const a of this.agents.values()) {
-      if (a.glanceUntil && this.clock > a.glanceUntil) {
+      if (a.glanceUntil && now > a.glanceUntil) {
         a.glanceUntil = 0;
         if (!a.serverLook) a.avatar?.look(null);
       }
       const av = a.avatar;
-      if (a.activity && a.activity.until === Infinity && !av?.isWalking) a.activity.until = this.clock + a.activity.seconds;
-      if (a.activity && this.clock > a.activity.until) {
+      if (a.activity && a.activity.until === Infinity && !av?.isWalking) a.activity.until = now + a.activity.seconds;
+      if (a.activity && now > a.activity.until) {
         a.activity = null;
         av?.setActivity(null);
         this.updateHandsBusy();
@@ -212,7 +226,7 @@ export class WorldView {
     }
     this.stage.setDoor(this.objectState.get('window')?.open === true, nearDoor);
     for (const inst of ['piano', 'koto'] as const) {
-      if (this.playingUntil[inst] && this.clock > this.playingUntil[inst]) {
+      if (this.playingUntil[inst] && now > this.playingUntil[inst]) {
         this.playingUntil[inst] = 0;
         if (inst === 'piano') this.stage.setKeyboardPlaying(this.keyboardPlaying);
         else this.stage.setKotoPlaying(false);
@@ -224,28 +238,54 @@ export class WorldView {
   // ---- layout ------------------------------------------------------------------
 
   private setLayout(layout: Layout): void {
+    console.info('[world] the layout changed: rebuilding the stage');
     this.stage.dispose();
     this.layout = layout;
     this.stage = buildStage(layout, this.opts.renderer ?? null);
     this.opts.scene.add(this.stage.group);
     this.stage.setDaylight(this.daylight);
-    this.applyInitialObjects();
-    // re-apply known object states (screen text, keyboard, lanterns) to the new stage
-    for (const [id, state] of this.objectState) this.applyObject(id, state);
+    // object states start again from the new layout's defaults (the snapshot then overrides them)
+    this.reconcileObjects([]);
     for (const a of this.agents.values()) a.carrier.position.y = 0;
     this.opts.onLayout?.(layout, this.stage);
   }
 
-  /** Object states written in the layout itself (e.g. the lanterns start unlit). */
-  private applyInitialObjects(): void {
-    for (const o of this.layout.objects) {
-      if (o.kind === 'stone_lantern') this.stage.setLanterns(o.state?.lit === true, true);
+  /**
+   * Rebuild every object's state from the layout defaults plus `overrides` (a
+   * snapshot's object list), drop states of objects that no longer exist, and
+   * apply the complete result to the stage.
+   */
+  private reconcileObjects(overrides: { id: string; state: Record<string, unknown> }[]): void {
+    const next = new Map<string, Record<string, unknown>>();
+    for (const o of this.layout.objects) next.set(o.id, { ...(o.state ?? {}) });
+    for (const o of overrides) {
+      const st = next.get(o.id);
+      if (st) Object.assign(st, o.state);
     }
+    this.objectState = next;
+    for (const [id, st] of next) this.applyObject(id, st, undefined, true);
+  }
+
+  /** Forget activities, gaze overrides and playback that a snapshot makes stale. */
+  private resetTransient(): void {
+    for (const a of this.agents.values()) {
+      a.activity = null;
+      a.serverLook = false;
+      a.glanceUntil = 0;
+      a.avatar?.setActivity(null);
+      a.avatar?.look(null);
+    }
+    this.playingUntil = { piano: 0, koto: 0 };
+    this.stage.setKotoPlaying(false);
+    this.stage.setKeyboardPlaying(false);
+    this.updateHandsBusy();
+    this.opts.onReset?.();
   }
 
   /** Characters per area, by the zone they are in or heading to (for the area switch). */
   areaMembers(): Record<string, string[]> {
-    const members: Record<string, string[]> = {};
+    // server-chosen keys: no prototype to collide with (an area called "__proto__" is just an area)
+    const members = Object.create(null) as Record<string, string[]>;
     for (const area of this.layout.areas ?? []) members[area.id] = [];
     for (const a of [...this.agents.values()].sort((x, y) => x.id.localeCompare(y.id))) {
       const id = zoneArea(this.layout, a.zone);
@@ -377,7 +417,11 @@ export class WorldView {
     resolveModelUrls(info.id, info.model)
       .then((urls) => loadVRM(urls))
       .then((loaded) => {
-        if (view.disposed) return;
+        if (view.disposed) {
+          // removed while loading: free the model instead of abandoning it
+          VRMUtils.deepDispose(loaded.vrm.scene);
+          return;
+        }
         if (loaded.isFallback || /placeholder/.test(loaded.url)) tintHair(loaded.vrm, style.hair);
         const avatar = new Avatar(loaded, { groundShadow: true });
         avatar.root.name = `agent:${info.id}`;
@@ -506,7 +550,7 @@ export class WorldView {
       for (const o of this.agents.values()) {
         if (o === a || !o.avatar || o.serverLook || o.avatar.isWalking || o.avatar.currentStatus === 'sleeping' || o.avatar.currentStatus === 'working') continue;
         o.avatar.look(() => speaker.getHeadAnchor(v, -0.08));
-        o.glanceUntil = this.clock + Math.min(6, timing.revealMs / 1000 + 1.5);
+        o.glanceUntil = this.now() + Math.min(6, timing.revealMs / 1000 + 1.5);
       }
     });
   }
@@ -515,7 +559,7 @@ export class WorldView {
     for (const o of this.agents.values()) {
       if (!o.avatar || o.serverLook || o.avatar.isWalking || o.avatar.currentStatus === 'sleeping') continue;
       o.avatar.look(target);
-      o.glanceUntil = this.clock + seconds;
+      o.glanceUntil = this.now() + seconds;
     }
   }
 
@@ -527,7 +571,7 @@ export class WorldView {
     a.avatar?.setStatus(status);
   }
 
-  private applyObject(id: string, state: Record<string, unknown>, agent?: string): void {
+  private applyObject(id: string, state: Record<string, unknown>, agent?: string, instant = false): void {
     const obj = this.layout.objects.find((o) => o.id === id);
     if (!obj) return;
     this.objectState.set(id, { ...(this.objectState.get(id) ?? obj.state ?? {}), ...state });
@@ -537,8 +581,8 @@ export class WorldView {
         break;
       case 'stone_lantern':
         if (typeof state.lit === 'boolean') {
-          this.stage.setLanterns(state.lit);
-          if (agent) this.briefActivity(agent, 'light', 3);
+          this.stage.setLanterns(state.lit, instant);
+          if (agent && state.lit) this.briefActivity(agent, 'light', 3);
         }
         break;
       case 'window':
@@ -554,11 +598,12 @@ export class WorldView {
     }
   }
 
-  /** One-off events of object uses: feeding the koi. */
+  /** One-off events of object uses: feeding the koi (only a pond's declared `feed` event). */
   private objectEvent(id: string, event: string, agent?: string): void {
     const obj = this.layout.objects.find((o) => o.id === id);
     if (!obj) return;
-    if (event === 'feed' || obj.kind === 'koi_pond') {
+    const declared = !obj.uses || obj.uses.some((u) => u.event === event);
+    if (event === 'feed' && obj.kind === 'koi_pond' && declared) {
       const who = (agent && this.agents.get(agent)) || this.agentInZone(obj.zone);
       const at = who?.avatar ? who.avatar.position.clone() : undefined;
       this.stage.feed(at);
@@ -577,13 +622,14 @@ export class WorldView {
     if (!a) return;
     a.activity = { name, seconds, until: Infinity };
     a.avatar?.setActivity(name);
+    this.updateHandsBusy();
   }
 
   /** A character plays: notes rise from the instrument and the character plays along (audio is the page's). */
   private play(msg: PlayMsg): void {
     const seconds = Math.max(0.5, (msg.duration_ms ?? 0) / 1000);
     const inst = msg.instrument === 'koto' ? 'koto' : 'piano';
-    this.playingUntil[inst] = this.clock + seconds;
+    this.playingUntil[inst] = this.now() + seconds;
     if (inst === 'piano') this.stage.setKeyboardPlaying(true);
     else this.stage.setKotoPlaying(true);
     const a = this.agents.get(msg.agent);
@@ -612,7 +658,7 @@ export class WorldView {
 
 /** Identity of a talk item for de-duplicating snapshot history against lines already shown. */
 export function talkKey(t: TranscriptItem): string {
-  return t.type === 'say' ? `say|${t.agent}|${t.text}` : `${t.type}|${t.text}`;
+  return t.type === 'say' ? `say|${t.agent}|${t.text}` : `${t.type}|${t.from ?? ''}|${t.text}`;
 }
 
 /** Layout identity for change detection: geometry and ids, not object state. */

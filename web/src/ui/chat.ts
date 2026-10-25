@@ -56,6 +56,12 @@ export class Chat {
     this.setConnected(false);
   }
 
+  /** A line that was accepted but not delivered after all: give it back. */
+  restore(text: string): void {
+    if (!this.input.value.trim()) this.input.value = text;
+    this.showHint('连接断开了，这句话没有发出去，已经放回输入框。');
+  }
+
   setConnected(connected: boolean): void {
     this.connected = connected;
     this.send.disabled = !connected;

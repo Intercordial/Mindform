@@ -5,6 +5,8 @@ import type { Bone } from './rig';
 const TAU = Math.PI * 2;
 const smooth = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 const damp = (cur: number, target: number, rate: number, dt: number) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
+/** Shared "nothing busy" set for action lookups on the per-frame path (never mutated). */
+const NONE_BUSY: ReadonlySet<THREE.AnimationAction> = new Set();
 
 /** One AnimationMixer driving a flat group of proxy nodes (one per humanoid bone, plus the hips offset). */
 class ProxyMixer {
@@ -28,7 +30,7 @@ class ProxyMixer {
   }
 
   /** An action for `c` that is not in `busy`. */
-  action(c: MotionClip, busy: Set<THREE.AnimationAction> = new Set()): THREE.AnimationAction {
+  action(c: MotionClip, busy: ReadonlySet<THREE.AnimationAction> = NONE_BUSY): THREE.AnimationAction {
     let list = this.pool.get(c.name);
     if (!list) this.pool.set(c.name, (list = []));
     let a = list.find((x) => !busy.has(x));
@@ -77,6 +79,8 @@ export class MotionLayer {
   private playing: Playing[] = [];
   private overW = 0;
   private armW = { left: 0, right: 0 };
+  /** Scratch weights for the overlay layer (reused every frame). */
+  private weights: number[] = [];
 
   constructor(readonly lib: MotionLibrary) {
     this.idles = lib.byRole('idle');
@@ -200,15 +204,15 @@ export class MotionLayer {
       this.idleTarget = next;
     }
     let sum = 0;
-    this.idleW = this.idleW.map((w, i) => {
-      const v = damp(w, i === this.idleTarget ? 1 : 0, 2, dt);
-      sum += v;
-      return v;
-    });
+    const idleW = this.idleW;
+    for (let i = 0; i < idleW.length; i++) {
+      idleW[i] = damp(idleW[i], i === this.idleTarget ? 1 : 0, 2, dt);
+      sum += idleW[i];
+    }
     const walking = this.walk ? walkW : 0;
-    this.idles.forEach((c, i) => {
-      this.base.action(c).setEffectiveWeight((sum > 0 ? this.idleW[i] / sum : 0) * (1 - walking));
-    });
+    for (let i = 0; i < this.idles.length; i++) {
+      this.base.action(this.idles[i]).setEffectiveWeight((sum > 0 ? idleW[i] / sum : 0) * (1 - walking));
+    }
     if (this.walk) {
       const a = this.base.action(this.walk);
       const u = (((phase / TAU) % 1) + 1) % 1;
@@ -225,22 +229,28 @@ export class MotionLayer {
       if (!p.loop && !p.out && p.t >= dur - p.fadeOut) p.out = true;
       p.raw = p.out ? p.raw - dt / Math.max(0.05, p.fadeOut) : Math.min(1, p.raw + dt / Math.max(0.05, p.fadeIn));
     }
-    this.playing = this.playing.filter((p) => {
-      if (p.out && p.raw <= 0) {
-        p.action.stop();
-        return false;
-      }
-      return true;
-    });
-    const weights = this.playing.map((p) => smooth(p.raw));
-    for (const w of weights) total += w;
+    // drop finished clips in place (no new array per frame)
+    let k = 0;
+    for (const p of this.playing) {
+      if (p.out && p.raw <= 0) p.action.stop();
+      else this.playing[k++] = p;
+    }
+    this.playing.length = k;
+    const weights = this.weights;
+    weights.length = k;
+    for (let i = 0; i < k; i++) {
+      weights[i] = smooth(this.playing[i].raw);
+      total += weights[i];
+    }
     this.overW = Math.min(1, total);
-    this.armW = { left: 0, right: 0 };
-    this.playing.forEach((p, i) => {
+    this.armW.left = 0;
+    this.armW.right = 0;
+    for (let i = 0; i < k; i++) {
+      const p = this.playing[i];
       p.action.setEffectiveWeight(total > 0 ? weights[i] / total : 0);
       if (p.clip.arms.left) this.armW.left += weights[i];
       if (p.clip.arms.right) this.armW.right += weights[i];
-    });
+    }
     this.armW.left = Math.min(1, this.armW.left);
     this.armW.right = Math.min(1, this.armW.right);
     this.over.mixer.update(dt);

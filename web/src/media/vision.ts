@@ -18,6 +18,8 @@ const THUMB_W = 200;
 export const WATCH_INTERVAL_MS = 30_000;
 /** The server accepts one watch frame per 3 s; frames closer together are not sent. */
 export const WATCH_MIN_GAP_MS = 3100;
+/** A source that has not produced a frame by then is given up on. */
+const READY_TIMEOUT_MS = 8000;
 
 export function visionSupport(): { camera: boolean; screen: boolean } {
   const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
@@ -71,13 +73,19 @@ async function openWanted(source: VisionSource, wanted: Wanted): Promise<MediaSt
   return stream;
 }
 
-/** A hidden <video> playing a stream, from which frames can be grabbed. */
+/** A hidden <video> playing a stream, from which frames can be grabbed. `stop()` releases it at once. */
 export class FrameGrabber {
   private readonly video = document.createElement('video');
   private ready: Promise<void>;
   private readonly started = performance.now();
+  private stopped = false;
+  private cancel: (err: Error) => void = () => undefined;
+  /** Rejects when stopped, so waits in `grab()` end immediately. */
+  private readonly cancelled: Promise<never>;
 
   constructor(readonly stream: MediaStream, readonly source: VisionSource) {
+    this.cancelled = new Promise<never>((_, reject) => (this.cancel = reject));
+    this.cancelled.catch(() => undefined);
     this.video.muted = true;
     this.video.playsInline = true;
     this.video.srcObject = stream;
@@ -85,7 +93,11 @@ export class FrameGrabber {
     this.video.setAttribute('aria-hidden', 'true');
     this.video.style.cssText = 'position:fixed;left:-10px;top:-10px;width:2px;height:2px;opacity:0;pointer-events:none';
     document.body.appendChild(this.video);
-    this.ready = this.video.play().then(() => waitForFrame(this.video));
+    // bounded: play() may never settle for a stalled device
+    this.ready = Promise.race([
+      this.video.play().then(() => waitForFrame(this.video)),
+      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('the video source did not start')), READY_TIMEOUT_MS)),
+    ]);
     this.ready.catch(() => undefined); // stopped before playing: reported by grab() if anyone asks
   }
 
@@ -94,18 +106,31 @@ export class FrameGrabber {
   }
 
   async grab(): Promise<Frame> {
-    await this.ready;
+    await Promise.race([this.ready, this.cancelled]);
     // cameras adjust exposure during the first moments; don't send a dark first frame
     const warmup = this.source === 'camera' ? 700 - (performance.now() - this.started) : 0;
-    if (warmup > 0) await sleep(warmup);
+    if (warmup > 0) await Promise.race([sleep(warmup), this.cancelled]);
+    if (this.stopped) throw new CaptureCancelled();
     return encodeFrame(this.video);
   }
 
   stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.cancel(new CaptureCancelled());
     stopTracks(this.stream);
     this.video.srcObject = null;
     this.video.remove();
   }
+}
+
+/** One-shot captures in progress ("让她看看"), so leaving the page can release them at once. */
+const oneShots = new Set<FrameGrabber>();
+
+/** Stop every one-shot capture still open (their `captureOnce` rejects with CaptureCancelled). */
+export function cancelOneShotCaptures(): void {
+  for (const g of oneShots) g.stop();
+  oneShots.clear();
 }
 
 /**
@@ -114,11 +139,13 @@ export class FrameGrabber {
  */
 export async function captureOnce(source: VisionSource, wanted: Wanted): Promise<Frame> {
   const grabber = new FrameGrabber(await openWanted(source, wanted), source);
+  oneShots.add(grabber);
   try {
     const frame = await grabber.grab();
     if (!wanted()) throw new CaptureCancelled();
     return frame;
   } finally {
+    oneShots.delete(grabber);
     grabber.stop();
   }
 }
@@ -199,20 +226,37 @@ export class Watcher {
   private pending = false;
   /** performance.now() of the last frame sent (periodic or fresh). */
   private lastSent = -Infinity;
+  /** Capture-and-send runs one at a time, so the 3 s gap holds between the two kinds of frames. */
+  private op: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly opts: WatcherOptions) {}
 
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.op.then(fn, fn);
+    this.op = run.catch(() => undefined);
+    return run;
+  }
+
+  private gapOk(): boolean {
+    return performance.now() - this.lastSent >= WATCH_MIN_GAP_MS;
+  }
+
   /**
-   * A fresh frame to send right before something the owner says (M6): null
-   * when not observing, paused, or a frame went out less than 3 s ago.
+   * Send a fresh frame right before something the owner says (M6). Resolves
+   * to whether one was sent: not when observation is off or paused, or when a
+   * frame went out less than 3 s ago.
    */
-  async freshFrame(): Promise<Frame | null> {
-    const g = this.grabber;
-    if (!g?.live || this.paused || performance.now() - this.lastSent < WATCH_MIN_GAP_MS) return null;
-    const frame = await g.grab();
-    if (this.grabber !== g || this.paused) return null;
-    this.lastSent = performance.now();
-    return frame;
+  sendFresh(): Promise<boolean> {
+    return this.serial(async () => {
+      const g = this.grabber;
+      if (!g?.live || this.paused || !this.gapOk()) return false;
+      const frame = await g.grab();
+      // checked again at dispatch: still the same source, still allowed
+      if (this.grabber !== g || this.paused || !this.gapOk()) return false;
+      if (!this.opts.sendFrame(frame.image)) return false;
+      this.lastSent = performance.now();
+      return true;
+    });
   }
 
   get source(): VisionSource | null {
@@ -299,14 +343,14 @@ export class Watcher {
     if (!current()) return;
     let sent = true;
     try {
-      // a fresh frame just went out with something the owner said: this one would be dropped
-      if (performance.now() - this.lastSent >= WATCH_MIN_GAP_MS) {
+      await this.serial(async () => {
+        // a fresh frame just went out with something the owner said: this one would be dropped
+        if (!current() || !this.gapOk()) return;
         const frame = await grabber.grab();
-        if (current()) {
-          sent = this.opts.sendFrame(frame.image);
-          if (sent) this.lastSent = performance.now();
-        }
-      }
+        if (!current() || !this.gapOk()) return;
+        sent = this.opts.sendFrame(frame.image);
+        if (sent) this.lastSent = performance.now();
+      });
     } catch (err) {
       if (current()) console.warn('[watch] frame failed', err); // not when stopped mid-capture
     }

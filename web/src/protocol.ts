@@ -227,21 +227,258 @@ export interface VoiceConfig {
   phrases?: string[];
 }
 
-const SERVER_TYPES = new Set([
-  'snapshot', 'move', 'look', 'say', 'emote', 'status', 'object', 'user_said', 'time', 'heard', 'watching', 'error',
-  'play', 'ambient',
-]);
+// ---- runtime validation ------------------------------------------------------------
+// TypeScript types give no protection against a malformed or hostile message:
+// every server message is checked (shapes, enums, finite numbers, sizes) and
+// rebuilt from the fields this client uses. A message that fails is dropped on
+// its own; optional parts that fail (one bad agent in a snapshot, an unknown
+// tone) are left out.
 
-/** Parse and minimally validate one server message; returns null for anything unusable. */
+/** Limits shared with the world server. */
+export const LIMITS = {
+  /** Raw message size (the server caps WebSocket messages at 2 MB). */
+  rawChars: 2_500_000,
+  sayText: 2000,
+  title: 80,
+  /** Note tokens per piece (a chord is one token). */
+  notes: 64,
+  /** MIDI pitches over all tokens. */
+  pitches: 200,
+  durationMs: 30_000,
+  id: 64,
+  label: 200,
+  zones: 200,
+  objects: 200,
+  agents: 32,
+  transcript: 100,
+} as const;
+
+const TONES: readonly Tone[] = ['neutral', 'cheerful', 'excited', 'gentle', 'sad', 'serious', 'shy', 'angry', 'fearful'];
+const AMBIENT_EFFECTS: readonly AmbientEffect[] = ['petal_gust', 'koi_splash', 'bird', 'wind_chime', 'lantern_flicker', 'none'];
+const INSTRUMENTS: readonly Instrument[] = ['piano', 'koto'];
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isStr = (v: unknown, max = Infinity): v is string => typeof v === 'string' && v.length <= max;
+/** Identifier-like strings (agent, zone, object and area ids). */
+const isId = (v: unknown): v is string => isStr(v, LIMITS.id) && v.length > 0;
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isVec3 = (v: unknown): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every(isNum);
+const oneOf = <T extends string>(v: unknown, all: readonly T[]): v is T => typeof v === 'string' && (all as readonly string[]).includes(v);
+/** A JSON object value (object state, use patches) as a fresh null-prototype-safe copy. */
+function plainState(v: unknown): Record<string, unknown> | null {
+  if (!isObj(v)) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v)) if (k !== '__proto__') out[k] = x;
+  return out;
+}
+const optStr = (v: unknown, max: number): string | undefined => (isStr(v, max) ? v : undefined);
+
+function agentInfo(v: unknown): AgentInfo | null {
+  if (!isObj(v) || !isId(v.id) || !isId(v.zone)) return null;
+  return {
+    id: v.id,
+    name: optStr(v.name, LIMITS.label) ?? v.id,
+    model: optStr(v.model, 300),
+    zone: v.zone,
+    expression: oneOf(v.expression, EXPRESSIONS) ? v.expression : undefined,
+    status: oneOf(v.status, STATUSES) ? v.status : undefined,
+  };
+}
+
+function zone(v: unknown): Zone | null {
+  if (!isObj(v) || !isId(v.id) || !isVec3(v.pos) || !isVec3(v.face)) return null;
+  const z: Zone = { id: v.id, label: optStr(v.label, LIMITS.label) ?? v.id, pos: v.pos, face: v.face };
+  if (isId(v.area)) z.area = v.area;
+  if (isId(v.instrument)) z.instrument = v.instrument;
+  if (v.posture === 'stand' || v.posture === 'sit') z.posture = v.posture;
+  if (oneOf(v.hands, ['rest', 'lap', 'desk', 'keys'] as const)) z.hands = v.hands;
+  if (isVec3(v.seat)) z.seat = v.seat;
+  if (isNum(v.slots)) z.slots = Math.max(1, Math.min(8, Math.round(v.slots)));
+  if (isNum(v.slot_spacing)) z.slot_spacing = Math.max(0.1, Math.min(2, v.slot_spacing));
+  return z;
+}
+
+function layoutObject(v: unknown): LayoutObject | null {
+  if (!isObj(v) || !isId(v.id) || !isId(v.kind)) return null;
+  const o: LayoutObject = { id: v.id, label: optStr(v.label, LIMITS.label) ?? v.id, kind: v.kind };
+  if (isId(v.area)) o.area = v.area;
+  if (isId(v.zone)) o.zone = v.zone;
+  if (isVec3(v.pos)) o.pos = v.pos;
+  if (isNum(v.yaw)) o.yaw = v.yaw;
+  const st = plainState(v.state);
+  if (st) o.state = st;
+  if (Array.isArray(v.uses)) {
+    o.uses = v.uses.slice(0, 16).flatMap((u): ObjectUse[] => {
+      if (!isObj(u) || !isId(u.id)) return [];
+      const use: ObjectUse = { id: u.id, label: optStr(u.label, LIMITS.label) ?? u.id };
+      const set = plainState(u.set);
+      if (set) use.set = set;
+      if (isId(u.event)) use.event = u.event;
+      return [use];
+    });
+  }
+  return o;
+}
+
+/** A layout the client can build, or null (the client then keeps the one it has). */
+export function parseLayout(v: unknown): Layout | null {
+  if (!isObj(v) || !isId(v.id) || !Array.isArray(v.zones) || !Array.isArray(v.objects) || !isObj(v.spawn)) return null;
+  if (v.zones.length > LIMITS.zones || v.objects.length > LIMITS.objects) return null;
+  const zones = v.zones.map(zone);
+  const objects = v.objects.map(layoutObject);
+  if (zones.some((z) => !z) || objects.some((o) => !o)) return null;
+  const spawn: Record<string, string> = {};
+  for (const [k, z] of Object.entries(v.spawn)) if (isId(k) && k !== '__proto__' && isId(z)) spawn[k] = z;
+  const layout: Layout = {
+    id: v.id,
+    title: optStr(v.title, LIMITS.label) ?? v.id,
+    zones: zones as Zone[],
+    objects: objects as LayoutObject[],
+    spawn,
+  };
+  if (Array.isArray(v.areas)) {
+    layout.areas = v.areas.slice(0, 16).flatMap((a): Area[] =>
+      isObj(a) && isId(a.id) ? [{ id: a.id, label: optStr(a.label, LIMITS.label) ?? a.id, kind: optStr(a.kind, LIMITS.id), note: optStr(a.note, 400) }] : [],
+    );
+  }
+  if (isObj(v.room) && isVec3(v.room.size) && v.room.size.every((x) => x > 0.5 && x < 50)) layout.room = { size: v.room.size };
+  if (Array.isArray(v.decor)) {
+    layout.decor = v.decor.slice(0, 200).flatMap((d): Decor[] =>
+      isObj(d) && isId(d.kind) && isVec3(d.pos) ? [{ kind: d.kind, pos: d.pos, yaw: isNum(d.yaw) ? d.yaw : undefined, variant: isNum(d.variant) ? d.variant : undefined }] : [],
+    );
+  }
+  return layout;
+}
+
+function transcriptItem(v: unknown): TranscriptItem | null {
+  if (!isObj(v) || !isStr(v.text, LIMITS.sayText)) return null;
+  const ts = isNum(v.ts) ? v.ts : undefined;
+  if (v.type === 'say') return isId(v.agent) ? { type: 'say', agent: v.agent, text: v.text, ts } : null;
+  if (v.type === 'user_said' || v.type === 'heard') return { type: v.type, text: v.text, from: optStr(v.from, LIMITS.label), ts };
+  return null;
+}
+
+function playNotes(v: unknown): PlayNote[] | null {
+  if (!Array.isArray(v) || v.length > LIMITS.notes) return null;
+  let pitches = 0;
+  const out: PlayNote[] = [];
+  for (const n of v) {
+    if (!isObj(n) || !isNum(n.t) || !isNum(n.d) || !Array.isArray(n.midi) || n.t < 0 || n.d <= 0) return null;
+    if (!n.midi.every((m) => isNum(m) && m >= 0 && m <= 127)) return null;
+    pitches += n.midi.length;
+    if (pitches > LIMITS.pitches) return null;
+    const note: PlayNote = { t: n.t, d: n.d, midi: n.midi as number[] };
+    if (isNum(n.v)) note.v = n.v;
+    out.push(note);
+  }
+  return out;
+}
+
+/** Validate one decoded message; null when it is unusable. */
+export function validateServerMsg(data: unknown): ServerMsg | null {
+  if (!isObj(data) || typeof data.type !== 'string') return null;
+  const d = data;
+  switch (d.type) {
+    case 'snapshot': {
+      if (!Array.isArray(d.agents) || d.agents.length > LIMITS.agents) return null;
+      const msg: SnapshotMsg = { type: 'snapshot', agents: d.agents.map(agentInfo).filter((a): a is AgentInfo => !!a) };
+      if (d.layout !== undefined) {
+        const layout = parseLayout(d.layout);
+        if (layout) msg.layout = layout;
+        else console.warn('[world] ignoring a malformed layout in the snapshot');
+      }
+      if (Array.isArray(d.objects)) {
+        msg.objects = d.objects.slice(0, LIMITS.objects).flatMap((o) => {
+          const st = isObj(o) ? plainState(o.state) : null;
+          return isObj(o) && isId(o.id) && st ? [{ id: o.id, state: st }] : [];
+        });
+      }
+      if (isObj(d.time) && isStr(d.time.iso, 64) && isNum(d.time.daylight)) msg.time = { iso: d.time.iso, daylight: d.time.daylight };
+      if (typeof d.watching === 'boolean') msg.watching = d.watching;
+      if (Array.isArray(d.transcript)) {
+        msg.transcript = d.transcript.slice(-LIMITS.transcript).map(transcriptItem).filter((t): t is TranscriptItem => !!t);
+      }
+      return msg;
+    }
+    case 'move':
+      return isId(d.agent) && isId(d.to) ? { type: 'move', agent: d.agent, to: d.to } : null;
+    case 'look':
+      return isId(d.agent) && (d.target === null || isId(d.target)) ? { type: 'look', agent: d.agent, target: d.target as string | null } : null;
+    case 'say': {
+      if (!isId(d.agent) || !isStr(d.text, LIMITS.sayText)) return null;
+      const msg: SayMsg = { type: 'say', agent: d.agent, text: d.text };
+      if (isStr(d.id, LIMITS.id)) msg.id = d.id;
+      if (isStr(d.audio, 300) && /^\/audio\/[\w.-]+$/.test(d.audio)) msg.audio = d.audio;
+      if (isNum(d.duration_ms) && d.duration_ms > 0) msg.duration_ms = d.duration_ms;
+      if (oneOf(d.tone, TONES)) msg.tone = d.tone;
+      return msg;
+    }
+    case 'emote': {
+      if (!isId(d.agent)) return null;
+      const msg: EmoteMsg = { type: 'emote', agent: d.agent };
+      if (oneOf(d.expression, EXPRESSIONS)) msg.expression = d.expression;
+      // gestures are open-ended: the avatar ignores names it has no motion for
+      if (isId(d.gesture)) msg.gesture = d.gesture as Gesture;
+      return msg;
+    }
+    case 'status':
+      return isId(d.agent) && oneOf(d.status, STATUSES) ? { type: 'status', agent: d.agent, status: d.status } : null;
+    case 'object': {
+      const st = plainState(d.state ?? {});
+      if (!isId(d.id) || !st) return null;
+      const msg: ObjectMsg = { type: 'object', id: d.id, state: st };
+      if (isId(d.event)) msg.event = d.event;
+      if (isId(d.agent)) msg.agent = d.agent;
+      return msg;
+    }
+    case 'user_said':
+    case 'heard':
+      return isStr(d.text, LIMITS.sayText) ? { type: d.type, text: d.text, from: optStr(d.from, LIMITS.label) } : null;
+    case 'time':
+      return isStr(d.iso, 64) && isNum(d.daylight) ? { type: 'time', iso: d.iso, daylight: d.daylight } : null;
+    case 'watching':
+      return typeof d.enabled === 'boolean' ? { type: 'watching', enabled: d.enabled } : null;
+    case 'error':
+      return isStr(d.error, 2000) ? { type: 'error', error: d.error } : null;
+    case 'play': {
+      const notes = playNotes(d.notes);
+      if (!isId(d.agent) || !oneOf(d.instrument, INSTRUMENTS) || !notes || !isNum(d.duration_ms) || d.duration_ms < 0) return null;
+      const msg: PlayMsg = {
+        type: 'play',
+        agent: d.agent,
+        instrument: d.instrument,
+        bpm: isNum(d.bpm) ? Math.min(240, Math.max(30, d.bpm)) : 96,
+        notes,
+        // a piece is at most 30 s; a longer claim is clamped rather than trusted
+        duration_ms: Math.min(LIMITS.durationMs, d.duration_ms),
+      };
+      if (isStr(d.title)) msg.title = d.title.slice(0, LIMITS.title);
+      if (isStr(d.id, LIMITS.id)) msg.id = d.id;
+      return msg;
+    }
+    case 'ambient': {
+      if (!oneOf(d.effect, AMBIENT_EFFECTS)) return null;
+      const msg: AmbientMsg = { type: 'ambient', effect: d.effect };
+      if (isId(d.area)) msg.area = d.area;
+      if (isStr(d.text)) msg.text = d.text.slice(0, LIMITS.sayText);
+      return msg;
+    }
+    default:
+      return null; // unknown types are ignored (newer servers may send more)
+  }
+}
+
+/** Parse and validate one server message; returns null for anything unusable. */
 export function parseServerMsg(raw: string): ServerMsg | null {
+  if (raw.length > LIMITS.rawChars) return null;
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (!data || typeof data !== 'object') return null;
-  const type = (data as { type?: unknown }).type;
-  if (typeof type !== 'string' || !SERVER_TYPES.has(type)) return null;
-  return data as ServerMsg;
+  const msg = validateServerMsg(data);
+  if (!msg && isObj(data) && typeof data.type === 'string') console.debug('[world] dropped a malformed or unknown message:', data.type);
+  return msg;
 }

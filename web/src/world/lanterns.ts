@@ -280,7 +280,9 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
     },
     update(dt) {
       t += dt;
+      const wasFlickering = flickerT > 0;
       if (flickerT > 0) flickerT -= dt;
+      const before = level;
       if (level !== target) {
         // lighting: a quick sputter, then settling; dousing fades out
         const rate = target > level ? 1.6 : 2.4;
@@ -290,7 +292,8 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
           level = Math.min(level, 0.55 + 0.45 * Math.abs(Math.sin(t * 17)));
         }
       }
-      if (level > 0.001 || flickerT > 0) apply();
+      // apply on every change, including the last step down to zero, and once after a flicker ends
+      if (level !== before || level > 0.001 || flickerT > 0 || wasFlickering) apply();
     },
   };
 }

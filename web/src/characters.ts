@@ -17,7 +17,7 @@ export const CHARACTERS: Record<string, CharacterStyle> = {
 const FALLBACK_COLORS = ['#8fb8d8', '#b48fcb', '#7dbe9e', '#e9a46c'];
 
 export function characterStyle(id: string, name?: string): CharacterStyle {
-  const known = CHARACTERS[id];
+  const known = Object.hasOwn(CHARACTERS, id) ? CHARACTERS[id] : undefined;
   if (known) return { ...known, name: name || known.name };
   let h = 0;
   for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
