@@ -3,15 +3,26 @@ import { Avatar, type Arrival } from '../character/avatar';
 import { loadVRM, tintHair } from '../character/loader';
 import { AvatarOverlay, OverlayLayer } from '../character/overlay';
 import { characterStyle, resolveModelUrls, type CharacterStyle } from '../characters';
-import type { AgentInfo, AgentStatus, Expression, Layout, ServerMsg, Zone } from '../protocol';
+import { presentSay } from '../media/present';
+import type { SpeechPlayer } from '../media/speech-player';
+import type { AgentInfo, AgentStatus, Expression, Layout, ServerMsg, TranscriptItem, Zone } from '../protocol';
 import { buildRoom, type Room } from './room';
 
 export interface TranscriptEntry {
-  kind: 'agent' | 'user';
+  /** `note`: a quiet system line (observation started, ...). */
+  kind: 'agent' | 'user' | 'note';
   who: string;
   name: string;
   color?: string;
   text: string;
+  /** The owner said it into the microphone. */
+  voice?: boolean;
+  /** Thumbnail (data URL) of a frame shown to the minds. */
+  image?: string;
+  /** Identity of a server talk item (live or from a snapshot), to merge snapshot history without duplicates. */
+  key?: string;
+  /** When it was said (Unix seconds), if known. */
+  ts?: number;
 }
 
 export interface WorldViewOptions {
@@ -19,12 +30,18 @@ export interface WorldViewOptions {
   camera: THREE.Camera;
   overlays: OverlayLayer;
   onTranscript?: (e: TranscriptEntry) => void;
+  /** Recent talk from a snapshot (oldest first): for the transcript only, no bubbles or audio. */
+  onHistory?: (entries: TranscriptEntry[]) => void;
   onDaylight?: (d: number, iso?: string) => void;
   onLayout?: (layout: Layout, room: Room) => void;
   /** Model loading progress: still loading, standing in with the placeholder, failed entirely. */
   onModels?: (state: { loading: string[]; placeholders: string[]; failed: string[] }) => void;
   /** Fixed daylight (testing); ignores server time. */
   daylightOverride?: number | null;
+  /** Plays `say` audio with lip sync (when the viewer turned audio on). */
+  speech?: SpeechPlayer | null;
+  /** Absolute URL for a server path such as "/audio/<id>.mp3". */
+  resolveUrl?: (path: string) => string;
 }
 
 interface AgentView {
@@ -95,6 +112,7 @@ export class WorldView {
         this.applyAgents(msg.agents ?? []);
         for (const o of msg.objects ?? []) this.applyObject(o.id, o.state);
         if (msg.time) this.setDaylight(msg.time.daylight, msg.time.iso);
+        if (Array.isArray(msg.transcript)) this.opts.onHistory?.(msg.transcript.map((t) => this.historyEntry(t)));
         break;
       }
       case 'move':
@@ -104,7 +122,7 @@ export class WorldView {
         this.look(msg.agent, msg.target);
         break;
       case 'say':
-        this.say(msg.agent, msg.text);
+        this.say(msg.agent, msg.text, msg.audio);
         break;
       case 'emote': {
         const a = this.agents.get(msg.agent);
@@ -120,7 +138,8 @@ export class WorldView {
         this.applyObject(msg.id, msg.state);
         break;
       case 'user_said':
-        this.opts.onTranscript?.({ kind: 'user', who: 'user', name: msg.from || '你', text: msg.text });
+      case 'heard':
+        this.opts.onTranscript?.(this.historyEntry(msg));
         this.glanceAll(this.opts.camera, 2.5);
         break;
       case 'time':
@@ -339,21 +358,31 @@ export class WorldView {
     }
   }
 
-  private say(agentId: string, text: string): void {
-    const a = this.agents.get(agentId);
-    const style = a?.style ?? characterStyle(agentId);
-    this.opts.onTranscript?.({ kind: 'agent', who: agentId, name: style.name, color: style.color, text });
-    if (!a?.avatar) return;
-    const timing = a.avatar.say(text);
-    a.overlay.say(text, timing);
-    // the others glance at whoever is talking
-    const v = new THREE.Vector3();
-    const speaker = a.avatar;
-    for (const o of this.agents.values()) {
-      if (o === a || !o.avatar || o.serverLook || o.avatar.isWalking || o.avatar.currentStatus === 'sleeping' || o.avatar.currentStatus === 'working') continue;
-      o.avatar.look(() => speaker.getHeadAnchor(v, -0.08));
-      o.glanceUntil = this.clock + Math.min(6, timing.revealMs / 1000 + 1.5);
+  /** Transcript line for a talk item (live message or snapshot history). */
+  private historyEntry(t: TranscriptItem): TranscriptEntry {
+    if (t.type === 'say') {
+      const style = this.agents.get(t.agent)?.style ?? characterStyle(t.agent);
+      return { kind: 'agent', who: t.agent, name: style.name, color: style.color, text: t.text, key: talkKey(t), ts: t.ts };
     }
+    return { kind: 'user', who: 'user', name: t.from || '你', text: t.text, voice: t.type === 'heard', key: talkKey(t), ts: t.ts };
+  }
+
+  private say(agentId: string, text: string, audio?: string): void {
+    const a = this.agents.get(agentId);
+    this.opts.onTranscript?.(this.historyEntry({ type: 'say', agent: agentId, text }));
+    if (!a) return;
+    const url = audio ? (this.opts.resolveUrl?.(audio) ?? audio) : null;
+    presentSay(a, text, url, this.opts.speech ?? null, (timing) => {
+      // the others glance at whoever is talking
+      const speaker = a.avatar;
+      if (!speaker) return;
+      const v = new THREE.Vector3();
+      for (const o of this.agents.values()) {
+        if (o === a || !o.avatar || o.serverLook || o.avatar.isWalking || o.avatar.currentStatus === 'sleeping' || o.avatar.currentStatus === 'working') continue;
+        o.avatar.look(() => speaker.getHeadAnchor(v, -0.08));
+        o.glanceUntil = this.clock + Math.min(6, timing.revealMs / 1000 + 1.5);
+      }
+    });
   }
 
   private glanceAll(target: THREE.Object3D, seconds: number): void {
@@ -403,6 +432,11 @@ export class WorldView {
   expressionOf(id: string): Expression | undefined {
     return this.agents.get(id)?.info.expression;
   }
+}
+
+/** Identity of a talk item for de-duplicating snapshot history against lines already shown. */
+export function talkKey(t: TranscriptItem): string {
+  return t.type === 'say' ? `say|${t.agent}|${t.text}` : `${t.type}|${t.text}`;
 }
 
 /** Layout identity for change detection: geometry and ids, not object state. */

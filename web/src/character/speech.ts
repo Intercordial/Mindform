@@ -33,3 +33,17 @@ export function revealedCount(chars: string[], charMs: number, ms: number): numb
   }
   return chars.length;
 }
+
+/**
+ * Timing for a bubble that accompanies real speech audio: the text reveals over
+ * the audio's duration and the bubble stays a little longer for reading.
+ */
+export function audioSpeechTiming(text: string, durationMs: number): SpeechTiming {
+  const chars = Array.from(text);
+  let weight = 0;
+  for (const ch of chars) weight += isPause(ch) ? 2.2 : 1;
+  const revealMs = Math.max(300, durationMs);
+  const charMs = weight > 0 ? revealMs / weight : revealMs;
+  const tailMs = Math.min(4000, 1200 + chars.length * 40);
+  return { charMs, revealMs, totalMs: revealMs + tailMs };
+}

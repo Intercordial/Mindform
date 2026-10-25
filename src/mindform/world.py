@@ -114,6 +114,7 @@ class World:
     _tasks: set[asyncio.Task] = field(default_factory=set)
     transcript: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=40))  # recent talk, for snapshots
     _last_frame: dict[str, float] = field(default_factory=dict)
+    _watch_owner: web.WebSocketResponse | None = None
 
     def spawn(self, coro) -> asyncio.Task:
         """Run a coroutine in the background, keeping a reference until it is done (cancelled on stop)."""
@@ -180,6 +181,7 @@ class World:
             "objects": [{"id": k, "state": v} for k, v in self.objects.items()],
             "time": self.time_info(),
             "transcript": list(self.transcript),
+            "watching": self.watching,
         }
 
     def addressed(self, text: str, exclude: str | None = None) -> list[str]:
@@ -354,11 +356,16 @@ class World:
         self._last_frame[kind] = now  # rate limit counts delivered frames only
         return True
 
-    async def set_watching(self, enabled: bool) -> None:
+    async def set_watching(self, enabled: bool, by: web.WebSocketResponse | None = None) -> None:
+        """Continuous observation belongs to the viewer that turned it on and ends when that viewer leaves."""
         enabled = bool(enabled) and bool(self.watchers)
+        self._watch_owner = by if enabled else None
         if enabled != self.watching:
             self.watching = enabled
             await self.broadcast({"type": "watching", "enabled": enabled})
+        elif by is not None and not enabled:  # e.g. no watch module: tell the asking viewer right away
+            with contextlib.suppress(ConnectionError, RuntimeError):
+                await by.send_json({"type": "watching", "enabled": False})
 
     async def _handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_FRAME_BYTES)
@@ -388,11 +395,11 @@ class World:
                         if not ok and kind == "glance":
                             await ws.send_json({"type": "error", "error": "the picture could not be delivered"})
                     elif kind == "watch":
-                        await self.set_watching(bool(msg.get("enabled")))
+                        await self.set_watching(bool(msg.get("enabled")), by=ws)
         finally:
             self.viewers.discard(ws)
             self._audio_viewers.discard(ws)
-            if not self.viewers:
+            if self.watching and (ws is self._watch_owner or not self.viewers):
                 await self.set_watching(False)  # observation never outlives the page that started it
                 for env in self.envs.values():
                     env.notice("presence", f"{self.owner} closed the window into the studio", wake=False,

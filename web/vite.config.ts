@@ -8,8 +8,13 @@ const repoRoot = path.resolve(webDir, '..');
 const modelsDir = path.join(repoRoot, 'assets', 'models');
 
 // The world server (or scripts/world_mock.py) listens here in dev; `npm run dev`
-// proxies same-origin /ws to it so the client code never needs to know.
+// proxies same-origin /ws, /voice and /audio to it so the client code never needs to know.
 const worldServer = process.env.MINDFORM_WORLD ?? 'http://127.0.0.1:8770';
+const worldProxy = {
+  '/ws': { target: worldServer, ws: true },
+  '/voice': { target: worldServer },
+  '/audio': { target: worldServer },
+};
 
 /** Serve /models/* from assets/models (gitignored; real VRMs are placed by hand). */
 function serveModels(): Plugin {
@@ -75,12 +80,12 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     fs: { allow: [repoRoot] },
-    proxy: { '/ws': { target: worldServer, ws: true } },
+    proxy: worldProxy,
   },
   preview: {
     host: '127.0.0.1',
     port: 4173,
-    proxy: { '/ws': { target: worldServer, ws: true } },
+    proxy: worldProxy,
   },
   build: {
     target: 'es2022',

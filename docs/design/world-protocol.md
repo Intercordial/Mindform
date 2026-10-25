@@ -56,7 +56,7 @@ HTTP:
 
 | endpoint | meaning |
 |---|---|
-| `GET /voice/config` | `{"enabled": bool, "region": str, "token": str, "expires_in": s, "lang": "zh-CN"}` (token valid ~10 min; `enabled=false` and no token when Azure is not configured) |
+| `GET /voice/config` | `{"enabled": bool, "region": str, "token": str, "expires_in": s, "lang": "zh-CN", "phrases": [names…]}` (token valid ~10 min; `phrases` are recognition hints; `enabled=false` and no token when Azure is not configured) |
 | `GET /audio/<id>.mp3` | synthesized speech, kept for a few minutes |
 
 Client → server (in addition to `hello`, `user_say`):
@@ -65,9 +65,9 @@ Client → server (in addition to `hello`, `user_say`):
 |---|---|---|
 | `voice` | `text`, `final: true`, `lang?`, `offset_ms?` | one recognized utterance segment from the owner's microphone (only finals are sent) |
 | `audio_on` | `enabled: bool` | this viewer wants synthesized speech (TTS) |
-| `glance` | `source: "camera"\|"screen"`, `image: "data:image/jpeg;base64,..."` | the owner shows the minds one frame (button "让她看看") — max 1.5 MB |
+| `glance` | `source: "camera"\|"screen"`, `image: "data:image/jpeg;base64,..."` | the owner shows the minds one frame (button "让她看看"); JPEG, PNG or WebP, ≤4096 px a side, the whole data URL ≤1.5 MB; at most one every 3 s |
 | `watch` | `enabled: bool` | start/stop continuous observation |
-| `watch_frame` | `image` | one frame of continuous observation (sent ~every 30 s while enabled) |
+| `watch_frame` | `image` | one frame of continuous observation (sent ~every 30 s while enabled; at most one every 10 s is accepted) |
 
 Server → client (in addition to the M4 messages):
 
@@ -75,7 +75,13 @@ Server → client (in addition to the M4 messages):
 |---|---|---|
 | `say` | + `audio?: "/audio/<id>.mp3"`, `duration_ms?` | the bubble's speech audio (only when some viewer has audio on) |
 | `heard` | `text`, `from` | the owner's recognized speech, as it was passed to the minds |
-| `watching` | `enabled: bool` | continuous observation state, so every viewer shows it |
+| `watching` | `enabled: bool` | continuous observation state, so every viewer shows it (also sent to a viewer whose request could not be honoured); it ends when the viewer that turned it on leaves |
+| `error` | `error` | a request could not be honoured (e.g. a glance that was rate-limited or not an image) |
+
+The `snapshot` also carries `transcript` (the last ≤40 `say` / `user_said` / `heard` items with `ts`) and
+`watching`. Messages are limited to 2 MB. Viewers must be same-origin (the `Origin` header is checked); when the
+server binds beyond localhost, every request needs `?token=…` once (turned into an httponly cookie). If several
+viewers have audio on, each plays the speech.
 
 Desktop pet: `pet.html?agent=sora&ws=ws://localhost:8770/ws` renders one
 character from the same protocol (status, bubbles, speech audio with lip sync)

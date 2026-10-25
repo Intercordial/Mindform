@@ -6,7 +6,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import studio from '../../world/studio.json';
 import { OverlayLayer } from './character/overlay';
 import { backdropFor, daylightAt } from './daylight';
-import { WorldClient, resolveWorldUrl } from './net/world-client';
+import { MediaControls } from './media/media-controls';
+import { WorldClient, resolveHttpBase, resolveWorldUrl } from './net/world-client';
 import type { Layout } from './protocol';
 import { Chat } from './ui/chat';
 import { Hud } from './ui/hud';
@@ -47,8 +48,25 @@ const overlays = new OverlayLayer(overlayRoot);
 
 // ---- UI ----------------------------------------------------------------------------
 let client: WorldClient;
+const worldUrl = resolveWorldUrl();
+const httpBase = resolveHttpBase(worldUrl);
+const viewerName = params.get('name') || safeStorage('mindform.viewer') || '访客';
+if (params.get('name')) safeStore('mindform.viewer', viewerName);
+
 const hud = new Hud(app, () => client.retryNow());
 const chat = new Chat(app, (text) => client.send({ type: 'user_say', text }));
+// microphone, speech audio, "让她看看" and continuous observation (M5)
+const media = new MediaControls({
+  variant: 'studio',
+  httpBase,
+  send: (msg) => client.send(msg),
+  viewerName: () => viewerName,
+  onCaption: (c) => chat.setCaption(c),
+  onTranscript: (e) => chat.add(e),
+  onWatching: (w) => hud.setWatching(w.on, w.source),
+});
+chat.mountMic(media.micButton);
+chat.mountTools(media.el);
 
 const daylightOverride = params.has('daylight') ? THREE.MathUtils.clamp(Number(params.get('daylight')), 0, 1) : null;
 let lastServerTime = 0;
@@ -142,6 +160,7 @@ const view = new WorldView(
     overlays,
     daylightOverride,
     onTranscript: (e) => chat.add(e),
+    onHistory: (entries) => chat.mergeHistory(entries),
     onDaylight: (d, iso) => {
       applyBackdrop(d);
       if (iso) hud.setTime(iso);
@@ -151,6 +170,8 @@ const view = new WorldView(
       frameCamera(room);
     },
     onModels: (state) => hud.setModels(state),
+    speech: media.player,
+    resolveUrl: (path) => new URL(path, httpBase).href,
   },
   structuredClone(studio) as unknown as Layout,
 );
@@ -164,21 +185,26 @@ window.setInterval(() => {
   if (Date.now() - lastServerTime > 120_000) view.setDaylight(daylightAt(new Date()));
 }, 30_000);
 
-const viewerName = params.get('name') || safeStorage('mindform.viewer') || '访客';
-if (params.get('name')) safeStore('mindform.viewer', viewerName);
 client = new WorldClient({
-  url: resolveWorldUrl(),
+  url: worldUrl,
   name: viewerName,
   onMessage: (msg) => {
     if (msg.type === 'time' || (msg.type === 'snapshot' && msg.time)) lastServerTime = Date.now();
+    if (msg.type === 'watching') media.setWatching(msg.enabled);
+    else if (msg.type === 'snapshot' && typeof msg.watching === 'boolean') media.setWatching(msg.watching);
+    else if (msg.type === 'error') media.serverError(msg.error);
     view.handle(msg);
   },
   onState: (s) => {
     hud.setConnection(s);
     chat.setConnected(s.kind === 'open');
   },
+  onOpen: () => media.onOpen(),
 });
-if (!params.has('offline')) client.start();
+if (!params.has('offline')) {
+  client.start();
+  void media.init();
+}
 
 function safeStorage(key: string): string | null {
   try {
@@ -252,4 +278,4 @@ function frame(time: number): void {
 requestAnimationFrame(frame);
 
 // handy for debugging from the console / automated screenshots
-Object.assign(window, { __mindform: { view, client, renderer, scene, camera, controls } });
+Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls } });

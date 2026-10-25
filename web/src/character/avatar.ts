@@ -18,6 +18,13 @@ export interface Arrival {
   hands?: Hands;
 }
 
+/** Mouth shape from real audio (0..1 per VRM viseme), sampled once per frame. */
+export interface MouthShape {
+  aa: number;
+  ih: number;
+  ou: number;
+}
+
 export interface AvatarOptions {
   /** Add a soft blob shadow under the feet (useful in rooms; off for the desktop pet). */
   groundShadow?: boolean;
@@ -115,6 +122,7 @@ export class Avatar {
   private speech: { chars: string[]; timing: SpeechTiming; start: number } | null = null;
   private visemeW: Record<string, number> = {};
   private visemeTarget: Record<string, number> = {};
+  private lipSync: (() => MouthShape) | null = null;
 
   private status: AgentStatus = 'idle';
   private gestures = new GesturePlayer();
@@ -236,6 +244,19 @@ export class Avatar {
     const timing = speechTiming(text);
     this.speech = { chars: Array.from(text), timing, start: this.t };
     return timing;
+  }
+
+  /**
+   * Drive the mouth from audio (e.g. an AnalyserNode) instead of the text-paced
+   * placeholder movement; `null` returns to normal. Replaces any `say` mouth.
+   */
+  setLipSync(source: (() => MouthShape) | null): void {
+    this.lipSync = source;
+    if (source) this.speech = null;
+  }
+
+  get lipSyncing(): boolean {
+    return this.lipSync !== null;
   }
 
   setStatus(status: AgentStatus): void {
@@ -579,9 +600,14 @@ export class Avatar {
     }
     em.setValue('blink', clamp(blink, 0, 1));
 
-    // placeholder mouth: one open/close per syllable while the bubble types out
+    // mouth: from real audio when it plays, else one open/close per syllable while the bubble types out
     for (const v of VISEMES) this.visemeTarget[v] = 0;
-    if (this.speech) {
+    if (this.lipSync) {
+      const m = this.lipSync();
+      this.visemeTarget.aa = clamp(m.aa, 0, 1);
+      this.visemeTarget.ih = clamp(m.ih, 0, 1);
+      this.visemeTarget.ou = clamp(m.ou, 0, 1);
+    } else if (this.speech) {
       const ms = (this.t - this.speech.start) * 1000;
       const { chars, timing } = this.speech;
       const i = revealedCount(chars, timing.charMs, ms);

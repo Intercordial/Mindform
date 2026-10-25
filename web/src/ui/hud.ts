@@ -20,6 +20,8 @@ export class Hud {
   private readonly note: HTMLElement;
   private readonly conn: HTMLButtonElement;
   private readonly connText: HTMLElement;
+  private readonly watch: HTMLElement;
+  private readonly watchText: HTMLElement;
   private state: ConnectionState = { kind: 'connecting', attempt: 0 };
   /** Server clock minus local clock, so the label follows the room's time. */
   private clockOffset = 0;
@@ -33,9 +35,12 @@ export class Hud {
           <p class="hud-time"></p>
           <p class="hud-note" hidden></p>
         </div>
-        <button class="hud-conn" type="button" data-kind="connecting" aria-live="polite">
-          <span class="hud-conn-dot" aria-hidden="true"></span><span class="hud-conn-text">正在连接…</span>
-        </button>
+        <div class="hud-right">
+          <p class="hud-watch" role="status" hidden><span class="hud-watch-dot" aria-hidden="true"></span><span class="hud-watch-text">正在观察</span></p>
+          <button class="hud-conn" type="button" data-kind="connecting" aria-live="polite">
+            <span class="hud-conn-dot" aria-hidden="true"></span><span class="hud-conn-text">正在连接…</span>
+          </button>
+        </div>
       </header>`,
     );
     this.title = root.querySelector('.hud-title')!;
@@ -43,6 +48,8 @@ export class Hud {
     this.note = root.querySelector('.hud-note')!;
     this.conn = root.querySelector('.hud-conn')!;
     this.connText = root.querySelector('.hud-conn-text')!;
+    this.watch = root.querySelector('.hud-watch')!;
+    this.watchText = root.querySelector('.hud-watch-text')!;
     this.conn.addEventListener('click', () => {
       if (this.state.kind === 'waiting') this.onRetry();
     });
@@ -81,6 +88,14 @@ export class Hud {
     this.note.hidden = !text;
     this.note.textContent = text;
     this.note.title = title;
+  }
+
+  /** Continuous observation indicator; `source` is known only in the window that sends the frames. */
+  setWatching(on: boolean, source: 'camera' | 'screen' | null): void {
+    this.watch.hidden = !on;
+    const what = source === 'camera' ? '摄像头' : source === 'screen' ? '屏幕' : '';
+    this.watchText.textContent = what ? `正在观察 · ${what}` : '正在观察';
+    this.watch.title = '心智体每 30 秒会看到一帧画面';
   }
 
   setConnection(s: ConnectionState): void {

@@ -1,3 +1,4 @@
+import type { Caption } from '../media/media-controls';
 import type { TranscriptEntry } from '../world/world-view';
 
 const MAX_LINES = 200;
@@ -10,7 +11,11 @@ export class Chat {
   private readonly input: HTMLInputElement;
   private readonly send: HTMLButtonElement;
   private readonly hint: HTMLElement;
+  private readonly caption: HTMLElement;
+  private readonly captionText: HTMLElement;
   private connected = false;
+  /** Keys of server talk lines shown so far (in order), to merge snapshot history. */
+  private readonly serverKeys: string[] = [];
 
   constructor(root: HTMLElement, private readonly onSay: (text: string) => boolean) {
     root.insertAdjacentHTML(
@@ -23,6 +28,7 @@ export class Chat {
         <form class="composer" autocomplete="off">
           <label class="visually-hidden" for="say-input">对房间里的人说</label>
           <input id="say-input" class="composer-input" name="text" maxlength="500" placeholder="对她们说点什么…" enterkeyhint="send" />
+          <p class="composer-caption" data-kind="listening" aria-live="polite" hidden><span class="composer-caption-dot" aria-hidden="true"></span><span class="composer-caption-text"></span></p>
           <button class="composer-send" type="submit">说</button>
         </form>
         <p class="composer-hint" hidden></p>
@@ -34,6 +40,8 @@ export class Chat {
     this.input = root.querySelector('.composer-input')!;
     this.send = root.querySelector('.composer-send')!;
     this.hint = root.querySelector('.composer-hint')!;
+    this.caption = root.querySelector('.composer-caption')!;
+    this.captionText = root.querySelector('.composer-caption-text')!;
     this.form.addEventListener('submit', (e) => {
       e.preventDefault();
       const text = this.input.value.trim();
@@ -55,25 +63,99 @@ export class Chat {
     if (connected) this.hint.hidden = true;
   }
 
+  /** Put the push-to-talk button at the start of the composer. */
+  mountMic(button: HTMLElement): void {
+    this.form.prepend(button);
+  }
+
+  /** Put the media toolbar under the composer. */
+  mountTools(el: HTMLElement): void {
+    this.form.after(el);
+  }
+
+  /** Live speech caption over the input (interim text, "sent", errors); null hides it. */
+  setCaption(c: Caption | null): void {
+    this.caption.hidden = !c;
+    if (!c) return;
+    this.caption.dataset.kind = c.kind;
+    // the text box is right-to-left so a long phrase shows its newest words; <bdi> keeps the text itself LTR
+    const bdi = document.createElement('bdi');
+    bdi.dir = 'ltr';
+    bdi.textContent = c.kind === 'listening' ? '正在听…' : c.kind === 'sent' ? `已发送：${c.text}` : c.text;
+    this.captionText.replaceChildren(bdi);
+  }
+
   private showHint(text: string): void {
     this.hint.textContent = text;
     this.hint.hidden = false;
   }
 
+  /**
+   * Recent talk from a snapshot. On first load it fills the transcript; after a
+   * reconnect only what was missed is appended (found by overlapping the last
+   * lines already shown).
+   */
+  mergeHistory(entries: TranscriptEntry[]): void {
+    const keys = this.serverKeys;
+    let start = 0;
+    if (keys.length && entries.length) {
+      start = -1;
+      for (let j = entries.length; j > 0 && start < 0; j--) {
+        const need = Math.min(j, keys.length, 4);
+        let n = 0;
+        while (n < need && entries[j - 1 - n].key === keys[keys.length - 1 - n]) n++;
+        if (n === need) start = j;
+      }
+      if (start < 0) {
+        start = 0;
+        this.add({ kind: 'note', who: 'system', name: '', text: '重新连上了，下面是最近的对话' });
+      }
+    }
+    for (const e of entries.slice(start)) this.add(e);
+  }
+
   add(e: TranscriptEntry): void {
     this.empty.hidden = true;
+    const box = this.list.parentElement!;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     const li = document.createElement('li');
     li.className = `line line-${e.kind}`;
+    if (e.key) {
+      this.serverKeys.push(e.key);
+      if (this.serverKeys.length > MAX_LINES) this.serverKeys.shift();
+    }
+    if (e.ts) li.title = new Date(e.ts * 1000).toLocaleString();
+    if (e.voice) li.classList.add('line-voice');
     if (e.color) li.style.setProperty('--accent', e.color);
-    const who = document.createElement('span');
-    who.className = 'line-who';
-    who.textContent = e.name;
     const text = document.createElement('span');
     text.className = 'line-text';
     text.textContent = e.text;
-    li.append(who, text);
-    const box = this.list.parentElement!;
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    if (e.kind !== 'note') {
+      const who = document.createElement('span');
+      who.className = 'line-who';
+      who.textContent = e.name;
+      li.append(who);
+    }
+    if (e.voice) {
+      const mark = document.createElement('span');
+      mark.className = 'line-voice-mark';
+      mark.title = '语音';
+      mark.setAttribute('aria-label', '（语音）');
+      mark.innerHTML =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>';
+      li.append(mark);
+    }
+    li.append(text);
+    if (e.image) {
+      const img = document.createElement('img');
+      img.className = 'line-thumb';
+      img.src = e.image;
+      img.alt = e.text;
+      img.decoding = 'async';
+      // keep following the conversation once the thumbnail has its height
+      if (atBottom) img.addEventListener('load', () => (box.scrollTop = box.scrollHeight), { once: true });
+      li.append(img);
+    }
     this.list.appendChild(li);
     while (this.list.children.length > MAX_LINES) this.list.firstElementChild?.remove();
     if (atBottom) box.scrollTop = box.scrollHeight;

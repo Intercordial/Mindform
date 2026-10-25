@@ -45,6 +45,7 @@ import random
 import re
 import time
 import wave
+from collections import deque
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -79,6 +80,8 @@ MAX_IMAGE_CHARS = 1_500_000  # protocol limit for one data URL
 WS_MAX_MSG = 2 * 1024 * 1024  # room for one image message
 AUDIO_TTL_S = 600
 TOKEN_REUSE_S = 480  # Azure tokens live 10 minutes; hand out a fresh one well before that
+MIN_GLANCE_INTERVAL_S = 3.0  # same limits as the real world server
+MIN_WATCH_INTERVAL_S = 10.0
 COALESCE_QUIET_S = 1.2
 COALESCE_MAX_S = 8.0
 PAUSES = set("，。！？、；：…,.!?;:~～")
@@ -275,6 +278,8 @@ class World:
         self.watching = False
         self.watch_owner: web.WebSocketResponse | None = None
         self.frames = itertools.count(1)
+        self.last_frame: dict[str, float] = {}
+        self.transcript: deque[dict[str, Any]] = deque(maxlen=40)  # recent talk, for snapshots
 
     # ---- state -------------------------------------------------------------
 
@@ -290,6 +295,7 @@ class World:
             "agents": list(self.agents.values()),
             "objects": [{"id": k, "state": v} for k, v in self.objects.items()],
             "time": self.time_msg(),
+            "transcript": list(self.transcript),
         }
 
     def apply(self, msg: dict[str, Any]) -> None:
@@ -303,6 +309,10 @@ class World:
             a["status"] = msg["status"]
         elif t == "object":
             self.objects.setdefault(msg["id"], {}).update(msg["state"])
+        elif t == "say":
+            self.transcript.append({"type": "say", "agent": msg["agent"], "text": msg["text"], "ts": time.time()})
+        elif t in ("user_said", "heard"):
+            self.transcript.append({"type": t, "text": msg["text"], "from": msg.get("from"), "ts": time.time()})
 
     async def send(self, msg: dict[str, Any]) -> None:
         # the scripted scene holds still while Sora answers a viewer
@@ -493,6 +503,15 @@ class World:
 
     # ---- M5: vision ---------------------------------------------------------------------
 
+    def rate_ok(self, kind: str) -> bool:
+        """Frames faster than the server limits are dropped (counted for delivered frames only)."""
+        now = time.monotonic()
+        limit = MIN_GLANCE_INTERVAL_S if kind == "glance" else MIN_WATCH_INTERVAL_S
+        if now - self.last_frame.get(kind, -1e9) < limit:
+            return False
+        self.last_frame[kind] = now
+        return True
+
     def keep_frame(self, kind: str, data: bytes) -> None:
         if not self.save_frames:
             return
@@ -585,8 +604,12 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
             elif kind in ("glance", "watch_frame"):
                 try:
                     jpeg, w, h = decode_image(data.get("image"))
+                    if not world.rate_ok(kind):
+                        raise ValueError("too soon after the previous frame")
                 except ValueError as e:
                     log.warning("%s from %s rejected: %s", kind, name, e)
+                    if kind == "glance":
+                        await ws.send_str(json.dumps({"type": "error", "error": "the picture could not be delivered"}))
                     continue
                 source = data.get("source") if kind == "glance" else (world.watch_owner and "watch")
                 log.info("%s from %s: %s JPEG %dx%d, %.0f KB", kind, name, source, w, h, len(jpeg) / 1024)
@@ -625,7 +648,15 @@ async def voice_config(request: web.Request) -> web.Response:
     except Exception as e:
         log.warning("voice: %s", e)
         return web.json_response(off, headers=headers)
-    body = {"enabled": True, "region": world.azure.region, "token": token, "expires_in": expires_in, "lang": "zh-CN"}
+    phrases = sorted({*NAMES.values(), *NAMES})  # recognition hints, like the real server
+    body = {
+        "enabled": True,
+        "region": world.azure.region,
+        "token": token,
+        "expires_in": expires_in,
+        "lang": "zh-CN",
+        "phrases": phrases,
+    }
     return web.json_response(body, headers=headers)
 
 

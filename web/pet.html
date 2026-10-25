@@ -3,20 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Mindform pet preview</title>
+    <meta name="color-scheme" content="light" />
+    <title>Mindform</title>
     <link rel="icon" href="data:," />
-    <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
-      body.checker {
-        background: repeating-conic-gradient(#e9e6f2 0 25%, #f7f5fb 0 50%) 0 0 / 24px 24px;
-      }
-      #pet { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
-      #pet-overlay { position: fixed; inset: 0; }
-    </style>
   </head>
-  <body class="checker">
-    <canvas id="pet" aria-label="桌宠预览：点一下她会打招呼"></canvas>
+  <body>
+    <canvas id="pet" aria-label="桌宠：一个角色"></canvas>
     <div id="pet-overlay"></div>
-    <script type="module" src="/src/pet-preview.ts"></script>
+    <div class="pet-drag" aria-hidden="true"></div>
+    <div class="pet-top">
+      <span class="pet-conn" data-kind="connecting" role="status" title="正在连接…"><span class="pet-conn-dot"></span><span class="pet-conn-text"></span></span>
+      <span class="pet-watch" role="status" hidden><span class="pet-watch-dot" aria-hidden="true"></span>观察中</span>
+    </div>
+    <div class="pet-flash" hidden><img alt="" /></div>
+    <p class="pet-caption" data-kind="listening" aria-live="polite" hidden></p>
+    <div class="pet-bar"></div>
+    <script type="module" src="/src/pet.ts"></script>
   </body>
 </html>

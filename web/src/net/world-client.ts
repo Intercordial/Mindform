@@ -10,6 +10,8 @@ export interface WorldClientOptions {
   name: string;
   onMessage: (msg: ServerMsg) => void;
   onState?: (state: ConnectionState) => void;
+  /** After every (re)connect and `hello`: resend per-viewer state such as `audio_on`. */
+  onOpen?: () => void;
 }
 
 const MIN_DELAY = 500;
@@ -21,6 +23,23 @@ export function resolveWorldUrl(loc: Location = window.location): string {
   if (fromQuery) return fromQuery;
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${loc.host}/ws`;
+}
+
+/**
+ * HTTP base of the world server that serves `wsUrl` (for /voice/config and
+ * /audio/*): `ws://host:8770/ws` -> `http://host:8770/`. Same origin by default.
+ */
+export function resolveHttpBase(wsUrl: string, loc: Location = window.location): string {
+  try {
+    const u = new URL(wsUrl, loc.href);
+    u.protocol = u.protocol === 'wss:' ? 'https:' : u.protocol === 'ws:' ? 'http:' : u.protocol;
+    u.pathname = u.pathname.replace(/ws\/?$/, '');
+    u.search = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return new URL('./', loc.href).href;
+  }
 }
 
 /**
@@ -88,9 +107,14 @@ export class WorldClient {
       this.attempt = 0;
       this.setState({ kind: 'open' });
       ws.send(JSON.stringify({ type: 'hello', role: 'viewer', name: this.opts.name } satisfies ClientMsg));
+      try {
+        this.opts.onOpen?.();
+      } catch (err) {
+        console.error('[world] onOpen failed', err);
+      }
     });
     ws.addEventListener('message', (ev) => {
-      if (typeof ev.data !== 'string') return; // binary channels are for M5
+      if (typeof ev.data !== 'string') return; // the protocol is JSON text only
       const msg = parseServerMsg(ev.data);
       if (!msg) {
         console.warn('[world] ignoring unrecognised message', ev.data.slice(0, 200));

@@ -95,6 +95,39 @@ body {
   cursor: help;
 }
 
+.hud-right {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+/* continuous observation indicator (shown to every viewer) */
+.hud-watch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px 6px 11px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #8f1f33;
+  background: #fff1f3;
+  border: 1.5px solid #e0566b;
+  border-radius: 999px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.hud-watch[hidden] { display: none; }
+.hud-watch-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e0566b;
+  box-shadow: 0 0 0 3px rgba(224, 86, 107, 0.25);
+  animation: conn-pulse 1.4s ease-in-out infinite;
+}
+
 .hud-conn {
   pointer-events: auto;
   display: inline-flex;
@@ -195,8 +228,38 @@ body {
   vertical-align: 1px;
 }
 .line-user { --accent: var(--you); }
+.line-voice-mark {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -3px;
+  color: var(--you);
+}
+.line-voice-mark svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.line-thumb {
+  display: block;
+  width: auto;
+  max-width: 168px;
+  max-height: 112px;
+  margin: 3px 0 6px 18px;
+  border: 1.5px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: 2px 3px 0 rgba(116, 113, 201, 0.35);
+}
+.line-note {
+  font-size: 13.5px;
+  color: rgba(43, 42, 76, 0.62);
+  text-align: center;
+}
 
 .composer {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -237,6 +300,54 @@ body {
 .composer-send:hover:not(:disabled) { background: #3d3b69; }
 .composer-send:focus-visible { outline: 3px solid var(--you); outline-offset: 2px; }
 .composer-send:disabled { background: rgba(43, 42, 76, 0.35); cursor: not-allowed; }
+
+/* only while the mic button is shown (voice may be disabled on the server) */
+.composer:has(> .mf-mic:not([hidden])) { padding-left: 5px; }
+.composer:has(> .mf-mic:not([hidden])) .composer-input { padding-left: 4px; }
+
+/* live speech caption laid over the input */
+.composer-caption {
+  position: absolute;
+  left: 12px;
+  right: 74px;
+  top: 5px;
+  bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0 4px;
+  font-size: 15.5px;
+  color: var(--ink);
+  background: var(--paper);
+  pointer-events: none;
+}
+.composer:has(> .mf-mic:not([hidden])) .composer-caption { left: 50px; }
+.composer-caption[hidden] { display: none; }
+.composer-caption-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #39c5bb;
+  animation: conn-pulse 1s ease-in-out infinite;
+}
+.composer-caption-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+.composer-caption[data-kind='listening'] .composer-caption-text { color: rgba(43, 42, 76, 0.55); }
+.composer-caption[data-kind='sent'] .composer-caption-text { color: #1f7f77; }
+.composer-caption[data-kind='sent'] .composer-caption-dot { animation: none; }
+.composer-caption[data-kind='error'] .composer-caption-text { color: #a33a4c; }
+.composer-caption[data-kind='error'] .composer-caption-dot { background: #e0697a; animation: none; }
+
+.chat .mf-tools { margin-top: -2px; }
 
 .composer-hint {
   margin: -2px 4px 0;
@@ -288,5 +399,5 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   body { transition: none; }
-  .hud-conn-dot { animation: none !important; }
+  .hud-conn-dot, .hud-watch-dot, .composer-caption-dot { animation: none !important; }
 }

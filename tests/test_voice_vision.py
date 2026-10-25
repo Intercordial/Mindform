@@ -155,3 +155,28 @@ async def test_voice_config_without_azure_is_disabled(world, monkeypatch):
     async with aiohttp.ClientSession() as s:
         r = await s.get(f"http://127.0.0.1:{world.port}/voice/config")
         assert (await r.json()) == {"enabled": False}
+
+
+async def test_watching_belongs_to_the_viewer_that_started_it(world, tmp_path):
+    await attach(world, WatchEnv, "sora", tmp_path)
+    base = f"http://127.0.0.1:{world.port}/ws"
+    async with aiohttp.ClientSession() as s:
+        pet = await s.ws_connect(base)
+        assert (await pet.receive_json())["watching"] is False
+        studio = await s.ws_connect(base)
+        await studio.receive_json()
+        await studio.send_json({"type": "watch", "enabled": True})
+        assert (await pet.receive_json()) == {"type": "watching", "enabled": True}
+        late = await s.ws_connect(base)
+        assert (await late.receive_json())["watching"] is True  # late joiners learn the state from the snapshot
+        await studio.close()  # the viewer that turned it on leaves: observation stops for everyone
+        assert (await pet.receive_json()) == {"type": "watching", "enabled": False}
+        await pet.close()
+        await late.close()
+
+
+async def test_watch_request_without_a_watch_module_is_answered(world):
+    async with aiohttp.ClientSession() as s, s.ws_connect(f"http://127.0.0.1:{world.port}/ws") as ws:
+        await ws.receive_json()
+        await ws.send_json({"type": "watch", "enabled": True})
+        assert (await ws.receive_json()) == {"type": "watching", "enabled": False}
