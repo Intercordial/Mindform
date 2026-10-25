@@ -1,0 +1,25 @@
+{
+  "name": "mindform-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Mindform 3D world viewer (three.js + VRM)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "fetch-placeholder": "bash scripts/fetch-placeholder.sh"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.5.5",
+    "lxgw-wenkai-webfont": "^1.7.0",
+    "three": "^0.186.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/three": "^0.186.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5"
+  }
+}

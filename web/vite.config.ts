@@ -1,0 +1,93 @@
+import { createReadStream, readdirSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { defineConfig, type Connect, type Plugin } from 'vite';
+
+const webDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(webDir, '..');
+const modelsDir = path.join(repoRoot, 'assets', 'models');
+
+// The world server (or scripts/world_mock.py) listens here in dev; `npm run dev`
+// proxies same-origin /ws to it so the client code never needs to know.
+const worldServer = process.env.MINDFORM_WORLD ?? 'http://127.0.0.1:8770';
+
+/** Serve /models/* from assets/models (gitignored; real VRMs are placed by hand). */
+function serveModels(): Plugin {
+  const handler: Connect.NextHandleFunction = (req, res, next) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const name = decodeURIComponent(url.pathname.replace(/^\/models\//, ''));
+    if (name === 'index.json') {
+      // which model files exist, so the client can fall back without 404 noise
+      let models: string[] = [];
+      try {
+        models = readdirSync(modelsDir).filter((f) => f.endsWith('.vrm')).sort();
+      } catch {
+        /* no assets/models yet */
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.end(JSON.stringify({ models }));
+      return;
+    }
+    if (!/^[\w.-]+\.vrm$/.test(name)) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    const file = path.join(modelsDir, name);
+    try {
+      const st = statSync(file);
+      res.setHeader('Content-Type', 'model/gltf-binary');
+      res.setHeader('Content-Length', String(st.size));
+      res.setHeader('Cache-Control', 'no-cache');
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      createReadStream(file).pipe(res);
+    } catch {
+      res.statusCode = 404;
+      res.end();
+    }
+    void next;
+  };
+  return {
+    name: 'mindform-models',
+    configureServer(server) {
+      server.middlewares.use('/models', (req, res, next) => {
+        req.url = '/models' + (req.url ?? '');
+        handler(req, res, next);
+      });
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use('/models', (req, res, next) => {
+        req.url = '/models' + (req.url ?? '');
+        handler(req, res, next);
+      });
+    },
+  };
+}
+
+export default defineConfig({
+  base: './',
+  plugins: [serveModels()],
+  server: {
+    host: '127.0.0.1',
+    port: 5173,
+    fs: { allow: [repoRoot] },
+    proxy: { '/ws': { target: worldServer, ws: true } },
+  },
+  preview: {
+    host: '127.0.0.1',
+    port: 4173,
+    proxy: { '/ws': { target: worldServer, ws: true } },
+  },
+  build: {
+    target: 'es2022',
+    chunkSizeWarningLimit: 1500,
+    rolldownOptions: {
+      // the room viewer, plus a single-character transparent preview for the desktop pet
+      input: { main: path.join(webDir, 'index.html'), pet: path.join(webDir, 'pet.html') },
+    },
+  },
+});

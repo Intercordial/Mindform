@@ -1,0 +1,8 @@
+// Public surface of the character layer. It depends only on three.js,
+// @pixiv/three-vrm and the protocol's type names, never on the room, so the
+// desktop pet can render a single avatar on a transparent canvas with it.
+export { Avatar, type Arrival, type AvatarOptions, type LookTarget } from './avatar';
+export { loadVRM, tintHair, type LoadedVRM } from './loader';
+export { AvatarOverlay, OverlayLayer, type OverlayStyle } from './overlay';
+export { speechTiming, type SpeechTiming } from './speech';
+export { GESTURE_CLIPS } from './gestures';

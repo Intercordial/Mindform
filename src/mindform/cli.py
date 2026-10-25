@@ -87,10 +87,19 @@ def cmd_up(a: argparse.Namespace) -> int:
             return 1
         homes.append(home)
     fronts = {a.chat: [StdioFrontend()]} if a.chat else {}
-    house = House(homes, profile=a.profile, relay_port=a.relay_port, heartbeat_seconds=a.heartbeat, frontends=fronts)
+    house = House(
+        homes,
+        profile=a.profile,
+        relay_port=a.relay_port,
+        heartbeat_seconds=a.heartbeat,
+        frontends=fronts,
+        world_port=None if a.no_world else a.world_port,
+        world_host=a.host,
+    )
     print(
         f"starting {', '.join(a.names)} with a relay on port {a.relay_port}"
-        + (f"; you are chatting with {a.chat}" if a.chat else "")
+        + ("" if a.no_world else f"; the studio is at http://{a.host}:{a.world_port}/")
+        + (f"; you are chatting with {a.chat} here" if a.chat else "")
         + ". Ctrl-C to stop.",
         flush=True,
     )
@@ -179,6 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--profile", help="llm profile (test, dev, demo, accept)")
     u.add_argument("--relay-port", type=int, default=8771)
     u.add_argument("--heartbeat", type=float, help="override heartbeat seconds")
+    u.add_argument("--world-port", type=int, default=8770, help="port of the 3D studio web view")
+    u.add_argument("--host", default="127.0.0.1", help="bind address of the web view (default: localhost only)")
+    u.add_argument("--no-world", action="store_true", help="run without the shared 3D studio")
     u.add_argument("-v", "--verbose", action="store_true")
     u.set_defaults(fn=cmd_up)
 
