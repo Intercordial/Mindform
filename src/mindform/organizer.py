@@ -12,7 +12,7 @@ import logging
 import re
 import tomllib
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from mindform.clock import Clock
@@ -101,10 +101,15 @@ def parse_policy(text: str) -> Policy:
         mc = s.get("max_chars")
         if mc is not None and (not isinstance(mc, int) or mc <= 0):
             raise PolicyError(f"segment {key!r}: max_chars must be a positive integer")
+        bp = s.get("breakpoint")
+        if bp not in TTLS:
+            raise PolicyError(f"segment {key!r}: breakpoint must be 5m or 1h")
         trunc = s.get("truncate", "head")
         if trunc not in ("head", "tail"):
             raise PolicyError(f"segment {key!r}: truncate must be head or tail")
         params = {k: v for k, v in s.items() if k not in ("key", "tier", "source", "title", "max_chars", "truncate")}
+        if bp and tier_v == Tier.DYNAMIC:
+            raise PolicyError(f"segment {key!r}: dynamic segments cannot carry a cache breakpoint")
         specs.append(SegmentSpec(key, tier_v, source, s.get("title"), mc, trunc, params))
     if not any(sp.source == PERCEPTIONS for sp in specs):
         raise PolicyError("policy must include a segment with source wake:perceptions")
@@ -169,6 +174,12 @@ class Organizer:
         built: list[tuple[SegmentSpec, str]] = []
         for spec in pol.segments:
             body = self._source(spec, wake)
+            if isinstance(body, list):  # multi-part source: one segment per part, title on the first
+                for i, (sub, text) in enumerate(body):
+                    sub_spec = SegmentSpec(f"{spec.key}/{sub}", spec.tier, spec.source)
+                    head = f"# {spec.title}\n\n" if spec.title and i == 0 else ""
+                    built.append((sub_spec, head + text.rstrip("\n")))
+                continue
             if body is None or not body.strip():
                 continue
             body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
@@ -177,10 +188,12 @@ class Organizer:
         if self.policy_problem:
             note = SegmentSpec("organizer_note", Tier.DYNAMIC, "wake:perceptions")
             built.insert(len(built) - 1 if built else 0, (note, f"# Note about my organizer\n\n{self.policy_problem}"))
-        segs = ordered([Segment(spec.tier, spec.key, content) for spec, content in built])
+        segs = ordered(
+            [Segment(spec.tier, spec.key, content, spec.params.get("breakpoint")) for spec, content in built]
+        )
         return _place_breakpoints(segs, pol)
 
-    def _source(self, spec: SegmentSpec, wake: WakeInput) -> str | None:
+    def _source(self, spec: SegmentSpec, wake: WakeInput) -> str | list[tuple[str, str]] | None:
         src = spec.source
         kind, _, arg = src.partition(":")
         if src == CONSTITUTION:
@@ -202,7 +215,7 @@ class Organizer:
         if src == "diary:today":
             return self.ontology.read_or(diary_path(self.clock.local()))
         if src == "history:recent":
-            return self._history(int(spec.params.get("limit", 12)))
+            return self._history(int(spec.params.get("min", 12)), int(spec.params.get("max", 24)))
         if src == "recall:notes":
             return self._recall(wake, int(spec.params.get("limit", 3)))
         if src == PERCEPTIONS:
@@ -215,12 +228,15 @@ class Organizer:
         parts = [f"## {p.stem}\n\n{p.read_text(encoding='utf-8').rstrip()}" for p in files[-days:]]
         return "\n\n".join(parts)
 
-    def _history(self, limit: int) -> str:
-        now = self.clock.now()
-        lines = []
-        for ep in self.history.recent(limit):
-            lines.append(render_episode(ep, self.clock, now))
-        return "\n".join(lines)
+    def _history(self, lo: int, hi: int) -> list[tuple[str, str]]:
+        """One part per episode, in an anchored window: between `lo` and `hi` episodes are shown and the window
+        start only moves in jumps of (hi - lo), so most wakes merely append one part. Together with absolute
+        timestamps this keeps the earlier parts byte-identical, which makes the history incrementally cacheable."""
+        eps = self.history.all()
+        n = len(eps)
+        step = max(1, hi - lo)
+        start = max(0, ((n - lo) // step) * step) if n > lo else 0
+        return [(ep["wake_id"], render_episode(ep, self.clock)) for ep in eps[start:]]
 
     def _recall(self, wake: WakeInput, limit: int) -> str:
         query = " ".join(p.text for p in wake.perceptions if p.text)
@@ -267,30 +283,20 @@ def render_perception(p: Perception, clock: Clock) -> str:
     return f"[{t}] {p.source}.{p.stream} {origin}: {body}" + (f" — {extra}" if extra else "")
 
 
-def _ago(seconds: float) -> str:
-    s = int(max(0, seconds))
-    if s < 90:
-        return f"{s}s ago"
-    if s < 5400:
-        return f"{s // 60} min ago"
-    if s < 172800:
-        return f"{s // 3600} h ago"
-    return f"{s // 86400} days ago"
-
-
 def _clip(text: str, n: int) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def render_episode(ep: dict[str, Any], clock: Clock, now: float) -> str:
-    t = clock.local(ep["started"]).strftime("%m-%d %H:%M")
+def render_episode(ep: dict[str, Any], clock: Clock) -> str:
+    """Render one past wake. Must be deterministic (no relative times): it sits in a cached prefix."""
+    t = clock.local(ep["started"]).strftime("%Y-%m-%d %H:%M")
     streams: dict[str, int] = {}
     for p in ep["perceptions"]:
         q = f"{p['source']}.{p['stream']}"
         streams[q] = streams.get(q, 0) + 1
     woke = ", ".join(f"{q}×{k}" if k > 1 else q for q, k in sorted(streams.items()))
-    lines = [f"- {t} ({_ago(now - ep['started'])}) · woke by {woke or 'nothing'}"]
+    lines = [f"- {t} · woke by {woke or 'nothing'} ({ep['route']})"]
     for p in ep["perceptions"]:
         text = p["payload"].get("text")
         if text and p["stream"] != "heartbeat":
@@ -301,8 +307,9 @@ def render_episode(ep: dict[str, Any], clock: Clock, now: float) -> str:
             lines.append(f"    · I thought: {_clip(th, 160)}")
     for a in ep["actions"]:
         args = a["args"]
-        if "text" in args:
-            desc = _clip(args["text"], 300)
+        spoken = args.get("text") or args.get("entry")
+        if spoken:
+            desc = _clip(spoken, 400)
         else:
             shown = {k: (_clip(v, 60) if isinstance(v, str) else v) for k, v in args.items() if k != "content"}
             desc = json.dumps(shown, ensure_ascii=False, sort_keys=True)
@@ -337,17 +344,21 @@ def _truncate(text: str, max_chars: int | None, mode: str) -> str:
 
 
 def _place_breakpoints(segs: list[Segment], pol: Policy) -> list[Segment]:
+    """Add tier-end breakpoints (from [cache]) to explicit per-segment ones. A 1h breakpoint may not follow a
+    5m one, so after the first 5m every later breakpoint is downgraded to 5m."""
     last_idx: dict[Tier, int] = {}
     for i, s in enumerate(segs):
         last_idx[s.tier] = i
-    out = list(segs)
+    ttls = [s.cache_ttl if s.tier != Tier.DYNAMIC else None for s in segs]
     for tier, ttl in ((Tier.STABLE, pol.stable_ttl), (Tier.SEMI, pol.semi_ttl)):
-        if ttl and tier in last_idx:
-            i = last_idx[tier]
-            s = out[i]
-            out[i] = Segment(s.tier, s.key, s.content, ttl, s.images)
+        if ttl and tier in last_idx and not ttls[last_idx[tier]]:
+            ttls[last_idx[tier]] = ttl
+    seen_5m = False
+    out = []
+    for s, ttl in zip(segs, ttls, strict=True):
+        if ttl == "5m":
+            seen_5m = True
+        elif ttl == "1h" and seen_5m:
+            ttl = "5m"
+        out.append(Segment(s.tier, s.key, s.content, ttl, s.images))
     return out
-
-
-def yesterday(day: datetime) -> datetime:
-    return day - timedelta(days=1)

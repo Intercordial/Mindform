@@ -72,9 +72,12 @@ class QueueFrontend(Frontend):
 class UserEnv(Env):
     name = "user"
 
-    def __init__(self, owner: str, mind_display: str, frontends: list[Frontend] | None = None) -> None:
+    def __init__(
+        self, owner: str, mind_display: str, frontends: list[Frontend] | None = None, language: str = "Chinese"
+    ) -> None:
         super().__init__()
         self.owner = owner
+        self.language = language
         self.mind_display = mind_display
         self.frontends = list(frontends or [])
         self._tasks: list[asyncio.Task] = []
@@ -99,8 +102,8 @@ class UserEnv(Env):
 
     def instructions(self) -> str:
         return (
-            f"Your owner {self.owner} chats with you through a terminal. Their messages arrive as "
-            "user.message perceptions; answer them with user__say (that is the only way they hear you)."
+            f"Your owner {self.owner} speaks {self.language} and chats with you through a terminal. Their messages "
+            "arrive as user.message perceptions; answer them with user__say (that is the only way they hear you)."
         )
 
     def observe(self) -> str:

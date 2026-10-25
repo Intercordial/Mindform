@@ -2,9 +2,10 @@ import asyncio
 
 import pytest
 
-from mindform.rx import Channel, Dropped, DropNew, DropOld, KeepAll, Latest, Stream, make_buffer
+from mindform.rx import Channel, DropNew, DropOld, Dropped, KeepAll, Latest, Stream, make_buffer
 
 
+@pytest.mark.spec("P-4")
 def test_drop_old_evicts_oldest():
     b = DropOld(2)
     assert b.push(1) is None
@@ -14,6 +15,7 @@ def test_drop_old_evicts_oldest():
     assert b.dropped == 1
 
 
+@pytest.mark.spec("P-4")
 def test_drop_new_rejects_incoming():
     b = DropNew(2)
     b.push(1)
@@ -22,6 +24,7 @@ def test_drop_new_rejects_incoming():
     assert b.drain() == [1, 2]
 
 
+@pytest.mark.spec("P-4")
 def test_latest_conflates():
     b = Latest()
     for i in range(5):
@@ -30,6 +33,7 @@ def test_latest_conflates():
     assert b.dropped == 4
 
 
+@pytest.mark.spec("P-4")
 def test_keep_all_keeps_everything_under_cap():
     b = KeepAll(200)
     for i in range(150):

@@ -36,6 +36,8 @@ def test_default_policy_is_valid():
     assert not pol.warnings
 
 
+@pytest.mark.spec("O-2")
+@pytest.mark.spec("O-5")
 def test_segments_are_tier_ordered_with_breakpoints(home):
     segs = _org(home).organize(WakeInput("w1", [_msg("你好")]))
     tiers = [s.tier for s in segs]
@@ -48,6 +50,7 @@ def test_segments_are_tier_ordered_with_breakpoints(home):
     assert segs[-1].key == "perceptions" and "你好" in segs[-1].content
 
 
+@pytest.mark.spec("O-6")
 def test_stable_segments_byte_identical_across_wakes(home):
     org = _org(home)
     a = org.organize(WakeInput("w1", [_msg("第一条")]))
@@ -57,6 +60,7 @@ def test_stable_segments_byte_identical_across_wakes(home):
     assert sa == sb
 
 
+@pytest.mark.spec("O-4")
 def test_policy_requires_perceptions_and_valid_values():
     with pytest.raises(PolicyError):
         parse_policy('[[segments]]\nkey="a"\ntier="stable"\nsource="asset:constitution"\n')
@@ -69,6 +73,8 @@ def test_policy_requires_perceptions_and_valid_values():
                      'source="wake:perceptions"\n')
 
 
+@pytest.mark.spec("O-3")
+@pytest.mark.spec("N-3")
 def test_constitution_is_always_first():
     pol = parse_policy('[[segments]]\nkey="p"\ntier="dynamic"\nsource="wake:perceptions"\n')
     assert pol.segments[0].source == "asset:constitution"
@@ -79,6 +85,7 @@ def test_constitution_is_always_first():
     assert pol2.segments[0].tier == Tier.STABLE
 
 
+@pytest.mark.spec("O-4")
 def test_invalid_policy_on_disk_falls_back_and_tells_the_mind(home):
     org = _org(home)
     org.organize(WakeInput("w1", [_msg("a")]))  # remember a good policy
@@ -88,6 +95,9 @@ def test_invalid_policy_on_disk_falls_back_and_tells_the_mind(home):
     assert segs[0].key == "constitution"
 
 
+@pytest.mark.spec("O-1")
+@pytest.mark.spec("O-4")
+@pytest.mark.spec("N-4")
 async def test_self_env_rejects_invalid_policy_and_applies_valid_next_wake(home):
     org = _org(home)
     env = org.env
@@ -121,5 +131,52 @@ def test_history_rendering_includes_dialogue(home):
     h.append(Episode("w0", 1.0, 2.0, "interactive", "fake", [p.to_json()],
                      [ActionRecord("user.say", {"text": "好可爱的名字！"}, "said")]))
     segs = _org(home).organize(WakeInput("w1", [_msg("嗯")]))
-    recent = next(s for s in segs if s.key == "recent")
+    recent = next(s for s in segs if s.key == "recent/w0")
+    assert recent.tier == Tier.SEMI
     assert "我的猫叫团子" in recent.content and "好可爱的名字" in recent.content
+
+
+def _episode(i):
+    p = _msg(f"消息{i}")
+    return Episode(f"w{i:03d}", 1000.0 + i * 60, 1001.0 + i * 60, "interactive", "fake", [p.to_json()],
+                   [ActionRecord("user.say", {"text": f"回复{i}"}, "said")])
+
+
+@pytest.mark.spec("O-7")
+def test_history_is_append_only_between_wakes(home):
+    """Incremental organization: wake k+1's cached prefix extends wake k's, byte for byte."""
+    h = History(home.history_dir)
+    org = _org(home)
+    for i in range(5):
+        h.append(_episode(i))
+    a = [s for s in org.organize(WakeInput("a", [_msg("x")])) if s.tier != Tier.DYNAMIC]
+    h.append(_episode(5))
+    b = [s for s in org.organize(WakeInput("b", [_msg("y")])) if s.tier != Tier.DYNAMIC]
+    assert [(s.key, s.content) for s in b[: len(a)]] == [(s.key, s.content) for s in a]
+    assert len(b) == len(a) + 1
+    # breakpoints: end of stable, after diary/memory (explicit), end of semi (moves with the history)
+    assert b[-1].cache_ttl == "1h" and b[-1].key == "recent/w005"
+
+
+@pytest.mark.spec("O-7")
+def test_history_window_reanchors_in_jumps(home):
+    h = History(home.history_dir)
+    org = _org(home)
+    counts = []
+    for i in range(40):
+        h.append(_episode(i))
+        segs = org.organize(WakeInput("w", [_msg("x")]))
+        counts.append(sum(1 for s in segs if s.key.startswith("recent/")))
+    assert max(counts) <= 24 and min(counts[12:]) >= 12
+    jumps = sum(1 for x, y in zip(counts, counts[1:], strict=False) if y < x)
+    assert jumps == 2  # 40 episodes, re-anchoring every 12 after the first 24
+
+
+@pytest.mark.spec("O-5")
+def test_breakpoint_count_and_ttl_order(home):
+    h = History(home.history_dir)
+    h.append(_episode(0))
+    segs = _org(home).organize(WakeInput("w", [_msg("x")]))
+    ttls = [s.cache_ttl for s in segs if s.cache_ttl]
+    assert 1 <= len(ttls) <= 3  # leaves one breakpoint for the in-wake tool loop
+    assert ttls == sorted(ttls, key=lambda t: 0 if t == "1h" else 1)

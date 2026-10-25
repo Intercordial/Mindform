@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 import mindform.organizer as organizer_mod
-
 from mindform.budget import Ledger
 from mindform.journal import Journal
 from mindform.ontology import MindHome, birth
@@ -43,3 +42,7 @@ def journal(tmp_path) -> Journal:
 @pytest.fixture
 def ledger(tmp_path) -> Ledger:
     return Ledger(tmp_path / "var" / "ledger.jsonl", cap_usd=1.0)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "spec(id): the test covers the normative spec statement `id` (see spec/)")

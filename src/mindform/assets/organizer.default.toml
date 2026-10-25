@@ -4,7 +4,9 @@
 #
 # Each [[segments]] entry produces one piece of context. Segments are emitted in
 # tier order: stable -> semi -> dynamic. Keep stable segments byte-identical
-# between wakes so they stay cached.
+# between wakes so they stay cached. Cache breakpoints go at the end of the
+# stable and semi tiers ([cache]) and after any segment with `breakpoint`.
+# (Providers allow at most 4 breakpoints per request; one is used inside a wake.)
 #
 # Sources:
 #   asset:constitution          the framework constitution (always first, fixed)
@@ -14,7 +16,7 @@
 #   env:observe                 current state of every environment
 #   diary:recent                the last `days` diary files before today
 #   diary:today                 today's diary file
-#   history:recent              the last `limit` wakes (what you perceived and did)
+#   history:recent              past wakes, one segment each (window of `min`..`max` wakes)
 #   recall:notes                memory notes matching the perceptions (keyword search)
 #   wake:perceptions            the perceptions of this wake (required)
 version = 1
@@ -67,14 +69,17 @@ title = "My recent diary (before today)"
 days = 3
 max_chars = 6000
 truncate = "tail"
+breakpoint = "1h"   # cache everything up to here even when the history window below re-anchors
 
+# Append-only: one segment per past wake; the window start moves only every
+# (max - min) wakes, so earlier wakes stay byte-identical and cached.
 [[segments]]
-key = "diary_today"
-tier = "dynamic"
-source = "diary:today"
-title = "My diary today"
-max_chars = 4000
-truncate = "tail"
+key = "recent"
+tier = "semi"
+source = "history:recent"
+title = "Recent events (my last wakes, oldest first)"
+min = 12
+max = 24
 
 [[segments]]
 key = "mood"
@@ -89,15 +94,6 @@ source = "recall:notes"
 title = "Memory notes that may be relevant"
 limit = 3
 max_chars = 4000
-
-[[segments]]
-key = "recent"
-tier = "dynamic"
-source = "history:recent"
-title = "Recent events (my last wakes)"
-limit = 12
-max_chars = 8000
-truncate = "tail"
 
 [[segments]]
 key = "state"

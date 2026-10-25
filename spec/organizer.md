@@ -1,0 +1,37 @@
+# Context organizer
+
+The context organizer is a mind's DNA: it decides, for every wake, what the
+mind is made of at that moment.
+
+```
+organize(ontology, environments, history, wake) -> [Segment]
+Segment = { tier: stable | semi | dynamic, key, content, cache_ttl? }
+```
+
+The organizer is general (dynamic): any source may be re-read every wake, which
+allows retrieval and memory organization. The incremental organization of a
+growing transcript is the special case in which earlier segments stay
+byte-identical between wakes.
+
+- **[O-1]** The organizer's policy is data in the ontology (`organizer.toml`),
+  so the mind can change how its own context is assembled (recursive
+  self-modification through the self environment).
+- **[O-2]** Segments are emitted in tier order: all `stable`, then all `semi`,
+  then all `dynamic`. Stable and semi segments form the system prompt; dynamic
+  segments form the first user message of the wake.
+- **[O-3]** The constitution segment is always first, whatever the policy says.
+- **[O-4]** A policy must contain the `wake:perceptions` source. A policy that
+  fails validation is rejected when written through the self environment
+  (the file stays unchanged); if an invalid policy is found on disk, the last
+  valid policy is used and the mind is told so in a dynamic segment.
+- **[O-5]** Cache control is explicit: a breakpoint with a TTL (`5m` or `1h`)
+  is placed after the last segment of the stable and semi tiers and after any
+  segment that requests one. A `1h` breakpoint never follows a `5m` one, and
+  at most three breakpoints are placed (one is left for the tool loop).
+- **[O-6]** Stable segments must be byte-identical across wakes unless the
+  underlying files or environment configuration changed: no timestamps,
+  random ids or unordered collections in them.
+- **[O-7]** The recent-history source is incremental: one segment per past
+  wake with absolute timestamps, inside a window whose start only moves in
+  jumps, so between most consecutive wakes the earlier history segments are
+  unchanged and the new wake is appended.

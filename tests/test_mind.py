@@ -3,6 +3,8 @@
 import asyncio
 import json
 
+import pytest
+
 from mindform.assembly import build_mind
 from mindform.clock import ScaledClock
 from mindform.env.user import QueueFrontend
@@ -45,6 +47,8 @@ async def wait_for(cond, timeout=5.0):
         await asyncio.sleep(0.01)
 
 
+@pytest.mark.spec("M-4")
+@pytest.mark.spec("H-8")
 async def test_owner_message_wakes_and_reply_goes_to_frontend(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger)
     await mind.start()
@@ -61,6 +65,8 @@ async def test_owner_message_wakes_and_reply_goes_to_frontend(home, journal, led
         await mind.stop()
 
 
+@pytest.mark.spec("P-5")
+@pytest.mark.spec("M-3")
 async def test_messages_during_a_wake_merge_into_one_next_wake(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger, slow=0.3)
     await mind.start()
@@ -80,6 +86,7 @@ async def test_messages_during_a_wake_merge_into_one_next_wake(home, journal, le
         await mind.stop()
 
 
+@pytest.mark.spec("M-1")
 async def test_strangers_are_parked_and_do_not_wake(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger)
     await mind.start()
@@ -96,6 +103,7 @@ async def test_strangers_are_parked_and_do_not_wake(home, journal, ledger):
         await mind.stop()
 
 
+@pytest.mark.spec("M-2")
 async def test_rate_limit_queues_instead_of_waking(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger)
     mind.gate.limiter.per_key = 2
@@ -106,6 +114,9 @@ async def test_rate_limit_queues_instead_of_waking(home, journal, ledger):
     assert decisions == [Decision.WAKE, Decision.WAKE, Decision.QUEUE, Decision.QUEUE]
 
 
+@pytest.mark.spec("P-1")
+@pytest.mark.spec("P-5")
+@pytest.mark.spec("H-8")
 async def test_heartbeat_wakes_and_coalesces(home, journal, ledger):
     seen = []
 
@@ -128,6 +139,7 @@ async def test_heartbeat_wakes_and_coalesces(home, journal, ledger):
     assert eps[0]["route"] == "background"
 
 
+@pytest.mark.spec("P-1")
 async def test_alarm_set_by_the_mind_fires_later(home, journal, ledger):
     state = {"set": False}
 
@@ -155,6 +167,7 @@ async def test_alarm_set_by_the_mind_fires_later(home, journal, ledger):
     assert alarm_ep["perceptions"][0]["payload"]["text"] == "喝水"
 
 
+@pytest.mark.spec("M-5")
 async def test_alarms_survive_restart(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger, factor=1.0)
     await mind.start()
@@ -171,6 +184,8 @@ async def test_alarms_survive_restart(home, journal, ledger):
         await mind2.stop()
 
 
+@pytest.mark.spec("H-3")
+@pytest.mark.spec("H-6")
 async def test_every_llm_call_is_journaled_with_segments_and_tools(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger)
     await mind.start()

@@ -139,17 +139,23 @@ def birth(
     if tpl.exists():
         text = tpl.read_text(encoding="utf-8")
         for k, v in {"name": name, "display_name": display, "owner": owner, "created": created}.items():
-            text = text.replace("{{" + k + "}}", v)
+            text = text.replace("{{" + k + "}}", _toml_escape(v))
         (home.ontology.root / "self" / "identity.toml").write_text(text, encoding="utf-8")
         tpl.unlink()
     org = home.ontology.root / ORGANIZER_PATH
     if not org.exists():
         shutil.copy(assets_dir() / "organizer.default.toml", org)
     cfg = (assets_dir() / "mind.default.toml").read_text(encoding="utf-8")
-    cfg = cfg.replace("{{name}}", name).replace("{{owner}}", owner).replace("{{display_name}}", display)
+    for k, v in {"name": name, "owner": owner, "display_name": display}.items():
+        cfg = cfg.replace("{{" + k + "}}", _toml_escape(v))
     voice = meta.get("voice", {})
     if voice:
-        cfg += "\n[voice]\n" + "".join(f'{k} = "{v}"\n' for k, v in voice.items() if isinstance(v, str))
+        cfg += "\n[voice]\n" + "".join(f'{k} = "{_toml_escape(v)}"\n' for k, v in voice.items() if isinstance(v, str))
     home.config_path.write_text(cfg, encoding="utf-8")
     home.ensure_dirs()
     return home
+
+
+def _toml_escape(value: str) -> str:
+    """Escape a value for use inside a TOML basic string ("...")."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")

@@ -1,6 +1,6 @@
 import pytest
 
-from mindform.env.base import ActionSpec, Env, schema, to_wire, from_wire
+from mindform.env.base import ActionSpec, Env, from_wire, schema, to_wire
 from mindform.env.compose import EMPTY, CompositionError, compose
 from mindform.perception import StreamSpec
 
@@ -37,17 +37,20 @@ class NeedsA(Env):
         return [self.a]
 
 
+@pytest.mark.spec("E-2")
 def test_parallel_composition_namespaces_actions():
     c = compose(A(), B())
     assert list(c.actions()) == ["alpha.ping", "beta.ping"]
     assert list(c.streams()) == ["alpha.events"]
 
 
+@pytest.mark.spec("E-2")
 def test_namespace_conflict_is_an_error():
     with pytest.raises(CompositionError):
         compose(A(), A())
 
 
+@pytest.mark.spec("E-3")
 def test_empty_is_unit():
     a = A()
     assert compose(a, EMPTY).signature() == compose(a).signature()
@@ -55,11 +58,13 @@ def test_empty_is_unit():
     assert compose(EMPTY).signature() == ((), ())
 
 
+@pytest.mark.spec("E-3")
 def test_composition_is_associative():
     a, b = A(), B()
     assert compose(compose(a), b).signature() == compose(a, compose(b)).signature()
 
 
+@pytest.mark.spec("E-4")
 def test_functor_dependency_must_be_present_and_starts_first():
     a = A()
     with pytest.raises(CompositionError):
@@ -68,11 +73,13 @@ def test_functor_dependency_must_be_present_and_starts_first():
     assert [m.name for m in c.modules] == ["alpha", "gamma"]
 
 
+@pytest.mark.spec("E-1")
 def test_wire_names_roundtrip():
     assert to_wire("time.set_alarm") == "time__set_alarm"
     assert from_wire("time__set_alarm") == "time.set_alarm"
 
 
+@pytest.mark.spec("E-1")
 def test_invalid_names_rejected():
     with pytest.raises(ValueError):
         Env("Bad.Name")
@@ -80,6 +87,7 @@ def test_invalid_names_rejected():
         ActionSpec("a__b", "x", schema({}), _ok)
 
 
+@pytest.mark.spec("E-6")
 async def test_composite_act_dispatch_and_unknown():
     c = compose(A(), B())
     assert (await c.act("beta.ping", {})).content == "ok"

@@ -65,7 +65,9 @@ def build_envs(
             )
             modules.append(TimeEnv(heartbeat_seconds=hb))
         elif name == "user":
-            modules.append(UserEnv(config.owner, config.display_name, frontends or []))
+            modules.append(
+                UserEnv(config.owner, config.display_name, frontends or [], config.get("owner_language", "Chinese"))
+            )
         elif name == "self":
             modules.append(SelfEnv(home.ontology))
         else:

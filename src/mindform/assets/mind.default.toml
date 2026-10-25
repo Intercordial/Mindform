@@ -2,6 +2,7 @@
 name = "{{name}}"
 display_name = "{{display_name}}"
 owner = "{{owner}}"
+owner_language = "Chinese"
 # timezone = "Europe/Berlin"   # default: the system timezone
 
 [envs]

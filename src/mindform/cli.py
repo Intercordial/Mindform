@@ -107,9 +107,8 @@ def cmd_episodes(a: argparse.Namespace) -> int:
 
     home = MindHome.named(a.name)
     clock = Clock()
-    now = clock.now()
     for ep in History(home.history_dir).recent(a.n):
-        print(render_episode(ep, clock, now))
+        print(render_episode(ep, clock))
         print(f"    [{ep['route']} · {ep['model']} · steps {ep['steps']} · ${ep['cost_usd']:.5f}]")
     return 0
 
