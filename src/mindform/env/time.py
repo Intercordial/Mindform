@@ -157,7 +157,15 @@ class TimeEnv(Env):
                 self.heartbeats += 1
                 self.last_heartbeat = clock.now()
                 self._save()
-                self.emit("heartbeat", "tick", {"text": "heartbeat", "n": self.heartbeats})
+                self.emit(
+                    "heartbeat",
+                    "tick",
+                    {
+                        "text": "heartbeat",
+                        "n": self.heartbeats,
+                        "note_for_mind": "free time; if nothing new happened since your last diary entry, just rest",
+                    },
+                )
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - a failing beat must not stop future beats
