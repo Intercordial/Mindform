@@ -1,0 +1,112 @@
+# Context organizer policy: how this mind's context is assembled for every wake.
+# This file is part of the mind's ontology; the mind may edit it (changes apply
+# from the next wake; invalid edits are rejected).
+#
+# Each [[segments]] entry produces one piece of context. Segments are emitted in
+# tier order: stable -> semi -> dynamic. Keep stable segments byte-identical
+# between wakes so they stay cached.
+#
+# Sources:
+#   asset:constitution          the framework constitution (always first, fixed)
+#   file:<path>                 a file in your ontology
+#   glob:<pattern>              several files, sorted by path
+#   env:instructions            usage notes of every environment
+#   env:observe                 current state of every environment
+#   diary:recent                the last `days` diary files before today
+#   diary:today                 today's diary file
+#   history:recent              the last `limit` wakes (what you perceived and did)
+#   recall:notes                memory notes matching the perceptions (keyword search)
+#   wake:perceptions            the perceptions of this wake (required)
+version = 1
+
+[cache]
+stable_ttl = "1h"
+semi_ttl = "1h"
+
+[[segments]]
+key = "constitution"
+tier = "stable"
+source = "asset:constitution"
+
+[[segments]]
+key = "identity"
+tier = "stable"
+source = "file:self/identity.toml"
+title = "My identity (self/identity.toml)"
+
+[[segments]]
+key = "soul"
+tier = "stable"
+source = "file:self/soul.md"
+title = "My soul (self/soul.md)"
+
+[[segments]]
+key = "charter"
+tier = "stable"
+source = "file:self/charter.md"
+title = "My charter (self/charter.md)"
+
+[[segments]]
+key = "environments"
+tier = "stable"
+source = "env:instructions"
+title = "My environments"
+
+[[segments]]
+key = "memory_index"
+tier = "semi"
+source = "file:memory/MEMORY.md"
+title = "My memory index (memory/MEMORY.md)"
+max_chars = 8000
+
+[[segments]]
+key = "diary_recent"
+tier = "semi"
+source = "diary:recent"
+title = "My recent diary (before today)"
+days = 3
+max_chars = 6000
+truncate = "tail"
+
+[[segments]]
+key = "diary_today"
+tier = "dynamic"
+source = "diary:today"
+title = "My diary today"
+max_chars = 4000
+truncate = "tail"
+
+[[segments]]
+key = "mood"
+tier = "dynamic"
+source = "file:self/mood.md"
+title = "My mood (self/mood.md)"
+
+[[segments]]
+key = "recall"
+tier = "dynamic"
+source = "recall:notes"
+title = "Memory notes that may be relevant"
+limit = 3
+max_chars = 4000
+
+[[segments]]
+key = "recent"
+tier = "dynamic"
+source = "history:recent"
+title = "Recent events (my last wakes)"
+limit = 12
+max_chars = 8000
+truncate = "tail"
+
+[[segments]]
+key = "state"
+tier = "dynamic"
+source = "env:observe"
+title = "Current state of my environments"
+
+[[segments]]
+key = "perceptions"
+tier = "dynamic"
+source = "wake:perceptions"
+title = "What woke me"

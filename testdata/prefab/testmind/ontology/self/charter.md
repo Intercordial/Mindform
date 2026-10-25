@@ -1,0 +1,3 @@
+# Charter
+
+- Be kind.

@@ -1,0 +1,163 @@
+"""Environment modules.
+
+An environment module is everything outside the mind that it can perceive or
+act on. A module declares a name (its namespace), the modules it depends on
+(functor parameters, injected at construction), actions (tools), perception
+streams (pushed, with an overflow policy), stable usage instructions and a
+dynamic state snapshot.
+"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from mindform.clock import Clock
+from mindform.perception import Modality, Perception, StreamSpec, Trust
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+WIRE_SEP = "__"
+
+
+def check_name(kind: str, name: str) -> str:
+    if not NAME_RE.match(name) or WIRE_SEP in name:
+        raise ValueError(f"invalid {kind} name {name!r}: use lowercase letters, digits and single underscores")
+    return name
+
+
+def to_wire(qualified: str) -> str:
+    """ "time.set_alarm" -> "time__set_alarm" (tool names may not contain dots)."""
+    env, _, action = qualified.partition(".")
+    return f"{env}{WIRE_SEP}{action}"
+
+
+def from_wire(wire: str) -> str:
+    env, _, action = wire.partition(WIRE_SEP)
+    return f"{env}.{action}"
+
+
+@dataclass
+class ActionResult:
+    content: str
+    is_error: bool = False
+    data: dict[str, Any] | None = None  # structured extras, logged but not shown to the model
+
+
+Handler = Callable[[dict[str, Any]], Awaitable["ActionResult | str"]]
+
+
+@dataclass(frozen=True)
+class ActionSpec:
+    name: str
+    description: str
+    params: dict[str, Any]  # JSON schema of an object
+    handler: Handler
+    confirm: bool = False  # destructive actions may require confirmation (policy decides)
+
+    def __post_init__(self) -> None:
+        check_name("action", self.name)
+
+
+def schema(properties: dict[str, Any] | None = None, required: list[str] | None = None) -> dict[str, Any]:
+    """Small helper for strict object schemas."""
+    props = properties or {}
+    return {
+        "type": "object",
+        "properties": props,
+        "required": list(required if required is not None else props.keys()),
+        "additionalProperties": False,
+    }
+
+
+@dataclass
+class EnvContext:
+    """What a running module gets from the mind: a push channel and services."""
+
+    mind: str
+    emit: Callable[[Perception], None]
+    clock: Clock
+    state_dir: Path
+    log: logging.Logger = field(default_factory=lambda: logging.getLogger("mindform.env"))
+
+
+class Env:
+    """Base class for environment modules. Subclasses override what they need."""
+
+    name: str = ""
+
+    def __init__(self, name: str | None = None) -> None:
+        if name is not None:
+            self.name = name
+        check_name("environment", self.name)
+        self.ctx: EnvContext | None = None
+
+    # ---- signature -------------------------------------------------------
+    def deps(self) -> list[Env]:
+        """Modules injected into this one (functor parameters)."""
+        return []
+
+    def actions(self) -> list[ActionSpec]:
+        return []
+
+    def streams(self) -> list[StreamSpec]:
+        return []
+
+    # ---- context contributions -----------------------------------------
+    def instructions(self) -> str | None:
+        """Stable usage notes; must be byte-identical across wakes unless the module changes."""
+        return None
+
+    def observe(self) -> str | None:
+        """Dynamic state snapshot for the current wake."""
+        return None
+
+    # ---- lifecycle -------------------------------------------------------
+    async def start(self, ctx: EnvContext) -> None:
+        self.ctx = ctx
+
+    async def stop(self) -> None:
+        pass
+
+    # ---- helpers -----------------------------------------------------------
+    def emit(
+        self,
+        stream: str,
+        kind: str,
+        payload: dict[str, Any],
+        trust: Trust = Trust.SYSTEM,
+        modality: Modality = Modality.TEXT,
+    ) -> Perception:
+        if self.ctx is None:
+            raise RuntimeError(f"environment {self.name!r} emitted before start()")
+        p = Perception(
+            source=self.name,
+            stream=stream,
+            kind=kind,
+            payload=payload,
+            trust=trust,
+            modality=modality,
+            ts=self.ctx.clock.now(),
+        )
+        self.ctx.emit(p)
+        return p
+
+    async def act(self, action: str, args: dict[str, Any]) -> ActionResult:
+        spec = next((a for a in self.actions() if a.name == action), None)
+        if spec is None:
+            return ActionResult(f"unknown action {self.name}.{action}", is_error=True)
+        try:
+            out = spec.handler(args)
+            if inspect.isawaitable(out):
+                out = await out
+        except ActionError as exc:
+            return ActionResult(str(exc), is_error=True)
+        return out if isinstance(out, ActionResult) else ActionResult(str(out))
+
+
+class ActionError(Exception):
+    """Raised by handlers for expected failures; becomes an error tool result."""

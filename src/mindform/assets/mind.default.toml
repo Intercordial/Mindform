@@ -1,0 +1,46 @@
+# Operator configuration of the mind "{{name}}". The mind cannot read or change this file.
+name = "{{name}}"
+display_name = "{{display_name}}"
+owner = "{{owner}}"
+# timezone = "Europe/Berlin"   # default: the system timezone
+
+[envs]
+enabled = ["time", "user", "self"]
+
+[time]
+heartbeat_seconds = 600
+
+[gate]
+coalesce_seconds = 0.5
+per_source_wakes_per_hour = 30
+global_wakes_per_hour = 60
+
+[llm]
+profile = "dev"
+max_steps = 12
+
+[llm.profiles.test]
+interactive = "fake"
+background = "fake"
+
+[llm.profiles.dev]
+interactive = "deepseek:deepseek-flash"
+background = "deepseek:deepseek-flash"
+
+[llm.profiles.demo]
+interactive = "anthropic:claude-opus-5-5"
+background = "anthropic:claude-haiku-5-5"
+
+[llm.profiles.accept]
+interactive = "anthropic:claude-opus-5-5"
+background = "anthropic:claude-opus-5-5"
+
+[llm.params.interactive]
+effort = "medium"
+max_tokens = 16000
+thinking_display = "summarized"
+
+[llm.params.background]
+effort = "low"
+max_tokens = 16000
+thinking_display = "summarized"

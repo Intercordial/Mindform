@@ -1,0 +1,99 @@
+"""Builds a runnable Mind from its home directory and operator config."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from mindform.clock import Clock
+from mindform.config import MindConfig
+from mindform.env.base import Env
+from mindform.env.compose import Composite
+from mindform.env.self import SelfEnv
+from mindform.env.time import TimeEnv
+from mindform.env.user import Frontend, UserEnv
+from mindform.journal import Journal
+from mindform.llm.base import LLMBackend
+from mindform.llm.fake import FakeBackend, FakeReply
+from mindform.mind import Mind, Router
+from mindform.ontology import MindHome
+
+
+def make_backend(spec: str) -> LLMBackend:
+    """ "fake" | "deepseek:<model>" | "anthropic:<model>"."""
+    kind, _, model = spec.partition(":")
+    if kind == "fake":
+        return FakeBackend(_echo_policy)
+    if kind == "deepseek":
+        from mindform.llm.deepseek import DeepSeekBackend
+
+        return DeepSeekBackend(model or "deepseek-flash")
+    if kind == "anthropic":
+        from mindform.llm.anthropic import AnthropicBackend
+
+        return AnthropicBackend(model or "claude-opus-5-5")
+    raise ValueError(f"unknown backend spec {spec!r}")
+
+
+def _echo_policy(req) -> FakeReply:
+    """Offline stand-in: echo the owner's last message once per wake."""
+    if req.turns:
+        return FakeReply()
+    text = req.segments[-1].content if req.segments else ""
+    last = [line for line in text.splitlines() if "user.message" in line]
+    if last:
+        msg = last[-1].split(": ", 1)[-1]
+        return FakeReply(calls=[("user__say", {"text": f"(fake backend) 我听到了：{msg}"})])
+    return FakeReply()
+
+
+EnvFactory = Callable[[MindHome, MindConfig], Env]
+
+
+def build_envs(
+    home: MindHome,
+    config: MindConfig,
+    *,
+    frontends: list[Frontend] | None = None,
+    heartbeat_seconds: float | None = None,
+    extra: list[Env] | None = None,
+) -> Composite:
+    modules: list[Env] = []
+    for name in config.envs:
+        if name == "time":
+            hb = (
+                heartbeat_seconds if heartbeat_seconds is not None else float(config.get("time.heartbeat_seconds", 600))
+            )
+            modules.append(TimeEnv(heartbeat_seconds=hb))
+        elif name == "user":
+            modules.append(UserEnv(config.owner, config.display_name, frontends or []))
+        elif name == "self":
+            modules.append(SelfEnv(home.ontology))
+        else:
+            raise ValueError(f"environment {name!r} is not available in this build")
+    modules.extend(extra or [])
+    return Composite(modules)
+
+
+def build_mind(
+    home: MindHome,
+    *,
+    profile: str | None = None,
+    frontends: list[Frontend] | None = None,
+    backends: dict[str, LLMBackend] | None = None,
+    clock: Clock | None = None,
+    heartbeat_seconds: float | None = None,
+    journal: Journal | None = None,
+    ledger=None,
+    extra_envs: list[Env] | None = None,
+) -> Mind:
+    config = MindConfig.load(home.config_path)
+    env = build_envs(home, config, frontends=frontends, heartbeat_seconds=heartbeat_seconds, extra=extra_envs)
+    if backends is None:
+        cache: dict[str, LLMBackend] = {}
+        backends = {}
+        for route in ("interactive", "background"):
+            spec = config.route_backend(route, profile)
+            backends[route] = cache.setdefault(spec, make_backend(spec))
+    return Mind(
+        home, config, env, Router(backends), clock=clock or Clock(config.timezone), journal=journal, ledger=ledger
+    )

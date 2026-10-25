@@ -1,0 +1,353 @@
+"""The context organizer: synthesizes a mind's context for each wake.
+
+The policy is data (`organizer.toml` in the mind's ontology), so a mind can
+rewrite how its own context is assembled. The output is a list of segments
+ordered stable -> semi -> dynamic, with cache breakpoints at tier ends.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import tomllib
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from mindform.clock import Clock
+from mindform.env.compose import Composite
+from mindform.history import History
+from mindform.llm.base import Segment, Tier, ordered
+from mindform.ontology import ORGANIZER_PATH, Ontology
+from mindform.paths import assets_dir
+from mindform.perception import Perception
+
+log = logging.getLogger("mindform.organizer")
+
+SOURCE_KINDS = ("asset", "file", "glob", "env", "diary", "history", "recall", "wake")
+SOURCES = {
+    "asset:constitution",
+    "env:instructions",
+    "env:observe",
+    "diary:recent",
+    "diary:today",
+    "history:recent",
+    "recall:notes",
+    "wake:perceptions",
+}
+TTLS = (None, "5m", "1h")
+CONSTITUTION = "asset:constitution"
+PERCEPTIONS = "wake:perceptions"
+
+
+class PolicyError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class SegmentSpec:
+    key: str
+    tier: Tier
+    source: str
+    title: str | None = None
+    max_chars: int | None = None
+    truncate: str = "head"  # keep the head ("head") or the tail ("tail") when truncating
+    params: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Policy:
+    version: int
+    stable_ttl: str | None
+    semi_ttl: str | None
+    segments: tuple[SegmentSpec, ...]
+    warnings: tuple[str, ...] = ()
+
+
+def parse_policy(text: str) -> Policy:
+    """Parse and validate an organizer policy. Raises PolicyError."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PolicyError(f"invalid TOML: {exc}") from exc
+    cache = data.get("cache", {}) or {}
+    stable_ttl, semi_ttl = cache.get("stable_ttl"), cache.get("semi_ttl")
+    for name, ttl in (("stable_ttl", stable_ttl), ("semi_ttl", semi_ttl)):
+        if ttl not in TTLS:
+            raise PolicyError(f"cache.{name} must be one of 5m, 1h or absent")
+    if stable_ttl == "5m" and semi_ttl == "1h":
+        raise PolicyError("a 1h cache breakpoint cannot follow a 5m one (stable_ttl=5m, semi_ttl=1h)")
+    raw = data.get("segments")
+    if not isinstance(raw, list) or not raw:
+        raise PolicyError("policy needs a non-empty [[segments]] list")
+    specs: list[SegmentSpec] = []
+    keys: set[str] = set()
+    for i, s in enumerate(raw):
+        if not isinstance(s, dict):
+            raise PolicyError(f"segment #{i} is not a table")
+        key, tier, source = s.get("key"), s.get("tier"), s.get("source")
+        if not key or not isinstance(key, str):
+            raise PolicyError(f"segment #{i} has no key")
+        if key in keys:
+            raise PolicyError(f"duplicate segment key {key!r}")
+        keys.add(key)
+        try:
+            tier_v = Tier(tier)
+        except ValueError:
+            raise PolicyError(f"segment {key!r}: tier must be stable, semi or dynamic") from None
+        if not isinstance(source, str) or not _valid_source(source):
+            raise PolicyError(f"segment {key!r}: unknown source {source!r}")
+        mc = s.get("max_chars")
+        if mc is not None and (not isinstance(mc, int) or mc <= 0):
+            raise PolicyError(f"segment {key!r}: max_chars must be a positive integer")
+        trunc = s.get("truncate", "head")
+        if trunc not in ("head", "tail"):
+            raise PolicyError(f"segment {key!r}: truncate must be head or tail")
+        params = {k: v for k, v in s.items() if k not in ("key", "tier", "source", "title", "max_chars", "truncate")}
+        specs.append(SegmentSpec(key, tier_v, source, s.get("title"), mc, trunc, params))
+    if not any(sp.source == PERCEPTIONS for sp in specs):
+        raise PolicyError("policy must include a segment with source wake:perceptions")
+    warnings: list[str] = []
+    const = [sp for sp in specs if sp.source == CONSTITUTION]
+    rest = [sp for sp in specs if sp.source != CONSTITUTION]
+    if not const:
+        warnings.append("asset:constitution was missing; it is always included first")
+        const = [SegmentSpec("constitution", Tier.STABLE, CONSTITUTION)]
+    elif specs[0].source != CONSTITUTION or const[0].tier != Tier.STABLE or len(const) > 1:
+        warnings.append("asset:constitution must be the first stable segment; it was moved there")
+    first = SegmentSpec(const[0].key, Tier.STABLE, CONSTITUTION)
+    return Policy(int(data.get("version", 1)), stable_ttl, semi_ttl, (first, *rest), tuple(warnings))
+
+
+def _valid_source(source: str) -> bool:
+    if source in SOURCES:
+        return True
+    kind, _, arg = source.partition(":")
+    return kind in ("file", "glob") and bool(arg.strip())
+
+
+def default_policy() -> Policy:
+    return parse_policy((assets_dir() / "organizer.default.toml").read_text(encoding="utf-8"))
+
+
+@dataclass
+class WakeInput:
+    wake_id: str
+    perceptions: list[Perception]
+    coalesced: dict[str, int] = field(default_factory=dict)  # stream -> perceptions merged away by overflow policy
+    dropped: dict[str, int] = field(default_factory=dict)  # stream -> perceptions lost to overflow
+
+
+class Organizer:
+    def __init__(self, ontology: Ontology, env: Composite, history: History, clock: Clock) -> None:
+        self.ontology = ontology
+        self.env = env
+        self.history = history
+        self.clock = clock
+        self._last_good: Policy | None = None
+        self.policy_problem: str | None = None
+
+    # ---- policy ------------------------------------------------------------
+    def policy(self) -> Policy:
+        self.policy_problem = None
+        try:
+            pol = parse_policy(self.ontology.read(ORGANIZER_PATH))
+        except Exception as exc:  # noqa: BLE001 - any failure falls back
+            fallback = self._last_good or default_policy()
+            self.policy_problem = f"organizer.toml could not be used ({exc}); using the last good policy"
+            log.warning(self.policy_problem)
+            return fallback
+        if pol.warnings:
+            self.policy_problem = "; ".join(pol.warnings)
+        self._last_good = pol
+        return pol
+
+    # ---- synthesis -----------------------------------------------------------
+    def organize(self, wake: WakeInput) -> list[Segment]:
+        pol = self.policy()
+        built: list[tuple[SegmentSpec, str]] = []
+        for spec in pol.segments:
+            body = self._source(spec, wake)
+            if body is None or not body.strip():
+                continue
+            body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
+            content = f"# {spec.title}\n\n{body}" if spec.title else body
+            built.append((spec, content))
+        if self.policy_problem:
+            note = SegmentSpec("organizer_note", Tier.DYNAMIC, "wake:perceptions")
+            built.insert(len(built) - 1 if built else 0, (note, f"# Note about my organizer\n\n{self.policy_problem}"))
+        segs = ordered([Segment(spec.tier, spec.key, content) for spec, content in built])
+        return _place_breakpoints(segs, pol)
+
+    def _source(self, spec: SegmentSpec, wake: WakeInput) -> str | None:
+        src = spec.source
+        kind, _, arg = src.partition(":")
+        if src == CONSTITUTION:
+            return (assets_dir() / "constitution.md").read_text(encoding="utf-8")
+        if kind == "file":
+            return self.ontology.read_or(arg)
+        if kind == "glob":
+            parts = []
+            limit = int(spec.params.get("limit", 50))
+            for p in self.ontology.files(arg)[:limit]:
+                parts.append(f"## {self.ontology.relpath(p)}\n\n{p.read_text(encoding='utf-8').rstrip()}")
+            return "\n\n".join(parts)
+        if src == "env:instructions":
+            return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.instructions())
+        if src == "env:observe":
+            return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.observe())
+        if src == "diary:recent":
+            return self._diary_recent(int(spec.params.get("days", 3)))
+        if src == "diary:today":
+            return self.ontology.read_or(diary_path(self.clock.local()))
+        if src == "history:recent":
+            return self._history(int(spec.params.get("limit", 12)))
+        if src == "recall:notes":
+            return self._recall(wake, int(spec.params.get("limit", 3)))
+        if src == PERCEPTIONS:
+            return self._perceptions(wake)
+        raise PolicyError(f"unknown source {src}")
+
+    def _diary_recent(self, days: int) -> str:
+        today = self.clock.local().date()
+        files = [p for p in self.ontology.files("memory/episodic/**/*.md") if p.stem < today.isoformat()]
+        parts = [f"## {p.stem}\n\n{p.read_text(encoding='utf-8').rstrip()}" for p in files[-days:]]
+        return "\n\n".join(parts)
+
+    def _history(self, limit: int) -> str:
+        now = self.clock.now()
+        lines = []
+        for ep in self.history.recent(limit):
+            lines.append(render_episode(ep, self.clock, now))
+        return "\n".join(lines)
+
+    def _recall(self, wake: WakeInput, limit: int) -> str:
+        query = " ".join(p.text for p in wake.perceptions if p.text)
+        terms = query_terms(query)
+        if not terms:
+            return ""
+        scored = []
+        for p in self.ontology.files("memory/notes/**/*.md"):
+            text = p.read_text(encoding="utf-8")
+            low = text.lower()
+            score = sum(1 for t in terms if t in low)
+            if score:
+                scored.append((-score, self.ontology.relpath(p), text))
+        scored.sort()
+        return "\n\n".join(f"## {rel}\n\n{_truncate(text.rstrip(), 1500, 'head')}" for _, rel, text in scored[:limit])
+
+    def _perceptions(self, wake: WakeInput) -> str:
+        n = len(wake.perceptions)
+        out = [f"{n} perception{'s' if n != 1 else ''} since my last wake:"]
+        for p in sorted(wake.perceptions, key=lambda p: p.ts):
+            out.append("- " + render_perception(p, self.clock))
+        for stream, k in sorted(wake.coalesced.items()):
+            if k:
+                out.append(f"({stream}: {k} more merged into the latest one while I was busy)")
+        for stream, k in sorted(wake.dropped.items()):
+            if k:
+                out.append(f"(warning: {k} {stream} perceptions were dropped because the buffer was full)")
+        return "\n".join(out)
+
+
+# ---- rendering helpers ---------------------------------------------------------
+
+
+def diary_path(day: datetime) -> str:
+    return f"memory/episodic/{day:%Y}/{day:%m}/{day:%Y-%m-%d}.md"
+
+
+def render_perception(p: Perception, clock: Clock) -> str:
+    t = clock.local(p.ts).strftime("%H:%M:%S")
+    who = p.payload.get("sender_name") or p.payload.get("sender")
+    origin = f"from {who} ({p.trust})" if who else f"({p.trust})"
+    body = p.text or json.dumps({k: v for k, v in p.payload.items() if k != "text"}, ensure_ascii=False, sort_keys=True)
+    extra = p.payload.get("note_for_mind")
+    return f"[{t}] {p.source}.{p.stream} {origin}: {body}" + (f" — {extra}" if extra else "")
+
+
+def _ago(seconds: float) -> str:
+    s = int(max(0, seconds))
+    if s < 90:
+        return f"{s}s ago"
+    if s < 5400:
+        return f"{s // 60} min ago"
+    if s < 172800:
+        return f"{s // 3600} h ago"
+    return f"{s // 86400} days ago"
+
+
+def _clip(text: str, n: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def render_episode(ep: dict[str, Any], clock: Clock, now: float) -> str:
+    t = clock.local(ep["started"]).strftime("%m-%d %H:%M")
+    streams: dict[str, int] = {}
+    for p in ep["perceptions"]:
+        q = f"{p['source']}.{p['stream']}"
+        streams[q] = streams.get(q, 0) + 1
+    woke = ", ".join(f"{q}×{k}" if k > 1 else q for q, k in sorted(streams.items()))
+    lines = [f"- {t} ({_ago(now - ep['started'])}) · woke by {woke or 'nothing'}"]
+    for p in ep["perceptions"]:
+        text = p["payload"].get("text")
+        if text and p["stream"] != "heartbeat":
+            who = p["payload"].get("sender_name") or p["payload"].get("sender") or p["source"]
+            lines.append(f"    · {who} ({p['trust']}) via {p['source']}.{p['stream']}: {_clip(text, 300)}")
+    for th in ep.get("thoughts", [])[:1]:
+        if th.strip():
+            lines.append(f"    · I thought: {_clip(th, 160)}")
+    for a in ep["actions"]:
+        args = a["args"]
+        if "text" in args:
+            desc = _clip(args["text"], 300)
+        else:
+            shown = {k: (_clip(v, 60) if isinstance(v, str) else v) for k, v in args.items() if k != "content"}
+            desc = json.dumps(shown, ensure_ascii=False, sort_keys=True)
+        status = f" (failed: {_clip(a['result'], 120)})" if a.get("is_error") else ""
+        lines.append(f"    · I did {a['name']}: {desc}{status}")
+    if ep.get("error"):
+        lines.append(f"    · (this wake ended with an error: {_clip(ep['error'], 160)})")
+    return "\n".join(lines)
+
+
+_ASCII_WORD = re.compile(r"[a-z0-9][a-z0-9_\-]{2,}")
+_CJK = re.compile(r"[぀-ヿ㐀-鿿豈-﫿]+")
+_STOP = {"the", "and", "you", "for", "are", "this", "that", "what", "with", "have"}
+
+
+def query_terms(text: str) -> set[str]:
+    low = text.lower()
+    terms = {w for w in _ASCII_WORD.findall(low) if w not in _STOP}
+    for run in _CJK.findall(low):
+        if len(run) == 1:
+            continue
+        terms.update(run[i : i + 2] for i in range(len(run) - 1))
+    return terms
+
+
+def _truncate(text: str, max_chars: int | None, mode: str) -> str:
+    if not max_chars or len(text) <= max_chars:
+        return text
+    if mode == "tail":
+        return "…(earlier part omitted)\n" + text[-max_chars:]
+    return text[:max_chars] + "\n…(rest omitted)"
+
+
+def _place_breakpoints(segs: list[Segment], pol: Policy) -> list[Segment]:
+    last_idx: dict[Tier, int] = {}
+    for i, s in enumerate(segs):
+        last_idx[s.tier] = i
+    out = list(segs)
+    for tier, ttl in ((Tier.STABLE, pol.stable_ttl), (Tier.SEMI, pol.semi_ttl)):
+        if ttl and tier in last_idx:
+            i = last_idx[tier]
+            s = out[i]
+            out[i] = Segment(s.tier, s.key, s.content, ttl, s.images)
+    return out
+
+
+def yesterday(day: datetime) -> datetime:
+    return day - timedelta(days=1)

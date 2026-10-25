@@ -1,0 +1,81 @@
+"""Global spend ledger with a hard cap.
+
+Every real LLM call appends one line to `<var>/ledger.jsonl`. Before each real
+call, `Ledger.check()` refuses to proceed once the cap is reached. The ledger is
+shared by all minds and scripts on this machine (file lock on append).
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+import time
+from pathlib import Path
+
+from mindform.paths import var_dir
+
+log = logging.getLogger("mindform.budget")
+
+DEFAULT_CAP_USD = 50.0
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+class Ledger:
+    def __init__(self, path: Path | None = None, cap_usd: float | None = None) -> None:
+        self.path = path or (var_dir() / "ledger.jsonl")
+        env_cap = os.environ.get("MINDFORM_BUDGET_USD")
+        self.cap = cap_usd if cap_usd is not None else float(env_cap) if env_cap else DEFAULT_CAP_USD
+        self._warned = False
+
+    def total(self) -> float:
+        if not self.path.exists():
+            return 0.0
+        total = 0.0
+        with self.path.open() as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    total += float(json.loads(line).get("cost_usd", 0.0))
+        return total
+
+    def check(self) -> float:
+        spent = self.total()
+        if spent >= self.cap:
+            raise BudgetExceeded(f"spend ${spent:.4f} reached the cap ${self.cap:.2f}; real LLM calls are disabled")
+        if spent >= self.cap / 2 and not self._warned:
+            self._warned = True
+            log.warning("spend $%.4f passed half of the $%.2f cap", spent, self.cap)
+        return spent
+
+    def record(self, *, mind: str, backend: str, model: str, cost_usd: float, tag: str = "") -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": time.time(),
+            "mind": mind,
+            "backend": backend,
+            "model": model,
+            "cost_usd": round(cost_usd, 8),
+            "tag": tag,
+        }
+        with self.path.open("a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.write(json.dumps(entry, sort_keys=True) + "\n")
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+    def summary(self) -> dict[str, dict[str, float]]:
+        out: dict[str, dict[str, float]] = {"by_model": {}, "by_mind": {}, "by_tag": {}}
+        if not self.path.exists():
+            return out
+        for line in self.path.read_text().splitlines():
+            if not line.strip():
+                continue
+            e = json.loads(line)
+            for key, field in (("by_model", "model"), ("by_mind", "mind"), ("by_tag", "tag")):
+                k = e.get(field) or "-"
+                out[key][k] = out[key].get(k, 0.0) + float(e["cost_usd"])
+        return out

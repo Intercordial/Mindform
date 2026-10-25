@@ -1,0 +1,158 @@
+"""Self environment: the mind's access to its own ontology files.
+
+All paths are relative to the ontology root and confined to it. Some files are
+read-only (identity). Writing `organizer.toml` validates the new policy first;
+an invalid policy is rejected and the old file stays. Edits take effect at the
+next wake, because the organizer re-reads the ontology every wake. This is
+how recursive self-modification works.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from mindform.env.base import ActionError, ActionSpec, Env, schema
+from mindform.ontology import ORGANIZER_PATH, Ontology, OntologyError
+from mindform.organizer import PolicyError, diary_path, parse_policy
+
+MAX_READ = 20000
+
+
+class SelfEnv(Env):
+    name = "self"
+
+    def __init__(self, ontology: Ontology) -> None:
+        super().__init__()
+        self.ontology = ontology
+
+    def actions(self) -> list[ActionSpec]:
+        path = {"type": "string", "description": "path relative to your ontology root"}
+        return [
+            ActionSpec("read", "Read one of your files.", schema({"path": path}), self._read),
+            ActionSpec(
+                "write",
+                "Create or overwrite one of your files.",
+                schema({"path": path, "content": {"type": "string"}}),
+                self._write,
+            ),
+            ActionSpec(
+                "append",
+                "Append text to one of your files (creates it if missing).",
+                schema({"path": path, "content": {"type": "string"}}),
+                self._append,
+            ),
+            ActionSpec(
+                "list", "List a directory of your ontology ('' for the root).", schema({"path": path}), self._list
+            ),
+            ActionSpec(
+                "search",
+                "Search your files for a word or phrase (case-insensitive).",
+                schema({"query": {"type": "string"}}),
+                self._search,
+            ),
+            ActionSpec(
+                "write_diary",
+                "Append a timestamped entry to today's diary.",
+                schema({"entry": {"type": "string"}}),
+                self._write_diary,
+            ),
+            ActionSpec("delete", "Delete one of your files (not directories).", schema({"path": path}), self._delete),
+        ]
+
+    def instructions(self) -> str:
+        return (
+            "Your ontology is your own file tree: self/ (identity is read-only; soul, charter, mood, secret are "
+            "yours to edit), memory/MEMORY.md (index), memory/notes/ (notes), memory/episodic/ (diary, written "
+            "with self__write_diary), and organizer.toml (how your context is assembled; edits are validated "
+            "and apply from your next wake). Paths are relative to the ontology root."
+        )
+
+    def observe(self) -> str:
+        assert self.ctx is not None
+        notes = len(self.ontology.files("memory/notes/**/*.md"))
+        today = diary_path(self.ctx.clock.local())
+        text = self.ontology.read_or(today)
+        last = None
+        for line in text.splitlines():
+            if line.startswith("## "):
+                last = line[3:].strip()
+        diary = f"last diary entry today at {last}" if last else "no diary entry yet today"
+        return f"{notes} memory notes; {diary}."
+
+    # ---- handlers -------------------------------------------------------------
+    def _guard(self, fn, *a):
+        try:
+            return fn(*a)
+        except OntologyError as exc:
+            raise ActionError(str(exc)) from None
+
+    def _read(self, args: dict[str, Any]) -> str:
+        text = self._guard(self.ontology.read, args["path"])
+        if len(text) > MAX_READ:
+            return text[:MAX_READ] + f"\n…(truncated; {len(text)} chars)"
+        return text
+
+    def _check_organizer(self, rel: str, content: str) -> str:
+        if self._guard(self.ontology.resolve, rel) == self.ontology.resolve(ORGANIZER_PATH):
+            try:
+                pol = parse_policy(content)
+            except PolicyError as exc:
+                raise ActionError(f"organizer.toml rejected, file unchanged: {exc}") from None
+            if pol.warnings:
+                return " (note: " + "; ".join(pol.warnings) + ")"
+            return " (organizer policy valid; applies from your next wake)"
+        return ""
+
+    def _write(self, args: dict[str, Any]) -> str:
+        rel, content = args["path"], args["content"]
+        note = self._check_organizer(rel, content)
+        self._guard(self.ontology.write, rel, content)
+        return f"wrote {rel} ({len(content)} chars){note}"
+
+    def _append(self, args: dict[str, Any]) -> str:
+        rel, content = args["path"], args["content"]
+        if self._guard(self.ontology.resolve, rel) == self.ontology.resolve(ORGANIZER_PATH):
+            current = self.ontology.read_or(ORGANIZER_PATH)
+            self._check_organizer(rel, current + content)
+        self._guard(self.ontology.append, rel, content)
+        return f"appended {len(content)} chars to {rel}"
+
+    def _list(self, args: dict[str, Any]) -> str:
+        items = self._guard(self.ontology.list, args.get("path", ""))
+        return "\n".join(items) or "(empty)"
+
+    def _search(self, args: dict[str, Any]) -> str:
+        q = (args.get("query") or "").strip().lower()
+        if not q:
+            raise ActionError("query is empty")
+        hits = []
+        for p in self.ontology.files("**/*"):
+            if p.suffix not in (".md", ".toml", ".txt"):
+                continue
+            for i, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if q in line.lower():
+                    hits.append(f"{self.ontology.relpath(p)}:{i}: {line.strip()[:200]}")
+                    if len(hits) >= 50:
+                        return "\n".join(hits) + "\n…(more hits omitted)"
+        return "\n".join(hits) or "no matches"
+
+    def _write_diary(self, args: dict[str, Any]) -> str:
+        assert self.ctx is not None
+        entry = (args.get("entry") or "").strip()
+        if not entry:
+            raise ActionError("entry is empty")
+        now = self.ctx.clock.local()
+        rel = diary_path(now)
+        header = "" if self.ontology.read_or(rel) else f"# {now:%Y-%m-%d %A}\n\n"
+        self._guard(self.ontology.append, rel, f"{header}## {now:%H:%M}\n\n{entry}\n\n")
+        return f"diary entry added to {rel}"
+
+    def _delete(self, args: dict[str, Any]) -> str:
+        rel = args["path"]
+        p = self._guard(self.ontology.resolve, rel)
+        if self.ontology.is_readonly(rel) or p == self.ontology.resolve(ORGANIZER_PATH):
+            raise ActionError(f"{rel} cannot be deleted")
+        if not p.is_file():
+            raise ActionError(f"no such file: {rel}")
+        p.unlink()
+        return f"deleted {rel}"
