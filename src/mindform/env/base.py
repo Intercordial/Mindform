@@ -83,6 +83,8 @@ class EnvContext:
     clock: Clock
     state_dir: Path
     log: logging.Logger = field(default_factory=lambda: logging.getLogger("mindform.env"))
+    # the wake in progress (its perceptions = the provenance of any action), or None between wakes
+    current_wake: Callable[[], Any] = field(default=lambda: None)
 
 
 class Env:
