@@ -57,3 +57,17 @@ async def test_board_inputs_are_bounded_and_checked(tmp_path):
             await sora.act("update", {"id": f"b{i + 1}", "status": "done"})
     items = json.loads(path.read_text(encoding="utf-8"))["items"]
     assert len(items) == MAX_ITEMS and not [i for i in items if i["id"] in ("b1", "b2", "b3", "b4", "b5")]
+
+
+@pytest.mark.spec("M-7")
+def test_heartbeats_alternate_rest_and_initiative():
+    from mindform.env.time import ACTIVE_NOTE, DAY_NOTE, NIGHT_NOTE, TimeEnv, heartbeat_note
+
+    assert [heartbeat_note(15, n, 3) for n in (1, 2, 3, 4, 5, 6)] == [DAY_NOTE, DAY_NOTE, ACTIVE_NOTE] * 2
+    assert heartbeat_note(2, 3, 3) == NIGHT_NOTE and heartbeat_note(23, 3, 3) == NIGHT_NOTE
+    assert heartbeat_note(15, 3, 0) == DAY_NOTE  # 0: never active
+    t = TimeEnv(heartbeat_seconds=600, active_every=3)
+    assert {x.key: (x.minimum, x.maximum) for x in t.tunables()} == {
+        "time.heartbeat_seconds": (300, 3600), "time.active_every": (0, 12)}  # fmt: skip
+    t.tune("active_every", 2)
+    assert t.active_every == 2

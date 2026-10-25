@@ -23,10 +23,16 @@ src/mindform/
     time.py user.py self.py   heartbeat/alarms; owner chat (CLI); the mind's own files
     identity.py social.py     key capabilities (Signer handles); signed+encrypted messaging via the relay
     computer.py               Docker sandbox (all file ops inside the container)
-    world.py voice.py vision.py   body in the shared studio; microphone utterances; glance / watch frames
+    world.py voice.py vision.py   body in the shared world (studio + garden); microphone utterances; glance / watch
+    board.py library.py           shared project board; public-domain library with bookmarks
+    claude_code.py                the owner's Claude Code CLI as a restricted headless contractor
+    design.py                     the Redesign functor: propose / dry-run / commit / rollback of the genome
   organizer.py        context organizer (policy = ontology/organizer.toml)
   harness.py          tool-calling loop of one wake
-  mind.py             trust gate, inbox, wake scheduling, episodes
+  codec.py schema_check.py  action encodings (native tools / one "meta" call tool) and the shared schema checker
+  genome.py           the mind-changeable, versioned design (envs, tunables, codec, organizer); kernel bounds
+  music.py            melody notation for world.play
+  mind.py             trust gate, inbox, wake scheduling, episodes, hot-plug at wake boundaries
   llm/                backends: fake (tests), anthropic, deepseek; pricing
   identity.py relay.py  Signer + sealed codec; local message relay
   world.py speech.py  shared 3D studio server (viewer WebSocket, TTS audio, tokens); Azure speech helpers
@@ -40,7 +46,8 @@ scripts/              accept_m0..m5.py (fake by default, --real for paid APIs), 
 web/                  three.js + three-vrm studio and pet page (TypeScript, Vite)
 pet/                  Electron desktop pet (runs on the owner's laptop)
 sandbox/              Dockerfile of the minds' computer
-world/                room layout shared by server and client
+world/                world layout (areas, zones, objects, uses) shared by server and client; ambient.json
+library/              the minds' library (catalog.json + texts; rebuilt by library/tools/build.py)
 docs/                 GUIDE (user guide, Chinese), design/, reports/, DECISIONS, PROGRESS
 var/  runs/           runtime state and logs (gitignored)
 ```

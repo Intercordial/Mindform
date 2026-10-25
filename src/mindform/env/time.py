@@ -31,18 +31,36 @@ DAY_NOTE = (
 NIGHT_NOTE = "night: sleep; only act if something important happened"
 
 
-def heartbeat_note(hour: int) -> str:
-    """Guidance carried by a heartbeat: initiative by day, rest at night (23-7)."""
-    return NIGHT_NOTE if hour >= 23 or hour < 7 else DAY_NOTE
+ACTIVE_NOTE = (
+    "free time, and you have energy now: do one small, concrete thing of your own — a step on a project or a "
+    "habit from self/goals.md or the board, or something you enjoy in the world (music, the garden, a book) — then "
+    "end the wake. Keep it small, and don't message anyone without a real reason"
+)
+
+
+def heartbeat_note(hour: int, n: int = 1, active_every: int = 0) -> str:
+    """Guidance carried by heartbeat number `n`: rest at night (23-7); by day every `active_every`-th heartbeat is
+    an active one (0: never), the others lean towards rest."""
+    if hour >= 23 or hour < 7:
+        return NIGHT_NOTE
+    return ACTIVE_NOTE if active_every and n % active_every == 0 else DAY_NOTE
 
 
 class TimeEnv(Env):
     name = "time"
 
-    def __init__(self, heartbeat_seconds: float = 600, startup_delay: float = 5.0, heartbeat_min: float = 300) -> None:
+    def __init__(
+        self,
+        heartbeat_seconds: float = 600,
+        startup_delay: float = 5.0,
+        heartbeat_min: float = 300,
+        active_every: int = 3,
+    ) -> None:
         super().__init__()
         self.heartbeat_seconds = heartbeat_seconds
         self.configured_heartbeat = heartbeat_seconds
+        self.active_every = active_every
+        self.configured_active_every = active_every
         self.heartbeat_min = min(heartbeat_min, heartbeat_seconds) if heartbeat_seconds > 0 else heartbeat_min
         self.startup_delay = startup_delay
         self.alarms: list[dict[str, Any]] = []
@@ -55,13 +73,20 @@ class TimeEnv(Env):
     def tunables(self) -> list[Tunable]:
         if self.configured_heartbeat <= 0:
             return []  # heartbeats switched off by the operator
-        return [Tunable("time", "heartbeat_seconds", int(self.configured_heartbeat), int(self.heartbeat_min), 3600,
-                        "seconds between your heartbeats (free time)")]  # fmt: skip
+        return [
+            Tunable("time", "heartbeat_seconds", int(self.configured_heartbeat), int(self.heartbeat_min), 3600,
+                    "seconds between your heartbeats (free time)"),
+            Tunable("time", "active_every", self.configured_active_every, 0, 12,
+                    "every n-th daytime heartbeat is an active one (0: never)"),
+        ]  # fmt: skip
 
     def tune(self, name: str, value: Any) -> None:
-        if name != "heartbeat_seconds":
+        if name == "heartbeat_seconds":
+            self.heartbeat_seconds = float(value)
+        elif name == "active_every":
+            self.active_every = int(value)
+        else:
             raise KeyError(name)
-        self.heartbeat_seconds = float(value)
 
     def streams(self) -> list[StreamSpec]:
         return [
@@ -189,7 +214,7 @@ class TimeEnv(Env):
                     {
                         "text": "heartbeat",
                         "n": self.heartbeats,
-                        "note_for_mind": heartbeat_note(clock.local().hour),
+                        "note_for_mind": heartbeat_note(clock.local().hour, self.heartbeats, self.active_every),
                     },
                 )
             except asyncio.CancelledError:

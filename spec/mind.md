@@ -20,3 +20,9 @@
 - **[M-6]** No failure inside a wake (organizer, backend, action) stops the
   mind: the wake ends with an error recorded in its episode and the mind keeps
   processing perceptions.
+- **[M-7]** Heartbeats carry guidance rather than tasks: at night they ask for
+  rest; by day every n-th heartbeat (a tunable of the mind's genome, 0 for
+  never) invites one small action of the mind's own — a step on its goals or
+  projects, or something it enjoys in the world — and the others lean towards
+  rest.
+

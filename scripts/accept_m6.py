@@ -215,7 +215,9 @@ class Scenario:
                 await self.ask(ws, house, ASK_BOARD, t)
                 board = self.root / "shared" / "board.json"
                 items = json.loads(board.read_text(encoding="utf-8"))["items"] if board.exists() else []
+                # told = the change is waiting in their inbox, or they already woke and saw it
                 told = {n: any(p.stream == "changes" for p in house.minds[n].inbox.drain("probe").perceptions)
+                        or any(p["source"] == "board" for e in house.minds[n].history.all() for p in e["perceptions"])
                         for n in ("sora", "nana")}  # fmt: skip
                 self.check(
                     "3 project board",

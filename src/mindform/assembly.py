@@ -105,7 +105,11 @@ class AssemblyEnvFactory(EnvFactory):
         if name == "time":
             hb = self.heartbeat_seconds
             hb = hb if hb is not None else float(config.get("time.heartbeat_seconds", 600))
-            return TimeEnv(heartbeat_seconds=hb, heartbeat_min=float(config.get("time.heartbeat_min", 300)))
+            return TimeEnv(
+                heartbeat_seconds=hb,
+                heartbeat_min=float(config.get("time.heartbeat_min", 300)),
+                active_every=int(config.get("time.active_every", 3)),
+            )
         if name == "user":
             return UserEnv(config.owner, config.display_name, self.frontends, config.get("owner_language", "Chinese"))
         if name == "self":
