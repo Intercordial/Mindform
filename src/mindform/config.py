@@ -63,4 +63,5 @@ class MindConfig:
             max_tokens=int(p.get("max_tokens", 16000)),
             effort=p.get("effort"),
             thinking_display=p.get("thinking_display"),
+            speed=p.get("speed"),
         )

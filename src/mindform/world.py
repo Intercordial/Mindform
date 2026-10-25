@@ -25,8 +25,12 @@ from aiohttp import web
 
 from mindform.clock import Clock
 from mindform.paths import REPO_ROOT
+from mindform.rx import Coalescer
+from mindform.speech import AzureSpeech, mp3_duration_ms
 
 if TYPE_CHECKING:
+    from mindform.env.vision import GlanceEnv, WatchEnv
+    from mindform.env.voice import VoiceEnv
     from mindform.env.world import WorldEnv
 
 log = logging.getLogger("mindform.world")
@@ -35,6 +39,8 @@ EXPRESSIONS = ("neutral", "happy", "sad", "angry", "surprised", "relaxed")
 GESTURES = ("none", "wave", "nod", "shake_head", "think", "bow", "cheer")
 STATUSES = ("idle", "thinking", "speaking", "sleeping", "working")
 MAX_VIEWER_TEXT = 2000
+AUDIO_KEEP_S = 600
+MAX_FRAME_BYTES = 2 * 1024 * 1024
 
 
 def daylight_at(hour: float) -> float:
@@ -66,6 +72,7 @@ class Agent:
     status: str = "idle"
     look: str | None = None
     aliases: tuple[str, ...] = ()
+    voice: dict[str, Any] = field(default_factory=dict)  # {"azure": voice name, "style": ...}
 
     def info(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "model": self.model, "zone": self.zone,
@@ -86,6 +93,15 @@ class World:
     envs: dict[str, WorldEnv] = field(default_factory=dict)
     viewers: set[web.WebSocketResponse] = field(default_factory=set)
     on_user_say: list[Callable[[str], None]] = field(default_factory=list)  # e.g. echo to a CLI log
+    voices: dict[str, VoiceEnv] = field(default_factory=dict)  # agent -> voice module (hears the microphone)
+    eyes: dict[str, GlanceEnv] = field(default_factory=dict)  # agent -> glance module
+    watchers: dict[str, WatchEnv] = field(default_factory=dict)  # agent -> watch module
+    speech: AzureSpeech = field(default_factory=AzureSpeech)
+    watching: bool = False
+    _audio_viewers: set[web.WebSocketResponse] = field(default_factory=set)
+    _audio: dict[str, tuple[bytes, float]] = field(default_factory=dict)
+    _ear: Coalescer | None = None
+    last_duration: dict[str, int] = field(default_factory=dict)  # agent -> duration of its last speech (ms)
     _runner: web.AppRunner | None = None
     _ticker: asyncio.Task | None = None
 
@@ -102,22 +118,31 @@ class World:
     def zones(self) -> dict[str, dict[str, Any]]:
         return {z["id"]: z for z in self.layout.get("zones", [])}
 
-    def add_agent(self, agent_id: str, name: str, aliases: tuple[str, ...] = ()) -> Agent:
+    def add_agent(
+        self, agent_id: str, name: str, aliases: tuple[str, ...] = (), voice: dict[str, Any] | None = None
+    ) -> Agent:
         zone = self.layout.get("spawn", {}).get(agent_id) or next(iter(self.zones), "center")
-        a = Agent(agent_id, name, agent_id, zone, aliases=aliases)
+        a = Agent(agent_id, name, agent_id, zone, aliases=aliases, voice=dict(voice or {}))
         self.agents[agent_id] = a
         return a
 
     def register(self, env: WorldEnv) -> None:
         self.envs[env.agent_id] = env
         if env.agent_id not in self.agents:
-            self.add_agent(env.agent_id, env.display, env.aliases)
+            self.add_agent(env.agent_id, env.display, env.aliases, env.voice)
 
     def unregister(self, env: WorldEnv) -> None:
         self.envs.pop(env.agent_id, None)
 
     def owner_present(self) -> bool:
         return bool(self.viewers)
+
+    def audio_on(self) -> bool:
+        return bool(self._audio_viewers & self.viewers)
+
+    def host_agent(self) -> str | None:
+        """The mind that answers when nobody is named (the first one registered, e.g. Sora)."""
+        return next(iter(self.agents), None)
 
     def time_info(self) -> dict[str, Any]:
         now = self.clock.local()
@@ -157,9 +182,13 @@ class World:
 
     async def say(self, agent_id: str, text: str, duration_ms: int | None = None) -> list[str]:
         a = self.agents[agent_id]
-        msg = {"type": "say", "agent": agent_id, "text": text, "id": f"{agent_id}-{time.time_ns()}"}
+        msg: dict[str, Any] = {"type": "say", "agent": agent_id, "text": text, "id": f"{agent_id}-{time.time_ns()}"}
         if duration_ms:
             msg["duration_ms"] = duration_ms
+        audio = await self._tts(a, text)
+        if audio:
+            msg["audio"], msg["duration_ms"] = audio
+        self.last_duration[agent_id] = int(msg.get("duration_ms") or 0) or duration_ms or 0
         await self.broadcast(msg)
         to = self.addressed(text, exclude=agent_id)
         for env in self.envs.values():
@@ -167,6 +196,22 @@ class World:
                 env.hear(speaker_id=agent_id, speaker_name=a.name, text=text, owner=False,
                          addressed=env.agent_id in to)  # fmt: skip
         return to
+
+    async def _tts(self, agent: Agent, text: str) -> tuple[str, int] | None:
+        """Speech audio for a bubble, only when someone listens and the agent has a voice."""
+        voice = agent.voice.get("azure")
+        if not (voice and self.audio_on() and self.speech.available):
+            return None
+        try:
+            data = await self.speech.synthesize(text, voice, agent.voice.get("style"))
+        except Exception as exc:  # noqa: BLE001 - no audio is better than no bubble
+            log.warning("speech synthesis failed for %s: %s", agent.id, exc)
+            return None
+        now = time.time()
+        self._audio = {k: v for k, v in self._audio.items() if now - v[1] < AUDIO_KEEP_S}
+        aid = f"{agent.id}-{time.time_ns():x}"
+        self._audio[aid] = (data, now)
+        return f"/audio/{aid}.mp3", mp3_duration_ms(data)
 
     async def emote(self, agent_id: str, expression: str | None, gesture: str | None) -> None:
         a = self.agents[agent_id]
@@ -213,13 +258,66 @@ class World:
         for fn in self.on_user_say:
             fn(text)
         to = self.addressed(text)
-        host = next(iter(self.agents), None)
+        host = self.host_agent()
         for env in self.envs.values():
             addressed = env.agent_id in to if to else env.agent_id == host
             env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed)
 
+    async def voice(self, text: str) -> None:
+        """A recognized speech segment from the owner's microphone; merged into utterances by pauses."""
+        text = text.strip()[:MAX_VIEWER_TEXT]
+        if not text:
+            return
+        if self._ear is None:
+            # browser recognition already ends a segment at a pause; this only joins segments said in one go
+            self._ear = Coalescer(self._utterance, quiet_s=0.7, max_wait_s=8.0)
+        self._ear.push(text)
+
+    def _utterance(self, parts: list[str]) -> None:
+        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in parts).rstrip("，,")
+        asyncio.get_running_loop().create_task(self._dispatch_utterance(text))
+
+    async def _dispatch_utterance(self, text: str) -> None:
+        await self.broadcast({"type": "heard", "text": text, "from": self.owner})
+        if not self.voices:  # no voice module: still let the owner be heard, as speech in the room
+            await self.user_say(text)
+            return
+        to = self.addressed(text)
+        host = self.host_agent()
+        for agent_id, env in self.voices.items():
+            env.utterance(text, addressed=agent_id in to if to else agent_id == host)
+        for env in self.envs.values():  # the others overhear it in the room
+            if env.agent_id not in self.voices or not (env.agent_id in to if to else env.agent_id == host):
+                env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=False)
+
+    def frame(self, kind: str, source: str, image: str) -> bool:
+        from mindform.env.vision import decode_data_url
+
+        decoded = decode_data_url(image)
+        if decoded is None:
+            return False
+        media_type, raw = decoded
+        source = source if source in ("camera", "screen") else "camera"
+        if kind == "glance":
+            target = self.eyes.get(self.host_agent() or "") or next(iter(self.eyes.values()), None)
+            if target is None:
+                return False
+            target.frame(source, media_type, raw)
+        else:
+            if not self.watching:
+                return False
+            for w in self.watchers.values():
+                w.frame(source, media_type, raw)
+        return True
+
+    async def set_watching(self, enabled: bool) -> None:
+        enabled = bool(enabled) and bool(self.watchers)
+        if enabled != self.watching:
+            self.watching = enabled
+            await self.broadcast({"type": "watching", "enabled": enabled})
+
     async def _handle_ws(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=MAX_FRAME_BYTES)
         await ws.prepare(request)
         first = not self.viewers
         self.viewers.add(ws)
@@ -232,13 +330,26 @@ class World:
             async for raw in ws:
                 if raw.type != aiohttp.WSMsgType.TEXT:
                     continue
-                with contextlib.suppress(json.JSONDecodeError, AttributeError):
+                with contextlib.suppress(json.JSONDecodeError, AttributeError, TypeError):
                     msg = json.loads(raw.data)
-                    if msg.get("type") == "user_say" and isinstance(msg.get("text"), str):
+                    kind = msg.get("type")
+                    if kind == "user_say" and isinstance(msg.get("text"), str):
                         await self.user_say(msg["text"])
+                    elif kind == "voice" and isinstance(msg.get("text"), str):
+                        await self.voice(msg["text"])
+                    elif kind == "audio_on":
+                        (self._audio_viewers.add if msg.get("enabled") else self._audio_viewers.discard)(ws)
+                    elif kind in ("glance", "watch_frame") and isinstance(msg.get("image"), str):
+                        ok = self.frame("glance" if kind == "glance" else "watch", str(msg.get("source")), msg["image"])
+                        if not ok and kind == "glance":
+                            await ws.send_json({"type": "error", "error": "the picture could not be delivered"})
+                    elif kind == "watch":
+                        await self.set_watching(bool(msg.get("enabled")))
         finally:
             self.viewers.discard(ws)
+            self._audio_viewers.discard(ws)
             if not self.viewers:
+                await self.set_watching(False)  # observation never outlives the page that started it
                 for env in self.envs.values():
                     env.notice("presence", f"{self.owner} closed the window into the studio", wake=False,
                                owner=True)  # fmt: skip
@@ -249,6 +360,8 @@ class World:
         app = web.Application()
         app.router.add_get("/ws", self._handle_ws)
         app.router.add_get("/models/index.json", self._model_index)
+        app.router.add_get("/voice/config", self._voice_config)
+        app.router.add_get("/audio/{name}", self._audio_file)
         app.router.add_get("/models/{name}", self._model)
         app.router.add_get("/world/studio.json", self._layout)
         app.router.add_get("/", self._index)
@@ -281,6 +394,34 @@ class World:
         if index.exists():
             return web.FileResponse(index, headers={"Cache-Control": "no-store"})
         return web.Response(text="web/dist is not built: cd web && npm install && npm run build")
+
+    async def _voice_config(self, request: web.Request) -> web.Response:
+        if not self.speech.available:
+            return web.json_response({"enabled": False})
+        try:
+            token, ttl = await self.speech.token()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not get a speech token: %s", exc)
+            return web.json_response({"enabled": False})
+        phrases = sorted({x for a in self.agents.values() for x in (a.name, *a.aliases) if x} | {self.owner})
+        return web.json_response(
+            {
+                "enabled": True,
+                "region": self.speech.region,
+                "token": token,
+                "expires_in": ttl,
+                "lang": "zh-CN",
+                "phrases": phrases,
+            },  # recognition hints, so names are not heard as homophones
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _audio_file(self, request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        entry = self._audio.get(name.removesuffix(".mp3"))
+        if entry is None or not name.endswith(".mp3"):
+            raise web.HTTPNotFound()
+        return web.Response(body=entry[0], content_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     async def _model_index(self, request: web.Request) -> web.Response:
         names = sorted(p.name for p in self.models_dir.glob("*.vrm")) if self.models_dir.is_dir() else []

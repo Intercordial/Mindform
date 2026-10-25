@@ -7,12 +7,14 @@ ordered stable -> semi -> dynamic, with cache breakpoints at tier ends.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
 import tomllib
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from mindform.clock import Clock
@@ -22,7 +24,7 @@ from mindform.journal import redact
 from mindform.llm.base import Segment, Tier, ordered
 from mindform.ontology import ORGANIZER_PATH, Ontology
 from mindform.paths import assets_dir
-from mindform.perception import Perception
+from mindform.perception import Modality, Perception
 
 log = logging.getLogger("mindform.organizer")
 
@@ -43,6 +45,7 @@ DYNAMIC_ONLY = {"wake:perceptions", "env:observe", "recall:notes", "diary:today"
 NOT_STABLE = {"history:recent"}
 INT_PARAMS = {"min", "max", "days", "limit"}
 MAX_BREAKPOINTS = 3
+MAX_IMAGES = 3
 CONSTITUTION = "asset:constitution"
 PERCEPTIONS = "wake:perceptions"
 
@@ -214,10 +217,36 @@ class Organizer:
             note = SegmentSpec("organizer_note", Tier.DYNAMIC, "wake:perceptions")
             built.insert(len(built) - 1 if built else 0, (note, f"# Note about my organizer\n\n{text}"))
         built = [(spec, redact(content)) for spec, content in built]
+        images = self._images(wake)
         segs = ordered(
-            [Segment(spec.tier, spec.key, content, spec.params.get("breakpoint")) for spec, content in built]
+            [
+                Segment(
+                    spec.tier,
+                    spec.key,
+                    content,
+                    spec.params.get("breakpoint"),
+                    images if spec.source == PERCEPTIONS and spec.key != "organizer_note" else (),
+                )
+                for spec, content in built
+            ]
         )
         return _place_breakpoints(segs, pol)
+
+    def _images(self, wake: WakeInput) -> tuple[dict[str, str], ...]:
+        """Pictures carried by this wake's perceptions (newest last, at most MAX_IMAGES), as image blocks."""
+        out = []
+        for p in wake.perceptions:
+            path = p.payload.get("image_path")
+            if p.modality != Modality.IMAGE or not path:
+                continue
+            try:
+                data = Path(path).read_bytes()
+            except OSError:
+                continue
+            out.append(
+                {"media_type": p.payload.get("media_type", "image/jpeg"), "data": base64.b64encode(data).decode()}
+            )
+        return tuple(out[-MAX_IMAGES:])
 
     def _source(self, spec: SegmentSpec, wake: WakeInput) -> str | list[tuple[str, str]] | None:
         src = spec.source

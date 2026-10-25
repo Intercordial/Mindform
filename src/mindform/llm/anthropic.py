@@ -65,6 +65,9 @@ log = logging.getLogger("mindform.llm.anthropic")
 
 MAX_BREAKPOINTS = 4
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+FAST_BETA = "fast-mode-2026-02-01"
+FAST_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"}
+FAST_PRICE_MULTIPLIER = 2.0  # fast mode on Opus 5.5 is $8 / $40 per MTok, twice the standard rates
 DISPLAY_UPDATES_BETA = "thinking-display-updates-2026-08-18"
 # Models that get the server-side refusal fallback by default.
 FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-opus-5"})
@@ -244,6 +247,9 @@ def build_request(
         kwargs["fallbacks"] = "default"
     if p.thinking_display == "updates":
         betas.append(DISPLAY_UPDATES_BETA)
+    if p.speed == "fast" and model in FAST_MODELS:
+        kwargs["speed"] = "fast"
+        betas.append(FAST_BETA)
     if betas:
         kwargs["betas"] = betas
     return kwargs
@@ -291,7 +297,8 @@ def _cost(model: str, u: dict[str, Any], usage: Usage, at: datetime | None) -> f
             for it in iterations
             if it.get("type") in ("message", "fallback_message")
         )
-    return pricing.cost_usd(model, usage, at=at)
+    multiplier = FAST_PRICE_MULTIPLIER if u.get("speed") == "fast" else 1.0
+    return pricing.cost_usd(model, usage, at=at) * multiplier
 
 
 def parse_response(model: str, raw: dict[str, Any], *, at: datetime | None = None) -> LLMResponse:
@@ -376,7 +383,16 @@ class AnthropicBackend:
         kwargs = build_request(self.model, req, fallback=self.fallback, strict_tools=self.strict_tools)
         at = datetime.now(UTC)
         try:
-            resp = await self._send(kwargs)
+            try:
+                resp = await self._send(kwargs)
+            except sdk.RateLimitError:
+                if kwargs.get("speed") != "fast":
+                    raise
+                # fast mode has its own rate limit: fall back to standard speed for this request
+                kwargs = {k: v for k, v in kwargs.items() if k != "speed"}
+                betas = [b for b in kwargs.get("betas", []) if b != FAST_BETA]
+                kwargs = {k: v for k, v in kwargs.items() if k != "betas"} | ({"betas": betas} if betas else {})
+                resp = await self._send(kwargs)
         except sdk.APIStatusError as e:
             raise LLMError(f"{self.name}: HTTP {e.status_code}: {e.message}") from e
         except sdk.APITimeoutError as e:

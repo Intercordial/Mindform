@@ -1,0 +1,125 @@
+"""Vision environments: what the owner shows the minds through the camera or the screen.
+
+Two separate modules (D7):
+- `GlanceEnv` ("glance"): the owner presses "让她看看" and one frame arrives as a waking perception.
+- `WatchEnv` ("watch"): while the owner has continuous observation on, a frame arrives every ~30 s;
+  only the latest is kept and it never wakes the mind by itself.
+Images are stored in the module's state directory; perceptions carry a reference that the organizer turns
+into an image block of the dynamic context.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import time
+from pathlib import Path
+
+from mindform.env.base import Env, EnvContext
+from mindform.perception import Modality, StreamSpec, Trust
+from mindform.world import World
+
+MAX_IMAGE_BYTES = 1_500_000
+KEEP_IMAGES = 20
+
+
+def decode_data_url(data_url: str) -> tuple[str, bytes] | None:
+    """('image/jpeg', bytes) from a data URL, or None if it is not an acceptable image."""
+    if not isinstance(data_url, str) or not data_url.startswith("data:image/") or "," not in data_url:
+        return None
+    head, b64 = data_url.split(",", 1)
+    media_type = head[5:].split(";", 1)[0]
+    if media_type not in ("image/jpeg", "image/png", "image/webp"):
+        return None
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not raw or len(raw) > MAX_IMAGE_BYTES:
+        return None
+    return media_type, raw
+
+
+class _ImageEnv(Env):
+    stream_name = "image"
+    wake = True
+    overflow = "keep_all:3"
+
+    def __init__(self, world: World, agent_id: str) -> None:
+        super().__init__()
+        self.world = world
+        self.agent_id = agent_id
+        self.received = 0
+
+    def streams(self) -> list[StreamSpec]:
+        return [StreamSpec(self.stream_name, Modality.IMAGE, overflow=self.overflow, wake=self.wake)]
+
+    def _store(self, media_type: str, raw: bytes) -> Path:
+        assert self.ctx is not None
+        ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[media_type]
+        path = self.ctx.state_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.received:04d}.{ext}"
+        path.write_bytes(raw)
+        files = sorted(self.ctx.state_dir.glob("*.*"))
+        for old in files[:-KEEP_IMAGES]:
+            old.unlink(missing_ok=True)
+        return path
+
+    def _push(self, kind: str, text: str, media_type: str, raw: bytes, source: str) -> None:
+        if self.ctx is None:
+            return
+        self.received += 1
+        path = self._store(media_type, raw)
+        payload = {"text": text, "image_path": str(path), "media_type": media_type, "source": source,
+                   "bytes": len(raw), "sender": "owner", "sender_name": self.world.owner}  # fmt: skip
+        self.emit(self.stream_name, kind, payload, trust=Trust.OWNER, modality=Modality.IMAGE)
+
+
+class GlanceEnv(_ImageEnv):
+    name = "glance"
+    stream_name = "image"
+    wake = True
+
+    def instructions(self) -> str:
+        return (
+            "Your owner can show you what their camera or screen sees by pressing a button; the frame arrives as "
+            "a glance.image perception with the picture attached. Look at it and react naturally."
+        )
+
+    async def start(self, ctx: EnvContext) -> None:
+        await super().start(ctx)
+        self.world.eyes[self.agent_id] = self
+
+    async def stop(self) -> None:
+        self.world.eyes.pop(self.agent_id, None)
+
+    def frame(self, source: str, media_type: str, raw: bytes) -> None:
+        what = "their screen" if source == "screen" else "their camera"
+        self._push("glance", f"{self.world.owner} shows you what {what} sees right now", media_type, raw, source)
+
+
+class WatchEnv(_ImageEnv):
+    name = "watch"
+    stream_name = "frame"
+    wake = False
+    overflow = "latest"
+
+    def instructions(self) -> str:
+        return (
+            "When your owner turns on continuous observation, you see a fresh frame of their camera or screen "
+            "about every 30 seconds (watch.frame, the latest one only, attached to your next wake). It never wakes "
+            "you by itself; notice it when it matters, and don't comment on every frame."
+        )
+
+    def observe(self) -> str | None:
+        return "Continuous observation is on." if self.world.watching else None
+
+    async def start(self, ctx: EnvContext) -> None:
+        await super().start(ctx)
+        self.world.watchers[self.agent_id] = self
+
+    async def stop(self) -> None:
+        self.world.watchers.pop(self.agent_id, None)
+
+    def frame(self, source: str, media_type: str, raw: bytes) -> None:
+        self._push("frame", f"a frame from {self.world.owner}'s {source} (continuous observation)", media_type,
+                   raw, source)  # fmt: skip

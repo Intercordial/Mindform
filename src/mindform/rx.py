@@ -183,3 +183,42 @@ class Stream[T]:
             except Exception as exc:  # noqa: BLE001 - isolate subscribers
                 if self.on_error:
                     self.on_error(exc)
+
+
+class Coalescer[T]:
+    """Merge items that arrive close together into one batch.
+
+    A batch is emitted `quiet_s` after the last item, or `max_wait_s` after the first one, whichever comes first.
+    Used to turn a stream of speech-recognition segments into one utterance per pause, so an expensive call (a
+    wake of the mind) is triggered once per thing said rather than once per recognized fragment.
+    """
+
+    def __init__(self, emit: Callable[[list[T]], object], quiet_s: float = 1.2, max_wait_s: float = 8.0) -> None:
+        self.emit = emit
+        self.quiet_s = quiet_s
+        self.max_wait_s = max_wait_s
+        self._items: list[T] = []
+        self._first = 0.0
+        self._timer: asyncio.TimerHandle | None = None
+
+    def push(self, item: T) -> None:
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        if not self._items:
+            self._first = now
+        self._items.append(item)
+        if self._timer:
+            self._timer.cancel()
+        delay = min(self.quiet_s, max(0.0, self._first + self.max_wait_s - now))
+        self._timer = loop.call_later(delay, self.flush)
+
+    def flush(self) -> None:
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+        items, self._items = self._items, []
+        if items:
+            self.emit(items)
+
+    def __len__(self) -> int:
+        return len(self._items)

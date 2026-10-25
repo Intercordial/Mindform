@@ -76,6 +76,7 @@ class LLMParams:
     max_tokens: int = 16000
     effort: str | None = None  # "low" | "medium" | "high" | ... (provider maps or ignores)
     thinking_display: str | None = None  # Anthropic: "summarized" | "omitted"
+    speed: str | None = None  # Anthropic fast mode ("fast") where supported: faster output at a higher price
 
 
 @dataclass

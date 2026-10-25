@@ -450,3 +450,21 @@ def test_more_than_twenty_tools_are_sent_non_strict():
     many = few + [ToolSpec("t__extra", "x", SCHEMA)]
     assert all(t.get("strict") for t in build_request(OPUS, LLMRequest(default_segments(), [], few))["tools"])
     assert not any(t.get("strict") for t in build_request(OPUS, LLMRequest(default_segments(), [], many))["tools"])
+
+
+def test_fast_mode_request_and_price():
+    from mindform.llm.anthropic import FAST_BETA, parse_response
+
+    kw = build_request(OPUS, LLMRequest(default_segments(), [], [], LLMParams(speed="fast")))
+    assert kw["speed"] == "fast" and FAST_BETA in kw["betas"]
+    haiku = build_request("claude-haiku-5-5", LLMRequest(default_segments(), [], [], LLMParams(speed="fast")))
+    assert "speed" not in haiku
+    raw = {
+        "model": OPUS,
+        "content": [{"type": "text", "text": "hi"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1_000_000, "output_tokens": 0},
+    }
+    std = parse_response(OPUS, raw).cost_usd
+    fast = parse_response(OPUS, {**raw, "usage": {**raw["usage"], "speed": "fast"}}).cost_usd
+    assert abs(fast - 2 * std) < 1e-9

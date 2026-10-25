@@ -25,12 +25,20 @@ def speech_duration_ms(text: str) -> int:
 class WorldEnv(Env):
     name = "world"
 
-    def __init__(self, world: World, agent_id: str, display: str, aliases: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        world: World,
+        agent_id: str,
+        display: str,
+        aliases: tuple[str, ...] = (),
+        voice: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__()
         self.world = world
         self.agent_id = agent_id
         self.display = display
         self.aliases = aliases
+        self.voice = dict(voice or {})
         self.mind_status = "idle"  # last status reported by the mind (to restore after speaking)
         self._speech_end: asyncio.Task | None = None
 
@@ -150,6 +158,7 @@ class WorldEnv(Env):
         duration = speech_duration_ms(text)
         await self.world.set_status(self.agent_id, "speaking")
         to = await self.world.say(self.agent_id, text, duration)
+        duration = self.world.last_duration.get(self.agent_id, duration)
         if self._speech_end and not self._speech_end.done():
             self._speech_end.cancel()
         self._speech_end = asyncio.create_task(self._after_speech(duration / 1000))

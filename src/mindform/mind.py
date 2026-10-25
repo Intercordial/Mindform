@@ -24,7 +24,7 @@ from mindform.journal import Journal, dumps
 from mindform.llm.base import LLMBackend
 from mindform.ontology import MindHome
 from mindform.organizer import Organizer, WakeInput
-from mindform.perception import Perception, StreamSpec, Trust, new_id
+from mindform.perception import Modality, Perception, StreamSpec, Trust, new_id
 from mindform.rx import Buffer, Stream, make_buffer
 
 log = logging.getLogger("mindform.mind")
@@ -366,6 +366,13 @@ class Mind:
             except Exception:  # noqa: BLE001 - the loop must survive anything a wake does
                 log.exception("%s: wake %s failed", self.name, batch.wake_id)
 
+    def _params_route(self, batch: WakeInput, route: str) -> str:
+        """Spoken conversation may use its own parameters (e.g. lower effort for latency), same backend."""
+        if route == "interactive" and self.config.get("llm.params.voice"):
+            if any(p.modality == Modality.AUDIO and p.trust == Trust.OWNER for p in batch.perceptions):
+                return "voice"
+        return route
+
     def _route(self, batch: WakeInput) -> str:
         for p in batch.perceptions:
             spec = self.streams.get(f"{p.source}.{p.stream}")
@@ -402,7 +409,7 @@ class Mind:
                 segments=segments,
                 tools=tool_specs(self.env),
                 act=self.env.act,
-                params=self.config.params(route),
+                params=self.config.params(self._params_route(batch, route)),
                 journal=self.journal,
                 ledger=self.ledger,
                 wake_id=batch.wake_id,

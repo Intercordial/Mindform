@@ -41,6 +41,13 @@ effort = "medium"
 max_tokens = 16000
 thinking_display = "summarized"
 
+# spoken conversation (voice.utterance): same backend as interactive, tuned for latency
+[llm.params.voice]
+effort = "low"
+speed = "fast"   # Opus fast mode for spoken replies (2x price, much faster output); ignored by other backends
+max_tokens = 4000
+thinking_display = "summarized"
+
 [llm.params.background]
 effort = "low"
 max_tokens = 16000

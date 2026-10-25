@@ -15,6 +15,8 @@ from mindform.env.self import SelfEnv
 from mindform.env.social import SocialEnv, contacts_from_config
 from mindform.env.time import TimeEnv
 from mindform.env.user import Frontend, UserEnv
+from mindform.env.vision import GlanceEnv, WatchEnv
+from mindform.env.voice import VoiceEnv
 from mindform.env.world import WorldEnv
 from mindform.identity import Signer, directory_from_minds, ensure_identity
 from mindform.journal import Journal
@@ -93,7 +95,14 @@ def build_envs(
             if world is None:  # the shared studio only exists under `mindform up`; run without it otherwise
                 log.info("%s: no shared world in this run; the world environment is left out", config.name)
                 continue
-            modules.append(WorldEnv(world, config.name, config.display_name, tuple(config.get("world.aliases", []))))
+            aliases = tuple(config.get("world.aliases", []))
+            modules.append(WorldEnv(world, config.name, config.display_name, aliases, config.get("voice", {})))
+        elif name in ("voice", "glance", "watch"):
+            if world is None:
+                log.info("%s: no shared world in this run; the %s environment is left out", config.name, name)
+                continue
+            cls = {"voice": VoiceEnv, "glance": GlanceEnv, "watch": WatchEnv}[name]
+            modules.append(cls(world, config.name))
         elif name == "computer":
             modules.append(
                 ComputerEnv(
