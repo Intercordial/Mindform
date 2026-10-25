@@ -1,25 +1,27 @@
 # 进度
 
-## 当前：M0 核心循环（纯文本）——收尾中
+## 当前：M5 语音、视觉与桌宠——进行中
 
-已完成
-- 决策 D1–D7 全部确认（见 DECISIONS.md），私有仓库 `Intercordial/Mindform` 已建。
-- 核心运行时：反应式缓冲、感知与信任、环境模块与组合（含 functor 依赖）、数据驱动的上下文组织器（分层、缓存断点、增量历史）、自写工具循环、JSONL 日志与脱敏、花费账本与 $50 硬上限、时间 / 用户 / 自身环境、CLI。
-- LLM 后端：假后端、Anthropic（Opus 5.5 / Haiku 5.5，服务端 fallback）、DeepSeek（deepseek-flash）。冒烟测试：第二次调用的缓存命中率 Claude 94%，DeepSeek 91%。
-- 宪章（英文）和三个 prefab（天野、铃、奈奈，中文人格）。
-- 规范 `spec/`：35 条编号规范，每条都有一致性测试（元测试强制检查）。
-- 测试 106 个全部通过；`scripts/accept_m0.py` 假后端六条验收全部通过。
+里程碑状态（报告在 docs/reports/）
+- M0 核心循环：完成。真实验收通过（缓存命中率 95.2%）。
+- M1 环境组合、交流环境、伙伴心智体：完成。真实验收通过（天野和铃合写了八句秋天之歌）。
+- M2 身份环境：完成。真实验收通过（伪造、窃听、私钥扫描、陌生人四项）。
+- M3 计算机沙箱：完成。真实验收通过（脚本任务、越界路径、提示注入）。
+- M4 Web 世界视图：完成。真实验收通过（天野走到窗边看黄昏、和奈奈打招呼）。
+- M5：服务端（token、TTS、语音和视觉两个环境）由我实现；前端（麦克风识别、播放与口型、视觉按钮、Electron 桌宠）由并行 agent 实现。
 
-进行中
-- M0 `--real` 验收（Opus 5.5）。
-- M4 前端原型（three.js 房间 + VRM 角色）由并行 agent 制作。
+两轮独立审查（codex + subagent），共 52 个问题，全部修复并有回归测试。
 
-下一步
-- 独立审查（codex + subagent），修复问题，写 `docs/reports/M0.md`，push。
-- M1：交流环境（本地 relay）+ 伙伴心智体（铃、奈奈）互发消息。
+## 下一步
+- M5 服务端完成，与前端联调，`scripts/accept_m5.py`，真实验收，审查，报告。
+- 最终交付：上手指南（服务器一条命令 + Mac 上 SSH 端口转发 + 桌宠）。
 
-已知问题
-- 无。
+## 需要用户做的
+- 从 VroidHub 下载 3 个 gasl VRM 模型，放到 `assets/models/{sora,yui,nana}.vrm`（链接见 DECISIONS.md D6）。
+- 可选：试听 3 个 Azure 声线，不满意可以换（`mind.toml [voice]`）。
+
+## 已知问题
+- 见各里程碑报告的“已知问题”。
 
 ## 花费
-见 `uv run mindform cost`（账本 `var/ledger.jsonl`）。
+`uv run mindform cost`（账本 `var/ledger.jsonl`）。截至 M4 结束：$1.97 / $50。

@@ -45,3 +45,38 @@ Zone ids are what minds use in `world.move_to(zone)`. Zones: `desk` (computer),
 | `user_say` | `text` | the human speaks in the room |
 
 Later (M5): audio and vision frames on separate binary channels.
+
+## M5 additions: voice, vision, desktop pet
+
+Voice recognition runs in the browser (Azure Speech JS SDK) with a short-lived
+token issued by the server; the subscription key never leaves the server.
+Speech synthesis runs on the server (Azure TTS REST) and is played by viewers.
+
+HTTP:
+
+| endpoint | meaning |
+|---|---|
+| `GET /voice/config` | `{"enabled": bool, "region": str, "token": str, "expires_in": s, "lang": "zh-CN"}` (token valid ~10 min; `enabled=false` and no token when Azure is not configured) |
+| `GET /audio/<id>.mp3` | synthesized speech, kept for a few minutes |
+
+Client → server (in addition to `hello`, `user_say`):
+
+| type | fields | meaning |
+|---|---|---|
+| `voice` | `text`, `final: true`, `lang?`, `offset_ms?` | one recognized utterance segment from the owner's microphone (only finals are sent) |
+| `audio_on` | `enabled: bool` | this viewer wants synthesized speech (TTS) |
+| `glance` | `source: "camera"\|"screen"`, `image: "data:image/jpeg;base64,..."` | the owner shows the minds one frame (button "让她看看") — max 1.5 MB |
+| `watch` | `enabled: bool` | start/stop continuous observation |
+| `watch_frame` | `image` | one frame of continuous observation (sent ~every 30 s while enabled) |
+
+Server → client (in addition to the M4 messages):
+
+| type | fields | meaning |
+|---|---|---|
+| `say` | + `audio?: "/audio/<id>.mp3"`, `duration_ms?` | the bubble's speech audio (only when some viewer has audio on) |
+| `heard` | `text`, `from` | the owner's recognized speech, as it was passed to the minds |
+| `watching` | `enabled: bool` | continuous observation state, so every viewer shows it |
+
+Desktop pet: `pet.html?agent=sora&ws=ws://localhost:8770/ws` renders one
+character from the same protocol (status, bubbles, speech audio with lip sync)
+and offers push-to-talk and the glance button.
