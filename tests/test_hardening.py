@@ -176,9 +176,7 @@ def test_mind_names_are_validated(tmp_path):
 async def test_parking_floods_are_bounded(home, journal, ledger):
     mind, _ = _mind(home, journal, ledger, FakeBackend())
     decisions = [
-        mind.perceive(
-            Perception("user", "message", "m", {"text": "spam", "sender": f"key:{i}"}, trust=Trust.STRANGER)
-        )
+        mind.perceive(Perception("user", "message", "m", {"text": "spam", "sender": f"key:{i}"}, trust=Trust.STRANGER))
         for i in range(PARK_GLOBAL_PER_HOUR + 20)
     ]
     assert decisions.count(Decision.PENDING) == PARK_GLOBAL_PER_HOUR

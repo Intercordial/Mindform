@@ -173,6 +173,11 @@ def _enforce_breakpoint_rules(system: list[dict[str, Any]], messages: list[dict[
             log.debug("upgraded a 5m breakpoint to 1h to keep TTLs ordered")
 
 
+# The API accepts at most this many strict tools per request; beyond it every tool is sent non-strict and the
+# environment handlers' own argument checks (error results) take over.
+MAX_STRICT_TOOLS = 20
+
+
 def build_request(
     model: str,
     req: LLMRequest,
@@ -227,7 +232,7 @@ def build_request(
                 "name": t.name,
                 "description": t.description,
                 "input_schema": t.input_schema,
-                **({"strict": True} if strict_tools else {}),
+                **({"strict": True} if strict_tools and len(req.tools) <= MAX_STRICT_TOOLS else {}),
             }
             for t in req.tools
         ]

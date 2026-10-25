@@ -441,3 +441,12 @@ async def test_missing_key_is_llm_error(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY_MAIN", raising=False)
     with pytest.raises(LLMError, match="ANTHROPIC_API_KEY_MAIN"):
         await AnthropicBackend(HAIKU).complete(LLMRequest(default_segments(), [], []))
+
+
+def test_more_than_twenty_tools_are_sent_non_strict():
+    from mindform.llm.anthropic import MAX_STRICT_TOOLS
+
+    few = [ToolSpec(f"t__a{i}", "x", SCHEMA) for i in range(MAX_STRICT_TOOLS)]
+    many = few + [ToolSpec("t__extra", "x", SCHEMA)]
+    assert all(t.get("strict") for t in build_request(OPUS, LLMRequest(default_segments(), [], few))["tools"])
+    assert not any(t.get("strict") for t in build_request(OPUS, LLMRequest(default_segments(), [], many))["tools"])

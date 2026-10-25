@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import posixpath
@@ -88,7 +89,9 @@ class ComputerEnv(Env):
         self.cpus = cpus
         self._current_wake = current_wake
         self.docker = docker
-        self.container = f"mindform-{mind}-sandbox"
+        # unique per mind home, so several runs (e.g. a test and the live house) never share a container
+        tag = hashlib.sha1(str(workspace.resolve()).encode()).hexdigest()[:8]
+        self.container = f"mindform-{mind}-{tag}"
         self.available = False
         self.problem: str | None = None
         self.last: dict[str, Any] | None = None
