@@ -79,6 +79,10 @@ def fake(name: str):
                                     ("world__say", {"text": "放好啦！", "tone": "excited"})])  # fmt: skip
         if name == "yui" and "还能用项目板" in p:
             return FakeReply(calls=[("world__say", {"text": "项目板被拿走了，现在用不了。"})])
+        if name == "sora" and "Claude Code" in p and "claude_code.result" not in p:
+            return FakeReply(calls=[("claude_code__ask", {"task": "写一首关于樱花的五言绝句，存成 poem.md"})])
+        if name == "sora" and "claude_code.result" in p:
+            return FakeReply(calls=[("world__say", {"text": "写好啦：春风吹粉雪，池上落花轻。"})])
         if name == "sora" and "心跳" in p and "design__propose" in tools:
             return FakeReply(calls=[
                 ("design__propose", {"tunables": [{"key": "time.heartbeat_seconds", "value": 900}],
@@ -86,10 +90,6 @@ def fake(name: str):
                 ("design__commit", {"proposal": "p1"}),
                 ("world__say", {"text": "改好啦，下次醒来起每 15 分钟一次。"}),
             ])  # fmt: skip
-        if name == "sora" and "Claude Code" in p and "claude_code.result" not in p:
-            return FakeReply(calls=[("claude_code__ask", {"task": "写一首关于樱花的五言绝句，存成 poem.md"})])
-        if name == "sora" and "claude_code.result" in p:
-            return FakeReply(calls=[("world__say", {"text": "写好啦：春风吹粉雪，池上落花轻。"})])
         if name == "sora" and "world.arrival" in p:
             return FakeReply(calls=[("world__say", {"text": "欢迎回来！", "tone": "cheerful"})])
         return FakeReply()

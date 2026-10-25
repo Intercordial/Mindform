@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import math
+import os
 import random
 import secrets
 import time
@@ -160,7 +161,7 @@ class World:
 
     @classmethod
     def load(cls, path: Path | None = None, ambient: Path | None = None, **kw: Any) -> World:
-        path = path or REPO_ROOT / "world" / "studio.json"
+        path = path or Path(os.environ.get("MINDFORM_WORLD") or REPO_ROOT / "world" / "studio.json")
         layout = json.loads(path.read_text(encoding="utf-8"))
         w = cls(layout=layout, **kw)
         for obj in layout.get("objects", []):

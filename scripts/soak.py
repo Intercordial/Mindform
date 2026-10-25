@@ -34,10 +34,15 @@ async def main(a) -> int:
     runs = runs_dir() / "soak" / stamp
     names = ("sora", "yui", "nana")
     homes = [birth(n, owner="Yingte", root=root / "minds") for n in names]
+    if a.timezone:  # e.g. to see daytime behaviour while it is night here
+        for h in homes:
+            text = h.config_path.read_text(encoding="utf-8")
+            h.config_path.write_text(f'timezone = "{a.timezone}"\n' + "\n".join(
+                line for line in text.splitlines() if not line.startswith("timezone =")) + "\n", encoding="utf-8")
     ledger = Ledger()
     spend0 = ledger.total()
     fe = QueueFrontend()
-    house = House(homes, profile=a.profile, relay_port=0, heartbeat_seconds=a.heartbeat, clock=Clock(),
+    house = House(homes, profile=a.profile, relay_port=0, heartbeat_seconds=a.heartbeat, clock=Clock(a.timezone),
                   frontends={"sora": [fe]}, journals={n: Journal(n, root=runs) for n in names}, ledger=ledger,
                   world_port=0)  # fmt: skip
     await house.start()
@@ -108,4 +113,5 @@ if __name__ == "__main__":
     ap.add_argument("--minutes", type=float, default=30)
     ap.add_argument("--heartbeat", type=float, default=120)
     ap.add_argument("--max-usd", type=float, default=2.0)
+    ap.add_argument("--timezone", default=None, help="IANA zone for the minds and the world (default: the system's)")
     sys.exit(asyncio.run(main(ap.parse_args())))
