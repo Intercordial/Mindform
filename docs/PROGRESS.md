@@ -1,6 +1,16 @@
 # 进度
 
-## 状态：M6 完成（2026-10-26），已交付
+## 当前：M7 Xirang，规范草案已完成，待实现（2026-10-26）
+
+- 规范草案：`spec/draft/xirang.md`。标 (M7) 的条文是 M7 的范围；标 (M8)/(M9) 的是以后的设计。
+- 设计选择已和用户逐项确认，记录在 `docs/DECISIONS.md` 的 2026-10-26 "Xirang" 各条。
+- 讨论背景（链游调研、激励模型的推导）在 `PRIVATE/Xirang.md`，被 gitignore，只在本机。
+- 下一步（交给实现 agent）：
+  1. 写 `docs/design/M7.md`：注册表与地块协议的线格式、`World` → 地块服务器、`WorldEnv` → Xirang 环境、网页按类型渲染、QuickJS 脚本宿主。
+  2. 实现 (M7) 条文；每实现一条，就把它移到 `spec/xirang.md` 并加一致性测试，编号不变。
+  3. `scripts/accept_m7.py`：至少覆盖申领与相邻规则、转让需接受、失效成废墟并被继承、两块地之间切换、脚本限额与原子性、管家权力边界、心智体在陌生地块不被唤醒。
+
+## 上一个状态：M6 完成（2026-10-26），已交付
 
 - M0–M5：2026-10-25 交付，报告在 `docs/reports/`，总结在 `docs/reports/FINAL.md`。
 - M6（试玩反馈后的一轮）：春庭、主动性、表现力、热插拔与签名类型、deep embedding 与 Redesign 函子、Claude Code 环境。

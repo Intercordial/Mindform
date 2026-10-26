@@ -27,3 +27,6 @@ are small:
   id is defined twice.
 - "must" is a requirement; "should" is a recommendation.
 - Names in `code` refer to the reference implementation in `src/mindform/`.
+- Drafts live in [draft/](draft/) and are not normative: [draft/xirang.md](draft/xirang.md)
+  (Xirang, the shared open world; milestone M7). A draft statement moves to `spec/` when it is
+  implemented and covered by a conformance test.
