@@ -18,6 +18,7 @@ import { Hud } from './ui/hud';
 import { CameraRig } from './world/camera-rig';
 import { FrameBudget, QUALITY, chooseQuality, profile, setQuality } from './world/quality';
 import { WorldView } from './world/world-view';
+import { XRFeed, XRMode } from './xr';
 
 stripTokenFromAddress();
 const params = new URLSearchParams(location.search);
@@ -35,6 +36,8 @@ setQuality(chooseQuality(params.get('quality')));
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
 const pixelRatio = () => Math.min(window.devicePixelRatio, Number(params.get('dpr')) || QUALITY.dprCap);
 renderer.setPixelRatio(pixelRatio());
+// WebXR (docs/design/XR.md): frames come from setAnimationLoop; nothing changes until a session starts
+renderer.xr.enabled = true;
 document.documentElement.dataset.quality = QUALITY.level;
 renderer.setClearColor(0x000000, 0);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -68,6 +71,9 @@ const viewerName = params.get('name') || safeStorage('mindform.viewer') || '访�
 if (params.get('name')) safeStore('mindform.viewer', viewerName);
 
 const hud = new Hud(app, () => client.retryNow());
+// the DOM feeds, fanned out to the in-world UI while immersed
+const feed = new XRFeed();
+let xr: XRMode | null = null;
 // typed lines go through the media controls: with observation on, a fresh frame goes first (M6)
 const chat = new Chat(app, (text) => media.sendText(text));
 // microphone, speech audio, "让她看看" and continuous observation (M5)
@@ -76,8 +82,14 @@ const media = new MediaControls({
   httpBase,
   send: (msg) => client.send(msg),
   viewerName: () => viewerName,
-  onCaption: (c) => chat.setCaption(c),
-  onTranscript: (e) => chat.add(e),
+  onCaption: (c) => {
+    chat.setCaption(c);
+    feed.caption(c);
+  },
+  onTranscript: (e) => {
+    chat.add(e);
+    feed.entry(e);
+  },
   onWatching: (w) => hud.setWatching(w.on, w.source),
   onUnsent: (text) => chat.restore(text),
 });
@@ -181,6 +193,8 @@ function goView(id: string): void {
 }
 
 function resize(): void {
+  // while immersed the XR session owns the framebuffer (setSize would only warn)
+  if (renderer.xr.isPresenting) return;
   renderer.setPixelRatio(pixelRatio());
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -189,7 +203,9 @@ function resize(): void {
 }
 
 function note(text: string): void {
-  chat.add({ kind: 'note', who: 'system', name: '', text });
+  const e = { kind: 'note', who: 'system', name: '', text } as const;
+  chat.add(e);
+  feed.entry(e);
 }
 
 const INSTRUMENT_NAMES: Record<string, string> = { piano: '键盘', koto: '筝' };
@@ -216,8 +232,14 @@ const view: WorldView = new WorldView(
     overlays,
     renderer,
     daylightOverride,
-    onTranscript: (e) => chat.add(e),
-    onHistory: (entries) => chat.mergeHistory(entries),
+    onTranscript: (e) => {
+      chat.add(e);
+      feed.entry(e);
+    },
+    onHistory: (entries) => {
+      chat.mergeHistory(entries);
+      feed.history(entries);
+    },
     onDaylight: (d, iso) => {
       applyBackdrop(d);
       if (iso) hud.setTime(iso);
@@ -234,6 +256,7 @@ const view: WorldView = new WorldView(
       areaSwitch.setCurrent(id);
       stage.setViewBlend(rig.gardenBlend);
       queueMicrotask(() => view.setViewArea(id));
+      xr?.stageChanged();
     },
     onPlay,
     onAmbient,
@@ -268,7 +291,7 @@ window.addEventListener('resize', resize);
 // the notebook grows and shrinks (transcript opened, tools wrapping, keyboard): re-fit the scene
 let reframeQueued = false;
 new ResizeObserver(() => {
-  if (reframeQueued || document.body.classList.contains('kb-open')) return;
+  if (reframeQueued || document.body.classList.contains('kb-open') || renderer.xr.isPresenting) return;
   reframeQueued = true;
   requestAnimationFrame(() => {
     reframeQueued = false;
@@ -315,6 +338,32 @@ window.setInterval(() => {
   if (Date.now() - lastServerTime > 120_000) view.setDaylight(daylightAt(new Date()));
 }, 30_000);
 
+// ---- XR ---------------------------------------------------------------------------
+xr = new XRMode({
+  renderer,
+  scene,
+  camera,
+  controls,
+  view,
+  media,
+  send: (msg) => client.send(msg),
+  feed,
+  params,
+  viewerName,
+  onStart: () => {
+    document.body.classList.add('xr-presenting');
+  },
+  onEnd: () => {
+    document.body.classList.remove('xr-presenting');
+    // back to the page's own camera: the area view, re-fitted to the window
+    camera.position.set(0, 0, 0);
+    camera.quaternion.identity();
+    rig.go(rig.current || startView, true);
+    resize();
+  },
+});
+hud.mountXR(xr.button);
+
 client = new WorldClient({
   url: worldUrl,
   name: viewerName,
@@ -323,10 +372,12 @@ client = new WorldClient({
     if (msg.type === 'watching') media.setWatching(msg.enabled);
     else if (msg.type === 'snapshot' && typeof msg.watching === 'boolean') media.setWatching(msg.watching);
     else if (msg.type === 'error') media.serverError(msg.error);
+    else if ((msg as { type: string }).type === 'reload') feed.reload(); // (typed once protocol.ts has `reload`)
     view.handle(msg);
   },
   onState: (s) => {
     hud.setConnection(s);
+    feed.state(s);
     chat.setConnected(s.kind === 'open');
     media.setConnected(s.kind === 'open');
   },
@@ -373,10 +424,17 @@ let statsAcc = 0;
 // ---- loop --------------------------------------------------------------------------
 const timer = new THREE.Timer();
 timer.connect(document);
-function frame(time: number): void {
+function frame(time: number, xrFrame?: XRFrame): void {
   timer.update(time);
-  budget?.frame(time);
   const dt = Math.min(timer.getDelta(), 0.1);
+  if (xr?.presenting) {
+    // immersed: the head pose drives the camera; the XR mode does input, UI, audio and presence
+    view.update(dt);
+    xr.update(dt, time, xrFrame);
+    renderer.render(scene, camera);
+    return;
+  }
+  budget?.frame(time);
   rig.update(dt);
   view.update(dt);
   if (focusId) {
@@ -406,9 +464,9 @@ function frame(time: number): void {
       statsAcc = 0;
     }
   }
-  requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+// setAnimationLoop, not window.requestAnimationFrame: XR frames only arrive through it
+renderer.setAnimationLoop(frame);
 
 // handy for debugging from the console / automated screenshots
-Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls, rig, instruments, goView, parse: parseServerMsg } });
+Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls, rig, instruments, goView, parse: parseServerMsg, xr } });

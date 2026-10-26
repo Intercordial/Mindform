@@ -312,6 +312,13 @@ export class MediaControls {
   }
 
   /**
+   * Called inside the "enter VR" click (a user gesture), before the immersive
+   * session starts: turn audio on (and tell the server), warm the microphone
+   * so no permission prompt appears while immersed. (XR UX fills this in.)
+   */
+  async prepareImmersive(): Promise<void> {}
+
+  /**
    * Send what the owner typed. While continuous observation is on, a fresh
    * frame goes out first, so the minds see what the owner is talking about.
    * Returns false when it was not sent (not connected); a queued line that

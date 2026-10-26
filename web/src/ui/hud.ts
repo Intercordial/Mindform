@@ -60,6 +60,11 @@ export class Hud {
     }, 1000);
   }
 
+  /** The "enter VR" button sits before the connection pill (hidden unless the browser can do immersive VR). */
+  mountXR(button: HTMLButtonElement): void {
+    this.conn.before(button);
+  }
+
   setTitle(title: string): void {
     this.title.textContent = title;
     document.title = `${title} | Mindform`;
