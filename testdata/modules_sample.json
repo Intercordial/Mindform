@@ -100,7 +100,7 @@
       "requires": [
         {
           "many": false,
-          "name": "kernel",
+          "name": "kernel.design",
           "optional": false,
           "version": 1
         }
@@ -149,7 +149,13 @@
       "requires": [
         {
           "many": false,
-          "name": "kernel",
+          "name": "kernel.services",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "kernel.events",
           "optional": false,
           "version": 1
         },
@@ -207,8 +213,18 @@
       "kind": "kernel",
       "provides": [
         {
-          "name": "kernel",
-          "protocol": "mindform.kernel.KernelProto",
+          "name": "kernel.design",
+          "protocol": "mindform.kernel.KernelDesign",
+          "version": 1
+        },
+        {
+          "name": "kernel.events",
+          "protocol": "mindform.kernel.KernelEvents",
+          "version": 1
+        },
+        {
+          "name": "kernel.services",
+          "protocol": "mindform.kernel.KernelServices",
           "version": 1
         }
       ],
@@ -271,7 +287,7 @@
       "requires": [
         {
           "many": false,
-          "name": "kernel",
+          "name": "kernel.services",
           "optional": false,
           "version": 1
         },
@@ -427,7 +443,7 @@
       "requires": [
         {
           "many": false,
-          "name": "kernel",
+          "name": "kernel.events",
           "optional": true,
           "version": 1
         }
@@ -439,7 +455,7 @@
     "bindings": [
       {
         "instance": "design",
-        "interface": "kernel",
+        "interface": "kernel.design",
         "to": "kernel"
       },
       {
@@ -469,7 +485,12 @@
       },
       {
         "instance": "harness",
-        "interface": "kernel",
+        "interface": "kernel.events",
+        "to": "kernel"
+      },
+      {
+        "instance": "harness",
+        "interface": "kernel.services",
         "to": "kernel"
       },
       {
@@ -504,7 +525,7 @@
       },
       {
         "instance": "organizer",
-        "interface": "kernel",
+        "interface": "kernel.services",
         "to": "kernel"
       },
       {
@@ -521,7 +542,7 @@
       },
       {
         "instance": "world",
-        "interface": "kernel",
+        "interface": "kernel.events",
         "to": "kernel"
       }
     ],
@@ -865,8 +886,18 @@
         "name": "kernel",
         "provides": [
           {
-            "name": "kernel",
-            "protocol": "mindform.kernel.KernelProto",
+            "name": "kernel.design",
+            "protocol": "mindform.kernel.KernelDesign",
+            "version": 1
+          },
+          {
+            "name": "kernel.events",
+            "protocol": "mindform.kernel.KernelEvents",
+            "version": 1
+          },
+          {
+            "name": "kernel.services",
+            "protocol": "mindform.kernel.KernelServices",
             "version": 1
           }
         ],
@@ -1000,7 +1031,7 @@
         "requires": [
           {
             "many": false,
-            "name": "kernel",
+            "name": "kernel.design",
             "optional": false,
             "version": 1
           }
@@ -1872,7 +1903,7 @@
         "requires": [
           {
             "many": false,
-            "name": "kernel",
+            "name": "kernel.events",
             "optional": true,
             "version": 1
           }
@@ -1938,7 +1969,7 @@
         "requires": [
           {
             "many": false,
-            "name": "kernel",
+            "name": "kernel.services",
             "optional": false,
             "version": 1
           },
@@ -2012,7 +2043,13 @@
         "requires": [
           {
             "many": false,
-            "name": "kernel",
+            "name": "kernel.services",
+            "optional": false,
+            "version": 1
+          },
+          {
+            "many": false,
+            "name": "kernel.events",
             "optional": false,
             "version": 1
           },

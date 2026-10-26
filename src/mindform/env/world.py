@@ -30,7 +30,7 @@ def speech_duration_ms(text: str) -> int:
 
 class WorldEnv(Env):
     name = "world"
-    requires = (Requirement("kernel", 1, optional=True),)  # with a kernel, the mind's activity is mirrored
+    requires = (Requirement("kernel.events", 1, optional=True),)  # with a kernel, the mind's activity is mirrored
 
     def __init__(
         self,
@@ -168,7 +168,7 @@ class WorldEnv(Env):
     # ---- lifecycle -------------------------------------------------------------
     def bind(self, name: str, provider: Module | list[Module] | None) -> None:
         super().bind(name, provider)
-        if name == "kernel":
+        if name == "kernel.events":
             self._events = provider.events if provider is not None else None  # type: ignore[union-attr]
             if self.ctx is not None:
                 self._subscribe()

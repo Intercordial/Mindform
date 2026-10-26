@@ -224,6 +224,14 @@ def _prebuilt(args: Args) -> Module | None:
     raise ValueError("a pre-built member is not applied from the catalog")
 
 
+Applied = tuple[str, str]  # what an application is: (functor id, its arguments, serialized deterministically)
+
+
+def _key(a: Args) -> Applied:
+    """A member is replaced when its functor or its arguments change (a model, a route table, an override)."""
+    return a.functor, json.dumps(a.overrides, sort_keys=True, default=repr)
+
+
 class Mind:
     """The evaluator of a composition: builds the kernel, plans and applies the members, runs the wake loop."""
 
@@ -279,10 +287,12 @@ class Mind:
             log.error("%s: unreadable genome, using the operator's design: %s", self.name, exc)
             self.genome = Genome()
         self._config_mtime = self._mtime()
-        self._unavailable: set[str] = set()
-        self._failed_plan: tuple[Any, int] | None = None
+        self._unavailable: set[str] = set()  # planned members whose functor yields nothing in this run
+        self._silent_missing: set[str] = set()  # ... that were already reported before the config changed
+        self._failed_plan: tuple[Any, float, int] | None = None
         self._tuned: dict[str, object] = {}
         self._applied_genome = self.genome
+        self._pending_notes: list[str] = []  # told to the mind at its first wake boundary
         # pre-built members: the operator's extra modules and, when given, the backends (named here)
         self._extra: list[Module] = list(extra or [])
         self._routes: dict[str, str] | None = None
@@ -295,8 +305,9 @@ class Mind:
                 if not any(b is m for m in self._extra):
                     self._extra.append(b)
         # the composition
-        self._functors: dict[str, str] = {}  # instance name -> functor id, for the members the catalog built
-        built, _ = self._instantiate(self._plan())
+        self._applied: dict[str, Applied] = {}  # instance name -> what was applied, for the members the catalog built
+        built, missing, self._applied = self._instantiate(self._plan_or_fallback())
+        self._unavailable = set(missing)
         self.composition = self._compose(built)
         self.streams = self.env.streams()
         self.inbox = Inbox(self.streams)
@@ -343,8 +354,11 @@ class Mind:
 
     def planned_envs(self, genome: Genome | None = None) -> list[str]:
         """The environment names a genome yields under the operator's current config."""
-        available = list(self.config.get("envs.available", []))
-        return (genome if genome is not None else self.genome).effective_envs(self.config.envs, available)
+        return self._envs_of(genome, self.config)
+
+    def _envs_of(self, genome: Genome | None, config: MindConfig) -> list[str]:
+        available = list(config.get("envs.available", []))
+        return (genome if genome is not None else self.genome).effective_envs(config.envs, available)
 
     def codec_functor(self, genome: Genome | None = None) -> str:
         """How actions are encoded on the wire: the genome's choice once it has one, else the operator's."""
@@ -356,41 +370,92 @@ class Mind:
         excepted), under the current config and `genome` (default: the current one)."""
         return {name: a.functor for name, a in self._plan(genome).items()}
 
-    def _args(self, name: str, functor: str, overrides: dict[str, Any] | None = None) -> Args:
-        return Args(name, self.config, self.home, self.services, functor=functor, overrides=dict(overrides or {}))
+    def static_plan(self, genome: Genome | None = None) -> dict[str, Functor]:
+        """The whole plan typed for a static check (`Composite.check` / `Composite.resolve_plan`): the catalog's
+        functors for the planned members, the kernel, and the pre-built members typed by their classes — exactly
+        what a wake boundary composes."""
+        return self._static_plan(self._plan(genome))
 
-    def _plan(self, genome: Genome | None = None) -> dict[str, Args]:
-        """The plan with each application's arguments; sorted by instance name (deterministic)."""
+    def _args(self, name: str, functor: str, overrides: dict[str, Any] | None, config: MindConfig) -> Args:
+        return Args(name, config, self.home, self.services, functor=functor, overrides=dict(overrides or {}))
+
+    def _plan(self, genome: Genome | None = None, config: MindConfig | None = None) -> dict[str, Args]:
+        """The plan with each application's arguments; sorted by instance name (deterministic). Raises ValueError
+        for a malformed instance table or an instance name reserved for a kernel member."""
+        config = config if config is not None else self.config
         table: dict[str, Args] = {}
-        for name in self.planned_envs(genome):
-            functor, overrides = functor_of(self.config, name)
-            table[name] = self._args(name, functor, overrides)
-        table["organizer"] = self._args("organizer", "organizer")
-        table["codec"] = self._args("codec", self.codec_functor(genome))
+        for name in self._envs_of(genome, config):
+            functor, overrides = functor_of(config, name)
+            table[name] = self._args(name, functor, overrides, config)
+        table["organizer"] = self._args("organizer", "organizer", None, config)
+        table["codec"] = self._args("codec", self.codec_functor(genome), None, config)
         routes = self._routes
         if routes is None:
-            specs = {route: str(self.config.route_backend(route, self.profile)) for route in ROUTES}
+            specs = {route: str(config.route_backend(route, self.profile)) for route in ROUTES}
             routes = llm_names([(route, specs[route]) for route in ROUTES])
             for route, name in routes.items():
                 kind, _, model = specs[route].partition(":")
-                table.setdefault(name, self._args(name, kind, {"model": model} if model else {}))
-        table["router"] = self._args("router", "router", {"routes": dict(routes)})
-        table["harness"] = self._args("harness", "harness")
+                table.setdefault(name, self._args(name, kind, {"model": model} if model else {}, config))
+        table["router"] = self._args("router", "router", {"routes": dict(routes)}, config)
+        table["harness"] = self._args("harness", "harness", None, config)
         return dict(sorted(table.items()))
 
     def _static_plan(self, table: dict[str, Args]) -> dict[str, Functor]:
         """The plan typed for a static check: the catalog's functors, the kernel, and the pre-built members
-        typed by their classes."""
-        plan = {name: self.catalog.get(a.functor) for name, a in table.items()}
+        typed by their classes. Raises ValueError for an unknown functor."""
+        plan: dict[str, Functor] = {}
+        for name, a in table.items():
+            if a.functor not in self.catalog:
+                raise ValueError(f"member {name!r}: unknown functor {a.functor!r}")
+            plan[name] = self.catalog.get(a.functor)
         plan["kernel"] = KERNEL_FUNCTOR
         for m in self._extra:
             plan.setdefault(m.name, Functor(m.name, type(m), _prebuilt, kind=m.kind))
         return plan
 
-    def _instantiate(self, table: dict[str, Args]) -> tuple[list[Module], list[str]]:
-        """Apply the functors of a plan: (the members, the names whose functor yields nothing in this run)."""
+    def _checked_plan(self, genome: Genome | None = None) -> dict[str, Args]:
+        """The plan of `genome`, statically checked against the catalog (nothing instantiated). Raises
+        CompositionError, ValueError or KeyError."""
+        table = self._plan(genome)
+        Composite.check(self._static_plan(table), self.binds)
+        return table
+
+    def _plan_or_fallback(self) -> dict[str, Args]:
+        """The checked plan of the current genome. A stored genome that no longer composes under the operator's
+        configuration (e.g. an environment it added was taken out of `envs.available`) falls back to the latest
+        stored version that does — the operator's design at last — adopted as a new version; the mind is told
+        at its first wake boundary."""
+        try:
+            return self._checked_plan()
+        except (CompositionError, ValueError, KeyError) as exc:
+            if not self.genome.version:
+                raise
+            failed, why = self.genome.version, exc
+        log.error("%s: design v%d does not compose under the current configuration: %s", self.name, failed, why)
+        for v in [*reversed(self.genomes.versions()), 0]:
+            if v == failed:
+                continue
+            try:
+                genome, organizer = self.genomes.load(v)
+                table = self._checked_plan(genome)
+            except (GenomeError, CompositionError, ValueError, KeyError):
+                continue
+            reason = f"automatic rollback: v{failed} does not compose under the current configuration"
+            self._applied_genome = self.adopt_genome(replace(genome, reason=reason), organizer)
+            self.journal.event("genome_fallback", failed=failed, back=v, error=str(why))
+            self._pending_notes.append(
+                f"your design v{failed} could not be applied at start ({why}); you are back on design "
+                f"v{v or 'initial'} (as v{self.genome.version})"
+            )
+            return table
+        raise why
+
+    def _instantiate(self, table: dict[str, Args]) -> tuple[list[Module], list[str], dict[str, Applied]]:
+        """Apply the functors of a plan: (the members, the names whose functor yields nothing in this run, what
+        was applied by name). Nothing of the mind is changed: the caller adopts the result once it composes."""
         built: list[Module] = []
         missing: list[str] = []
+        applied: dict[str, Applied] = {}
         for name, a in table.items():
             if a.functor not in self.catalog:
                 raise ValueError(f"member {name!r}: unknown functor {a.functor!r}")
@@ -398,12 +463,17 @@ class Mind:
             if m is None:
                 missing.append(name)
                 continue
-            self._functors[name] = a.functor
+            applied[name] = _key(a)
             built.append(m)
-        return built, missing
+        return built, missing, applied
 
     def _compose(self, members: list[Module]) -> Composite:
         return Composite([self.kernel, *self._extra, *members], binds=self.binds)
+
+    def _restore_bindings(self) -> None:
+        """Bind the running members again as they were, with the explicit binds in force (not a new config's)."""
+        with contextlib.suppress(CompositionError):
+            Composite(self.composition.modules, binds=self.composition.binds)
 
     def _what(self, name: str, kind: str) -> str:
         return f"environment {name}" if kind == "env" else f"the {kind}"
@@ -411,7 +481,8 @@ class Mind:
     # ---- lifecycle -------------------------------------------------------------
     def _make_ctx(self, module: Module) -> ModuleContext:
         state = self.home.state_dir / module.name
-        state.mkdir(parents=True, exist_ok=True)
+        if isinstance(module, Env):  # only environments keep state; the kernel members get no directory
+            state.mkdir(parents=True, exist_ok=True)
         return ModuleContext(
             mind=self.name,
             emit=self.perceive,
@@ -446,21 +517,29 @@ class Mind:
         except OSError:
             return 0.0
 
-    def _reload_config(self) -> None:
+    def _reload_config(self) -> str | None:
         """The operator may edit mind.toml while the mind runs: members and parameters follow at the next wake
-        (a changed LLM route replaces the backend and the router)."""
+        (a changed LLM route replaces the backend and the router). A file that does not load, or whose instance
+        or bind tables are malformed, is refused as a whole: the running config is kept and the note returned."""
         mtime = self._mtime()
         if mtime == self._config_mtime:
-            return
+            return None
         self._config_mtime = mtime
         try:
             config = MindConfig.load(self.home.config_path)
+            apply_without(config, self.without)
+            binds_of(config)
+            self._plan(config=config)  # the instance table of the current genome under the new config
         except Exception as exc:  # noqa: BLE001 - a broken edit must not stop the mind
             log.error("%s: mind.toml could not be reloaded, keeping the running config: %s", self.name, exc)
-            return
-        apply_without(config, self.without)
+            self.journal.event("config_refused", error=str(exc))
+            return f"the configuration change was refused ({exc}); the running configuration is kept"
         self.config = config  # members built from now on use the new settings
+        # a changed configuration may make a member available (a fixed PATH, a new setting): try them again
+        self._silent_missing = set(self._unavailable)
+        self._unavailable.clear()
         self.journal.event("config_reloaded")
+        return None
 
     def tunables(self) -> dict[str, Tunable]:
         return {t.key: t for m in self.composition.modules for t in m.tunables()}
@@ -516,15 +595,14 @@ class Mind:
         rendering of the context. Raises GenomeError, PolicyError, CompositionError, or ValueError / OSError
         when a member cannot be built."""
         enabled, available = self.config.envs, list(self.config.get("envs.available", []))
-        genome = genome.checked(
-            enabled, available, self.tunables(), catalog=self.catalog, instances=self.plan(genome), binds=self.binds
-        )
+        table = self._plan(genome)
+        genome = genome.checked(enabled, available, self.tunables(), binds=self.binds, plan=self._static_plan(table))
         policy = parse_policy(organizer) if organizer is not None else None
         current = {m.name: m for m in self.composition.modules}
         members: list[Module] = []
         unavailable: list[str] = []
-        for name, a in self._plan(genome).items():
-            if name in current and self._functors.get(name) == a.functor:
+        for name, a in table.items():
+            if name in current and self._applied.get(name) == _key(a):
                 members.append(current[name])
                 continue
             built = self.catalog.apply(a.functor, a)
@@ -558,20 +636,27 @@ class Mind:
         )
 
     def _revert_genome(self, why: str) -> str | None:
-        """A genome that could not be applied falls back to the last one that was (as a new version)."""
+        """A genome that could not be applied falls back to the last one that was (as a new version). A stored
+        organizer policy that cannot be read is reported, not raised: the current policy is kept."""
         if self.genome.version == self._applied_genome.version:
             return None
         failed = self.genome.version
         back = replace(self._applied_genome, reason=f"automatic rollback: v{failed} could not be applied")
-        if self._applied_genome.version:
-            _, organizer = self.genomes.load(self._applied_genome.version)
-        else:
-            organizer = self.genomes.baseline()
+        trouble = ""
+        try:
+            if self._applied_genome.version:
+                _, organizer = self.genomes.load(self._applied_genome.version)
+            else:
+                organizer = self.genomes.baseline()
+        except (GenomeError, OSError) as exc:
+            log.error("%s: the organizer policy of v%d could not be read: %s", self.name, back.version, exc)
+            organizer = None
+            trouble = f"; its organizer policy could not be read ({exc}), so the current one is kept"
         saved = self.adopt_genome(back, organizer)
         self._applied_genome = saved
         return (
             f"your design v{failed} could not be applied ({why}); you are back on the previous design "
-            f"(v{saved.version})"
+            f"(v{saved.version}){trouble}"
         )
 
     def _tell_self(self, text: str) -> None:
@@ -582,9 +667,13 @@ class Mind:
     async def replan(self) -> list[str]:
         """Bring the composition in line with the operator's config and the genome. Runs between wakes only, so
         one wake always sees one fixed set of tools and streams. Returns notes (also told to the mind)."""
-        self._reload_config()
-        notes, ok = await self._replug()
-        if not ok and (back := self._revert_genome(notes[-1] if notes else "refused")):
+        notes = list(self._pending_notes)
+        self._pending_notes.clear()
+        if refused := self._reload_config():
+            notes.append(refused)
+        more, ok = await self._replug()
+        notes += more
+        if not ok and (back := self._revert_genome(more[-1] if more else "refused")):
             notes.append(back)
             more, _ = await self._replug()
             notes += more
@@ -602,32 +691,38 @@ class Mind:
 
     async def _replug(self) -> tuple[list[str], bool]:
         """Diff the whole composition (the kernel and pre-built members excepted) against the plan; a member
-        whose functor changed (e.g. the codec) is replaced. (notes, ok): ok is False when a wanted change was
-        refused or failed."""
-        table = {n: a for n, a in self._plan().items() if n not in self._unavailable}
+        whose functor or arguments changed (the codec, a model, a route table) is replaced. (notes, ok): ok is
+        False when a wanted change was refused or failed — and then nothing of the mind has changed: the applied
+        table, the members and their bindings are as they were."""
+        try:
+            table = {n: a for n, a in self._plan().items() if n not in self._unavailable}
+            binds = self.binds
+        except ValueError as exc:  # a malformed instance or bind table (of the config or a genome's instance)
+            return [f"the composition could not be planned: {exc}"], False
         current = {m.name: m for m in self.composition.modules}
         fixed = {self.kernel.name, *(m.name for m in self._extra)}
-        add = [n for n in table if n not in current or self._functors.get(n) != table[n].functor]
+        add = [n for n in table if n not in current or self._applied.get(n) != _key(table[n])]
         remove = [n for n in current if n not in fixed and (n not in table or n in add)]
         if not add and not remove:
             return [], True
-        plan = (tuple((n, a.functor) for n, a in table.items()), int(self._config_mtime * 1000) + self.genome.version)
+        plan = (tuple((n, _key(a)) for n, a in table.items()), self._config_mtime, self.genome.version)
         if plan == self._failed_plan:
             return [], True  # already tried and refused; wait for the next change
         notes: list[str] = []
         added: list[Module] = []
         try:
-            Composite.check(self._static_plan(table), self.binds)  # from the functors' types, before building
-            added, missing = self._instantiate({n: table[n] for n in add})
+            Composite.check(self._static_plan(table), binds)  # from the functors' types, before building
+            added, missing, applied = self._instantiate({n: table[n] for n in add})
             for name in missing:
                 self._unavailable.add(name)
-                kind = self.catalog.get(table[name].functor).kind
-                notes.append(f"{self._what(name, kind)} is not available in this run")
+                if name not in self._silent_missing:
+                    kind = self.catalog.get(table[name].functor).kind
+                    notes.append(f"{self._what(name, kind)} is not available in this run")
             keep = [m for m in self.composition.modules if m.name not in remove]
-            new = Composite([*keep, *added], binds=self.binds)
+            new = Composite([*keep, *added], binds=binds)
         except (CompositionError, ValueError, KeyError) as exc:
             self._failed_plan = plan
-            self._functors = {n: f for n, f in self._functors.items() if n in current}
+            self._restore_bindings()
             log.error("%s: composition change refused: %s", self.name, exc)
             self.journal.event("replan_failed", add=add, remove=remove, error=str(exc))
             change = f"add {add or '-'}, remove {remove or '-'}"
@@ -642,9 +737,7 @@ class Mind:
             for m in reversed(started):
                 with contextlib.suppress(Exception):
                     await m.stop()
-            with contextlib.suppress(CompositionError):
-                Composite(self.composition.modules, binds=self.binds)  # restore the running modules' bindings
-            self._functors = {n: f for n, f in self._functors.items() if n in current}
+            self._restore_bindings()
             if not isinstance(exc, Exception):
                 raise  # cancelled (the mind is stopping): cleaned up, now let it through
             self._failed_plan = plan
@@ -656,7 +749,8 @@ class Mind:
                 with contextlib.suppress(Exception):
                     await m.stop()
         self.composition = new
-        self._functors = {m.name: f for m in new.modules if (f := self._functors.get(m.name))}
+        merged = {**self._applied, **applied}
+        self._applied = {m.name: k for m in new.modules if (k := merged.get(m.name))}
         self.streams = self.env.streams()
         self.gate.streams = self.streams
         lost = self.inbox.set_streams(self.streams)

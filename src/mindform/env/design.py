@@ -1,8 +1,8 @@
 """Design environment: the Redesign functor, MIND -> MIND (docs/design/M6.md §4.4).
 
 A mind is its kernel applied to its genome. This module is parameterized by the
-mind's kernel (`requires = kernel`: the `KernelProto` interface is its whole
-power, [S-5]) and lets the mind change its own genome: which environments it
+mind's kernel (`requires = kernel.design`: the `KernelDesign` interface is its
+whole power, [S-5]) and lets the mind change its own genome: which environments it
 has (from what the operator made available), bounded tunables, the action
 encoding (codec) and its context organizer policy.
 
@@ -30,7 +30,7 @@ from typing import Any
 from mindform.env.base import ActionError, ActionSpec, Env, Requirement, schema
 from mindform.env.compose import CompositionError
 from mindform.genome import CODECS, PINNED, Genome, GenomeError
-from mindform.kernel import KernelProto
+from mindform.kernel import KernelDesign
 from mindform.module import Module
 from mindform.organizer import PolicyError
 from mindform.perception import Trust
@@ -51,22 +51,22 @@ class Proposal:
 
 class DesignEnv(Env):
     name = "design"
-    requires = (Requirement("kernel", 1),)
+    requires = (Requirement("kernel.design", 1),)
 
     def __init__(self) -> None:
         super().__init__()
-        self._kernel: KernelProto | None = None
+        self._kernel: KernelDesign | None = None
         self.proposals: dict[str, Proposal] = {}
         self._n = 0
         self._commits: list[float] = []
 
     def bind(self, name: str, provider: Module | list[Module] | None) -> None:
         super().bind(name, provider)
-        if name == "kernel":
+        if name == "kernel.design":
             self._kernel = provider  # type: ignore[assignment]
 
     @property
-    def kernel(self) -> KernelProto:
+    def kernel(self) -> KernelDesign:
         if self._kernel is None:
             raise ActionError("the design environment is not bound to a mind's kernel")
         return self._kernel
@@ -134,8 +134,8 @@ class DesignEnv(Env):
 
     # ---- helpers -----------------------------------------------------------------------
     def _kernel_lists(self) -> tuple[list[str], list[str]]:
-        config = self.kernel.config
-        return config.envs, list(config.get("envs.available", []))
+        enabled, available = self.kernel.env_lists()
+        return list(enabled), list(available)
 
     def _envs_now(self) -> list[str]:
         return [s.name for s in self.kernel.members() if s.kind == "env"]
@@ -213,8 +213,8 @@ class DesignEnv(Env):
             "organizer: ontology file organizer.toml (read it with self__read)",
         ]
         history = []
-        for v in k.genomes.versions()[-8:]:
-            old, _ = k.genomes.load(v)
+        for v in k.genome_versions()[-8:]:
+            old, _ = k.genome_version(v)
             history.append(f"v{v}: {old.reason or '-'}")
         if history:
             lines.append("history: " + " | ".join(history))
@@ -280,7 +280,7 @@ class DesignEnv(Env):
         self._rate_limit()
         k = self.kernel
         try:
-            old, organizer = k.genomes.load(int(args.get("version", 0)))
+            old, organizer = k.genome_version(int(args.get("version", 0)))
         except GenomeError as exc:
             raise ActionError(str(exc)) from None
         reason = str(args.get("reason") or "").strip()[:300] or f"rollback to v{old.version}"

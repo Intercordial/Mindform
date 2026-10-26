@@ -176,13 +176,13 @@ class WakeInput:
 
 
 class Organizer(Module):
-    """A module of kind "organizer" over the kernel (ontology, history, clock) and all environments (`env*`).
-    Built directly, `Organizer(ontology, env, history, clock)` takes what the bindings would give it."""
+    """A module of kind "organizer" over the kernel's services (ontology, history, clock) and all environments
+    (`env*`). Built directly, `Organizer(ontology, env, history, clock)` takes what the bindings would give it."""
 
     kind = "organizer"
     name = "organizer"
     provides = (ORGANIZER,)
-    requires = (Requirement("kernel", 1), Requirement("env", 1, many=True))
+    requires = (Requirement("kernel.services", 1), Requirement("env", 1, many=True))
 
     def __init__(
         self,
@@ -201,7 +201,7 @@ class Organizer(Module):
 
     def bind(self, name: str, provider: Module | list[Module] | None) -> None:
         super().bind(name, provider)
-        if name == "kernel" and provider is not None:
+        if name == "kernel.services" and provider is not None:
             self.ontology, self.history, self.clock = provider.ontology, provider.history, provider.clock  # type: ignore[attr-defined]
         elif name == "env":
             self.env = Composite.view(provider if isinstance(provider, list) else [])

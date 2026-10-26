@@ -10,18 +10,23 @@
   same provider. A composition must contain every dependency of every member,
   and members start in dependency order (a DAG) and stop in reverse.
 - A plan (instance name -> functor) can be checked statically from the
-  functors' types alone, before anything is instantiated (`Composite.check`);
-  only the Protocol check needs instances.
+  functors' types alone, before anything is instantiated (`Composite.check`,
+  `Composite.resolve_plan`); only the Protocol check needs instances.
+- Forming a composition is all or nothing: the members are bound only after
+  every requirement resolved and every member accepted its providers
+  (`Module.check_bindings`); if a bind still fails, the bindings the members
+  had before are restored.
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from mindform.env.base import ActionResult, ActionSpec, Env, EnvContext, Interface, Requirement
-from mindform.module import Module, Signature, bound_members, check_name
+from mindform.module import Module, Signature, bound_members, check_name, reserved_kind
 from mindform.perception import StreamSpec
 
 if TYPE_CHECKING:
@@ -110,6 +115,15 @@ def _req(req: Requirement) -> str:
     return f"{req.name} v{req.version}"
 
 
+def _check_reserved(name: str, kind: str) -> None:
+    """The kernel members' instance names belong to their kinds: no environment may be named `codec`."""
+    expected = reserved_kind(name)
+    if expected is not None and kind != expected:
+        raise CompositionError(
+            f"instance name {name!r} is reserved for the mind's {expected} member; a {kind} cannot take it"
+        )
+
+
 def _members(binding: Any) -> list[Any]:
     return binding if isinstance(binding, list) else ([] if binding is None else [binding])
 
@@ -144,7 +158,8 @@ class Composite:
     ) -> None:
         """Form a composition. With bind=False it is only checked (a dry run): members are not bound.
         `binds` names providers explicitly ({(instance, interface): provider instance}) where the interface
-        search would be ambiguous."""
+        search would be ambiguous. Binding is all or nothing: nothing is bound before every check passed, and a
+        bind that fails leaves every member with the bindings it had."""
         flat: list[Module] = []
         for m in modules:
             flat.extend(m.modules if isinstance(m, Composite) else [m])
@@ -154,6 +169,7 @@ class Composite:
                 if names[m.name] is m:
                     continue  # the same module listed twice is idempotent
                 raise CompositionError(f"namespace conflict: two modules are named {m.name!r}")
+            _check_reserved(m.name, m.kind)
             names[m.name] = m
         self.modules: list[Module] = list(names.values())
         self.binds: Binds = dict(binds or {})
@@ -161,10 +177,29 @@ class Composite:
         self._check_deps(bindings)
         self.modules = _topo_order(self.modules, lambda m: self._deps(m, bindings))
         self.bindings = bindings
+        for m in self.modules:  # every member may refuse its providers, before any member is touched
+            m.check_bindings({iface: p for (name, iface), p in bindings.items() if name == m.name})
         if bind:  # only a composition that checks out touches its members
-            by_name = {m.name: m for m in self.modules}
+            self._bind_all(bindings)
+
+    def _bind_all(self, bindings: dict[tuple[str, str], Binding]) -> None:
+        """Bind every member; if one bind fails, restore the bindings every touched member had before."""
+        by_name = {m.name: m for m in self.modules}
+        before = {name: dict(m.bound) for name, m in by_name.items()}
+        touched: list[str] = []
+        try:
             for (module, iface), provider in sorted(bindings.items()):
+                if module not in touched:
+                    touched.append(module)
                 by_name[module].bind(iface, provider)
+        except BaseException:
+            for name in reversed(touched):
+                m, old = by_name[name], before[name]
+                for iface, provider in old.items():
+                    with contextlib.suppress(Exception):
+                        m.bind(iface, provider)
+                m.bound = dict(old)
+            raise
 
     @classmethod
     def view(cls, modules: Iterable[Module]) -> Composite:
@@ -193,20 +228,40 @@ class Composite:
 
     @staticmethod
     def check(plan: dict[str, Functor], binds: Binds | None = None) -> None:
-        """Statically check a plan (instance name -> functor) from the functors' types alone: names, missing,
-        ambiguous and wrong-version providers, explicit binds and the dependency DAG. Protocols need instances
-        and are checked when the composition is formed. Raises CompositionError."""
-        members: list[_Static] = []
-        for name, f in sorted(plan.items()):
-            requires, provides = f.type()
-            members.append(_Static(check_name("module", name), provides, requires))
-        bindings = _resolve(members, binds or {}, structural=False)
+        """Statically check a plan (instance name -> functor) from the functors' types alone: names (the kernel
+        members' names are reserved for their kinds), missing, ambiguous and wrong-version providers, explicit
+        binds and the dependency DAG. Protocols need instances and are checked when the composition is formed.
+        Raises CompositionError."""
+        members, bindings = Composite._resolve_plan(plan, binds)
         by_name = {m.name: m for m in members}
 
         def deps_of(m: _Static) -> list[_Static]:
             return [by_name[p.name] for (name, _), b in bindings.items() if name == m.name for p in _members(b)]
 
         _topo_order(members, deps_of)
+
+    @staticmethod
+    def resolve_plan(plan: dict[str, Functor], binds: Binds | None = None) -> dict[tuple[str, str], Any]:
+        """The bindings a plan resolves to from the functors' types alone: {(instance, interface): provider
+        instance name, None for an absent optional requirement, or the sorted names of a `many` requirement's
+        providers}. What the composition of the plan's instances binds, provider for provider (the structural
+        check aside). Raises CompositionError like `check`."""
+        _, bindings = Composite._resolve_plan(plan, binds)
+        out: dict[tuple[str, str], Any] = {}
+        for key, b in bindings.items():
+            out[key] = [p.name for p in b] if isinstance(b, list) else (None if b is None else b.name)
+        return out
+
+    @staticmethod
+    def _resolve_plan(
+        plan: dict[str, Functor], binds: Binds | None
+    ) -> tuple[list[_Static], dict[tuple[str, str], Any]]:
+        members: list[_Static] = []
+        for name, f in sorted(plan.items()):
+            requires, provides = f.type()
+            _check_reserved(check_name("module", name), f.kind)
+            members.append(_Static(name, provides, requires))
+        return members, _resolve(members, binds or {}, structural=False)
 
     # ---- signature -------------------------------------------------------
     def get(self, name: str) -> Module | None:

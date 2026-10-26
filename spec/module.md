@@ -31,20 +31,30 @@ environments; every `Env` provides `env v1` by its base class):
 
 | Member | kind | provides | requires |
 |---|---|---|---|
-| `Kernel` | kernel | `kernel v1` (`KernelProto`) | — |
-| `Organizer` | organizer | `organizer v1` | `kernel`, `env*` |
+| `Kernel` | kernel | `kernel.events v1` (`KernelEvents`), `kernel.services v1` (`KernelServices`), `kernel.design v1` (`KernelDesign`) | — |
+| `Organizer` | organizer | `organizer v1` | `kernel.services`, `env*` |
 | `NativeCodec` / `MetaCodec` | codec | `codec v1` | — |
 | `AnthropicBackend` / `DeepSeekBackend` / `FakeBackend` | llm | `llm v1` | — |
 | `Router` | router | `router v1` | `llm*` (the route table picks instances) |
-| `Harness` | harness | `harness v1` | `kernel`, `organizer`, `codec`, `router`, `env*` |
-| `DesignEnv` | env | `env v1` | `kernel` |
-| `WorldEnv` / `XirangEnv` | env | `env v1` | `identity` (xirang); `kernel` (optional, mirrors events) |
+| `Harness` | harness | `harness v1` | `kernel.services`, `kernel.events`, `organizer`, `codec`, `router`, `env*` |
+| `DesignEnv` | env | `env v1` | `kernel.design` |
+| `WorldEnv` / `XirangEnv` | env | `env v1` | `identity` (xirang); `kernel.events` (optional, mirrors events) |
 | other environments | env | `env v1` | as declared ([environment.md](environment.md)) |
 
-The `kernel` interface is exactly the power of the design environment ([G-1]):
-what `KernelProto` exposes is all a member can do to the mind that owns it.
-Services outside any mind (the shared world, the relay, a gateway) are not
-modules; they are constants in the functor's arguments.
+The kernel is one member with three interfaces, each the power one kind of
+member needs and nothing more: `kernel.events` is the mind's status / thought /
+action event stream (what a presentation layer mirrors); `kernel.services` is
+what running a wake needs (the mind's name, clock, ontology, history, journal,
+ledger, read access to its settings, the wake in progress); `kernel.design` is
+the genome and what may be done with it (plan, bounds, adopt, dry-run, the
+stored versions, the members' signatures, a read-only view of the operator's
+environment lists). The `kernel.design` interface is exactly the power of the
+design environment ([G-1]): what `KernelDesign` exposes is all the mind can do
+to its own design. No interface hands a member the mutable configuration or
+another member. Services outside any mind (the shared world, the relay, a
+gateway) are not modules; they are constants in the functor's arguments.
+The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
+`harness`, `llm` / `llm_*`) are reserved for members of those kinds.
 
 - **[S-1]** A signature is data: name, version, kind, provided interfaces,
   required interfaces and tunables (an environment's also its actions and
@@ -68,7 +78,7 @@ modules; they are constants in the functor's arguments.
   backends, router, harness and the environments are members of the same
   composition, and the wake loop is its evaluator. Everything a member gets
   from the mind comes from its context or its bindings, and nothing else; the
-  design environment's power is the `kernel` interface.
+  design environment's power is the `kernel.design` interface.
 - **[S-6]** A plan (instance name -> functor id, plus explicit bindings) can be
   checked statically from the catalog alone — name conflicts, missing,
   ambiguous and wrong-version requirements, and dependency cycles — without
@@ -76,7 +86,10 @@ modules; they are constants in the functor's arguments.
   that does not compose is rejected when it is proposed.
 - **[S-7]** Hot-plug ([E-9]) applies to every member except the kernel, and
   still only at wake boundaries with the same checks and rollback; a change
-  of codec is the replacement of one member.
+  of codec is the replacement of one member, and so is a change of a member's
+  arguments (a model, a route table). A refused or failed change leaves every
+  member and every binding as it was: a composition binds its members all or
+  nothing, after every member accepted its providers.
 - **[S-8]** A mind's composition can be reported deterministically at two
   levels: the functor catalog (types) and the current composition (instances
   with their bindings, start order, full signatures and genome version). The

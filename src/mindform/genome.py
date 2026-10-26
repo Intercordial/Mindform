@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 import tomli_w
 
 if TYPE_CHECKING:
-    from mindform.catalog import Catalog
+    from mindform.catalog import Catalog, Functor
 
 CODECS = ("native", "meta")
 PINNED = ("time", "user", "self", "design")  # never removed by the mind (design keeps redesign reachable)
@@ -112,6 +112,7 @@ class Genome:
         catalog: Catalog | None = None,
         instances: dict[str, str] | None = None,
         binds: dict[tuple[str, str], str] | None = None,
+        plan: dict[str, Functor] | None = None,
     ) -> Genome:
         """Type-check against the kernel's bounds; returns the genome with normalized values.
 
@@ -119,7 +120,9 @@ class Genome:
         (names, dependencies, versions, explicit `binds`, DAG) from the functors' types, before anything is
         instantiated: adding `social` without `identity` fails here. `instances` maps instance names to functor
         ids: renamed instances (`[envs.instances]`) and, from a mind, its whole plan (the kernel members); the
-        kernel itself is always a member. Names the catalog does not know (extra modules) are left out.
+        kernel itself is always a member. Names the catalog does not know (extra modules) are left out. A mind
+        passes its full typed `plan` instead (`Mind.static_plan(genome)`: the catalog's functors, the kernel and
+        its pre-built members), so the proposal is checked against exactly what the wake boundary composes.
         """
         allowed = set(enabled) | set(available)
         for e in self.envs_added:
@@ -138,8 +141,7 @@ class Genome:
             if key not in tunables:
                 raise GenomeError(f"unknown tunable {key!r} (tunables: {', '.join(sorted(tunables)) or 'none'})")
             values[key] = tunables[key].check(value)
-        if catalog is not None:
-            from mindform.env.compose import Composite
+        if plan is None and catalog is not None:
             from mindform.kernel import KERNEL_FUNCTOR
 
             table = dict(instances or {})
@@ -147,6 +149,9 @@ class Genome:
                 table.setdefault(n, n)
             plan = {n: catalog.get(f) for n, f in table.items() if f in catalog}
             plan.setdefault("kernel", KERNEL_FUNCTOR)
+        if plan is not None:
+            from mindform.env.compose import Composite
+
             try:
                 Composite.check(plan, binds)
             except ValueError as exc:  # CompositionError

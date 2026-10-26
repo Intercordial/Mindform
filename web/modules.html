@@ -6,7 +6,8 @@
 <title>Mindform modules</title>
 <!--
   The module visualization ([S-8]): one file, no build, no network beyond the JSON it reads.
-  Source: ?src=<url> (default /modules.json, served by `mindform up` next to the studio), a file, or pasted text.
+  Source: ?src=<same-origin url> (default /modules.json, served by `mindform up` next to the studio), a file, or
+  pasted text. Every value of the report, numbers included, goes through esc() before it reaches innerHTML.
   Views: the type layer (interfaces as nodes, functors as arrows requires -> provides), the instance layer
   (instances grouped kernel / env / interaction, bindings as edges, services outside the composition) and the
   signature panel of the selected instance or functor.
@@ -119,9 +120,13 @@ function setData(json, label) {
   $("err").textContent = ""; render();
 }
 function fail(msg) { $("err").textContent = msg; }
+function sameOrigin(url) { // a report runs in this origin (with its token): only this origin may supply one
+  try { const u = new URL(url, location.href); return u.origin === location.origin && u.protocol === location.protocol; } catch (e) { return false; }
+}
 async function loadUrl(url) {
+  if (!sameOrigin(url)) return fail(`not loading ${url}: only same-origin URLs (a path, or ${location.origin}) are fetched. Use the file picker or paste the JSON.`);
   const token = new URLSearchParams(location.search).get("token");
-  if (token && !/^https?:/.test(url)) url += (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token);
+  if (token) url += (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token);
   try { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); setData(await r.json(), url); }
   catch (e) { fail(`could not load ${url}: ${e.message}. Use the file picker or paste the JSON.`); }
 }
@@ -257,7 +262,7 @@ function drawInstances(report) {
   const total = { w: compBox.w + 8, h: services.length ? sy + nodeH + 12 : compBox.y + compBox.h + 8 };
   let s = svgOpen(total.w, total.h);
   s += `<rect class="box" x="${compBox.x}" y="${compBox.y}" width="${compBox.w}" height="${compBox.h}" rx="10"/>`;
-  s += `<text class="box-title" x="${compBox.x + 10}" y="${compBox.y + 15}">composition of ${esc(report.mind || state.mind)} · genome v${report.genome.version} · codec ${esc(report.genome.codec)} · ${comp.instances.length} instances in start order</text>`;
+  s += `<text class="box-title" x="${compBox.x + 10}" y="${compBox.y + 15}">composition of ${esc(report.mind || state.mind)} · genome v${esc(report.genome.version)} · codec ${esc(report.genome.codec)} · ${esc(comp.instances.length)} instances in start order</text>`;
   for (const b of bands) s += `<rect class="group" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="8"/><text class="group-title" x="${b.x + 10}" y="${b.y + 14}">${b.name}</text>`;
   if (services.length) s += `<text class="box-title" x="14" y="${sy - 8}">services outside the composition (constants in the functors' arguments)</text>`;
   for (const b of comp.bindings) {
@@ -277,41 +282,41 @@ function drawInstances(report) {
 
 // ---- the signature panel ------------------------------------------------------------------------------
 function kv(rows) { return `<table>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join("")}</table>`; }
-const reqText = (r) => `${esc(r.name)} v${r.version}${r.many ? '<span class="badge">many</span>' : ""}${r.optional ? '<span class="badge">optional</span>' : ""}`;
+const reqText = (r) => `${esc(r.name)} v${esc(r.version)}${r.many ? '<span class="badge">many</span>' : ""}${r.optional ? '<span class="badge">optional</span>' : ""}`;
 function panelInstance(report, inst) {
   const bound = new Map(report.composition.bindings.filter((b) => b.instance === inst.name).map((b) => [b.interface, b.to]));
   const show = (t) => (t == null ? "<i>none</i>" : Array.isArray(t) ? (t.length ? t.map(esc).join(", ") : "<i>[]</i>") : esc(t));
   let h = `<h2>${esc(inst.name)} <span class="kind" style="background:${color(inst.kind === "env" ? groupOf(inst) : inst.kind)}">${esc(inst.kind)}</span></h2>`;
-  h += kv([["functor", esc(inst.functor || "—")], ["class", `<code>${esc(inst.cls || "")}</code>`], ["version", inst.version], ["start order", report.composition.order.indexOf(inst.name) + 1 + " / " + report.composition.order.length]]);
-  h += `<h3>provides</h3>${inst.provides.map((p) => `<div>${esc(p.name)} v${p.version}${p.protocol ? ` <code>${esc(p.protocol)}</code>` : ""}</div>`).join("") || "<i>nothing</i>"}`;
+  h += kv([["functor", esc(inst.functor || "—")], ["class", `<code>${esc(inst.cls || "")}</code>`], ["version", esc(inst.version)], ["start order", esc(report.composition.order.indexOf(inst.name) + 1 + " / " + report.composition.order.length)]]);
+  h += `<h3>provides</h3>${inst.provides.map((p) => `<div>${esc(p.name)} v${esc(p.version)}${p.protocol ? ` <code>${esc(p.protocol)}</code>` : ""}</div>`).join("") || "<i>nothing</i>"}`;
   h += `<h3>requires</h3>${inst.requires.map((r) => `<div>${reqText(r)} → ${show(bound.get(r.name))}</div>`).join("") || "<i>nothing</i>"}`;
   const dependents = report.composition.bindings.filter((b) => (Array.isArray(b.to) ? b.to.includes(inst.name) : b.to === inst.name));
   if (dependents.length) h += `<h3>bound into</h3>${dependents.map((b) => `<div>${esc(b.instance)}.${esc(b.interface)}</div>`).join("")}`;
-  if (inst.tunables && inst.tunables.length) h += `<h3>tunables</h3><table><tr><th>name</th><th>default</th><th>range</th><th>now</th></tr>${inst.tunables.map((t) => `<tr><td>${esc(t.name)}<br><small>${esc(t.description || "")}</small></td><td>${t.default}</td><td>${t.minimum}–${t.maximum}</td><td>${report.genome.tunables[`${t.env}.${t.name}`] ?? "—"}</td></tr>`).join("")}</table>`;
-  if (inst.actions && inst.actions.length) h += `<h3>actions (${inst.actions.length})</h3>` + inst.actions.map((a) => {
+  if (inst.tunables && inst.tunables.length) h += `<h3>tunables</h3><table><tr><th>name</th><th>default</th><th>range</th><th>now</th></tr>${inst.tunables.map((t) => `<tr><td>${esc(t.name)}<br><small>${esc(t.description || "")}</small></td><td>${esc(t.default)}</td><td>${esc(t.minimum)}–${esc(t.maximum)}</td><td>${esc(report.genome.tunables[`${t.env}.${t.name}`] ?? "—")}</td></tr>`).join("")}</table>`;
+  if (inst.actions && inst.actions.length) h += `<h3>actions (${esc(inst.actions.length)})</h3>` + inst.actions.map((a) => {
     const props = a.params && a.params.properties ? Object.keys(a.params.properties) : [];
     const req = new Set((a.params && a.params.required) || []);
     return `<details><summary><code>${esc(inst.name)}.${esc(a.name)}</code>(${props.map((p) => (req.has(p) ? esc(p) : `<i>${esc(p)}?</i>`)).join(", ")})${a.confirm ? '<span class="badge">confirm</span>' : ""}</summary><div>${esc(a.description)}</div><pre>${esc(JSON.stringify(a.params, null, 1))}</pre></details>`;
   }).join("");
-  if (inst.streams && inst.streams.length) h += `<h3>streams (${inst.streams.length})</h3><table><tr><th>name</th><th>modality</th><th>overflow</th><th>wake</th></tr>${inst.streams.map((s) => `<tr><td>${esc(s.name)}${s.interactive ? '<span class="badge">interactive</span>' : ""}<br><small>${esc(s.description || "")}</small></td><td>${esc(s.modality)}</td><td>${esc(s.overflow)}</td><td>${s.wake ? "yes" : "no"}</td></tr>`).join("")}</table>`;
+  if (inst.streams && inst.streams.length) h += `<h3>streams (${esc(inst.streams.length)})</h3><table><tr><th>name</th><th>modality</th><th>overflow</th><th>wake</th></tr>${inst.streams.map((s) => `<tr><td>${esc(s.name)}${s.interactive ? '<span class="badge">interactive</span>' : ""}<br><small>${esc(s.description || "")}</small></td><td>${esc(s.modality)}</td><td>${esc(s.overflow)}</td><td>${s.wake ? "yes" : "no"}</td></tr>`).join("")}</table>`;
   return h;
 }
 function panelFunctor(report, f) {
   const instances = report.composition.instances.filter((i) => i.functor === f.id).map((i) => i.name);
   let h = `<h2>${esc(f.id)} <span class="kind" style="background:${color(f.kind)}">${esc(f.kind)} functor</span></h2>`;
-  h += kv([["type", `(${f.requires.map(reqText).join(", ")}) → (${f.provides.map((p) => esc(p.name) + " v" + p.version).join(", ")})`], ["class", `<code>${esc(f.cls)}</code>`], ["config keys", f.config.length ? f.config.map((c) => `<code>${esc(c)}</code>`).join(" ") : "<i>none</i>"], ["instances", instances.length ? instances.map(esc).join(", ") : "<i>none in this composition</i>"]]);
+  h += kv([["type", `(${f.requires.map(reqText).join(", ")}) → (${f.provides.map((p) => esc(p.name) + " v" + esc(p.version)).join(", ")})`], ["class", `<code>${esc(f.cls)}</code>`], ["config keys", f.config.length ? f.config.map((c) => `<code>${esc(c)}</code>`).join(" ") : "<i>none</i>"], ["instances", instances.length ? instances.map(esc).join(", ") : "<i>none in this composition</i>"]]);
   return h;
 }
 function panelInterface(report, i) {
-  return `<h2>${esc(i.name)} v${i.version} <span class="kind" style="background:${color("other")}">interface</span></h2>` + kv([["protocol", i.protocol ? `<code>${esc(i.protocol)}</code>` : "<i>none (nominal)</i>"], ["provided by", i.providers.map(esc).join(", ") || "<i>no functor</i>"], ["required by", i.requirers.map(esc).join(", ") || "<i>no functor</i>"]]);
+  return `<h2>${esc(i.name)} v${esc(i.version)} <span class="kind" style="background:${color("other")}">interface</span></h2>` + kv([["protocol", i.protocol ? `<code>${esc(i.protocol)}</code>` : "<i>none (nominal)</i>"], ["provided by", i.providers.map(esc).join(", ") || "<i>no functor</i>"], ["required by", i.requirers.map(esc).join(", ") || "<i>no functor</i>"]]);
 }
 function panelAbsent(name) { return `<h2>${esc(name)} <span class="kind" style="background:${color("other")}">absent</span></h2><p>Planned by the configuration, but its functor yielded nothing in this run (for example the world environments without a shared studio, or <code>claude_code</code> without the CLI).</p>`; }
 function panelService(name) { return `<h2>${esc(name)} <span class="kind" style="background:${color("service")}">service</span></h2><p>A service of the house outside any mind's composition: a constant in the functors' arguments, not a module (the shared world, the message relay, the owner's chat frontends, the heartbeat override).</p>`; }
 function panelOverview(report) {
   const c = report.composition, g = report.genome;
-  let h = `<h2>${esc(report.mind || state.mind)}</h2>` + kv([["instances", c.instances.length], ["bindings", c.bindings.length], ["absent", c.absent && c.absent.length ? c.absent.map(esc).join(", ") : "<i>none</i>"], ["services", c.services.length ? c.services.map(esc).join(", ") : "<i>none</i>"], ["functors", report.catalog.length]]);
-  h += `<h3>genome</h3>` + kv([["version", g.version], ["codec", esc(g.codec)], ["envs added", g.envs_added.map(esc).join(", ") || "<i>none</i>"], ["envs removed", g.envs_removed.map(esc).join(", ") || "<i>none</i>"], ["tunables", Object.keys(g.tunables).length ? Object.entries(g.tunables).map(([k, v]) => `<code>${esc(k)}</code>=${v}`).join(" ") : "<i>defaults</i>"], ["reason", esc(g.reason || "—")]]);
-  if (report.genomes) h += `<h3>versions</h3><p>${report.genomes.length} earlier versions in the report (diff not shown).</p>`;
+  let h = `<h2>${esc(report.mind || state.mind)}</h2>` + kv([["instances", esc(c.instances.length)], ["bindings", esc(c.bindings.length)], ["absent", c.absent && c.absent.length ? c.absent.map(esc).join(", ") : "<i>none</i>"], ["services", c.services.length ? c.services.map(esc).join(", ") : "<i>none</i>"], ["functors", esc(report.catalog.length)]]);
+  h += `<h3>genome</h3>` + kv([["version", esc(g.version)], ["codec", esc(g.codec)], ["envs added", g.envs_added.map(esc).join(", ") || "<i>none</i>"], ["envs removed", g.envs_removed.map(esc).join(", ") || "<i>none</i>"], ["tunables", Object.keys(g.tunables).length ? Object.entries(g.tunables).map(([k, v]) => `<code>${esc(k)}</code>=${esc(v)}`).join(" ") : "<i>defaults</i>"], ["reason", esc(g.reason || "—")]]);
+  if (report.genomes) h += `<h3>versions</h3><p>${esc(report.genomes.length)} earlier versions in the report (diff not shown).</p>`;
   return h + `<p style="color:var(--muted)">Click a node for its signature.</p>`;
 }
 function renderPanel() {

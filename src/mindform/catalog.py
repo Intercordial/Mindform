@@ -6,6 +6,10 @@ view) and yields a new module every time (generative): the same functor may be
 applied several times in one composition under different instance names. A
 plan (instance name -> functor id) can be checked statically from the functors'
 types alone (`Composite.check`).
+
+Constructors must be inert: applying a functor builds an object and nothing
+else — no connection, process, file or subscription until `start` (a dry run
+instantiates a whole composition without starting it, and discards it).
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from mindform.env.compose import Binds, Composite
-from mindform.module import Interface, Module, Requirement, check_name
+from mindform.module import Interface, Module, Requirement, check_name, reserved_kind
 
 if TYPE_CHECKING:
     from mindform.config import MindConfig
@@ -54,7 +58,7 @@ class Args:
 class Functor:
     id: str
     cls: type[Module]  # the result class: the static signature (the functor's type) comes from it
-    make: Callable[[Args], Module | None]  # None: not available in this run (e.g. no shared world)
+    make: Callable[[Args], Module | None]  # inert; None: not available in this run (e.g. no shared world)
     kind: str = "env"  # "env" | "organizer" | "codec" | "llm" | "router" | "harness" | "kernel"
     config: tuple[str, ...] = ()  # the configuration keys it reads (documentation and visualization)
 
@@ -108,24 +112,45 @@ class Catalog:
 
 # ---- the instance table of a config ---------------------------------------------------------------
 def functor_of(config: MindConfig, name: str) -> tuple[str, dict[str, Any]]:
-    """(functor id, per-instance overrides) of instance `name`: `[envs.instances.<name>]` if declared, else the
-    name is the functor id."""
-    spec = config.get(f"envs.instances.{name}") or {}
+    """(functor id, per-instance overrides) of environment instance `name`: `[envs.instances.<name>]` if
+    declared, else the name is the functor id. Raises ValueError (naming the key) for a malformed table or an
+    instance name reserved for a kernel member."""
+    if not isinstance(name, str):
+        raise ValueError(f"[envs] instance names must be strings, not {name!r}")
+    if (kind := reserved_kind(name)) is not None:
+        raise ValueError(f"[envs] {name}: this instance name is reserved for the mind's {kind} member")
+    table = config.get("envs.instances")
+    if table is not None and not isinstance(table, dict):
+        raise ValueError("[envs.instances]: expected a table of instances")
+    spec = (table or {}).get(name) or {}
     if not isinstance(spec, dict):
-        raise ValueError(f"[envs.instances] {name}: expected a table with a 'functor' key")
-    return str(spec.get("functor", name)), {k: v for k, v in spec.items() if k != "functor"}
+        raise ValueError(f"[envs.instances] {name}: expected a table with a 'functor' key, not {spec!r}")
+    functor = spec.get("functor", name)
+    if not isinstance(functor, str):
+        raise ValueError(f"[envs.instances] {name}.functor: expected a functor id (a string), not {functor!r}")
+    return functor, {k: v for k, v in spec.items() if k != "functor"}
 
 
 def instances_of(config: MindConfig, names: list[str]) -> dict[str, str]:
-    """Instance name -> functor id for the planned `names`."""
+    """Instance name -> functor id for the planned `names` (validated like `functor_of`)."""
     return {n: functor_of(config, n)[0] for n in names}
 
 
 def binds_of(config: MindConfig) -> Binds:
-    """`[envs.bind] <instance>.<interface> = "<provider instance>"` as a binding table."""
+    """`[envs.bind] <instance>.<interface> = "<provider instance>"` as a binding table. Raises ValueError
+    (naming the key) for a malformed table, e.g. `design = "kernel"` instead of `design.kernel = "..."`."""
     table = config.get("envs.bind") or {}
-    return {
-        (inst, iface): str(provider)
-        for inst, ifaces in sorted(table.items())
-        for iface, provider in sorted((ifaces or {}).items())
-    }
+    if not isinstance(table, dict):
+        raise ValueError("[envs.bind]: expected a table of instances")
+    out: Binds = {}
+    for inst, ifaces in sorted(table.items()):
+        if not isinstance(ifaces, dict):
+            raise ValueError(
+                f"[envs.bind] {inst}: expected a table of interface -> provider instance "
+                f'(e.g. {inst}.identity = "identity"), not {ifaces!r}'
+            )
+        for iface, provider in sorted(ifaces.items()):
+            if not isinstance(provider, str):
+                raise ValueError(f"[envs.bind] {inst}.{iface}: expected a provider instance name, not {provider!r}")
+            out[(inst, iface)] = provider
+    return out

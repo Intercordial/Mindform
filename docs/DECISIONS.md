@@ -155,3 +155,8 @@
 - 选择：模块系统占用 M8；Xirang 草案里标 (M8)/(M9) 的服务挑战和共识顺延为 (M9)/(M10)。house 级别的共享世界 / Gateway / relay 不是模块，是函子参数里的外部服务（`Args.services`），可视化画在组合外；Gateway 的心智体登记改为显式的 `attach_mind / detach_mind`。
 - 理由：心智体组合描述的是一个心智体的视角；把 house 也做成组合是另一个层次，这次不做。
 - 改回：`spec/draft/xirang.md` 的里程碑标签；`docs/design/M7.md` §8。
+
+## 2026-10-26 M8 模块系统：内核接口一分为三
+- 选择：独立审查指出 `KernelProto` 远宽于"design 环境的权力"（world 只要事件流，却拿到可写的配置、本体、账本和基因组存储）。改为同一个 Kernel 成员提供三个接口：`kernel.events`（事件流；world 等表现层可选依赖）、`kernel.services`（时钟、本体、历史、日志、账本、只读配置；organizer 和 harness 用）、`kernel.design`（基因组读写、dry-run、planned_envs、tunable 边界、成员签名；design 环境只依赖这一个）。[S-5] 的措辞相应改为"design 环境的权力 = `kernel.design` 接口"。
+- 理由：接口就是权限声明；一个成员声明的 requires 应当恰好等于它用到的东西，可视化上也才诚实。
+- 改回：三个接口合并回一个 `kernel`，各成员的 `requires` 改名即可。

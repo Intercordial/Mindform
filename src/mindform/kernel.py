@@ -2,12 +2,21 @@
 
 The mind is the evaluator of a composition (kernel ⊕ organizer ⊕ codec ⊕ llm… ⊕
 router ⊕ harness ⊕ env…). The kernel is the one member the mind constructs
-itself, and it is what the other members may know of the mind: it provides the
-`kernel v1` interface, whose protocol (`KernelProto`) is exactly the power of
-the design environment ([G-1], [S-5]) — the mind's services (clock, ontology,
-history, journal, ledger, config, events), its genome and the operations on it
-(plan, check, adopt, dry-run), and the wake in progress. Nothing else of the
-mind is reachable from a member.
+itself, and it is what the other members may know of the mind. It provides
+three interfaces, each the power one kind of member needs and nothing more:
+
+- `kernel.events v1` (`KernelEvents`): the mind's status / thought / action
+  events, for presentation layers that mirror them (the world's body);
+- `kernel.services v1` (`KernelServices`): the mind's name, clock, ontology,
+  history, journal, ledger, read access to its settings and the wake in
+  progress — what the organizer and the harness need to run a wake;
+- `kernel.design v1` (`KernelDesign`): the genome and the operations on it
+  (plan, bounds, adopt, dry-run, the stored versions), the members and a
+  read-only view of the operator's environment lists — exactly the power of
+  the design environment ([G-1], [S-5]).
+
+Nothing else of the mind is reachable from a member: no mutable config, no
+file writes outside the genome store, no other member.
 """
 
 from __future__ import annotations
@@ -18,10 +27,10 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from mindform.budget import Ledger
 from mindform.catalog import Functor
 from mindform.clock import Clock
-from mindform.config import MindConfig
-from mindform.genome import Genome, GenomeStore, Tunable
+from mindform.genome import Genome, Tunable
 from mindform.history import History
 from mindform.journal import Journal
+from mindform.llm.base import LLMParams
 from mindform.module import Interface, Module, Signature
 from mindform.ontology import Ontology
 from mindform.organizer import Policy, WakeInput
@@ -48,8 +57,15 @@ class DryRun:
 
 
 @runtime_checkable
-class KernelProto(Protocol):
-    """What a member may know of its mind. The design environment's whole power is this interface."""
+class KernelEvents(Protocol):
+    """`kernel.events v1`: the mind's status / thought / action events (presentation layers mirror them)."""
+
+    events: Stream[dict[str, Any]]
+
+
+@runtime_checkable
+class KernelServices(Protocol):
+    """`kernel.services v1`: the mind's services, what running a wake needs (the organizer and the harness)."""
 
     mind: str  # the mind's name (the kernel's own `name` is its instance name, "kernel")
     clock: Clock
@@ -57,10 +73,25 @@ class KernelProto(Protocol):
     history: History
     journal: Journal
     ledger: Ledger | None
-    config: MindConfig
-    events: Stream[dict[str, Any]]  # status / thought / action events (presentation layers mirror them)
+
+    def setting(self, key: str, default: Any = None) -> Any: ...  # read access to the operator's configuration
+
+    def params(self, route: str) -> LLMParams: ...  # the LLM parameters of a route
+
+    def current_wake(self) -> WakeInput | None: ...
+
+
+@runtime_checkable
+class KernelDesign(Protocol):
+    """`kernel.design v1`: the design environment's whole power — the genome and what may be done with it."""
+
     genome: Genome
-    genomes: GenomeStore  # the versions (rollback reads them)
+
+    def genome_versions(self) -> list[int]: ...  # the stored versions
+
+    def genome_version(self, n: int) -> tuple[Genome, str | None]: ...  # a stored version with its organizer policy
+
+    def env_lists(self) -> tuple[tuple[str, ...], tuple[str, ...]]: ...  # (enabled, available), read-only
 
     def planned_envs(self, genome: Genome | None = None) -> list[str]: ...
 
@@ -70,27 +101,28 @@ class KernelProto(Protocol):
 
     def dry_run(self, genome: Genome, organizer: str | None = None) -> DryRun: ...
 
-    def current_wake(self) -> WakeInput | None: ...
-
     def members(self) -> list[Signature]: ...
 
 
-KERNEL = Interface("kernel", 1, KernelProto)
+KERNEL_EVENTS = Interface("kernel.events", 1, KernelEvents)
+KERNEL_SERVICES = Interface("kernel.services", 1, KernelServices)
+KERNEL_DESIGN = Interface("kernel.design", 1, KernelDesign)
+KERNEL_INTERFACES = (KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES)
 
 
 class Kernel(Module):
-    """The mind's core as a member: a facade over the mind, exposing exactly `KernelProto`."""
+    """The mind's core as a member: a facade over the mind, exposing exactly the three kernel interfaces."""
 
     kind = "kernel"
     name = "kernel"
-    provides = (KERNEL,)
+    provides = KERNEL_INTERFACES
 
     def __init__(self, mind: Mind) -> None:
         super().__init__()
         self._mind = mind
         self.events: Stream[dict[str, Any]] = Stream()
 
-    # ---- services -----------------------------------------------------------------
+    # ---- kernel.services -------------------------------------------------------------
     @property
     def mind(self) -> str:
         return self._mind.name
@@ -115,18 +147,29 @@ class Kernel(Module):
     def ledger(self) -> Ledger | None:
         return self._mind.ledger
 
-    @property
-    def config(self) -> MindConfig:
-        return self._mind.config
+    def setting(self, key: str, default: Any = None) -> Any:
+        return self._mind.config.get(key, default)
 
-    # ---- the genome -------------------------------------------------------------
+    def params(self, route: str) -> LLMParams:
+        return self._mind.config.params(route)
+
+    def current_wake(self) -> WakeInput | None:
+        return self._mind.current_batch
+
+    # ---- kernel.design -------------------------------------------------------------
     @property
     def genome(self) -> Genome:
         return self._mind.genome
 
-    @property
-    def genomes(self) -> GenomeStore:
-        return self._mind.genomes
+    def genome_versions(self) -> list[int]:
+        return self._mind.genomes.versions()
+
+    def genome_version(self, n: int) -> tuple[Genome, str | None]:
+        return self._mind.genomes.load(n)
+
+    def env_lists(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        config = self._mind.config
+        return tuple(config.envs), tuple(config.get("envs.available", []))
 
     def planned_envs(self, genome: Genome | None = None) -> list[str]:
         return self._mind.planned_envs(genome)
@@ -139,10 +182,6 @@ class Kernel(Module):
 
     def dry_run(self, genome: Genome, organizer: str | None = None) -> DryRun:
         return self._mind.dry_run(genome, organizer)
-
-    # ---- the composition ------------------------------------------------------------
-    def current_wake(self) -> WakeInput | None:
-        return self._mind.current_batch
 
     def members(self) -> list[Signature]:
         return self._mind.composition.signatures()

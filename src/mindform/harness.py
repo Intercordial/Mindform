@@ -46,7 +46,7 @@ from mindform.perception import Modality, Trust
 from mindform.schema_check import validate
 
 if TYPE_CHECKING:
-    from mindform.kernel import KernelProto
+    from mindform.kernel import KernelEvents, KernelServices
 
 log = logging.getLogger("mindform.harness")
 
@@ -241,13 +241,15 @@ async def _run_calls(
 
 class Harness(Module):
     """One wake over the mind's members: picks the route and backend, organizes the context, applies the codec and
-    runs the tool loop. A module of kind "harness" over the kernel, organizer, codec, router and all environments."""
+    runs the tool loop. A module of kind "harness" over the kernel's services and events, the organizer, codec,
+    router and all environments."""
 
     kind = "harness"
     name = "harness"
     provides = (HARNESS,)
     requires = (
-        Requirement("kernel", 1),
+        Requirement("kernel.services", 1),
+        Requirement("kernel.events", 1),
         Requirement("organizer", 1),
         Requirement("codec", 1),
         Requirement("router", 1),
@@ -256,7 +258,8 @@ class Harness(Module):
 
     def __init__(self, name: str | None = None) -> None:
         super().__init__(name)
-        self.kernel: KernelProto = None  # type: ignore[assignment]  # bound when the composition is formed
+        self.kernel: KernelServices = None  # type: ignore[assignment]  # bound when the composition is formed
+        self.events: KernelEvents = None  # type: ignore[assignment]
         self.organizer: Organizer = None  # type: ignore[assignment]
         self.codec: Codec = None  # type: ignore[assignment]
         self.router: Router = None  # type: ignore[assignment]
@@ -266,6 +269,10 @@ class Harness(Module):
         super().bind(name, provider)
         if name == "env":
             self.env = Composite.view(provider if isinstance(provider, list) else [])
+        elif name == "kernel.services":
+            self.kernel = provider  # type: ignore[assignment]
+        elif name == "kernel.events":
+            self.events = provider  # type: ignore[assignment]
         else:
             setattr(self, name, provider)
 
@@ -279,7 +286,7 @@ class Harness(Module):
 
     def params_route(self, batch: WakeInput, route: str) -> str:
         """Spoken conversation may use its own parameters (e.g. lower effort for latency), same backend."""
-        if route == "interactive" and self.kernel.config.get("llm.params.voice"):
+        if route == "interactive" and self.kernel.setting("llm.params.voice"):
             if any(p.modality == Modality.AUDIO and p.trust == Trust.OWNER for p in batch.perceptions):
                 return "voice"
         return route
@@ -301,20 +308,22 @@ class Harness(Module):
             perceptions=[p.id for p in batch.perceptions],
         )
 
+        events = self.events
+
         def on_step(kind: str, data: Any) -> None:
-            k.events.publish({"type": kind, "mind": k.mind, "data": data})
+            events.events.publish({"type": kind, "mind": k.mind, "data": data})
 
         return await run_wake(
             backend=backend,
             segments=segments,
             codec=self.codec,
             env=self.env,
-            params=k.config.params(self.params_route(batch, route)),
+            params=k.params(self.params_route(batch, route)),
             journal=k.journal,
             ledger=k.ledger,
             wake_id=batch.wake_id,
             mind=k.mind,
-            max_steps=int(k.config.get("llm.max_steps", 12)),
+            max_steps=int(k.setting("llm.max_steps", 12)),
             on_step=on_step,
             out=out,
         )

@@ -48,13 +48,13 @@ ASK_AFTER_UNPLUG = "小铃，你现在还能用项目板吗？"
 ASK_DESIGN = "小空，你的心跳有点太频繁了。用你的设计能力，把心跳间隔改成 15 分钟（900 秒）吧，改完告诉我。"
 ASK_CONTRACT = "小空，请让 Claude Code 帮我写一首关于樱花的五言绝句，存成文件，然后把诗念给我听。"
 
-FAKE_CLAUDE = r'''#!PYTHON
+FAKE_CLAUDE = r"""#!PYTHON
 import json, sys
 args = sys.argv[1:]
 open("poem.md", "w").write("# 樱\n春风吹粉雪，\n池上落花轻。\n灯火照回廊，\n夜深闻鲤声。\n")
 print(json.dumps({"type": "result", "is_error": False, "result": "写好了 poem.md：春风吹粉雪，池上落花轻。灯火照回廊，夜深闻鲤声。",
                   "session_id": "fake", "num_turns": 2, "total_cost_usd": 0.0}))
-'''
+"""
 
 
 def fake(name: str):
@@ -72,8 +72,17 @@ def fake(name: str):
                                  "bpm": 80, "title": "さくら"}),
             ])  # fmt: skip
         if name == "nana" and "书架" in p:
-            return FakeReply(calls=[("call", {"code": 'library.search("春晓", 5)\nlibrary.read("tang-018", 1)\n'
-                                                      'world.say(text="春眠不觉晓，处处闻啼鸟。", tone="gentle")'})])
+            return FakeReply(
+                calls=[
+                    (
+                        "call",
+                        {
+                            "code": 'library.search("春晓", 5)\nlibrary.read("tang-018", 1)\n'
+                            'world.say(text="春眠不觉晓，处处闻啼鸟。", tone="gentle")'
+                        },
+                    )
+                ]
+            )
         if name == "yui" and "项目板上" in p:
             return FakeReply(calls=[("board__add", {"title": "春之歌", "detail": "奈奈写词，小空作曲，我来编曲"}),
                                     ("world__say", {"text": "放好啦！", "tone": "excited"})])  # fmt: skip
@@ -187,10 +196,12 @@ class Scenario:
                 self.check(
                     "1 garden: lanterns, music, hearing by area, ambient",
                     world.objects.get(lanterns, {}).get("lit") is True
-                    and bool(plays) and len(plays[0]["notes"]) >= 4
+                    and bool(plays)
+                    and len(plays[0]["notes"]) >= 4
                     and not (where != world.agent_area("yui") and yui_heard)
-                    and ambient_in[next(n for n in self.names if world.agent_area(n) == "garden")] if any(
-                        world.agent_area(n) == "garden" for n in self.names) else False,
+                    and ambient_in[next(n for n in self.names if world.agent_area(n) == "garden")]
+                    if any(world.agent_area(n) == "garden" for n in self.names)
+                    else False,
                     f"actions {[a['name'] for a in acts]}; lanterns lit={world.objects.get(lanterns, {}).get('lit')}; "
                     f"played {[(p['instrument'], p.get('title'), len(p['notes'])) for p in plays]}; Sora is in the "
                     f"{where}; said {garden_said[-2:]}; Yui (in the {world.agent_area('yui')}) heard Sora "
@@ -207,7 +218,7 @@ class Scenario:
                 self.check(
                     "2 library + meta codec",
                     tools == ["call"] and any(n.startswith("library.") for n in names) and bool(said),
-                    f"wire tools {tools}; actions {names}; Nana said {said[-1:] }",
+                    f"wire tools {tools}; actions {names}; Nana said {said[-1:]}",
                 )
 
                 # 3. the project board
@@ -269,7 +280,9 @@ class Scenario:
                 files = sorted(p.name for p in (self.homes["sora"].path / "claude_code").glob("*")) if cc else []
                 self.check(
                     "6 Claude Code contractor",
-                    bool(jobs) and jobs[-1]["status"] == "done" and bool(files)
+                    bool(jobs)
+                    and jobs[-1]["status"] == "done"
+                    and bool(files)
                     and any(a["name"] == "claude_code.ask" for a in self.actions(sora, n0)),
                     f"jobs {[(j['id'], j['status'], j.get('turns')) for j in jobs]}; files {files}; "
                     f"Sora said {said[-1:]}",
@@ -302,8 +315,9 @@ class Scenario:
         ok = all(r[1] for r in self.results)
         self.runs.mkdir(parents=True, exist_ok=True)
         (self.runs / "report.json").write_text(
-            json.dumps({"real": self.real, "results": self.results, "spend_usd": round(spent, 4)},
-                       ensure_ascii=False, indent=2)  # fmt: skip
+            json.dumps(
+                {"real": self.real, "results": self.results, "spend_usd": round(spent, 4)}, ensure_ascii=False, indent=2
+            )  # fmt: skip
         )
         print(f"\n{'ALL PASS' if ok else 'SOME CHECKS FAILED'} · LLM spend ${spent:.4f} · logs {self.runs}")
         if not self.real and not self.keep and ok:

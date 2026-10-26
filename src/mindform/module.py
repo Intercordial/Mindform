@@ -35,16 +35,27 @@ __all__ = [
     "Signature",
     "Tunable",
     "check_name",
+    "reserved_kind",
 ]
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 WIRE_SEP = "__"
+
+# instance names reserved for the mind's kernel members (`llm` and `llm_<route>` for its backends)
+KERNEL_MEMBERS = {n: n for n in ("kernel", "organizer", "codec", "router", "harness")}
 
 
 def check_name(kind: str, name: str) -> str:
     if not NAME_RE.match(name) or WIRE_SEP in name:
         raise ValueError(f"invalid {kind} name {name!r}: use lowercase letters, digits and single underscores")
     return name
+
+
+def reserved_kind(name: str) -> str | None:
+    """The kind of kernel member an instance name is reserved for, or None if the name is free."""
+    if name == "llm" or name.startswith("llm_"):
+        return "llm"
+    return KERNEL_MEMBERS.get(name)
 
 
 @dataclass(frozen=True)
@@ -170,10 +181,15 @@ class Module:
         """Apply a tunable value (already checked against its bounds)."""
         raise KeyError(name)
 
+    def check_bindings(self, bindings: dict[str, Module | list[Module] | None]) -> None:
+        """Look at the providers resolved for this module's requirements (interface name -> provider) before
+        anything is bound: raise CompositionError to refuse them. Called when a composition is formed, after
+        resolution and before any `bind` (in a dry run too), so a refusal leaves every member as it was."""
+
     def bind(self, name: str, provider: Module | list[Module] | None) -> None:
         """Receive the provider of required interface `name` (None: an absent optional one; a list for a `many`
-        requirement). Called when a composition is formed; override to use the provider, or raise
-        CompositionError to refuse it."""
+        requirement). Called when a composition is formed; override to use the provider. (A provider to refuse
+        is refused in `check_bindings`, before any member is touched.)"""
         self.bound[name] = provider
 
     @classmethod

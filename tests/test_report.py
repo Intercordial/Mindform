@@ -62,7 +62,8 @@ def test_report_is_deterministic_and_complete(home):
     assert comp["absent"] == [] and comp["services"] == ["world"]
     by_binding = {(b["instance"], b["interface"]): b["to"] for b in comp["bindings"]}
     assert by_binding[("social", "identity")] == "identity" and by_binding[("social_b", "identity")] == "identity"
-    assert by_binding[("design", "kernel")] == "kernel" and by_binding[("harness", "organizer")] == "organizer"
+    assert by_binding[("design", "kernel.design")] == "kernel" and by_binding[("harness", "organizer")] == "organizer"
+    assert by_binding[("harness", "kernel.services")] == "kernel" and by_binding[("world", "kernel.events")] == "kernel"
     assert by_binding[("harness", "env")] == sorted(ENABLED) and by_binding[("router", "llm")] == ["llm"]
     by_name = {i["name"]: i for i in comp["instances"]}
     assert by_name["social_b"]["functor"] == "social" and by_name["social"]["functor"] == "social"
@@ -79,7 +80,7 @@ def test_report_is_deterministic_and_complete(home):
     assert [i["name"] for i in social["provides"]] == ["env"]
     assert social["config"] == sorted(BUILTINS.get("social").config)
     harness = next(f for f in data["catalog"] if f["id"] == "harness")
-    assert {r["name"] for r in harness["requires"]} >= {"kernel", "organizer", "codec", "router", "env"}
+    assert {r["name"] for r in harness["requires"]} >= {"kernel.services", "organizer", "codec", "router", "env"}
     assert data["genome"] == {
         "version": 0, "codec": "native", "envs_added": [], "envs_removed": [], "tunables": {}, "reason": ""
     }  # fmt: skip

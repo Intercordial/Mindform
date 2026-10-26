@@ -4,6 +4,8 @@ import importlib
 import inspect
 import json
 import pkgutil
+import re
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import pytest
@@ -21,9 +23,10 @@ from mindform.env.social import SocialEnv
 from mindform.env.world import WorldEnv
 from mindform.genome import Genome, GenomeError
 from mindform.harness import Harness
-from mindform.kernel import KERNEL, KernelProto
+from mindform.kernel import KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES, KernelDesign, KernelEvents, KernelServices
 from mindform.module import Module, Signature
-from mindform.perception import StreamSpec
+from mindform.module import Requirement as Req
+from mindform.perception import Perception, StreamSpec, Trust
 from mindform.report import report_mind, to_json
 from mindform.world import World
 from tests.test_kernel import StubKernel, make, set_envs
@@ -209,15 +212,18 @@ async def test_a_built_mind_is_one_composition_of_kernel_members_and_environment
     assert {members[n].kind for n in ("kernel", "organizer", "codec", "llm", "router", "harness")} == {
         "kernel", "organizer", "codec", "llm", "router", "harness"
     }  # fmt: skip
-    assert members["kernel"] is mind.kernel and isinstance(mind.kernel, KernelProto)
+    assert members["kernel"] is mind.kernel
+    assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, KernelDesign))
     assert members["llm"] is be  # a pre-built backend is a member like any other
-    # the design environment's whole power is the kernel interface
+    # the design environment's whole power is the `kernel.design` interface
     design = members["design"]
-    assert DesignEnv.requires == (Requirement("kernel", 1),) and KERNEL.protocol is KernelProto
-    assert design.bound == {"kernel": mind.kernel}
-    assert isinstance(design.bound["kernel"], KernelProto)
+    assert DesignEnv.requires == (Requirement("kernel.design", 1),) and KERNEL_DESIGN.protocol is KernelDesign
+    assert design.bound == {"kernel.design": mind.kernel}
+    assert isinstance(design.bound["kernel.design"], KernelDesign)
+    assert KERNEL_EVENTS.protocol is KernelEvents and KERNEL_SERVICES.protocol is KernelServices
     # the evaluator's bindings: everything a member gets comes from its context or its bindings
-    assert mind.harness.bound["kernel"] is mind.kernel and mind.harness.bound["codec"] is members["codec"]
+    assert mind.harness.bound["kernel.services"] is mind.kernel and mind.harness.bound["codec"] is members["codec"]
+    assert mind.organizer.bound["kernel.services"] is mind.kernel
     assert mind.harness.bound["env"] == mind.composition.envs()
     assert mind.organizer.bound["env"] == mind.composition.envs()
     order = [m.name for m in mind.composition.modules]
@@ -236,14 +242,20 @@ def test_environments_reach_the_mind_only_through_context_and_bindings():
     for cls in envs:
         assert not hasattr(cls, "attach"), f"{cls.__name__} has a back door besides its context and bindings"
         assert list(inspect.signature(cls.start).parameters) == ["self", "ctx"], cls.__name__
-    # the world mirrors the mind's activity through its optional `kernel` binding, nothing else
-    assert WorldEnv.requires == (Requirement("kernel", 1, optional=True),)
+    # no environment module imports the mind (the evaluator): the kernel interfaces are all they may know of it
+    importer = re.compile(
+        r"^\s*(from\s+mindform\.mind\b|import\s+mindform\.mind\b|from\s+mindform\s+import\s+.*\bmind\b)", re.M
+    )
+    for path in Path(env_pkg.__path__[0]).glob("*.py"):
+        assert not importer.search(path.read_text(encoding="utf-8")), f"{path.name} imports mindform.mind"
+    # the world mirrors the mind's activity through its optional `kernel.events` binding, nothing else
+    assert WorldEnv.requires == (Requirement("kernel.events", 1, optional=True),)
     w = World.load(clock=Clock())
     body = WorldEnv(w, "sora", "Sora", ())
-    assert Composite([body]).bindings == {("world", "kernel"): None}  # a body without a mind
+    assert Composite([body]).bindings == {("world", "kernel.events"): None}  # a body without a mind
     kernel = StubKernel()
     comp = Composite([body, kernel])
-    assert comp.bindings == {("world", "kernel"): kernel} and body.bound["kernel"] is kernel
+    assert comp.bindings == {("world", "kernel.events"): kernel} and body.bound["kernel.events"] is kernel
     assert body._events is kernel.events  # what it subscribes to when started: the kernel's event stream
 
 
@@ -333,6 +345,47 @@ async def test_a_codec_change_replaces_one_member_and_never_the_kernel(home, jou
         await mind.stop()
 
 
+@pytest.mark.spec("S-7")
+async def test_a_refused_change_leaves_every_member_and_binding_as_it_was(home, journal, ledger):
+    """The same checks and rollback as [E-9]: a change refused while the candidate composition is formed (here a
+    member that refuses its bindings, after the harness and the organizer were already rebound to the candidate)
+    leaves the running members bound exactly as before; the next wake offers the tools of the running
+    environments only."""
+    set_envs(home, ["time", "user", "self", "design"])
+    mind, be = make(home, journal, ledger)
+
+    class Zed(Env):  # sorted after harness and organizer: those are rebound to the candidate before it refuses
+        name = "zed"
+        requires = (Req("kernel.events", 1, optional=True),)
+
+        def actions(self):
+            return [ActionSpec("go", "go", schema({}), _ok)]
+
+        def bind(self, name, provider):
+            raise CompositionError("zed refuses to be bound today")
+
+    mind.catalog = Catalog([*(BUILTINS.get(i) for i in BUILTINS.ids()), Functor("zed", Zed, lambda a: Zed())])
+    await mind.start()
+    try:
+        members = {m.name: m for m in mind.composition.modules}
+        bound = {n: dict(m.bound) for n, m in members.items()}
+        envs_before = list(mind.harness.env.modules)
+        set_envs(home, ["time", "user", "self", "design", "zed"])
+        notes = await mind.replan()
+        assert len(notes) == 1 and "refused" in notes[0] and "zed refuses" in notes[0]
+        assert {m.name: m for m in mind.composition.modules} == members  # the same members
+        assert {n: dict(m.bound) for n, m in members.items()} == bound  # bound as before
+        assert mind.harness.env.modules == envs_before and mind.organizer.env.modules == envs_before
+        assert mind.harness.bound["env"] == mind.composition.envs() and "zed" not in mind.env.actions()
+        mind.inbox.put(Perception("user", "message", "message", {"text": "hi"}, Trust.OWNER), wake=True)
+        ep = await mind.wake(mind.inbox.drain("w1"))
+        assert ep.error is None
+        assert {t.name.split("__")[0] for t in be.requests[-1].tools} == {"design", "self", "time", "user"}
+        assert await mind.replan() == []  # not retried until something changes
+    finally:
+        await mind.stop()
+
+
 # ---- [S-8] the report ------------------------------------------------------------------------------------
 
 
@@ -358,6 +411,7 @@ def test_the_report_lists_the_catalog_and_every_member_byte_identically(home, jo
     for m in mind.composition.modules:  # full signatures, as the members report them
         sig = m.signature().to_dict()
         assert all(by_name[m.name][k] == v for k, v in sig.items()), m.name
-    assert {"instance": "design", "interface": "kernel", "to": "kernel"} in comp["bindings"]
+    assert {"instance": "design", "interface": "kernel.design", "to": "kernel"} in comp["bindings"]
+    assert {"instance": "harness", "interface": "kernel.services", "to": "kernel"} in comp["bindings"]
     assert {"instance": "router", "interface": "llm", "to": ["llm"]} in comp["bindings"]
     assert data["genome"]["version"] == mind.genome.version

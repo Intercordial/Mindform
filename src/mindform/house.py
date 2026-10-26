@@ -111,8 +111,16 @@ class House:
 
     # ---- the composition report ([S-8]), live, behind the world's guard --------------------------------
     def modules(self) -> dict[str, Any]:
-        """{"minds": {name: report}} of the resident minds as they are composed right now."""
-        return {"minds": {name: report_mind(mind) for name, mind in sorted(self.minds.items())}}
+        """{"minds": {name: report}} of the resident minds as they are composed right now. A mind whose report
+        fails (e.g. its plan does not evaluate under a config edit) yields {"mind": name, "error": why}."""
+        out: dict[str, Any] = {}
+        for name, mind in sorted(self.minds.items()):
+            try:
+                out[name] = report_mind(mind)
+            except Exception as exc:  # noqa: BLE001 - one mind's trouble must not hide the others
+                log.exception("%s: the composition report failed", name)
+                out[name] = {"mind": name, "error": f"{type(exc).__name__}: {exc}"}
+        return {"minds": out}
 
     async def _modules_json(self, request: web.Request) -> web.Response:
         body = json.dumps(self.modules(), sort_keys=True, ensure_ascii=False)

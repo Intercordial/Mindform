@@ -101,7 +101,7 @@ async def test_agents_hear_each_other_and_owner_presence(world, tmp_path):
 async def test_mind_activity_is_mirrored_into_the_world(world, tmp_path):
     sora, _ = await body(world, "sora", "天野空", (), tmp_path)
     kernel = StubKernel()
-    assert Composite([sora]).bindings == {("world", "kernel"): None}  # a body without a mind: nothing to mirror
+    assert Composite([sora]).bindings == {("world", "kernel.events"): None}  # a body without a mind: nothing to mirror
     Composite([sora, kernel])  # bound to a kernel, the world follows its events
     events = kernel.events
     async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:

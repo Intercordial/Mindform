@@ -33,6 +33,9 @@ file, no build, no network beyond the JSON it reads.
   `http://127.0.0.1:8000/web/modules.html?src=/testdata/modules_sample.json`.
 - URL parameters: `src`, `view=types|instances`, `select=<instance>|f:<functor>|i:<interface>`,
   `theme=light|dark` (default: the system's).
+- `src` must be same-origin (a path or the page's own origin): a report runs in the studio origin with
+  the viewer's token, so one from elsewhere is refused with a message. Other sources go through the
+  **File** button or paste. Every value of a report, numbers included, is escaped before it is drawn.
 
 ## Run with the mock world server
 
