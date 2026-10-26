@@ -198,3 +198,191 @@ async def test_reconnecting_viewer_gets_watching_confirmed(world, tmp_path):
         await asyncio.sleep(0.1)
         assert world.watching
         await b.close()
+
+
+# ---- attention and barge-in (R1) -------------------------------------------------
+
+
+class Ticks:
+    """A fake monotonic clock for the world's talk mechanics (floor, attention, barge-in)."""
+
+    def __init__(self, t: float = 1000.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+@pytest.fixture
+async def ticked(tmp_path):
+    ticks = Ticks()
+    w = World.load(clock=Clock(), port=0, owner="Yingte", static_dir=tmp_path / "nodist", monotonic=ticks)
+    await w.start()
+    w._ear = Coalescer(w._utterance, quiet_s=0.03, max_wait_s=1.0)
+    yield w, ticks
+    await w.stop()
+
+
+async def two_minds(world, tmp_path):
+    """sora (the host) and yui, each with a body and a voice module; returns (body, voice) perception lists."""
+    _, mw = await attach(world, WorldEnv, "sora", tmp_path, "天野空", ("空",))
+    _, rw = await attach(world, WorldEnv, "yui", tmp_path, "白石结衣", ("小衣",))
+    _, mv = await attach(world, VoiceEnv, "sora", tmp_path)
+    _, rv = await attach(world, VoiceEnv, "yui", tmp_path)
+    return mw, mv, rw, rv
+
+
+async def said(world, text, mode=None):
+    await world.voice(text, **({"mode": mode} if mode else {}))
+    await asyncio.sleep(0.1)
+
+
+def owner_speech(got):
+    return [(p.stream, p.text) for p in got if p.payload.get("sender") == "owner"]
+
+
+@pytest.mark.spec("V-5")
+async def test_hands_free_wakes_only_whom_it_is_for(ticked, tmp_path):
+    world, ticks = ticked
+    mw, mv, rw, rv = await two_minds(world, tmp_path)
+    await said(world, "今天好累啊", "handsfree")  # talking in the room, to nobody: overheard, nobody wakes
+    assert mv == [] and rv == []
+    assert owner_speech(mw) == owner_speech(rw) == [("overheard", "今天好累啊")]
+    await said(world, "小铃，你在干嘛", "handsfree")  # named: yui, who is engaged now
+    assert [p.text for p in rv] == ["小铃，你在干嘛"] and mv == []
+    ticks.t += 60
+    await said(world, "我也想去", "handsfree")  # a follow-up inside the window
+    assert [p.text for p in rv][-1] == "我也想去" and mv == []
+    ticks.t += 60
+    await world.say("yui", "那一起去吧", duration_ms=1000)  # her answer keeps the conversation going
+    ticks.t += 60
+    await said(world, "好呀", "handsfree")
+    assert [p.text for p in rv][-1] == "好呀"
+    ticks.t += world.attention_window_s  # quiet for a while: the conversation is over
+    await said(world, "唉，作业还没写", "handsfree")
+    assert rv[-1].text == "好呀" and mv == [] and owner_speech(rw)[-1] == ("overheard", "唉，作业还没写")
+
+
+@pytest.mark.spec("V-5")
+async def test_push_to_talk_goes_to_the_host_and_typed_speech_engages(ticked, tmp_path):
+    world, ticks = ticked
+    mw, mv, rw, rv = await two_minds(world, tmp_path)
+    await said(world, "在吗")  # push-to-talk (the default): unaddressed means the host
+    assert [p.text for p in mv] == ["在吗"] and rv == []
+    await said(world, "刚才说到哪了", "handsfree")  # the host is engaged by it: a hands-free follow-up reaches her
+    assert [p.text for p in mv][-1] == "刚才说到哪了"
+    await world.user_say("小铃，帮我看看这个")  # typed: yui is engaged now, sora no longer
+    await said(world, "怎么样", "handsfree")
+    assert [p.text for p in rv] == ["怎么样"] and mv[-1].text == "刚才说到哪了"
+    ticks.t += 1000
+    await world.user_say("有人吗")  # typed and unaddressed: the host, as before, and she is engaged
+    await said(world, "你听到了吗", "handsfree")
+    assert mv[-1].text == "你听到了吗"
+    ticks.t += 1000
+    await world.voice("我说", mode="handsfree")
+    await world.voice("今天天气", mode="ptt")  # one push-to-talk segment makes the whole utterance deliberate
+    await asyncio.sleep(0.1)
+    assert mv[-1].text == "我说，今天天气" and len(rv) == 1
+
+
+@pytest.mark.spec("V-5")
+async def test_the_voice_message_carries_its_mode(ticked, tmp_path):
+    world, _ = ticked
+    _, mv, _, rv = await two_minds(world, tmp_path)
+    async with aiohttp.ClientSession() as s, s.ws_connect(f"http://127.0.0.1:{world.port}/ws") as ws:
+        await ws.receive_json()
+        await ws.send_json({"type": "voice", "text": "随便说说", "final": True, "mode": "handsfree"})
+        await asyncio.sleep(0.15)
+        assert mv == [] and rv == []
+        await ws.send_json({"type": "voice", "text": "你好", "final": True})  # an old client: push-to-talk
+        await asyncio.sleep(0.15)
+        assert [p.text for p in mv] == ["你好"]
+
+
+async def test_hands_free_without_voice_modules_is_overheard_room_speech(ticked, tmp_path):
+    world, _ = ticked
+    _, mw = await attach(world, WorldEnv, "sora", tmp_path, "天野空", ("空",))
+    await said(world, "自言自语", "handsfree")
+    await said(world, "未来，听得到吗", "handsfree")
+    assert owner_speech(mw) == [("overheard", "自言自语"), ("speech", "未来，听得到吗")]
+
+
+async def recv_type(ws, kind, timeout=3.0):
+    while True:
+        msg = await asyncio.wait_for(ws.receive_json(), timeout)
+        if msg["type"] == kind:
+            return msg
+
+
+@pytest.mark.spec("V-6")
+async def test_barge_in_cuts_the_line_for_every_viewer_and_tells_the_mind(ticked, tmp_path):
+    from mindform.organizer import render_perception
+
+    world, ticks = ticked
+    mw, mv, rw, rv = await two_minds(world, tmp_path)
+    base = f"http://127.0.0.1:{world.port}/ws"
+    async with aiohttp.ClientSession() as s, s.ws_connect(base) as studio, s.ws_connect(base) as pet:
+        await studio.receive_json()
+        await pet.receive_json()
+        await said(world, "未来，讲个故事吧")
+        line = "从前有一座山，山里有一座庙，庙里有一个老和尚在给小和尚讲故事。" * 3
+        await world.say("sora", line, duration_ms=10_000)
+        assert (await recv_type(pet, "say"))["text"] == line
+        ticks.t += 3  # the owner starts talking 3 s into her line
+        await studio.send_json({"type": "barge_in"})
+        assert await recv_type(studio, "speech_cut") == {"type": "speech_cut", "agent": "sora"}
+        assert await recv_type(pet, "speech_cut") == {"type": "speech_cut", "agent": "sora"}
+        assert (await recv_type(pet, "status"))["status"] != "speaking"
+        assert world._floor_free_at == ticks.t  # the rest of her floor is free: yui need not wait
+        await asyncio.wait_for(world.say("yui", "我也想听", duration_ms=1000), 0.5)
+        await said(world, "等一下，换一个吧", "handsfree")  # the conversation with sora goes on
+        note = mv[-1].payload["note_for_mind"]
+        assert mv[-1].text == "等一下，换一个吧" and note.startswith("I was interrupted while saying «从前有一座山")
+        assert note.endswith("…»; they may not have heard the rest.") and len(note) < 140  # the line is clipped
+        assert "interrupted" in render_perception(mv[-1], world.clock)
+        assert not any("note_for_mind" in p.payload for p in rw + rv)  # only the mind that was cut off
+        await said(world, "就讲小猫吧", "handsfree")
+        assert mv[-1].text == "就讲小猫吧" and "note_for_mind" not in mv[-1].payload  # one-shot
+
+
+async def test_barge_in_needs_a_line_on_the_air(ticked, tmp_path):
+    world, ticks = ticked
+    mw, mv, rw, rv = await two_minds(world, tmp_path)
+    assert await world.barge_in() is None  # nothing said yet
+    await world.say("sora", "好的", duration_ms=1000)
+    ticks.t += 5  # her line is over
+    assert await world.barge_in() is None
+    await world.say("yui", "我来唱", duration_ms=2000)
+    ticks.t += 1
+    assert await world.barge_in() == "yui"
+    assert await world.barge_in() is None  # already cut
+    ticks.t += 600  # much later the owner speaks again: the old cut is not mentioned any more
+    await world.user_say("小铃，在吗")
+    assert rw[-1].stream == "speech" and "note_for_mind" not in rw[-1].payload
+    # a line queued behind the cut one keeps its turn
+    await world.say("sora", "第一句", duration_ms=4000)
+    reserved = world._floor_free_at
+    world._floor_free_at = reserved + 3  # someone else already queued behind it
+    ticks.t += 1
+    assert await world.barge_in() == "sora" and world._floor_free_at == reserved + 3
+    await world.user_say("你好")  # typed speech to the host carries the note too
+    assert "第一句" in mw[-1].payload["note_for_mind"]
+
+
+@pytest.mark.spec("V-6")
+async def test_a_line_waiting_behind_the_cut_one_is_not_said(ticked, tmp_path, monkeypatch):
+    import mindform.world as world_mod
+
+    monkeypatch.setattr(world_mod, "FLOOR_GAP_S", 0.0)
+    world, ticks = ticked
+    sora, mw = await attach(world, WorldEnv, "sora", tmp_path, "天野空", ("空",))
+    await world.say("sora", "第一句话", duration_ms=300)
+    second = asyncio.create_task(sora.act("say", {"text": "第二句话"}))  # waits for the floor (0.3 s)
+    await asyncio.sleep(0.05)
+    ticks.t += 0.1
+    assert await world.barge_in() == "sora"
+    result = await asyncio.wait_for(second, 2.0)
+    assert result.is_error and "not said" in str(result.content)
+    assert [t["text"] for t in world.transcript if t["type"] == "say"] == ["第一句话"]
+    third = await sora.act("say", {"text": "好的，你说"})  # asked after the cut: said as usual
+    assert not third.is_error and world.transcript[-1]["text"] == "好的，你说"

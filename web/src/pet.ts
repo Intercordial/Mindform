@@ -290,6 +290,9 @@ function handle(msg: ServerMsg): void {
     case 'error':
       media.serverError(msg.error);
       break;
+    case 'speech_cut':
+      media.speechCut(msg.agent);
+      break;
     default:
       break; // the room's other news (objects, ambient events, ...) has no place on the desktop
   }
