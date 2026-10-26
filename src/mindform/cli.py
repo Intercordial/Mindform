@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import secrets
 import signal
 import sys
@@ -15,7 +16,7 @@ import textwrap
 from mindform.budget import Ledger
 from mindform.journal import Journal
 from mindform.ontology import MindHome, birth
-from mindform.paths import runs_dir
+from mindform.paths import runs_dir, var_dir
 
 
 def _setup_logging(mind: str | None, verbose: bool) -> None:
@@ -88,6 +89,15 @@ def cmd_up(a: argparse.Namespace) -> int:
             return 1
         homes.append(home)
     fronts = {a.chat: [StdioFrontend()]} if a.chat else {}
+    allowed = [h.strip().lower().rstrip(".") for h in (a.allow_host or []) if h.strip()]
+    if a.tailscale:
+        name = tailnet_name()
+        if name is None:
+            print("--tailscale: could not read this machine's tailnet name (`tailscale status`)", file=sys.stderr)
+            return 1
+        allowed.append(name)
+    local = a.host in ("127.0.0.1", "::1", "localhost")
+    token = None if local and not allowed else world_token()
     house = House(
         homes,
         profile=a.profile,
@@ -96,18 +106,51 @@ def cmd_up(a: argparse.Namespace) -> int:
         frontends=fronts,
         world_port=None if a.no_world else a.world_port,
         world_host=a.host,
-        world_token=None if a.host in ("127.0.0.1", "::1", "localhost") else secrets.token_urlsafe(18),
+        world_token=token,
+        world_allowed_hosts=tuple(allowed),
     )
+    where = ""
+    if not a.no_world:
+        where = f"; the studio is at http://{a.host}:{a.world_port}/" + ("" if local else f"?token={token}")
+        for name in allowed:
+            where += f"; via your proxy: https://{name}/?token={token}"
     print(
-        f"starting {', '.join(a.names)} with a relay on port {a.relay_port}"
-        + ("" if a.no_world else f"; the studio is at http://{a.host}:{a.world_port}/")
-        + (f"?token={house.world_token}" if house.world_token and not a.no_world else "")
+        f"starting {', '.join(a.names)} with a relay on port {a.relay_port}{where}"
         + (f"; you are chatting with {a.chat} here" if a.chat else "")
         + ". Ctrl-C to stop.",
         flush=True,
     )
     run_graceful(house.run_forever)
     return 0
+
+
+def world_token() -> str:
+    """The web view's access token, kept in var/ so links saved on a phone keep working across restarts."""
+    path = var_dir() / "world_token"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        if len(token) >= 16:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(18)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token + "\n")
+    return token
+
+
+def tailnet_name() -> str | None:
+    """This machine's MagicDNS name on the tailnet (e.g. 'host.tailnet.ts.net'), or None."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["tailscale", "status", "--self", "--json"], capture_output=True, text=True, timeout=10)
+        name = json.loads(out.stdout).get("Self", {}).get("DNSName", "")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return name.rstrip(".").lower() or None
 
 
 def cmd_prompt_dump(a: argparse.Namespace) -> int:
@@ -194,6 +237,17 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--world-port", type=int, default=8770, help="port of the 3D studio web view")
     u.add_argument("--host", default="127.0.0.1", help="bind address of the web view (default: localhost only)")
     u.add_argument("--no-world", action="store_true", help="run without the shared 3D studio")
+    u.add_argument(
+        "--allow-host",
+        action="append",
+        metavar="NAME",
+        help="a host name a local HTTPS proxy forwards to the web view (needs the access token)",
+    )
+    u.add_argument(
+        "--tailscale",
+        action="store_true",
+        help="allow this machine's tailnet name, for `tailscale serve` (phone access over HTTPS)",
+    )
     u.add_argument("-v", "--verbose", action="store_true")
     u.set_defaults(fn=cmd_up)
 

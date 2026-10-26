@@ -37,4 +37,11 @@ clients of the world's WebSocket protocol (`docs/design/world-protocol.md`).
   small ambient events per area and time of day (optionally conditioned on
   object state) arrive without waking; the owner returning after an absence
   wakes only the host mind, not at night and at most once per absence window.
+- **[W-10]** Viewer access: on plain localhost (an SSH tunnel) no token is
+  needed; every other way in — the server bound to a network address, or a
+  host name that a local HTTPS proxy (e.g. `tailscale serve`) forwards —
+  needs the access token (then kept as an http-only cookie, `Secure` over
+  HTTPS). Bound to loopback, only localhost and explicitly allowed host names
+  are served (no DNS rebinding), forwarded host headers are believed only from
+  a loopback peer, and viewers must be same-origin.
 

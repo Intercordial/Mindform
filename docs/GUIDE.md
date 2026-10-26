@@ -52,6 +52,46 @@ ssh -N -L 8770:localhost:8770 example-host
 
 右下角是 PCL 署名和非官方声明。
 
+## 2b. 在手机上看（Tailscale）
+
+手机和服务器都在你的 tailnet 里，就可以直接访问，不用 ssh。浏览器只在 HTTPS 下才允许网页用麦克风和摄像头，所以用 Tailscale 自带的 HTTPS 代理 `tailscale serve`。它只在你的 tailnet 内可见，不是 Funnel，不对公网开放。
+
+一次性设置：
+
+1. 在 Tailscale 管理后台（login.tailscale.com → DNS）打开 **MagicDNS** 和 **HTTPS Certificates**。
+2. 在服务器上执行一次（需要 sudo，这一步要你自己来）：
+
+   ```bash
+   sudo tailscale serve --bg 8770
+   ```
+
+   - 之后 `https://<机器名>.<你的 tailnet>.ts.net/` 就会转发到本机的 8770 端口。
+   - `tailscale serve status` 可以查看，`sudo tailscale serve reset` 撤销。
+
+以后每次启动：
+
+```bash
+./scripts/up.sh --tailscale
+```
+
+- 启动信息里会打印一条手机链接：`https://<机器名>.<tailnet>.ts.net/?token=…`。
+- 第一次用手机打开这条链接后，令牌会存成 cookie，之后直接打开 `https://<机器名>.<tailnet>.ts.net/` 就行。
+- 令牌保存在 `var/world_token`，重启不变。想作废就删掉这个文件，下次启动会生成新的。
+- 通过这个地址访问必须带令牌；从本机或 ssh 隧道访问 `localhost:8770` 不需要。
+
+手机上：
+
+- 单指拖动转视角，双指缩放；顶部切换工作室和庭院。
+- 按住麦克风说话，“让她看看”可以用手机摄像头。
+- 声音开关要手动点一下，手机浏览器要求用户手势才能播放声音。
+- 手机上默认是省电画质，想要满画质就在地址后面加 `&quality=high`（`?quality=low` 强制省电画质）。
+- `pet.html?agent=sora` 是单个角色的简洁页面，也可以在手机上用。
+
+没有开 HTTPS 也能凑合：
+
+- 用 `./scripts/up.sh --host <服务器的 tailscale IP>`，然后打开 `http://<IP>:8770/?token=…`。
+- 能看、能打字、能听，但浏览器不允许用麦克风和摄像头。
+
 ## 3. 桌面宠物（在 Mac 上运行）
 
 ```bash

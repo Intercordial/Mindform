@@ -181,3 +181,46 @@ def test_ssml_attributes_are_quoted():
     express = voice[0]
     assert express.attrib == {"style": "cheer'\"ful"}
     assert express[0].attrib == {"rate": '+1%"/>'}  # unknown prosody attributes are dropped
+
+
+@pytest.mark.spec("W-10")
+async def test_phone_access_through_a_local_https_proxy(tmp_path):
+    name = "example-host.example.ts.net"
+    w = World.load(clock=Clock(), port=0, static_dir=tmp_path, allowed_hosts=(name,))
+    await w.start()
+    try:
+        assert w.access_token  # a proxy name means a token
+        base = f"http://127.0.0.1:{w.port}/world/studio.json"
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as s:
+            assert (await s.get(base)).status == 200  # plain localhost (SSH tunnel) needs no token
+            assert (await s.get(base, headers={"Host": name})).status == 403
+            r = await s.get(base + f"?token={w.access_token}",
+                            headers={"Host": name, "X-Forwarded-Proto": "https"})  # fmt: skip
+            assert r.status == 200
+            cookie = r.headers.get("Set-Cookie", "")
+            assert "mindform_token=" in cookie and "Secure" in cookie and "HttpOnly" in cookie
+            assert (await s.get(base, headers={"Host": "evil.example"})).status == 403
+            bad_origin = await s.get(base + f"?token={w.access_token}",
+                                     headers={"Host": name, "Origin": "https://evil.example"})  # fmt: skip
+            assert bad_origin.status == 403
+        async with aiohttp.ClientSession() as s2:  # a fresh client without the cookie
+            # the proxy's forwarded host name counts as the viewer's (believed from a loopback peer)
+            r = await s2.get(base, headers={"X-Forwarded-Host": name})
+            assert r.status == 403
+            ws = await s2.ws_connect(f"http://127.0.0.1:{w.port}/ws?token={w.access_token}",
+                                     headers={"Host": name, "Origin": f"https://{name}",
+                                              "X-Forwarded-Proto": "https"})  # fmt: skip
+            assert (await ws.receive_json())["type"] == "snapshot"
+            await ws.close()
+    finally:
+        await w.stop()
+
+
+@pytest.mark.spec("W-10")
+def test_world_token_persists(tmp_path, monkeypatch):
+    from mindform.cli import world_token
+
+    monkeypatch.setenv("MINDFORM_HOME", str(tmp_path / "v"))
+    t1, t2 = world_token(), world_token()
+    assert t1 == t2 and len(t1) >= 16
+    assert oct((tmp_path / "v" / "world_token").stat().st_mode & 0o777) == "0o600"

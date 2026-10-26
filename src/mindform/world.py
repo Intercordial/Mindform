@@ -77,6 +77,21 @@ class FloorBusy(ValueError):
     """The room's speaking queue is too long for another line or piece right now."""
 
 
+def _hostname(host: str) -> str:
+    """'Example.org:8770' -> 'example.org', '[::1]:8770' -> '::1'."""
+    host = host.strip().lower()
+    if host.startswith("["):
+        return host[1:].split("]", 1)[0]
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+def _netloc(netloc: str, scheme: str) -> str:
+    """Host and port with the scheme's default port left out, for comparing an Origin with a Host."""
+    netloc = netloc.strip().lower()
+    default = {"https": ":443", "wss": ":443", "http": ":80", "ws": ":80"}.get(scheme.lower(), "")
+    return netloc[: -len(default)] if default and netloc.endswith(default) else netloc
+
+
 def time_bucket(hour: float) -> str:
     """dawn / day / dusk / night, for ambient events."""
     if 5 <= hour < 8:
@@ -137,6 +152,9 @@ class World:
     _ear: Coalescer | None = None
     last_duration: dict[str, int] = field(default_factory=dict)  # agent -> duration of its last speech (ms)
     access_token: str | None = None  # required (?token= or cookie) when serving beyond localhost
+    # host names viewers may use besides localhost when a local proxy (e.g. `tailscale serve`) forwards to us;
+    # requests under these names need the access token
+    allowed_hosts: tuple[str, ...] = ()
     _tasks: set[asyncio.Task] = field(default_factory=set)
     transcript: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=40))  # recent talk, for snapshots
     _last_frame: dict[str, float] = field(default_factory=dict)
@@ -582,30 +600,44 @@ class World:
         return True
 
     # ---- server --------------------------------------------------------------
+    def _viewer_host(self, request: web.Request) -> tuple[str, str]:
+        """(host as the viewer's browser sees it, scheme). Behind a local reverse proxy (`tailscale serve`) the
+        forwarded headers say so; they are only believed from a loopback peer."""
+        local_peer = (request.remote or "") in ("127.0.0.1", "::1")
+        host = (request.headers.get("X-Forwarded-Host") if local_peer else None) or request.host
+        scheme = (request.headers.get("X-Forwarded-Proto") if local_peer else None) or request.scheme
+        return host.split(",")[0].strip(), scheme.split(",")[0].strip()
+
     @web.middleware
     async def _guard(self, request: web.Request, handler):
-        """Viewers are untrusted: same-origin only (no cross-site WebSocket hijacking), and a token beyond localhost."""
-        if not self.access_token and request.host.rsplit(":", 1)[0].strip("[]") not in LOOPBACK:
-            # served on loopback without a token: refuse other host names (DNS rebinding to 127.0.0.1)
-            raise web.HTTPForbidden(text="open the studio via localhost")
+        """Viewers are untrusted: same-origin only (no cross-site WebSocket hijacking); on loopback only localhost
+        or an allowed proxy name (no DNS rebinding); a token for anything that is not plain localhost."""
+        from urllib.parse import urlsplit
+
+        host, scheme = self._viewer_host(request)
+        hostname = _hostname(host)
+        on_loopback = self.host in LOOPBACK
+        if on_loopback and hostname not in LOOPBACK and hostname not in self.allowed_hosts:
+            raise web.HTTPForbidden(text="open the studio via localhost (or a host name allowed with --allow-host)")
         origin = request.headers.get("Origin")
         if origin:
-            from urllib.parse import urlsplit
-
-            if urlsplit(origin).netloc != request.host:
+            o = urlsplit(origin)
+            if _netloc(o.netloc, o.scheme) != _netloc(host, scheme):
                 raise web.HTTPForbidden(text="cross-origin requests are not allowed")
-        if self.access_token:
+        needs_token = not on_loopback or hostname not in LOOPBACK
+        if needs_token:
             given = request.query.get("token") or request.cookies.get("mindform_token")
-            if not given or not hmac.compare_digest(given, self.access_token):
+            if not self.access_token or not given or not hmac.compare_digest(given, self.access_token):
                 raise web.HTTPForbidden(text="open the URL with ?token=… printed by `mindform up`")
             response = await handler(request)
             if request.query.get("token") and isinstance(response, web.StreamResponse) and not response.prepared:
-                response.set_cookie("mindform_token", self.access_token, httponly=True, samesite="Strict")
+                response.set_cookie("mindform_token", self.access_token, httponly=True, samesite="Strict",
+                                    secure=scheme == "https", max_age=180 * 86400)  # fmt: skip
             return response
         return await handler(request)
 
     async def start(self) -> None:
-        if self.host not in LOOPBACK and not self.access_token:
+        if (self.host not in LOOPBACK or self.allowed_hosts) and not self.access_token:
             self.access_token = secrets.token_urlsafe(18)
         app = web.Application(middlewares=[self._guard], client_max_size=4 * 1024 * 1024)
         app.router.add_get("/ws", self._handle_ws)

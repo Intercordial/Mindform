@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Start the Mindform demo: Sora, Yui and Nana in the shared studio.
 #
-#   ./scripts/up.sh                 # demo profile: Claude Opus 5.5 for conversation, Haiku 5.5 in the background
+#   ./scripts/up.sh                 # demo profile: Claude Sonnet 5.5 for conversation, Haiku 5.5 in the background
+#   ./scripts/up.sh --tailscale     # also reachable from your phone through `tailscale serve` (see docs/GUIDE.md)
 #   ./scripts/up.sh --profile dev   # DeepSeek for everything (cheap)
 #   ./scripts/up.sh --profile test  # offline stand-in backend (free; minds only echo)
 #
@@ -18,8 +19,8 @@ if ! docker image inspect mindform-sandbox:0.1 >/dev/null 2>&1; then
   echo "building the sandbox image (once)…"
   docker build -q -t mindform-sandbox:0.1 sandbox/ >/dev/null
 fi
-if [ ! -f web/dist/index.html ]; then
-  echo "building the web view (once)…"
+if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/motions web/index.html web/pet.html web/package.json -newer web/dist/index.html -print -quit 2>/dev/null)" ]; then
+  echo "building the web view…"
   (cd web && npm install --silent && npm run build --silent)
 fi
 [ -f assets/models/placeholder.vrm ] || bash web/scripts/fetch-placeholder.sh >/dev/null
