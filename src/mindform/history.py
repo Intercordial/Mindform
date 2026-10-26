@@ -1,4 +1,4 @@
-"""Per-wake episode records (`<home>/history/episodes.jsonl`)."""
+"""Per-activation episode records (`<home>/history/episodes.jsonl`)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ class ActionRecord:
 
 @dataclass
 class Episode:
+    """One activation (wake). Fields added later have defaults, so older records read back (see `from_json`)."""
+
     wake_id: str
     started: float
     ended: float
@@ -30,13 +32,45 @@ class Episode:
     model: str
     perceptions: list[dict[str, Any]]
     actions: list[ActionRecord] = field(default_factory=list)
-    thoughts: list[str] = field(default_factory=list)
+    thoughts: list[str] = field(default_factory=list)  # thinking summaries (before R1: plain text)
     usage: dict[str, int] = field(default_factory=dict)
     cost_usd: float = 0.0
     steps: int = 0
     error: str | None = None
     coalesced: dict[str, int] = field(default_factory=dict)
     dropped: dict[str, int] = field(default_factory=dict)
+    texts: list[str] = field(default_factory=list)  # plain text without a tool call (logged only)
+    session: str | None = None  # the conversation session this activation continued
+    reorganized: str | None = None  # why a new session was opened at this activation
+    yielded: bool = False  # a background activation that stopped for a more urgent one
+    interrupts: int = 0  # perceptions delivered between steps (times)
+
+    @classmethod
+    def from_json(cls, d: dict[str, Any]) -> Episode:
+        return cls(
+            wake_id=d["wake_id"],
+            started=d["started"],
+            ended=d["ended"],
+            route=d["route"],
+            model=d.get("model", ""),
+            perceptions=list(d.get("perceptions") or []),
+            actions=[
+                ActionRecord(a["name"], a.get("args") or {}, a.get("result", ""), a.get("is_error", False))
+                for a in d.get("actions") or []
+            ],
+            thoughts=list(d.get("thoughts") or []),
+            usage=dict(d.get("usage") or {}),
+            cost_usd=d.get("cost_usd", 0.0),
+            steps=d.get("steps", 0),
+            error=d.get("error"),
+            coalesced=dict(d.get("coalesced") or {}),
+            dropped=dict(d.get("dropped") or {}),
+            texts=list(d.get("texts") or []),
+            session=d.get("session"),
+            reorganized=d.get("reorganized"),
+            yielded=bool(d.get("yielded", False)),
+            interrupts=int(d.get("interrupts", 0)),
+        )
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -54,6 +88,11 @@ class Episode:
             "error": self.error,
             "coalesced": self.coalesced,
             "dropped": self.dropped,
+            "texts": self.texts,
+            "session": self.session,
+            "reorganized": self.reorganized,
+            "yielded": self.yielded,
+            "interrupts": self.interrupts,
         }
 
 

@@ -47,9 +47,9 @@ def fake_policy(me: str):
     state = {"lines": 0, "noted": False}
 
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        percs = req.segments[-1].content
+        percs = req.latest("perceptions").content
         if "time.alarm" in percs and "秋天的歌" in percs:
             state["lines"] += 1
             return FakeReply(calls=[("social__send", {"to": other, "text": "第1句：枫叶把风染成了橙色"})])
@@ -225,7 +225,7 @@ class Scenario:
             fb = FakeBackend(
                 lambda req: (
                     FakeReply()
-                    if req.turns
+                    if not req.first_step
                     else FakeReply(calls=[("user__say", {"text": "我在呢，只是现在联系不上伙伴们。"})])
                 )
             )

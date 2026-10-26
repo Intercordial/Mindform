@@ -3,7 +3,8 @@
 An environment module is everything outside the mind that it can perceive or
 act on. It is a module (`mindform.module`) with one port shape: actions
 (tools) in, perception streams (pushed, with an overflow policy) out, stable
-usage instructions and a dynamic state snapshot. Every environment provides the
+usage instructions, a dynamic state snapshot, and context segments of its own
+that the organizer policy may place (`SegmentDecl`, `module:<name>/<segment>`). Every environment provides the
 interface `env v1`; the modules it depends on are functor parameters, declared
 as required interfaces and bound when a composition is formed.
 """
@@ -16,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from mindform.llm.base import TIER_ORDER, Tier
 from mindform.module import (
     NAME_RE,
     WIRE_SEP,
@@ -44,6 +46,9 @@ __all__ = [
     "Module",
     "ModuleContext",
     "Requirement",
+    "SegmentDecl",
+    "allowed_in",
+    "assert_segments_deterministic",
     "check_name",
     "from_wire",
     "schema",
@@ -98,6 +103,29 @@ def schema(properties: dict[str, Any] | None = None, required: list[str] | None 
 ENV = Interface("env", 1)  # what every environment provides
 
 
+@dataclass(frozen=True)
+class SegmentDecl:
+    """A piece of context an environment offers; an organizer policy places it with the source
+    `module:<module>/<name>`.
+
+    `tier` is the most stable tier the content may be placed in. A STABLE or SEMI segment must render
+    deterministically (the same state gives the same bytes: no timestamps, ids or unordered collections);
+    text written by others belongs in the dynamic tier ([O-8])."""
+
+    name: str  # lowercase id, unique within the module
+    tier: Tier
+    description: str
+    render: Callable[[], str | None]
+
+    def __post_init__(self) -> None:
+        check_name("segment", self.name)
+
+
+def allowed_in(declared: Tier, placed: Tier) -> bool:
+    """A segment may be placed in the tier it declares or in a less stable one."""
+    return TIER_ORDER[placed] >= TIER_ORDER[declared]
+
+
 class Env(Module):
     """Base class for environment modules. Subclasses override what they need."""
 
@@ -130,6 +158,10 @@ class Env(Module):
     def observe(self) -> str | None:
         """Dynamic state snapshot for the current wake."""
         return None
+
+    def segments(self) -> list[SegmentDecl]:
+        """Context segments this module offers to the organizer policy (`module:<name>/<segment>`)."""
+        return []
 
     # ---- helpers -----------------------------------------------------------
     def emit(
@@ -173,3 +205,12 @@ class Env(Module):
 
 class ActionError(Exception):
     """Raised by handlers for expected failures; becomes an error tool result."""
+
+
+def assert_segments_deterministic(module: Env) -> None:
+    """Test helper: every STABLE/SEMI segment of `module` renders byte-identically twice in a row."""
+    for decl in module.segments():
+        if decl.tier == Tier.DYNAMIC:
+            continue
+        first, second = decl.render(), decl.render()
+        assert first == second, f"segment {module.name}/{decl.name} ({decl.tier}) is not deterministic"

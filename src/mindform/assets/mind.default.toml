@@ -18,7 +18,13 @@ global_wakes_per_hour = 60
 
 [llm]
 profile = "dev"
-max_steps = 12
+# max_steps = 40   # optional fixed step limit per wake; by default wakes end on their own or by the guards below
+
+# cost cap of one wake (activation), per route (voice = spoken conversation)
+[llm.activation_budget_usd]
+interactive = 1.0
+voice = 0.5
+background = 0.1
 
 [llm.profiles.test]
 interactive = "fake"

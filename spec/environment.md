@@ -77,4 +77,13 @@ module's.
 - **[E-10]** Within one wake the set of tools and streams is fixed, so the
   transcript of a wake stays consistent (and provider-side caches and thinking
   blocks stay valid); changes made during a wake apply at the next boundary.
+- **[E-11]** Every mind's kernel provides the interface `context@1`: ask for a
+  reorganization of the mind's context (the next conversation starts a new
+  session from the files instead of continuing), and read the current
+  conversation session's info. The organizer keeps the session and the
+  request; the kernel provides the interface because it requires nothing, so
+  any module may require `context@1` without a dependency cycle (the organizer
+  requires every environment). Modules that change what the context is made
+  of (the design and self environments) require it optionally and ask for a
+  reorganization after such a change.
 

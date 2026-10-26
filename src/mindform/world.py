@@ -23,12 +23,13 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import aiohttp
 from aiohttp import web
 
 from mindform import music
+from mindform.attention import ENGAGEMENT_WINDOW_S, Attention, called
 from mindform.clock import Clock
 from mindform.paths import REPO_ROOT
 from mindform.rx import Coalescer
@@ -60,6 +61,12 @@ AMBIENT_EVERY_S = (900.0, 2400.0)  # a small ambient event every 15-40 minutes
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 AUDIO_KEEP_S = 600
 MAX_FRAME_BYTES = 2 * 1024 * 1024
+INTERRUPTED_QUOTE_CHARS = 60
+INTERRUPTED_NOTE = "I was interrupted while saying «{}»; they may not have heard the rest."
+INTERRUPTED_NOTE_S = 120.0  # a cut line is mentioned with owner speech that follows within this time
+# a viewer naming the character it plays may cut its line this long after the floor moved on (fetch + decode lag)
+BARGE_IN_SLACK_S = 2.0
+MAX_UTTERANCE_PARTS = 40  # recognized segments merged into one utterance; more pending ones are dropped
 
 
 def daylight_at(hour: float) -> float:
@@ -75,6 +82,10 @@ def daylight_at(hour: float) -> float:
 
 class FloorBusy(ValueError):
     """The room's speaking queue is too long for another line or piece right now."""
+
+
+class SpeechCut(FloorBusy):
+    """A line that was waiting for its turn when the owner cut its speaker off (barge-in): it is not said."""
 
 
 def _hostname(host: str) -> str:
@@ -128,6 +139,15 @@ class Agent:
                 "expression": self.expression, "status": self.status}  # fmt: skip
 
 
+class OnAir(NamedTuple):
+    """The last line said in the room and its floor window (monotonic seconds)."""
+
+    agent: str
+    text: str
+    start: float
+    until: float  # the end of its floor reservation (the line plus the pause after it)
+
+
 @dataclass
 class World:
     layout: dict[str, Any]
@@ -167,6 +187,17 @@ class World:
     _next_ambient: float = 0.0
     _viewers_left_at: float | None = None  # monotonic time the last viewer left (None: never connected yet)
     _last_arrival: float | None = None
+    # seconds for the talk mechanics (floor, cool-down, attention, barge-in); tests may inject a fake
+    monotonic: Callable[[], float] = field(default_factory=lambda: time.monotonic)
+    attention_window_s: float = ENGAGEMENT_WINDOW_S  # an owner-mind conversation stays engaged this long [V-5]
+    attention: Attention = field(init=False)
+    _on_air: OnAir | None = None  # the last line said
+    _lines: dict[str, OnAir] = field(default_factory=dict)  # agent -> its last line (until cut)
+    _interrupted: dict[str, tuple[str, float]] = field(default_factory=dict)  # agent -> (line talked over, when)
+    _cut_at: dict[str, float] = field(default_factory=dict)  # agent -> when the owner last cut it off
+
+    def __post_init__(self) -> None:
+        self.attention = Attention(self.monotonic, self.attention_window_s)
 
     def spawn(self, coro) -> asyncio.Task:
         """Run a coroutine in the background, keeping a reference until it is done (cancelled on stop)."""
@@ -269,15 +300,10 @@ class World:
             "watching": self.watching,
         }
 
-    def addressed(self, text: str, exclude: str | None = None) -> list[str]:
-        low = text.lower()
-        out = []
-        for a in self.agents.values():
-            if a.id == exclude:
-                continue
-            if any(alias and alias.lower() in low for alias in (a.name, a.id, *a.aliases)):
-                out.append(a.id)
-        return out
+    def addressed(self, text: str, exclude: str | None = None, strict: bool = False) -> list[str]:
+        """The minds called by name in `text` (attention.called; `strict` for hands-free speech)."""
+        return [a.id for a in self.agents.values()
+                if a.id != exclude and called(text, a.name, (a.id, *a.aliases), strict=strict)]  # fmt: skip
 
     # ---- changes (from minds) ------------------------------------------------
     async def move(self, agent_id: str, zone: str) -> None:
@@ -294,10 +320,10 @@ class World:
         self.agents[agent_id].look = target
         await self.broadcast({"type": "look", "agent": agent_id, "target": target})
 
-    async def _take_floor(self, length_ms: int) -> None:
+    async def _take_floor(self, length_ms: int) -> tuple[float, float]:
         """One performer at a time: wait until the floor is free, reserving it for `length_ms`. A queue longer
-        than MAX_FLOOR_WAIT_S is refused instead of overlapping."""
-        now = time.monotonic()
+        than MAX_FLOOR_WAIT_S is refused instead of overlapping. Returns the reservation (start, end)."""
+        now = self.monotonic()
         start = max(now, self._floor_free_at)
         if start - now > MAX_FLOOR_WAIT_S:
             raise FloorBusy(f"others are still talking or playing for {start - now:.0f} s; try again a bit later")
@@ -310,6 +336,7 @@ class World:
                 if self._floor_free_at == end:  # still the last reservation: give the time back
                     self._floor_free_at = start
                 raise
+        return start, end
 
     def listeners(self, agent_id: str) -> list[WorldEnv]:
         """The other minds in the same area as `agent_id` (who hear what it says or plays)."""
@@ -320,6 +347,7 @@ class World:
         """Speak in the room. One speaker at a time: the line waits for the floor, so every viewer plays the
         speech in order and the others hear it when it is actually said. Only minds in the same area hear it."""
         a = self.agents[agent_id]
+        asked = self.monotonic()
         msg: dict[str, Any] = {"type": "say", "agent": agent_id, "text": text, "id": f"{agent_id}-{time.time_ns()}"}
         if tone in TONES and tone != "neutral":
             msg["tone"] = tone
@@ -329,11 +357,18 @@ class World:
         if audio:
             msg["audio"], msg["duration_ms"] = audio
         length = int(msg.get("duration_ms") or 0) or duration_ms or 0
-        await self._take_floor(length)
-        await self.set_status(agent_id, "speaking")
+        start, until = await self._take_floor(length)
+        if self._cut_at.get(agent_id, asked) > asked:  # the owner cut this mind off while the line waited [V-6]
+            if self._floor_free_at == until:
+                self._floor_free_at = start
+            raise SpeechCut("not said: your owner started talking while you were speaking, so you stopped")
+        self.attention.spoke(agent_id)
         self.transcript.append({"type": "say", "agent": agent_id, "text": text, "ts": time.time()})
         self.last_duration[agent_id] = length
         await self.broadcast(msg)
+        # only a line that went out can be cut: a speech_cut never reaches a viewer before its say
+        self._on_air = self._lines[agent_id] = OnAir(agent_id, text, start, until)
+        await self.set_status(agent_id, "speaking")  # sets the status before yielding: a cut that follows wins
         near = self.listeners(agent_id)
         to = [x for x in self.addressed(text, exclude=agent_id) if any(e.agent_id == x for e in near)]
         for env in near:
@@ -391,7 +426,7 @@ class World:
     def _may_wake(self, listener: str) -> bool:
         """Minds addressing each other in the room cool down: at most MIND_TALK_WAKES wakes of one listener per
         MIND_TALK_WINDOW_S; beyond that the line is overheard until the window frees or the owner speaks."""
-        now = time.monotonic()
+        now = self.monotonic()
         recent = [t for t in self._mind_talk.get(listener, []) if now - t < MIND_TALK_WINDOW_S]
         if len(recent) >= MIND_TALK_WAKES:
             self._mind_talk[listener] = recent
@@ -463,51 +498,103 @@ class World:
                 self._audio_viewers.discard(ws)
                 self.spawn(ws.close())
 
-    async def user_say(self, text: str, source: str = "web") -> None:
+    async def user_say(self, text: str, source: str = "web", to: list[str] | None = None) -> None:
+        """The owner speaks into the room. Typed speech is for the minds named in it, else the host, and engages
+        them [V-5]; `to` is given when the recipients were already decided (an utterance, see _dispatch_utterance)."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
-        self._mind_talk.clear()  # the owner joined the conversation: the minds may answer each other again
+        if to is None:
+            host = self.host_agent()
+            to = self.addressed(text) or ([host] if host else [])
+            self.attention.addressed(to)
+        if to:
+            self._mind_talk.clear()  # the owner joined the conversation: the minds may answer each other again
         await self.broadcast({"type": "user_said", "text": text, "from": self.owner})
         self.transcript.append({"type": "user_said", "text": text, "from": self.owner, "ts": time.time()})
         for fn in self.on_user_say:
             fn(text)
-        to = self.addressed(text)
-        host = self.host_agent()
         for env in self.envs.values():
-            addressed = env.agent_id in to if to else env.agent_id == host
-            env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed)
+            env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True,
+                     addressed=env.agent_id in to, note=self._note_for(env.agent_id))  # fmt: skip
 
-    async def voice(self, text: str) -> None:
-        """A recognized speech segment from the owner's microphone; merged into utterances by pauses."""
+    async def voice(self, text: str, mode: str = "ptt") -> None:
+        """A recognized speech segment from the owner's microphone; merged into utterances by pauses. `mode` is
+        how the microphone was used: "ptt" (push-to-talk, the default) or "handsfree" (always on) [V-5]."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
         if self._ear is None:
             # browser recognition already ends a segment at a pause; this only joins segments said in one go
             self._ear = Coalescer(self._utterance, quiet_s=0.7, max_wait_s=8.0)
-        self._ear.push(text)
+        if len(self._ear) < MAX_UTTERANCE_PARTS:  # a flood of segments cannot grow it without limit
+            self._ear.push((text, mode == "handsfree"))
 
-    def _utterance(self, parts: list[str]) -> None:
-        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in parts[:40]).rstrip("，,")
-        self.spawn(self._dispatch_utterance(text[:MAX_VIEWER_TEXT]))
+    def _utterance(self, parts: list[tuple[str, bool]]) -> None:
+        texts = [t for t, _ in parts[:MAX_UTTERANCE_PARTS]]
+        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in texts).rstrip("，,")
+        # hands-free only if every segment was: a push-to-talk segment makes the whole utterance deliberate
+        hands_free = all(h for _, h in parts)
+        self.spawn(self._dispatch_utterance(text[:MAX_VIEWER_TEXT], hands_free))
 
-    async def _dispatch_utterance(self, text: str) -> None:
-        self._mind_talk.clear()
+    async def _dispatch_utterance(self, text: str, hands_free: bool = False) -> None:
+        named = self.addressed(text, strict=hands_free)
+        to = self.attention.route(addressed=named, host=self.host_agent(), hands_free=hands_free)
+        if to:
+            self._mind_talk.clear()
         await self.broadcast({"type": "heard", "text": text, "from": self.owner})
         self.transcript.append({"type": "heard", "text": text, "from": self.owner, "ts": time.time()})
         if not self.voices:  # no voice module: still let the owner be heard, as speech in the room
-            await self.user_say(text)
+            await self.user_say(text, to=to)
             return
-        to = self.addressed(text)
-        host = self.host_agent()
         for env in self.envs.values():
-            addressed = env.agent_id in to if to else env.agent_id == host
+            addressed = env.agent_id in to
             voice = self.voices.get(env.agent_id)
+            note = self._note_for(env.agent_id)
             if addressed and voice is not None:
-                voice.utterance(text, addressed=True)
+                voice.utterance(text, addressed=True, note=note)
             else:  # addressed minds without a voice module hear it as speech; the others overhear it
-                env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed)
+                env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed,
+                         note=note)  # fmt: skip
+
+    async def barge_in(self, agent: str | None = None) -> str | None:
+        """The owner started talking over the line being played (hands-free, wearing headphones) [V-6]: every
+        viewer stops it, the rest of its floor is given back, and the mind is told with the next owner speech it
+        receives. `agent` is the character the viewer was playing: its last line is cut up to BARGE_IN_SLACK_S
+        after its floor window (the viewer plays behind the server); without it, the line whose floor window
+        contains now. Returns the mind that was cut off, if any."""
+        now = self.monotonic()
+        if agent is not None:
+            line = self._lines.get(agent)
+            if line is None or not line.start <= now < line.until + BARGE_IN_SLACK_S:
+                return None
+        else:
+            line = self._on_air
+            if line is None or not line.start <= now < line.until:
+                return None
+        if self._lines.get(line.agent) is line:
+            del self._lines[line.agent]
+        if self._on_air is line:
+            self._on_air = None
+        if self._floor_free_at == line.until:  # nobody queued behind it (a queued line keeps its turn)
+            self._floor_free_at = min(now, line.until)
+        self._interrupted[line.agent] = (line.text, now)
+        self._cut_at[line.agent] = now
+        await self.broadcast({"type": "speech_cut", "agent": line.agent})
+        env = self.envs.get(line.agent)
+        if env is not None:
+            await self.set_status(line.agent, env.mind_status)  # no longer speaking
+        return line.agent
+
+    def _note_for(self, agent_id: str) -> str | None:
+        """A one-shot note for a mind whose line was cut off, carried by the next owner speech it receives."""
+        said, at = self._interrupted.pop(agent_id, ("", 0.0))
+        if not said or self.monotonic() - at > INTERRUPTED_NOTE_S:
+            return None
+        said = " ".join(said.split())
+        if len(said) > INTERRUPTED_QUOTE_CHARS:
+            said = said[: INTERRUPTED_QUOTE_CHARS - 1] + "…"
+        return INTERRUPTED_NOTE.format(said)
 
     def frame(self, kind: str, source: str, image: str) -> bool:
         from mindform.env.vision import decode_data_url
@@ -570,7 +657,10 @@ class World:
                     if kind == "user_say" and isinstance(msg.get("text"), str):
                         await self.user_say(msg["text"])
                     elif kind == "voice" and isinstance(msg.get("text"), str):
-                        await self.voice(msg["text"])
+                        await self.voice(msg["text"], mode=str(msg.get("mode") or "ptt"))
+                    elif kind == "barge_in":
+                        agent = msg.get("agent")
+                        await self.barge_in(agent if isinstance(agent, str) and agent in self.agents else None)
                     elif kind == "audio_on":
                         (self._audio_viewers.add if msg.get("enabled") else self._audio_viewers.discard)(ws)
                     elif kind in ("glance", "watch_frame") and isinstance(msg.get("image"), str):

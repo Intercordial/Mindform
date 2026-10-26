@@ -1,10 +1,14 @@
-"""Board environment: a project board shared by the minds of one house.
+"""Board module: a project board shared by the minds of one house.
 
 Minds put ideas and projects on the board, take them up and note progress, so
 long-running work (a song written together, a garden habit) outlives a single
 wake and gives the minds reasons to talk to each other. The board is one JSON
 file (var/shared/board.json); writes are atomic under a file lock. Minds in the
-same process notice each other's changes on a non-waking stream.
+same process notice each other's changes on a non-waking stream. The open
+items (titles only) are also offered as a context segment, `module:board/open`,
+which an organizer policy may place. Its titles are written by others (partners,
+the owner), so it is declared dynamic [O-8]: it never enters the cached system
+prompt, and a continued session sees it again only when it changes.
 """
 
 from __future__ import annotations
@@ -17,7 +21,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
-from mindform.env.base import ActionError, ActionSpec, Env, schema
+from mindform.env.base import ActionError, ActionSpec, Env, SegmentDecl, schema
+from mindform.llm.base import Tier
+from mindform.organizer import one_line
 from mindform.perception import StreamSpec, Trust
 
 STATUSES = ("idea", "doing", "done", "dropped")
@@ -26,6 +32,7 @@ MAX_ITEMS = 200
 MAX_TITLE, MAX_DETAIL, MAX_NOTE = 120, 1000, 500
 MAX_NOTES_PER_ITEM = 30
 SHOWN_IN_OBSERVE = 5
+SHOWN_IN_SEGMENT = 30
 
 
 def _valid(item: Any) -> bool:
@@ -102,6 +109,22 @@ class BoardEnv(Env):
         shown = "; ".join(self._line(i) for i in items[:SHOWN_IN_OBSERVE])
         more = f" (+{len(items) - SHOWN_IN_OBSERVE} more)" if len(items) > SHOWN_IN_OBSERVE else ""
         return f"Project board, {len(items)} open: {shown}{more}."
+
+    def segments(self) -> list[SegmentDecl]:
+        # titles written by others: dynamic only [O-8]
+        return [SegmentDecl("open", Tier.DYNAMIC, "the open items on the project board (titles only)", self._open)]
+
+    def _open(self) -> str | None:
+        """Deterministic all the same: ids, statuses and titles only (no times, notes or authors), doing before
+        idea, oldest first, so a continued session gets it as a delta only when the open items change."""
+        items = [i for i in self._load() if i["status"] in OPEN]
+        if not items:
+            return None
+        items.sort(key=lambda i: (i["status"] != "doing", i["created"], i["id"]))
+        lines = [f"- {i['id']} [{i['status']}] «{one_line(i['title'], MAX_TITLE)}»" for i in items[:SHOWN_IN_SEGMENT]]
+        if len(items) > SHOWN_IN_SEGMENT:
+            lines.append(f"(+{len(items) - SHOWN_IN_SEGMENT} more; board__list shows them)")
+        return "\n".join(lines)
 
     # ---- lifecycle -----------------------------------------------------------
     async def start(self, ctx) -> None:

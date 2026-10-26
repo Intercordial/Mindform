@@ -18,6 +18,7 @@ from mindform.codec import MetaCodec, NativeCodec
 from mindform.config import MindConfig
 from mindform.env.base import ENV, ActionSpec, Env, Interface, Requirement, schema
 from mindform.env.compose import Composite, CompositionError
+from mindform.env.context import NEEDS_CONTEXT
 from mindform.env.design import DesignEnv
 from mindform.env.social import SocialEnv
 from mindform.env.world import WorldEnv
@@ -217,8 +218,11 @@ async def test_a_built_mind_is_one_composition_of_kernel_members_and_environment
     assert members["llm"] is be  # a pre-built backend is a member like any other
     # the design environment's whole power is the `kernel.design` interface
     design = members["design"]
-    assert DesignEnv.requires == (Requirement("kernel.design", 1),) and KERNEL_DESIGN.protocol is KernelDesign
-    assert design.bound == {"kernel.design": mind.kernel}
+    assert (
+        DesignEnv.requires == (Requirement("kernel.design", 1), NEEDS_CONTEXT)
+        and KERNEL_DESIGN.protocol is KernelDesign
+    )
+    assert design.bound == {"kernel.design": mind.kernel, "context": mind.kernel}  # context@1 ([E-11])
     assert isinstance(design.bound["kernel.design"], KernelDesign)
     assert KERNEL_EVENTS.protocol is KernelEvents and KERNEL_SERVICES.protocol is KernelServices
     # the evaluator's bindings: everything a member gets comes from its context or its bindings

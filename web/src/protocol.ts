@@ -263,6 +263,8 @@ export interface HeardMsg { type: 'heard'; text: string; from?: string; plot?: P
 export interface WatchingMsg { type: 'watching'; enabled: boolean }
 /** Something this viewer sent could not be handled (a glance that was not delivered, a refused focus). */
 export interface ErrorMsg { type: 'error'; error: string }
+/** The owner talked over this character's line (barge-in, R1): stop its speech audio. */
+export interface SpeechCutMsg { type: 'speech_cut'; agent: string }
 
 export type ServerMsg =
   | WorldMsg
@@ -281,7 +283,8 @@ export type ServerMsg =
   | TimeMsg
   | HeardMsg
   | WatchingMsg
-  | ErrorMsg;
+  | ErrorMsg
+  | SpeechCutMsg;
 
 // ---- client -> server ------------------------------------------------------
 
@@ -291,8 +294,23 @@ export interface UserSayMsg { type: 'user_say'; text: string }
 
 export type VisionSource = 'camera' | 'screen';
 
-/** One final recognized segment from the owner's microphone (interim results are never sent). */
-export interface VoiceMsg { type: 'voice'; text: string; final: true; lang?: string; offset_ms?: number }
+/**
+ * One final recognized segment from the owner's microphone (interim results are never sent). `mode` (R1):
+ * hands-free speech that names nobody wakes nobody unless a conversation is going on; default push-to-talk.
+ */
+export interface VoiceMsg {
+  type: 'voice';
+  text: string;
+  final: true;
+  lang?: string;
+  offset_ms?: number;
+  mode?: 'ptt' | 'handsfree';
+}
+/**
+ * Hands-free with headphones: the owner started talking while speech audio was playing (R1). `agent` is the
+ * character this viewer was playing, so its line is cut even if the server's floor window has already moved on.
+ */
+export interface BargeInMsg { type: 'barge_in'; agent?: string }
 export interface AudioOnMsg { type: 'audio_on'; enabled: boolean }
 export interface GlanceMsg { type: 'glance'; source: VisionSource; image: string }
 export interface WatchMsg { type: 'watch'; enabled: boolean }
@@ -300,7 +318,7 @@ export interface WatchFrameMsg { type: 'watch_frame'; image: string; source?: Vi
 /** Move the owner's window to another plot (refused: an `error`, and the focus stays). */
 export interface FocusMsg { type: 'focus'; plot: PlotId }
 
-export type ClientMsg = HelloMsg | UserSayMsg | VoiceMsg | AudioOnMsg | GlanceMsg | WatchMsg | WatchFrameMsg | FocusMsg;
+export type ClientMsg = HelloMsg | UserSayMsg | VoiceMsg | AudioOnMsg | GlanceMsg | WatchMsg | WatchFrameMsg | FocusMsg | BargeInMsg;
 
 /** `GET /voice/config`: a short-lived Azure Speech token (the key itself never leaves the server). */
 export interface VoiceConfig {
@@ -758,6 +776,8 @@ export function validateServerMsg(data: unknown): ServerMsg | null {
       }
       return msg;
     }
+    case 'speech_cut':
+      return isId(d.agent) ? { type: 'speech_cut', agent: d.agent } : null;
     case 'play': {
       const notes = playNotes(d.notes);
       if (!isId(d.agent) || !isStr(d.instrument, 32) || !/^[a-z0-9_]+$/.test(d.instrument) || !notes || !isNum(d.duration_ms) || d.duration_ms < 0) return null;

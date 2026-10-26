@@ -56,9 +56,9 @@ class TapRelay(RelayServer):
 
 def fake_policy(me: str):
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        percs = req.segments[-1].content
+        percs = req.latest("perceptions").content
         if "user.message" in percs and me == "sora" and SECRET in percs:
             return FakeReply(
                 calls=[

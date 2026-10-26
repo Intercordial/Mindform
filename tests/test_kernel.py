@@ -18,6 +18,7 @@ from mindform.codec import META_TOOL, MetaCodec, NativeCodec
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.compose import Composite, CompositionError
+from mindform.env.context import CONTEXT, NEEDS_CONTEXT
 from mindform.env.design import DesignEnv
 from mindform.genome import Genome, GenomeStore
 from mindform.harness import Harness
@@ -179,13 +180,13 @@ async def test_the_mind_is_one_composition_with_the_kernel_members(home, journal
     assert mind.organizer.bound == {"kernel.services": mind.kernel, "env": envs}
     assert mind.router.bound == {"llm": [be]} and be.name == "llm" and be.label == "fake"
     assert mind.router.pick("interactive") is be and mind.router.pick("background") is be
-    assert mind.env.get("design").bound == {"kernel.design": mind.kernel}
+    assert mind.env.get("design").bound == {"kernel.design": mind.kernel, "context": mind.kernel}
     assert names[-1] == "harness" and names.index("kernel") < names.index("design")  # dependency order
     assert names.index("organizer") > max(names.index(e) for e in ("design", "self", "time", "user"))
     sigs = {s.name: s for s in mind.kernel.members()}
     assert sigs["kernel"].kind == "kernel" and sigs["harness"].requires == Harness.requires
     assert [r.name for r in sigs["organizer"].requires] == ["kernel.services", "env"]
-    assert [i.name for i in sigs["kernel"].provides] == ["kernel.design", "kernel.events", "kernel.services"]
+    assert [i.name for i in sigs["kernel"].provides] == ["kernel.design", "kernel.events", "kernel.services", "context"]
     await mind.start()
     try:
         assert mind.harness.ctx is not None and mind.kernel.ctx is not None  # every member is started
@@ -302,9 +303,10 @@ async def test_the_kernel_is_three_interfaces_and_the_design_environment_sees_on
     assert (KERNEL_EVENTS.name, KERNEL_SERVICES.name, KERNEL_DESIGN.name) == (
         "kernel.events", "kernel.services", "kernel.design"
     )  # fmt: skip
-    assert Kernel.provides == KERNEL_INTERFACES == (KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES)
+    assert KERNEL_INTERFACES == (KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES)
+    assert Kernel.provides == (*KERNEL_INTERFACES, CONTEXT)  # and context@1 for any module (R1, [E-11])
     # who requires what: the design environment exactly `kernel.design`, nothing with the mutable config in it
-    assert DesignEnv.requires == (Requirement("kernel.design", 1),) and not hasattr(DesignEnv(), "mind")
+    assert DesignEnv.requires == (Requirement("kernel.design", 1), NEEDS_CONTEXT) and not hasattr(DesignEnv(), "mind")
     assert [r.name for r in Organizer.requires] == ["kernel.services", "env"]
     assert [r.name for r in Harness.requires][:2] == ["kernel.services", "kernel.events"]
     assert not any("config" in a for p in (KernelEvents, KernelServices, KernelDesign) for a in p.__protocol_attrs__)
@@ -312,7 +314,7 @@ async def test_the_kernel_is_three_interfaces_and_the_design_environment_sees_on
     design = DesignEnv()
     comp = Composite([design, k])  # the structural check accepts a stub that keeps the promise
     k.composition = comp.modules
-    assert isinstance(k, KernelDesign) and design.bound == {"kernel.design": k} and design.kernel is k
+    assert isinstance(k, KernelDesign) and design.bound == {"kernel.design": k, "context": None} and design.kernel is k
     shown = (await design.act("show", {})).content
     assert "environments now: design" in shown and "you may add: time, user, self, board" in shown
     out = await design.act("propose", {"add_envs": ["board"], "reason": "x"})

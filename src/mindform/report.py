@@ -15,6 +15,7 @@ import json
 from typing import Any
 
 from mindform.catalog import Catalog, Functor, Services
+from mindform.env.base import Env
 from mindform.env.compose import Composite
 from mindform.genome import Genome
 from mindform.kernel import KERNEL_FUNCTOR
@@ -100,6 +101,11 @@ def _instance_dict(catalog: Catalog, m: Module, plan: dict[str, str]) -> dict[st
     d = m.signature().to_dict()
     d["functor"] = functor_id(catalog, m, plan)
     d["cls"] = _cls_name(type(m))
+    if isinstance(m, Env) and (segments := m.segments()):  # context segments it offers ([O-9])
+        d["segments"] = [
+            {"name": s.name, "tier": str(s.tier), "description": s.description}
+            for s in sorted(segments, key=lambda s: s.name)
+        ]
     return d
 
 
