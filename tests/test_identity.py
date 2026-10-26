@@ -73,6 +73,13 @@ def ctx_for(name, got, tmp_path):
     return EnvContext(mind=name, emit=got.append, clock=Clock(), state_dir=d)
 
 
+def sealed(me, relay_url, contacts, identity):
+    """A social environment composed with its identity (the composition binds it)."""
+    social = SocialEnv(me, relay_url, contacts)
+    compose(social, identity)
+    return social
+
+
 @pytest.mark.spec("I-1")
 def test_birth_generates_a_private_key_outside_the_ontology(home):
     key = home.keystore_dir / KEY_FILE
@@ -179,12 +186,16 @@ async def test_ask_policy_routes_through_the_mind(tmp_path):
 def test_social_requires_its_identity_in_the_composition(tmp_path):
     s = Signer.generate(tmp_path / "k")
     ident = IdentityEnv(s, "me")
-    social = SocialEnv("me", "ws://127.0.0.1:1/relay", {}, identity=ident)
+    social = SocialEnv("me", "ws://127.0.0.1:1/relay", {})
     with pytest.raises(CompositionError):
         compose(social)
+    assert social.codec.name == "plain" and social.identity is None  # nothing bound yet
     c = compose(social, ident)
     assert [m.name for m in c.modules] == ["identity", "social"]
-    assert social.codec.name == "sealed"
+    assert social.codec.name == "sealed" and social.identity is ident
+    compose(social, ident)  # the same identity again is fine
+    with pytest.raises(CompositionError, match="another identity"):
+        compose(social, IdentityEnv(Signer.generate(tmp_path / "k2"), "me"))
 
 
 @pytest.mark.spec("I-14")
@@ -193,8 +204,8 @@ async def test_sealed_social_end_to_end_through_a_relay(tmp_path):
     await relay.start()
     a, b = keyset(tmp_path, "a"), keyset(tmp_path, "b")
     ia, ib = IdentityEnv(a, "sora"), IdentityEnv(b, "yui")
-    ma = SocialEnv("sora", relay.url, contacts(yui=b.public_key), identity=ia)
-    mb = SocialEnv("yui", relay.url, contacts(sora=a.public_key), identity=ib)
+    ma = sealed("sora", relay.url, contacts(yui=b.public_key), ia)
+    mb = sealed("yui", relay.url, contacts(sora=a.public_key), ib)
     got_a, got_b = [], []
     for env, got, name in ((ma, got_a, "sora"), (mb, got_b, "yui")):
         await env.start(ctx_for(name, got, tmp_path))
@@ -242,8 +253,8 @@ async def test_ask_applies_only_to_uses_the_mind_did_not_initiate(tmp_path):
     a = fresh({"social": "ask", "self": "deny", "*": "ask"})  # "self" cannot be restricted
     b = fresh()
     ia, ib = IdentityEnv(a, "sora"), IdentityEnv(b, "yui")
-    ma = SocialEnv("sora", relay.url, contacts(yui=b.public_key), identity=ia)
-    mb = SocialEnv("yui", relay.url, contacts(sora=a.public_key), identity=ib)
+    ma = sealed("sora", relay.url, contacts(yui=b.public_key), ia)
+    mb = sealed("yui", relay.url, contacts(sora=a.public_key), ib)
     got_a, got_b = [], []
     await ia.start(ctx_for("sora-id", got_a, tmp_path))
     await ib.start(ctx_for("yui-id", got_b, tmp_path))
@@ -282,7 +293,7 @@ async def test_ask_applies_only_to_uses_the_mind_did_not_initiate(tmp_path):
 async def test_signature_denied_becomes_an_error_result(tmp_path, monkeypatch):
     a, b = fresh({"social": "deny"}), fresh()
     ia = IdentityEnv(a, "sora")
-    ma = SocialEnv("sora", "ws://127.0.0.1:1/relay", contacts(yui=b.public_key), identity=ia)
+    ma = sealed("sora", "ws://127.0.0.1:1/relay", contacts(yui=b.public_key), ia)
     await ia.start(ctx_for("sora-id", [], tmp_path))
     await ma.start(ctx_for("sora", [], tmp_path))
     try:

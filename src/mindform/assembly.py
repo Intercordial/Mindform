@@ -1,16 +1,27 @@
-"""Builds a runnable Mind from its home directory and operator config."""
+"""Builds a runnable Mind from its home directory and operator config.
+
+The environments are functors in the `BUILTINS` catalog (one small maker per
+environment); `mind.toml` names the instances (`[envs] enabled / available`,
+instance name = functor id by default), may declare renamed or repeated
+instances (`[envs.instances]`) and explicit bindings (`[envs.bind]`).
+"""
 
 from __future__ import annotations
 
 import logging
+import shutil
 
+from mindform.catalog import Args, Catalog, Functor, Services
 from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.board import BoardEnv
-from mindform.env.compose import Composite
+from mindform.env.claude_code import ClaudeCodeEnv
+from mindform.env.compose import Binds, Composite
 from mindform.env.computer import ComputerEnv
+from mindform.env.design import DesignEnv
 from mindform.env.identity import IdentityEnv
+from mindform.env.library import LibraryEnv
 from mindform.env.self import SelfEnv
 from mindform.env.social import SocialEnv, contacts_from_config
 from mindform.env.time import TimeEnv
@@ -24,6 +35,7 @@ from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import EnvFactory, Mind, Router
+from mindform.module import Module
 from mindform.ontology import MindHome
 from mindform.world import World
 
@@ -60,16 +72,163 @@ log = logging.getLogger("mindform.assembly")
 
 DEFAULT_RELAY = "ws://127.0.0.1:8771/relay"
 
-KNOWN_ENVS = frozenset(
-    {"time", "user", "self", "identity", "social", "computer", "world", "voice", "glance", "watch", "board",
-     "library", "claude_code", "design"}
-)  # fmt: skip
+
+# ---- the environment functors ------------------------------------------------------------------
+def _make_time(a: Args) -> TimeEnv:
+    hb = a.services.heartbeat_seconds
+    return TimeEnv(
+        heartbeat_seconds=hb if hb is not None else float(a.get("heartbeat_seconds", 600)),
+        heartbeat_min=float(a.get("heartbeat_min", 300)),
+        active_every=int(a.get("active_every", 3)),
+    )
+
+
+def _make_user(a: Args) -> UserEnv:
+    c = a.config
+    return UserEnv(c.owner, c.display_name, a.services.frontends, c.get("owner_language", "Chinese"))
+
+
+def _make_self(a: Args) -> SelfEnv:
+    return SelfEnv(a.home.ontology)
+
+
+def _make_identity(a: Args) -> IdentityEnv:
+    home, config = a.home, a.config
+    ensure_identity(home.keystore_dir, home.ontology.root / "self" / "identity.toml")
+    policy = a.get("policy", DEFAULT_POLICY)
+    return IdentityEnv(Signer.load(home.keystore_dir, policy), config.name, directory_from_minds(home.path.parent))
+
+
+def _make_social(a: Args) -> SocialEnv:
+    return SocialEnv(
+        a.config.name,
+        a.services.relay_url or a.get("relay", DEFAULT_RELAY),
+        contacts_from_config(a.get("contacts")),
+        allow_unverified=bool(a.get("allow_unverified", False)),
+    )
+
+
+def _no_world(a: Args) -> None:
+    """The shared studio only exists under `mindform up`; a run without it leaves the world environments out."""
+    log.info("%s: no shared world in this run; the %s environment is left out", a.config.name, a.name)
+
+
+def _make_world(a: Args) -> WorldEnv | None:
+    if a.services.world is None:
+        return _no_world(a)
+    c = a.config
+    return WorldEnv(a.services.world, c.name, c.display_name, tuple(a.get("aliases", [])), c.get("voice", {}))
+
+
+def _make_voice(a: Args) -> VoiceEnv | None:
+    return VoiceEnv(a.services.world, a.config.name) if a.services.world is not None else _no_world(a)
+
+
+def _make_glance(a: Args) -> GlanceEnv | None:
+    return GlanceEnv(a.services.world, a.config.name) if a.services.world is not None else _no_world(a)
+
+
+def _make_watch(a: Args) -> WatchEnv | None:
+    return WatchEnv(a.services.world, a.config.name) if a.services.world is not None else _no_world(a)
+
+
+def _make_computer(a: Args) -> ComputerEnv:
+    return ComputerEnv(
+        a.config.name,
+        a.home.path / "sandbox" / "workspace",
+        network=bool(a.get("network", False)),
+        memory=str(a.get("memory", "512m")),
+        cpus=str(a.get("cpus", "1")),
+    )
+
+
+def _make_board(a: Args) -> BoardEnv:
+    c = a.config
+    return BoardEnv(a.home.path.parent.parent / "shared" / "board.json", c.name, c.display_name)
+
+
+def _make_library(a: Args) -> LibraryEnv:
+    return LibraryEnv()
+
+
+def _make_claude_code(a: Args) -> ClaudeCodeEnv | None:
+    binary = str(a.get("binary", "claude"))
+    if shutil.which(binary) is None:
+        log.info("%s: the claude command is not installed; claude_code is left out", a.config.name)
+        return None
+    return ClaudeCodeEnv(
+        a.home.path / "claude_code",
+        a.config.display_name,
+        binary=binary,
+        model=str(a.get("model", "sonnet")),
+        per_hour=int(a.get("per_hour", 6)),
+        timeout_s=float(a.get("timeout_s", 900)),
+        max_turns=int(a.get("max_turns", 40)),
+        web=bool(a.get("web", True)),
+    )
+
+
+def _make_design(a: Args) -> DesignEnv:
+    return DesignEnv(a.services.mind)
+
+
+BUILTINS = Catalog(
+    [
+        Functor("time", TimeEnv, _make_time, config=("heartbeat_seconds", "heartbeat_min", "active_every")),
+        Functor("user", UserEnv, _make_user, config=("owner", "display_name", "owner_language")),
+        Functor("self", SelfEnv, _make_self),
+        Functor("identity", IdentityEnv, _make_identity, config=("policy",)),
+        Functor("social", SocialEnv, _make_social, config=("relay", "contacts", "allow_unverified")),
+        Functor("world", WorldEnv, _make_world, config=("aliases", "voice")),
+        Functor("voice", VoiceEnv, _make_voice),
+        Functor("glance", GlanceEnv, _make_glance),
+        Functor("watch", WatchEnv, _make_watch),
+        Functor("computer", ComputerEnv, _make_computer, config=("network", "memory", "cpus")),
+        Functor("board", BoardEnv, _make_board),
+        Functor("library", LibraryEnv, _make_library),
+        Functor(
+            "claude_code",
+            ClaudeCodeEnv,
+            _make_claude_code,
+            config=("binary", "model", "per_hour", "timeout_s", "max_turns", "web"),
+        ),  # fmt: skip
+        Functor("design", DesignEnv, _make_design),
+    ]
+)
+
+KNOWN_ENVS = frozenset(BUILTINS.ids("env"))
+
+
+# ---- the instance table of a config ---------------------------------------------------------------
+def functor_of(config: MindConfig, name: str) -> tuple[str, dict]:
+    """(functor id, per-instance overrides) of instance `name`: `[envs.instances.<name>]` if declared, else the
+    name is the functor id."""
+    spec = config.get(f"envs.instances.{name}") or {}
+    if not isinstance(spec, dict):
+        raise ValueError(f"[envs.instances] {name}: expected a table with a 'functor' key")
+    return str(spec.get("functor", name)), {k: v for k, v in spec.items() if k != "functor"}
+
+
+def instances_of(config: MindConfig, names: list[str]) -> dict[str, str]:
+    """Instance name -> functor id for the planned `names`."""
+    return {n: functor_of(config, n)[0] for n in names}
+
+
+def binds_of(config: MindConfig) -> Binds:
+    """`[envs.bind] <instance>.<interface> = "<provider instance>"` as a binding table."""
+    table = config.get("envs.bind") or {}
+    return {
+        (inst, iface): str(provider)
+        for inst, ifaces in sorted(table.items())
+        for iface, provider in sorted((ifaces or {}).items())
+    }
 
 
 class AssemblyEnvFactory(EnvFactory):
-    """Builds a mind's environment modules by name, at birth of the composition and when hot-plugging."""
+    """Applies the catalog's environment functors for one mind, at birth of the composition and when
+    hot-plugging: `factory(name)` is `catalog.apply(functor of name, args)`."""
 
-    names = KNOWN_ENVS
+    catalog: Catalog = BUILTINS
 
     def __init__(
         self,
@@ -80,97 +239,41 @@ class AssemblyEnvFactory(EnvFactory):
         heartbeat_seconds: float | None = None,
         relay_url: str | None = None,
         world: World | None = None,
+        catalog: Catalog | None = None,
     ) -> None:
         self.home = home
         self.config = config
-        self.frontends = frontends or []
-        self.heartbeat_seconds = heartbeat_seconds
-        self.relay_url = relay_url
-        self.world = world
+        self.catalog = catalog or BUILTINS
         self.mind: Mind | None = None  # set once the mind exists (the design environment acts on it)
-        self._identity: IdentityEnv | None = None
+        self.services = Services(
+            frontends=list(frontends or []),
+            heartbeat_seconds=heartbeat_seconds,
+            relay_url=relay_url,
+            world=world,
+            mind=lambda: self.mind,
+        )
 
-    def identity(self) -> IdentityEnv:
-        if self._identity is None:
-            home, config = self.home, self.config
-            ensure_identity(home.keystore_dir, home.ontology.root / "self" / "identity.toml")
-            policy = config.get("identity.policy", DEFAULT_POLICY)
-            self._identity = IdentityEnv(
-                Signer.load(home.keystore_dir, policy), config.name, directory_from_minds(home.path.parent)
-            )
-        return self._identity
+    @property
+    def names(self) -> frozenset[str]:  # type: ignore[override]
+        """The instance names this factory can build: the catalog's environments and the config's instances."""
+        return frozenset(self.catalog.ids("env")) | frozenset(self.config.get("envs.instances") or {})
+
+    def args(self, name: str) -> Args:
+        functor, overrides = functor_of(self.config, name)
+        return Args(name, self.config, self.home, self.services, functor=functor, overrides=overrides)
+
+    def binds(self) -> Binds:
+        return binds_of(self.config)
 
     def __call__(self, name: str) -> Env | None:
-        home, config, world = self.home, self.config, self.world
-        if name == "time":
-            hb = self.heartbeat_seconds
-            hb = hb if hb is not None else float(config.get("time.heartbeat_seconds", 600))
-            return TimeEnv(
-                heartbeat_seconds=hb,
-                heartbeat_min=float(config.get("time.heartbeat_min", 300)),
-                active_every=int(config.get("time.active_every", 3)),
-            )
-        if name == "user":
-            return UserEnv(config.owner, config.display_name, self.frontends, config.get("owner_language", "Chinese"))
-        if name == "self":
-            return SelfEnv(home.ontology)
-        if name in ("world", "voice", "glance", "watch"):
-            if world is None:  # the shared studio only exists under `mindform up`; run without it otherwise
-                log.info("%s: no shared world in this run; the %s environment is left out", config.name, name)
-                return None
-            if name == "world":
-                aliases = tuple(config.get("world.aliases", []))
-                return WorldEnv(world, config.name, config.display_name, aliases, config.get("voice", {}))
-            cls = {"voice": VoiceEnv, "glance": GlanceEnv, "watch": WatchEnv}[name]
-            return cls(world, config.name)
-        if name == "computer":
-            return ComputerEnv(
-                config.name,
-                home.path / "sandbox" / "workspace",
-                network=bool(config.get("computer.network", False)),
-                memory=str(config.get("computer.memory", "512m")),
-                cpus=str(config.get("computer.cpus", "1")),
-            )
-        if name == "identity":
-            return self.identity()
-        if name == "social":
-            return SocialEnv(
-                config.name,
-                self.relay_url or config.get("social.relay", DEFAULT_RELAY),
-                contacts_from_config(config.get("social.contacts")),
-                identity=self.identity() if "identity" in config.envs else None,
-                allow_unverified=bool(config.get("social.allow_unverified", False)),
-            )
-        if name == "board":
-            return BoardEnv(home.path.parent.parent / "shared" / "board.json", config.name, config.display_name)
-        if name == "library":
-            from mindform.env.library import LibraryEnv
-
-            return LibraryEnv()
-        if name == "claude_code":
-            import shutil
-
-            from mindform.env.claude_code import ClaudeCodeEnv
-
-            binary = str(config.get("claude_code.binary", "claude"))
-            if shutil.which(binary) is None:
-                log.info("%s: the claude command is not installed; claude_code is left out", config.name)
-                return None
-            return ClaudeCodeEnv(
-                home.path / "claude_code",
-                config.display_name,
-                binary=binary,
-                model=str(config.get("claude_code.model", "sonnet")),
-                per_hour=int(config.get("claude_code.per_hour", 6)),
-                timeout_s=float(config.get("claude_code.timeout_s", 900)),
-                max_turns=int(config.get("claude_code.max_turns", 40)),
-                web=bool(config.get("claude_code.web", True)),
-            )
-        if name == "design":
-            from mindform.env.design import DesignEnv
-
-            return DesignEnv(lambda: self.mind)
-        raise ValueError(f"environment {name!r} is not available in this build")
+        if name not in self.names:
+            raise ValueError(f"environment {name!r} is not available in this build")
+        args = self.args(name)
+        if args.functor not in self.catalog:
+            raise ValueError(f"environment {name!r}: unknown functor {args.functor!r}")
+        module = self.catalog.apply(args.functor, args)
+        assert module is None or isinstance(module, Env)
+        return module
 
 
 def build_envs(
@@ -179,7 +282,7 @@ def build_envs(
     *,
     frontends: list[Frontend] | None = None,
     heartbeat_seconds: float | None = None,
-    extra: list[Env] | None = None,
+    extra: list[Module] | None = None,
     relay_url: str | None = None,
     world: World | None = None,
     factory: AssemblyEnvFactory | None = None,
@@ -190,7 +293,7 @@ def build_envs(
     )
     modules = [m for name in (names if names is not None else config.envs) if (m := factory(name)) is not None]
     modules.extend(extra or [])
-    return Composite(modules)
+    return Composite(modules, binds=factory.binds())
 
 
 def build_mind(
@@ -203,7 +306,7 @@ def build_mind(
     heartbeat_seconds: float | None = None,
     journal: Journal | None = None,
     ledger=None,
-    extra_envs: list[Env] | None = None,
+    extra_envs: list[Module] | None = None,
     relay_url: str | None = None,
     without: list[str] | None = None,
     world: World | None = None,

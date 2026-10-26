@@ -22,9 +22,12 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import tomli_w
+
+if TYPE_CHECKING:
+    from mindform.catalog import Catalog
 
 CODECS = ("native", "meta")
 PINNED = ("time", "user", "self", "design")  # never removed by the mind (design keeps redesign reachable)
@@ -105,8 +108,18 @@ class Genome:
         enabled: list[str],
         available: list[str],
         tunables: dict[str, Tunable],
+        *,
+        catalog: Catalog | None = None,
+        instances: dict[str, str] | None = None,
+        binds: dict[tuple[str, str], str] | None = None,
     ) -> Genome:
-        """Type-check against the kernel's bounds; returns the genome with normalized values."""
+        """Type-check against the kernel's bounds; returns the genome with normalized values.
+
+        With a `catalog`, the environments this genome yields are also checked statically as a composition
+        (names, dependencies, versions, explicit `binds`, DAG) from the functors' types, before anything is
+        instantiated: adding `social` without `identity` fails here. `instances` maps renamed instances to their
+        functor ids (`[envs.instances]`); names the catalog does not know (extra modules) are left out.
+        """
         allowed = set(enabled) | set(available)
         for e in self.envs_added:
             if e not in allowed:
@@ -124,6 +137,13 @@ class Genome:
             if key not in tunables:
                 raise GenomeError(f"unknown tunable {key!r} (tunables: {', '.join(sorted(tunables)) or 'none'})")
             values[key] = tunables[key].check(value)
+        if catalog is not None:
+            names = self.effective_envs(enabled, available)
+            plan = {n: f for n in names if (f := (instances or {}).get(n, n)) in catalog}
+            try:
+                catalog.check(plan, binds)
+            except ValueError as exc:  # CompositionError
+                raise GenomeError(f"the environments do not compose: {exc}") from None
         return replace(self, tunables=values)
 
 

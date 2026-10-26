@@ -8,6 +8,7 @@ from nacl.signing import SigningKey
 
 from mindform.clock import Clock, ScaledClock
 from mindform.env.base import EnvContext
+from mindform.env.compose import Composite
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import MAX_INFLIGHT, MAX_TEXT_CHARS, PENDING_PAGE, Contact, PlainCodec, SocialEnv
 from mindform.house import House
@@ -144,7 +145,7 @@ async def test_unverified_senders_are_at_most_strangers(relay, tmp_path):
     # a plain codec cannot be smuggled in next to an identity
     ident = IdentityEnv(Signer(SigningKey.generate()), "yui")
     with pytest.raises(ValueError, match="plain"):
-        SocialEnv("yui", relay.url, {}, codec=PlainCodec(), identity=ident)
+        Composite([SocialEnv("yui", relay.url, {}, codec=PlainCodec()), ident])
 
 
 async def test_instructions_are_deterministic(relay, tmp_path):
