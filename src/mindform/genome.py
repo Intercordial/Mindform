@@ -8,7 +8,8 @@ operator. The genome holds what the mind may redesign itself:
 
 - `organizer`: its context organizer policy (ontology/organizer.toml);
 - module changes relative to the operator's list (`envs_added` from the
-  operator's `available`, `envs_removed` except pinned ones);
+  operator's `available`, `envs_removed` except pinned ones; the kernel's own
+  modules, such as `context`, are not in those lists at all);
 - `tunables`: bounded parameters that modules declare;
 - `codec`: how actions are encoded on the wire ("native" or "meta").
 
@@ -28,6 +29,7 @@ import tomli_w
 
 CODECS = ("native", "meta")
 PINNED = ("time", "user", "self", "design")  # never removed by the mind (design keeps redesign reachable)
+KERNEL = ("context",)  # modules the mind itself adds to every composition (not in the operator's lists)
 GENOME_DIR = "genome"
 
 
@@ -113,7 +115,7 @@ class Genome:
                 have = ", ".join(sorted(allowed))
                 raise GenomeError(f"module {e!r} is not available to you (available: {have})")
         for e in self.envs_removed:
-            if e in PINNED:
+            if e in PINNED or e in KERNEL:
                 raise GenomeError(f"module {e!r} is part of your kernel and cannot be removed")
         if set(self.envs_added) & set(self.envs_removed):
             raise GenomeError("a module cannot be both added and removed")

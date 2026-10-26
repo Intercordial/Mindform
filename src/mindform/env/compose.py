@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from mindform.env.base import ActionResult, ActionSpec, Module, ModuleContext, Requirement
+from mindform.env.base import ActionResult, ActionSpec, Module, ModuleContext, Requirement, SegmentDecl
 from mindform.perception import StreamSpec
 
 
@@ -150,6 +150,17 @@ class Composite:
 
     def observe(self) -> list[tuple[str, str]]:
         return [(m.name, t) for m in sorted(self.modules, key=lambda e: e.name) if (t := m.observe())]
+
+    def segments(self) -> dict[str, tuple[Module, SegmentDecl]]:
+        """Context segments the members offer: "module/segment" -> (module, declaration), sorted by key."""
+        out: dict[str, tuple[Module, SegmentDecl]] = {}
+        for m in self.modules:
+            for d in m.segments():
+                q = f"{m.name}/{d.name}"
+                if q in out:
+                    raise CompositionError(f"segment name conflict: {q}")
+                out[q] = (m, d)
+        return dict(sorted(out.items()))
 
     # ---- lifecycle -------------------------------------------------------------
     async def start(self, make_ctx: Any) -> None:

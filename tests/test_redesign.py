@@ -128,7 +128,7 @@ async def test_environments_are_hot_plugged_at_wake_boundaries(home, journal, le
         assert "board" not in [m.name for m in mind.env.modules] and "board.changes" not in mind.inbox.buffers
         set_envs(home, [*BASE, "nonsense"])
         notes = await mind.replan()  # a module that cannot be built leaves the composition as it was
-        assert "refused" in notes[-1] and [m.name for m in mind.env.modules] == ["self", "time", "user"]
+        assert "refused" in notes[-1] and [m.name for m in mind.env.modules] == ["context", "self", "time", "user"]
         assert await mind.replan() == []  # a refused plan is not retried until something changes
     finally:
         await mind.stop()
@@ -177,6 +177,7 @@ def test_genome_is_typed_and_bounded_by_the_kernel(tmp_path):
     for bad, msg in [
         (Genome(envs_added=("social",)), "not available"),
         (Genome(envs_removed=("design",)), "kernel"),
+        (Genome(envs_removed=("context",)), "kernel"),  # the kernel's own module [E-11]
         (Genome(envs_added=("board",), envs_removed=("board",)), "both"),
         (Genome(codec="xml"), "codec"),
         (Genome(tunables={"time.heartbeat_seconds": 60}), "between"),

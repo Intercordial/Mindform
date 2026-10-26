@@ -18,7 +18,7 @@ from mindform.env.user import Frontend, UserEnv
 from mindform.env.vision import GlanceEnv, WatchEnv
 from mindform.env.voice import VoiceEnv
 from mindform.env.world import WorldEnv
-from mindform.genome import Genome, GenomeError, GenomeStore
+from mindform.genome import KERNEL, Genome, GenomeError, GenomeStore
 from mindform.identity import DEFAULT_POLICY, Signer, directory_from_minds, ensure_identity
 from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
@@ -170,6 +170,8 @@ class AssemblyEnvFactory(EnvFactory):
             from mindform.env.design import DesignEnv
 
             return DesignEnv(lambda: self.mind)
+        if name in KERNEL:  # the mind adds its kernel modules itself, whatever the config lists
+            return None
         raise ValueError(f"environment {name!r} is not available in this build")
 
 
