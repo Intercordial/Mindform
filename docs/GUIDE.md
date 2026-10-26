@@ -40,7 +40,7 @@ ssh -N -L 8770:localhost:8770 example-host
 
 保持这个连接，然后在浏览器打开 http://localhost:8770/ 。
 
-为什么用端口转发：浏览器只在 `localhost` 或 HTTPS 下才允许网页使用麦克风和摄像头。服务器默认只监听本机，不对外暴露；也不建议直接用 tailscale 访问 `http://example-host:8770`，那样语音和视觉用不了。
+为什么用端口转发：浏览器只在 `localhost` 或 HTTPS 下才允许网页使用麦克风和摄像头。服务器默认只监听本机，不对外暴露。用手机或者不想开 ssh 时，见下面的 2b 节（Tailscale + HTTPS）。
 
 页面上可以：
 

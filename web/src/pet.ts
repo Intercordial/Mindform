@@ -17,7 +17,7 @@ import { ICONS } from './media/icons';
 import { InstrumentPlayer } from './media/instruments';
 import { MediaControls, type Caption } from './media/media-controls';
 import { presentSay } from './media/present';
-import { WorldClient, resolveHttpBase, resolveWorldUrl, type ConnectionState } from './net/world-client';
+import { WorldClient, resolveHttpBase, resolveWorldUrl, stripTokenFromAddress, type ConnectionState } from './net/world-client';
 import type { Activity, AgentInfo, Gesture, ServerMsg } from './protocol';
 
 /** Bridge exposed by pet/preload.js when running inside the Electron app. */
@@ -32,12 +32,15 @@ declare global {
   }
 }
 
+stripTokenFromAddress();
 const params = new URLSearchParams(location.search);
 const id = params.get('agent') ?? params.get('id') ?? 'sora';
 const offline = params.has('offline');
 const bridge = window.mindformPet;
 if (params.get('bg') === 'checker') document.body.classList.add('checker');
 if (bridge) document.body.classList.add('in-electron');
+// a browser tab (e.g. on a phone) gets an opaque backdrop; ?bg=transparent keeps it see-through (OBS, ...)
+else if (!params.has('bg')) document.body.classList.add('web');
 
 let style = characterStyle(id);
 document.title = `${style.name} | Mindform`;
@@ -85,7 +88,9 @@ function resize(): void {
   camera.aspect = w / h;
   const height = (speaker.avatar?.rig.metrics.height ?? 1.5) * 1.03;
   const top = Math.min(130, h * 0.22);
-  const bottom = 66;
+  // room for the toolbar (taller on touch screens, above the home indicator)
+  const barTop = bar?.getBoundingClientRect().top ?? h - 56;
+  const bottom = Math.max(66, h - barTop + 10);
   const k = Math.max(40, h - top - bottom) / height; // pixels per metre at her distance
   const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
   const dist = h / (2 * k * Math.tan(halfFov));

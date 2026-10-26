@@ -269,6 +269,8 @@ export interface Pond {
   ripple(x: number, z: number, strength?: number): void;
   /** Planar reflection strength (0 skips the reflection pass, e.g. in the studio view). */
   setReflect(k: number): void;
+  /** Reflection resolution scale (0 = none: the water reflects only the sky) and MSAA samples. */
+  setReflectQuality(scale: number, samples: number): void;
   update(dt: number, time: number): void;
   dispose(): void;
 }
@@ -283,12 +285,17 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
 
   // ---- reflection target -----------------------------------------------------------
   // mipmapped, so the dense blossoms reflect as a soft image instead of aliasing at a distance
-  const rt = new THREE.WebGLRenderTarget(512, 512, {
-    type: THREE.HalfFloatType,
-    samples: 2,
-    generateMipmaps: true,
-    minFilter: THREE.LinearMipmapLinearFilter,
-  });
+  const makeTarget = (samples: number) =>
+    new THREE.WebGLRenderTarget(512, 512, {
+      type: THREE.HalfFloatType,
+      samples,
+      generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter,
+    });
+  let rt = makeTarget(2);
+  /** Reflection resolution (fraction of the drawing buffer; 0 = no reflection pass) and the view's own weight. */
+  let reflectScale = 0.4;
+  let viewReflect = 1;
   const textureMatrix = new THREE.Matrix4();
   const ripples = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(0, 0, -100, 0));
   let rippleNext = 0;
@@ -340,7 +347,7 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
   const target = new THREE.Vector3();
   const size = new THREE.Vector2();
   water.onBeforeRender = (r, scene, camera) => {
-    if (!renderer || r !== renderer || uniforms.uReflect.value < 0.01) return;
+    if (!renderer || r !== renderer || uniforms.uReflect.value < 0.01 || reflectScale <= 0) return;
     const cam = camera as THREE.PerspectiveCamera;
     mirrorPos.setFromMatrixPosition(water.matrixWorld);
     camPos.setFromMatrixPosition(cam.matrixWorld);
@@ -372,8 +379,8 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
     pm.elements[14] = clip.w;
     // half the drawing-buffer size is plenty for a rippled reflection
     r.getDrawingBufferSize(size);
-    const tw = Math.max(256, Math.round(size.x * 0.4));
-    const th = Math.max(256, Math.round(size.y * 0.4));
+    const tw = Math.max(192, Math.round(size.x * reflectScale));
+    const th = Math.max(192, Math.round(size.y * reflectScale));
     if (rt.width !== tw || rt.height !== th) rt.setSize(tw, th);
     water.visible = false;
     const prevTarget = r.getRenderTarget();
@@ -490,7 +497,17 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
     },
     ripple: addRipple,
     setReflect(k) {
-      uniforms.uReflect.value = k;
+      viewReflect = k;
+      uniforms.uReflect.value = reflectScale > 0 ? k : 0;
+    },
+    setReflectQuality(scale, samples) {
+      reflectScale = scale;
+      if (samples !== rt.samples) {
+        rt.dispose();
+        rt = makeTarget(samples);
+        uniforms.tReflect.value = rt.texture;
+      }
+      uniforms.uReflect.value = scale > 0 ? viewReflect : 0;
     },
     update(dt, t) {
       time = t;

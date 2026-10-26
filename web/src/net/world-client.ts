@@ -20,6 +20,29 @@ const MAX_DELAY = 15_000;
 const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
 
 /**
+ * The server turns `?token=…` into an http-only cookie on the first response;
+ * after that the token has no business in the address bar (screenshots, copied
+ * links). Remove it, keep every other parameter, and never store it in JS: the
+ * WebSocket and fetches are same-origin and carry the cookie.
+ */
+export function stripTokenFromAddress(loc: Location = window.location): void {
+  if (!new URLSearchParams(loc.search).has('token')) return;
+  // drop only the token; the other parameters stay exactly as they were written
+  const keep = loc.search
+    .slice(1)
+    .split('&')
+    .filter((part) => {
+      const key = part.split('=')[0];
+      try {
+        return decodeURIComponent(key.replace(/\+/g, ' ')) !== 'token';
+      } catch {
+        return true;
+      }
+    });
+  history.replaceState(history.state, '', `${loc.pathname}${keep.length ? `?${keep.join('&')}` : ''}${loc.hash}`);
+}
+
+/**
  * Resolve the world server URL: same-origin `/ws`, or a `?ws=` override. The
  * override must be encrypted (wss:) unless it points at this machine (an SSH
  * tunnel) or the page's own host: speech text and camera frames travel over it.

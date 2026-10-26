@@ -3,6 +3,7 @@ import { Kit, mergeStatic } from './kit';
 import { BOOK_COLORS, PALETTE as P, toon } from './materials';
 import { ComputerScreen } from './screen';
 import { DOOR } from './plan';
+import { QUALITY } from './quality';
 import { clockTexture, glowTexture, keysTexture, posterTexture, rng, rugTexture, vinylTexture } from './textures';
 
 /** Floor footprint for navigation, in the item's local frame. */
@@ -495,11 +496,14 @@ export function buildFairyLights(size: THREE.Vector3): Built {
   glowGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const glowMat = new THREE.PointsMaterial({ map: glowTexture(), size: 0.22, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, sizeAttenuation: true });
   k.add(new THREE.Points(glowGeo, glowMat), 0, 0, 0, { dynamic: true });
-  const fills: NightLight[] = [
-    lampLight(k, 1.6, -0.25, -hd + 0.5, 1.4, 4.2),
-    lampLight(k, -0.6, -0.25, -hd + 0.5, 0.9, 3.6),
-    lampLight(k, -hw + 0.5, -0.25, 0.9, 0.7, 3.4),
-  ];
+  // three soft fills from the bulbs (skipped in the low-power profile: the bulbs still glow)
+  const fills: NightLight[] = QUALITY.fairyFills
+    ? [
+        lampLight(k, 1.6, -0.25, -hd + 0.5, 1.4, 4.2),
+        lampLight(k, -0.6, -0.25, -hd + 0.5, 0.9, 3.6),
+        lampLight(k, -hw + 0.5, -0.25, 0.9, 0.7, 3.4),
+      ]
+    : [];
   return {
     group: k.group,
     night: [{ mat: bulbMat, matNight: 1.6, matDay: 0.35 }, { mat: glowMat, matNight: 0.75, matDay: 0.0 }, ...fills],

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Kit, mergeStatic } from './kit';
 import { toonRamp } from './materials';
+import { QUALITY } from './quality';
 import { glowTexture } from './textures';
 
 /**
@@ -112,6 +113,13 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
   const pools: THREE.Mesh[] = [];
   const poolMat = new THREE.MeshBasicMaterial({ map: poolTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, toneMapped: false });
   const glowMats: THREE.SpriteMaterial[] = [];
+  // real lights are the expensive part: the snow-viewing lantern by the pond first, then the tall ones
+  const lightOrder = specs
+    .map((sp, i) => ({ i, rank: sp.kind === 'yukimi' ? 0 : sp.kind === 'kasuga' ? 1 + i * 0.01 : 9 }))
+    .filter((x) => x.rank < 9)
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, QUALITY.lanternLights)
+    .map((x) => x.i);
 
   for (const [i, s] of specs.entries()) {
     const lk = new Kit();
@@ -215,7 +223,7 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
     group.add(glow);
     let light: THREE.PointLight | null = null;
     const lightBase = s.kind === 'oki' ? 0 : s.kind === 'yukimi' ? 2.2 : 3.2;
-    if (lightBase > 0) {
+    if (lightBase > 0 && lightOrder.includes(i)) {
       light = new THREE.PointLight('#ffb36b', 0, s.kind === 'yukimi' ? 4 : 5.5, 1.7);
       light.position.copy(fire).add(new THREE.Vector3(0, 0.05, 0));
       group.add(light);

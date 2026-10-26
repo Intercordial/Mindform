@@ -13,6 +13,11 @@ export class Chat {
   private readonly hint: HTMLElement;
   private readonly caption: HTMLElement;
   private readonly captionText: HTMLElement;
+  private readonly section: HTMLElement;
+  private readonly box: HTMLElement;
+  private readonly toggle: HTMLButtonElement;
+  /** Where a page may put the area switch on small screens (next to the transcript toggle). */
+  readonly barSlot: HTMLElement;
   private connected = false;
   /** Keys of server talk lines shown so far (in order), to merge snapshot history. */
   private readonly serverKeys: string[] = [];
@@ -24,6 +29,12 @@ export class Chat {
         <div class="transcript" tabindex="0" aria-label="对话记录">
           <p class="transcript-empty">在下面写一句话，房间里的三个人都会听到。</p>
           <ol class="transcript-list" aria-live="polite"></ol>
+        </div>
+        <div class="chat-bar">
+          <div class="chat-bar-slot"></div>
+          <button type="button" class="chat-toggle" aria-expanded="false" title="展开对话记录">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg><span class="chat-toggle-label">对话</span>
+          </button>
         </div>
         <form class="composer" autocomplete="off">
           <label class="visually-hidden" for="say-input">对房间里的人说</label>
@@ -42,6 +53,13 @@ export class Chat {
     this.hint = root.querySelector('.composer-hint')!;
     this.caption = root.querySelector('.composer-caption')!;
     this.captionText = root.querySelector('.composer-caption-text')!;
+    this.section = root.querySelector('.chat')!;
+    this.box = root.querySelector('.transcript')!;
+    this.toggle = root.querySelector('.chat-toggle')!;
+    this.barSlot = root.querySelector('.chat-bar-slot')!;
+    // small screens show the transcript collapsed to its last lines (CSS); the toggle opens it
+    this.section.dataset.collapsed = 'true';
+    this.toggle.addEventListener('click', () => this.setCollapsed(this.section.dataset.collapsed !== 'true'));
     this.form.addEventListener('submit', (e) => {
       e.preventDefault();
       const text = this.input.value.trim();
@@ -54,6 +72,19 @@ export class Chat {
       this.hint.hidden = true;
     });
     this.setConnected(false);
+  }
+
+  /** Collapse the transcript to its last lines (small screens) or open it. */
+  setCollapsed(collapsed: boolean): void {
+    this.section.dataset.collapsed = String(collapsed);
+    this.toggle.setAttribute('aria-expanded', String(!collapsed));
+    this.toggle.title = collapsed ? '展开对话记录' : '收起对话记录';
+    this.box.scrollTop = this.box.scrollHeight;
+  }
+
+  /** The composer's text box (e.g. to keep it in view above an on-screen keyboard). */
+  get inputEl(): HTMLInputElement {
+    return this.input;
   }
 
   /** A line that was accepted but not delivered after all: give it back. */
@@ -122,6 +153,7 @@ export class Chat {
 
   add(e: TranscriptEntry): void {
     this.empty.hidden = true;
+    this.section.dataset.hasLines = 'true';
     const box = this.list.parentElement!;
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     const li = document.createElement('li');
@@ -164,6 +196,6 @@ export class Chat {
     }
     this.list.appendChild(li);
     while (this.list.children.length > MAX_LINES) this.list.firstElementChild?.remove();
-    if (atBottom) box.scrollTop = box.scrollHeight;
+    if (atBottom || this.section.dataset.collapsed === 'true') box.scrollTop = box.scrollHeight;
   }
 }

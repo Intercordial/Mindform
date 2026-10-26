@@ -99,7 +99,25 @@ export class SpeechPlayer {
   /** Create/resume the AudioContext (call from a user gesture). Returns whether audio can play. */
   async enable(): Promise<boolean> {
     try {
-      this.ctx ??= new AudioContext({ latencyHint: 'interactive' });
+      // iOS 17+: play even when the ring/silent switch is set to silent (Web Audio follows it otherwise)
+      const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+      if (session) session.type = 'playback';
+    } catch {
+      /* not supported */
+    }
+    try {
+      if (!this.ctx) {
+        this.ctx = new AudioContext({ latencyHint: 'interactive' });
+        // phones suspend ("interrupted") the context for calls, other apps or a locked screen:
+        // resume on the next touch or when the page comes back
+        const wake = () => {
+          if (this.on && this.ctx && this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
+        };
+        document.addEventListener('pointerdown', wake, { passive: true });
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') wake();
+        });
+      }
       if (this.ctx.state !== 'running') await this.ctx.resume();
     } catch (err) {
       console.warn('[audio] cannot start Web Audio', err);

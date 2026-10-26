@@ -10,22 +10,32 @@ import { backdropFor, daylightAt } from './daylight';
 import { characterStyle } from './characters';
 import { InstrumentPlayer } from './media/instruments';
 import { MediaControls } from './media/media-controls';
-import { WorldClient, resolveHttpBase, resolveWorldUrl } from './net/world-client';
+import { WorldClient, resolveHttpBase, resolveWorldUrl, stripTokenFromAddress } from './net/world-client';
 import { parseLayout, parseServerMsg, type AmbientMsg, type Layout, type PlayMsg } from './protocol';
 import { AreaSwitch } from './ui/area-switch';
 import { Chat } from './ui/chat';
 import { Hud } from './ui/hud';
 import { CameraRig } from './world/camera-rig';
+import { FrameBudget, QUALITY, chooseQuality, profile, setQuality } from './world/quality';
 import { WorldView } from './world/world-view';
 
+stripTokenFromAddress();
 const params = new URLSearchParams(location.search);
+// phones: portrait (narrow) or landscape (short); the same queries as in styles.css
+const phoneLayout = matchMedia('(max-width: 760px), (max-height: 500px) and (orientation: landscape)');
+const phoneLandscape = matchMedia('(max-height: 500px) and (orientation: landscape)');
+
 const canvas = document.getElementById('world') as HTMLCanvasElement;
 const overlayRoot = document.getElementById('overlay')!;
 const app = document.getElementById('app')!;
 
 // ---- renderer / scene / camera ----------------------------------------------------
+// quality: phones and weak GPUs get the low-power profile (`?quality=high|low` forces one)
+setQuality(chooseQuality(params.get('quality')));
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, Number(params.get('dpr')) || 2));
+const pixelRatio = () => Math.min(window.devicePixelRatio, Number(params.get('dpr')) || QUALITY.dprCap);
+renderer.setPixelRatio(pixelRatio());
+document.documentElement.dataset.quality = QUALITY.level;
 renderer.setClearColor(0x000000, 0);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 const TONE: Record<string, THREE.ToneMapping> = {
@@ -75,6 +85,38 @@ chat.mountMic(media.micButton);
 chat.mountTools(media.el);
 const instruments = new InstrumentPlayer(media.player);
 const areaSwitch = new AreaSwitch(app, (id) => goView(id));
+// on phones the area switch sits in the thumb row above the composer
+function placeAreaSwitch(): void {
+  const parent = phoneLayout.matches ? chat.barSlot : app;
+  if (areaSwitch.el.parentElement !== parent) parent.appendChild(areaSwitch.el);
+}
+placeAreaSwitch();
+phoneLayout.addEventListener('change', placeAreaSwitch);
+
+// the licence line is one line on phones: tap to read it all (the link still works)
+const credit = document.querySelector('.credit') as HTMLElement | null;
+credit?.addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest('a')) return;
+  credit.classList.toggle('open');
+});
+
+// on-screen keyboard: keep the composer above it (iOS and Android overlay the page with it)
+const vv = window.visualViewport;
+function trackKeyboard(): void {
+  if (!vv) return;
+  const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+  document.documentElement.style.setProperty('--kb', `${kb}px`);
+  document.body.classList.toggle('kb-open', kb > 80);
+}
+vv?.addEventListener('resize', trackKeyboard);
+vv?.addEventListener('scroll', trackKeyboard);
+chat.inputEl.addEventListener('blur', () => {
+  // iOS may leave the page scrolled after the keyboard closes
+  window.setTimeout(() => {
+    trackKeyboard();
+    if (window.scrollY) window.scrollTo(0, 0);
+  }, 120);
+});
 
 const daylightOverride = params.has('daylight') ? THREE.MathUtils.clamp(Number(params.get('daylight')), 0, 1) : null;
 let lastServerTime = 0;
@@ -112,15 +154,20 @@ paintStars();
 // ---- camera ------------------------------------------------------------------------
 // One viewpoint per area (studio, garden), each solved so the area fits the part
 // of the screen not covered by the HUD and the chat column.
-function safeArea(w: number, h: number): { x0: number; y0: number; x1: number; y1: number } {
+function safeArea(w: number, h: number): { x0: number; y0: number; x1: number; y1: number; spill?: number } {
   const chatEl = document.querySelector('.chat') as HTMLElement | null;
   const chat = chatEl?.getBoundingClientRect();
+  const hud = (document.querySelector('.hud') as HTMLElement | null)?.getBoundingClientRect();
   if (w > 980) {
     // wide: the scene sits to the right of the chat column (it may tuck behind its lower part)
     return { x0: (chat?.right ?? 420) - 120, y0: 64, x1: w - 24, y1: h - 58 };
   }
-  // narrow: the scene sits above the chat
-  return { x0: 12, y0: 96, x1: w - 12, y1: (chat?.top ?? h * 0.6) - 8 };
+  if (phoneLandscape.matches) {
+    // landscape phone: the scene to the right of the notebook, under the slim HUD
+    return { x0: (chat?.right ?? w * 0.45) + 6, y0: (hud?.bottom ?? 40) + 2, x1: w - 8, y1: h - 18 };
+  }
+  // narrow: the scene sits above the chat; on a phone it may spill over the sides a little (bigger scene)
+  return { x0: 8, y0: (hud?.bottom ?? 60) + 6, x1: w - 8, y1: (chat?.top ?? h * 0.6) - 6, spill: phoneLayout.matches ? 1.15 : 1 };
 }
 const rig = new CameraRig(camera, controls, safeArea);
 const startView = params.get('view') ?? safeStorage('mindform.view') ?? 'studio';
@@ -134,6 +181,7 @@ function goView(id: string): void {
 }
 
 function resize(): void {
+  renderer.setPixelRatio(pixelRatio());
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   view?.stage.setPixelScale(size.y / 2);
@@ -175,6 +223,7 @@ const view: WorldView = new WorldView(
       if (iso) hud.setTime(iso);
     },
     onLayout: (layout, stage) => {
+      stage.setQuality(QUALITY);
       hud.setTitle(layout.title);
       // only areas with a viewpoint get a button (an unknown area is shown from wherever the camera is)
       areaSwitch.setAreas((layout.areas ?? []).filter((a) => Object.hasOwn(stage.views, a.id)));
@@ -197,10 +246,35 @@ const view: WorldView = new WorldView(
   // normalised like a server layout, so the snapshot's copy compares equal and the stage is not rebuilt
   parseLayout(structuredClone(studio)) ?? (structuredClone(studio) as unknown as Layout),
 );
+// slow frames for a few seconds: step down (high -> low -> minimal), unless the URL chose the quality
+const budget = QUALITY.forced
+  ? null
+  : new FrameBudget(() => {
+      const next = QUALITY.level === 'high' ? 'low' : QUALITY.level === 'low' ? 'minimal' : null;
+      if (!next) return false;
+      const p = profile(next, false);
+      // build-time parts (blossoms, lights) stay as built; the runtime parts follow the new profile
+      setQuality({ ...p, lanternLights: QUALITY.lanternLights, fairyFills: QUALITY.fairyFills, blossomDensity: QUALITY.blossomDensity });
+      document.documentElement.dataset.quality = next;
+      console.info(`[quality] frames are slow: stepping down to "${next}"`);
+      view.stage.setQuality(QUALITY);
+      resize();
+      return next !== 'minimal';
+    });
 rig.onBlend = (k) => view.stage.setViewBlend(k);
 view.stage.setViewBlend(rig.gardenBlend);
 resize();
 window.addEventListener('resize', resize);
+// the notebook grows and shrinks (transcript opened, tools wrapping, keyboard): re-fit the scene
+let reframeQueued = false;
+new ResizeObserver(() => {
+  if (reframeQueued || document.body.classList.contains('kb-open')) return;
+  reframeQueued = true;
+  requestAnimationFrame(() => {
+    reframeQueued = false;
+    rig.reframe();
+  });
+}).observe(document.querySelector('.chat')!);
 view.spawnDefaults();
 // debugging and screenshots: ?spawn=sora:engawa,yui:pond places characters (offline),
 // ?lanterns=1 lights the lanterns, ?cam=x,y,z,tx,ty,tz fixes the camera
@@ -301,6 +375,7 @@ const timer = new THREE.Timer();
 timer.connect(document);
 function frame(time: number): void {
   timer.update(time);
+  budget?.frame(time);
   const dt = Math.min(timer.getDelta(), 0.1);
   rig.update(dt);
   view.update(dt);

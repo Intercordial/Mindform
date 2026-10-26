@@ -7,6 +7,8 @@ export interface SafeArea {
   y0: number;
   x1: number;
   y1: number;
+  /** How much wider than the area the view may be (1 = must fit; 1.2 = the sides may be cropped a little). */
+  spill?: number;
 }
 
 interface Solved {
@@ -200,7 +202,7 @@ export class CameraRig {
     for (let i = 0; i < 30; i++) {
       const mid = (lo + hi) / 2;
       const b = bounds(mid);
-      if (b.x1 - b.x0 <= safe.x1 - safe.x0 && b.y1 - b.y0 <= safe.y1 - safe.y0) hi = mid;
+      if (b.x1 - b.x0 <= (safe.x1 - safe.x0) * (safe.spill ?? 1) && b.y1 - b.y0 <= safe.y1 - safe.y0) hi = mid;
       else lo = mid;
     }
     const b = bounds(hi);

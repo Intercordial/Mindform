@@ -8,7 +8,15 @@
   --sky-top: #c9dcec;
   --sky-bottom: #efe3ea;
   --hud-ink: #2b2a4c;
+  /* safe areas (notch, home indicator) and the on-screen keyboard (set from visualViewport) */
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --kb: 0px;
   color-scheme: light;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 * { box-sizing: border-box; }
@@ -21,6 +29,7 @@ body {
 }
 
 body {
+  overscroll-behavior: none;
   font-family: var(--font);
   color: var(--ink);
   background: radial-gradient(120% 90% at 60% 35%, var(--sky-bottom) 0%, var(--sky-top) 100%);
@@ -415,6 +424,36 @@ body {
   white-space: pre;
 }
 
+/* thumb row above the composer on small screens: area switch + transcript toggle */
+.chat-bar { display: none; }
+.chat-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 4px 12px 5px 9px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.85);
+  border: 1.5px solid rgba(43, 42, 76, 0.55);
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.chat-toggle svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s ease;
+}
+.chat-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }
+
 /* ---- area switch (工作室 / 庭院) --------------------------------------------- */
 .area-switch {
   position: absolute;
@@ -464,14 +503,82 @@ body {
 /* characters in the other area: their tags fade back (their bubbles still show: you hear them) */
 .mf-avatar[data-away='true'] .mf-tag { opacity: 0.5; scale: 0.88; }
 
+/* ---- phones and small windows ------------------------------------------------------ */
+/* shared by portrait (narrow) and landscape (short) phones */
+@media (max-width: 760px), (max-height: 500px) and (orientation: landscape) {
+  .hud-note { font-size: 12px; margin-top: 6px; }
+  .hud-conn, .hud-watch { font-size: 12.5px; padding: 4px 11px 5px 9px; }
+  .chat { gap: 8px; }
+  .chat-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .chat-bar-slot { min-width: 0; }
+  .chat-bar-slot .area-switch { position: static; transform: none; z-index: auto; }
+  .area-btn { min-height: 38px; padding: 5px 14px 6px; font-size: 15px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  /* the transcript: hidden until something is said, then collapsed to its last lines */
+  .chat:not([data-has-lines]) .transcript { display: none; }
+  .chat:not([data-has-lines]) .chat-toggle { visibility: hidden; }
+  .transcript { padding: 3px 12px 4px; border-radius: 14px; box-shadow: 3px 4px 0 rgba(43, 42, 76, 0.16); }
+  .chat[data-collapsed='true'] .transcript { max-height: 62px; overflow-y: hidden; }
+  .line, .transcript-empty { font-size: 14.5px; }
+  .composer { padding: 4px 4px 4px 12px; border-radius: 14px; box-shadow: 3px 4px 0 var(--you); }
+  .composer-input { font-size: 16px; } /* 16px or iOS zooms the page on focus */
+  .composer-send { min-height: 40px; touch-action: manipulation; }
+  .mf-tools { gap: 6px; }
+  .mf-tool { min-height: 38px; padding: 6px 11px 7px 9px; font-size: 13.5px; touch-action: manipulation; }
+  .mf-mic { width: 42px; height: 42px; }
+  /* the licence line: one line, tap to read it all */
+  .credit {
+    max-width: none;
+    font-size: 10px;
+    line-height: 1.45;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .credit.open {
+    white-space: normal;
+    padding: 6px 9px;
+    color: var(--ink);
+    background: rgba(255, 255, 255, 0.94);
+    border-radius: 10px;
+    opacity: 1;
+    z-index: 5;
+  }
+  /* keyboard open: only what is needed to write */
+  body.kb-open .chat > .mf-tools,
+  body.kb-open .credit,
+  body.kb-open .chat-bar-slot { display: none; }
+  body.kb-open .chat[data-collapsed='false'] .transcript { max-height: 28vh; }
+}
+
+/* portrait phones: scene on top, the notebook at the bottom */
 @media (max-width: 760px) {
-  .hud { left: 16px; right: 16px; top: 14px; }
-  .hud-title { font-size: 20px; }
-  .chat { left: 16px; right: 16px; width: auto; bottom: 64px; }
-  .transcript { max-height: 24vh; }
-  .credit { left: 16px; right: 16px; bottom: 10px; max-width: none; text-align: left; font-size: 10.5px; }
-  .area-switch { top: 62px; left: 16px; transform: none; }
-  .area-btn { font-size: 14px; padding: 4px 12px 5px; }
+  .hud { left: calc(14px + var(--sal)); right: calc(12px + var(--sar)); top: calc(10px + var(--sat)); }
+  .hud-title { font-size: 18px; }
+  .hud-time { font-size: 13px; margin-top: 2px; }
+  .chat { left: calc(12px + var(--sal)); right: calc(12px + var(--sar)); width: auto; bottom: calc(24px + var(--sab) + var(--kb)); }
+  .chat[data-collapsed='false'] .transcript { max-height: 40vh; }
+  .credit { left: calc(12px + var(--sal)); right: calc(12px + var(--sar)); bottom: calc(5px + var(--sab)); }
+  body.kb-open .chat { bottom: calc(8px + var(--kb)); }
+}
+
+/* landscape phones: the notebook on the left, the scene on the right */
+@media (max-height: 500px) and (orientation: landscape) {
+  .mf-bubble, .mf-bubble.long { max-width: 230px; }
+  .mf-bubble-body { padding: 6px 12px 7px; border-radius: 16px; box-shadow: 3px 4px 0 0 var(--accent); }
+  .mf-bubble-text, .mf-bubble.long .mf-bubble-text { font-size: 14px; line-height: 1.45; }
+  .mf-tag { font-size: 12px; padding: 1px 8px 2px; }
+  .hud { left: calc(12px + var(--sal)); right: calc(12px + var(--sar)); top: calc(6px + var(--sat)); }
+  .hud-title { font-size: 15px; }
+  .hud-time { font-size: 12px; margin-top: 0; }
+  .hud-note { display: none; }
+  .chat { left: calc(10px + var(--sal)); width: min(340px, 44vw); bottom: calc(8px + var(--sab) + var(--kb)); }
+  .chat[data-collapsed='true'] .transcript { max-height: 36px; }
+  .chat[data-collapsed='false'] .transcript { max-height: calc(100vh - 210px); }
+  .credit { left: auto; right: calc(12px + var(--sar)); bottom: calc(3px + var(--sab)); width: min(48vw, 420px); text-align: right; }
+  .credit.open { text-align: left; }
+  body.kb-open .chat { bottom: calc(4px + var(--kb)); }
 }
 
 @media (prefers-reduced-motion: reduce) {

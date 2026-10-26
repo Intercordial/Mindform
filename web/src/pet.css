@@ -21,6 +21,11 @@ body {
 body.checker {
   background: repeating-conic-gradient(#e9e6f2 0 25%, #f7f5fb 0 50%) 0 0 / 24px 24px;
 }
+/* in a browser tab (a phone, say) the page is opaque; the Electron window and ?bg=transparent stay see-through */
+body.web {
+  background: radial-gradient(120% 80% at 50% 30%, #f3e9ef 0%, #d6e3ef 100%);
+  background-color: #d6e3ef;
+}
 
 #pet {
   position: fixed;
@@ -51,9 +56,9 @@ body.in-electron .mf-mic {
 
 .pet-top {
   position: fixed;
-  top: 8px;
-  left: 8px;
-  right: 8px;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -109,7 +114,7 @@ body.in-electron .mf-mic {
 .pet-caption {
   position: fixed;
   left: 50%;
-  bottom: 64px;
+  bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   max-width: calc(100% - 24px);
   margin: 0;
   padding: 4px 12px 5px;
@@ -154,9 +159,17 @@ body.in-electron .mf-mic {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 10px;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   display: flex;
   justify-content: center;
+}
+
+/* touch screens: bigger targets, no double-tap zoom on the controls */
+@media (pointer: coarse) {
+  .pet-bar .mf-tool { min-width: 44px; min-height: 44px; justify-content: center; touch-action: manipulation; }
+  .pet-bar .mf-mic { width: 52px; height: 52px; }
+  .pet-bar .mf-mic .mf-icon { width: 24px; height: 24px; }
+  .pet-caption { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); font-size: 14.5px; }
 }
 
 @keyframes pet-pulse { 50% { opacity: 0.35; } }

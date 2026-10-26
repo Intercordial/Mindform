@@ -4,6 +4,7 @@ import type { Layout } from '../protocol';
 import { buildGarden, type AmbientEffect, type Garden } from './garden';
 import { NavGrid } from './nav';
 import { CHERRY, DOOR, GROUND_Y, HOUSE, NAV_BOX, floorY } from './plan';
+import { QUALITY, type RuntimeQuality } from './quality';
 import { buildRoom, type Room } from './room';
 import { REFLECT_LAYER } from './water';
 import type { ComputerScreen } from './screen';
@@ -49,6 +50,8 @@ export interface Stage {
   /** An ambient effect for an area (only the garden has effects today; others are ignored). */
   ambient(effect: AmbientEffect, area?: string): void;
   setPixelScale(px: number): void;
+  /** Runtime quality (shadow map size, reflection, particles). */
+  setQuality(q: RuntimeQuality): void;
   update(dt: number): void;
   dispose(): void;
 }
@@ -110,7 +113,7 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
   const hemi = new THREE.HemisphereLight('#e6eefa', '#d2b08c', 1);
   const sun = new THREE.DirectionalLight('#fff3e0', 2.5);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(QUALITY.shadowSize, QUALITY.shadowSize);
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.025;
   sun.shadow.radius = 3;
@@ -273,6 +276,14 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
       if (area === undefined || area === 'garden') garden.ambient(e);
     },
     setPixelScale: (px) => garden.setPixelScale(px),
+    setQuality(q) {
+      if (sun.shadow.mapSize.x !== q.shadowSize) {
+        sun.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+        sun.shadow.map?.dispose();
+        sun.shadow.map = null; // re-created at the new size on the next frame
+      }
+      garden.setQuality(q);
+    },
     update(dt) {
       room.update(dt);
       garden.update(dt);

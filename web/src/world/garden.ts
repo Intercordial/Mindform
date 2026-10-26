@@ -10,6 +10,7 @@ import { CHERRY, CORRIDOR, ENGAWA, GROUND_Y, KOTO, LANTERNS, PAVILION, STEPS, pa
 import { buildSakura } from './sakura';
 import { buildTerrain, groundHeight } from './terrain';
 import { REFLECT_LAYER, buildPond } from './water';
+import { QUALITY, type RuntimeQuality } from './quality';
 import { gust, updateWind } from './wind';
 
 /**
@@ -46,6 +47,8 @@ export interface Garden {
   setKotoPlaying(on: boolean): void;
   /** Pixel scale for point sprites (half the drawing-buffer height). */
   setPixelScale(px: number): void;
+  /** Runtime quality: reflection, petal and firefly counts. */
+  setQuality(q: RuntimeQuality): void;
   update(dt: number): void;
   dispose(): void;
 }
@@ -116,13 +119,13 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
   const pond = buildPond(renderer);
   group.add(pond.group);
 
-  const tree = buildSakura({ x: CHERRY.x, z: CHERRY.z, groundY: GROUND_Y - 0.02, height: CHERRY.height, radius: CHERRY.radius, seed: 7, clearance: treeClearance });
+  const tree = buildSakura({ x: CHERRY.x, z: CHERRY.z, groundY: GROUND_Y - 0.02, height: CHERRY.height, radius: CHERRY.radius, seed: 7, density: QUALITY.blossomDensity, clearance: treeClearance });
   group.add(tree.group);
   reflect(tree.group);
   footprints.push({ x: CHERRY.x, z: CHERRY.z, r: tree.trunkRadius + 0.15 });
   // a smaller weeping cherry beside the house
   const t2 = { x: -5.25, z: -4.35 };
-  const tree2 = buildSakura({ x: t2.x, z: t2.z, groundY: groundHeight(t2.x, t2.z) - 0.02, height: 3.2, radius: 1.75, seed: 19, density: 0.5, clearance: treeClearance });
+  const tree2 = buildSakura({ x: t2.x, z: t2.z, groundY: groundHeight(t2.x, t2.z) - 0.02, height: 3.2, radius: 1.75, seed: 19, density: 0.5 * QUALITY.blossomDensity, clearance: treeClearance });
   group.add(tree2.group);
   reflect(tree2.group);
   footprints.push({ x: t2.x, z: t2.z, r: tree2.trunkRadius + 0.1 });
@@ -250,6 +253,11 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
     },
     setPixelScale(px) {
       fireflies.setScale(px);
+    },
+    setQuality(q) {
+      pond.setReflectQuality(q.reflectScale, q.reflectSamples);
+      falling.mesh.geometry.setDrawRange(0, Math.min(1500, q.petals) * 6);
+      fireflies.points.geometry.setDrawRange(0, Math.min(46, q.fireflies));
     },
     update(dt) {
       time += dt;
