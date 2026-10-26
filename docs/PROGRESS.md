@@ -12,7 +12,7 @@
 - 之后：第 2 波地块服务器；第 3 波 Xirang 环境、Gateway、house/CLI、移植 W/V 测试和旧验收脚本；第 4 波规范晋升
   （`spec/xirang.md`）、一致性测试、`scripts/accept_m7.py`、文档（含 AGENTS.md 的布局一节）；第 5 波独立审查与修复。
 
-## 并行：R1 运行时（分支 `r1-runtime`，worktree `.claude/worktrees/r1`），已完成，待合并
+## 并行：R1 运行时（分支 `r1-runtime`，worktree `.claude/worktrees/r1`），已完成；等 M8 合入后移植（R1.md §12）
 
 - 设计：`docs/design/R1.md`；报告：`docs/reports/R1.md`；决定：`docs/DECISIONS.md` 2026-10-26 的 R1 各条。
 - 内容：
