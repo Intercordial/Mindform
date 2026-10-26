@@ -4,7 +4,9 @@ Minds put ideas and projects on the board, take them up and note progress, so
 long-running work (a song written together, a garden habit) outlives a single
 wake and gives the minds reasons to talk to each other. The board is one JSON
 file (var/shared/board.json); writes are atomic under a file lock. Minds in the
-same process notice each other's changes on a non-waking stream.
+same process notice each other's changes on a non-waking stream. The open
+items (titles only) are also offered as a semi-tier context segment,
+`module:board/open`, which an organizer policy may place.
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
-from mindform.env.base import ActionError, ActionSpec, Module, schema
+from mindform.env.base import ActionError, ActionSpec, Module, SegmentDecl, schema
+from mindform.llm.base import Tier
+from mindform.organizer import one_line
 from mindform.perception import StreamSpec, Trust
 
 STATUSES = ("idea", "doing", "done", "dropped")
@@ -26,6 +30,7 @@ MAX_ITEMS = 200
 MAX_TITLE, MAX_DETAIL, MAX_NOTE = 120, 1000, 500
 MAX_NOTES_PER_ITEM = 30
 SHOWN_IN_OBSERVE = 5
+SHOWN_IN_SEGMENT = 30
 
 
 def _valid(item: Any) -> bool:
@@ -102,6 +107,21 @@ class BoardEnv(Module):
         shown = "; ".join(self._line(i) for i in items[:SHOWN_IN_OBSERVE])
         more = f" (+{len(items) - SHOWN_IN_OBSERVE} more)" if len(items) > SHOWN_IN_OBSERVE else ""
         return f"Project board, {len(items)} open: {shown}{more}."
+
+    def segments(self) -> list[SegmentDecl]:
+        return [SegmentDecl("open", Tier.SEMI, "the open items on the project board (titles only)", self._open)]
+
+    def _open(self) -> str | None:
+        """Deterministic: ids, statuses and titles only (no times, notes or authors), doing before idea, oldest
+        first, so the segment changes only when the set of open items or their titles or statuses do."""
+        items = [i for i in self._load() if i["status"] in OPEN]
+        if not items:
+            return None
+        items.sort(key=lambda i: (i["status"] != "doing", i["created"], i["id"]))
+        lines = [f"- {i['id']} [{i['status']}] «{one_line(i['title'], MAX_TITLE)}»" for i in items[:SHOWN_IN_SEGMENT]]
+        if len(items) > SHOWN_IN_SEGMENT:
+            lines.append(f"(+{len(items) - SHOWN_IN_SEGMENT} more; board__list shows them)")
+        return "\n".join(lines)
 
     # ---- lifecycle -----------------------------------------------------------
     async def start(self, ctx) -> None:

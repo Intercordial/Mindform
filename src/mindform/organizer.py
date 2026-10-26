@@ -8,6 +8,7 @@ ordered stable -> semi -> dynamic, with cache breakpoints at tier ends.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from mindform.clock import Clock
+from mindform.env.base import NAME_RE, WIRE_SEP, allowed_in
 from mindform.env.compose import Composite
 from mindform.history import History
 from mindform.journal import redact
@@ -55,6 +57,23 @@ PERCEPTIONS = "wake:perceptions"
 
 class PolicyError(ValueError):
     pass
+
+
+class SourceSkipped(Exception):
+    """A source that cannot be placed this wake (e.g. a module segment in a tier it does not allow): the segment is
+    left out and the mind is told in the organizer note."""
+
+
+def module_segment(source: str) -> tuple[str, str] | None:
+    """`module:<module>/<segment>` -> (module, segment); None if `source` is not of that form."""
+    kind, _, arg = source.partition(":")
+    module, slash, segment = arg.partition("/")
+    if kind != "module" or not slash:
+        return None
+    for name in (module, segment):
+        if not NAME_RE.match(name) or WIRE_SEP in name:
+            return None
+    return module, segment
 
 
 @dataclass(frozen=True)
@@ -151,7 +170,7 @@ def parse_policy(text: str) -> Policy:
 
 
 def _valid_source(source: str) -> bool:
-    if source in SOURCES:
+    if source in SOURCES or module_segment(source) is not None:
         return True
     kind, _, arg = source.partition(":")
     return kind in ("file", "glob") and bool(arg.strip())
@@ -183,6 +202,8 @@ class Organizer:
         self.clock = clock
         self._last_good: Policy | None = None
         self.policy_problem: str | None = None
+        # stable/semi segment key -> {"digest", "renders", "changes"}: how often each cached segment changes
+        self.churn: dict[str, dict[str, Any]] = {}
 
     # ---- policy ------------------------------------------------------------
     def policy(self) -> Policy:
@@ -208,21 +229,25 @@ class Organizer:
         for spec in pol.segments:
             try:
                 body = self._source(spec, wake)
+            except SourceSkipped as exc:
+                problems.append(f"segment {spec.key} was left out: {exc}")
+                continue
             except Exception as exc:  # noqa: BLE001 - one broken source must not break the wake
                 log.warning("segment %s failed: %s", spec.key, exc)
                 problems.append(f"segment {spec.key} could not be built ({type(exc).__name__}: {exc})")
                 continue
+            start = len(built)
             if isinstance(body, list):  # multi-part source: one segment per part, title on the first
                 for i, (sub, text) in enumerate(body):
                     sub_spec = SegmentSpec(f"{spec.key}/{sub}", spec.tier, spec.source)
                     head = f"# {spec.title}\n\n" if spec.title and i == 0 else ""
                     built.append((sub_spec, head + text.rstrip("\n")))
-                continue
-            if body is None or not body.strip():
-                continue
-            body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
-            content = f"# {spec.title}\n\n{body}" if spec.title else body
-            built.append((spec, content))
+            elif body is not None and body.strip():
+                body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
+                content = f"# {spec.title}\n\n{body}" if spec.title else body
+                built.append((spec, content))
+            if policy is None and spec.tier != Tier.DYNAMIC:
+                self._count(spec.key, [content for _, content in built[start:]])
         if self.policy_problem or problems:
             text = "; ".join(([self.policy_problem] if self.policy_problem else []) + problems)
             note = SegmentSpec("organizer_note", Tier.DYNAMIC, "wake:perceptions")
@@ -242,6 +267,36 @@ class Organizer:
             ]
         )
         return _place_breakpoints(segs, pol)
+
+    def _count(self, key: str, contents: list[str]) -> None:
+        """Churn of a cached segment (all parts of a multi-part one together; absent counts as empty)."""
+        digest = hashlib.sha256("\x00".join(contents).encode("utf-8")).hexdigest()[:16]
+        entry = self.churn.get(key)
+        if entry is None:
+            self.churn[key] = {"digest": digest, "renders": 1, "changes": 0}
+            return
+        entry["renders"] += 1
+        if entry["digest"] != digest:
+            entry["digest"] = digest
+            entry["changes"] += 1
+
+    def _module_segment(self, spec: SegmentSpec, module: str, name: str) -> str | None:
+        """A segment a module declares; skipped silently while the module is not attached (hot-plug)."""
+        m = self.env.get(module)
+        if m is None:
+            return None
+        decl = next((d for d in m.segments() if d.name == name), None)
+        if decl is None:
+            have = ", ".join(d.name for d in m.segments()) or "none"
+            raise SourceSkipped(f"module {module} has no segment {name!r} (its segments: {have})")
+        if not allowed_in(decl.tier, spec.tier):
+            raise SourceSkipped(
+                f"{module}/{name} may only be placed in the {decl.tier} tier or a less stable one, not {spec.tier}"
+            )
+        out = decl.render()
+        if out is not None and not isinstance(out, str):
+            raise TypeError(f"{module}/{name} rendered {type(out).__name__}, not text")
+        return out
 
     def _images(self, wake: WakeInput) -> tuple[dict[str, str], ...]:
         """Pictures carried by this wake's perceptions (newest last, at most MAX_IMAGES), as image blocks."""
@@ -279,6 +334,8 @@ class Organizer:
             return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.instructions())
         if src == "module:observe":
             return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.observe())
+        if (ms := module_segment(src)) is not None:
+            return self._module_segment(spec, *ms)
         if src == "diary:recent":
             return self._diary_recent(int(spec.params.get("days", 3)))
         if src == "diary:today":

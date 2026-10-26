@@ -17,7 +17,9 @@ Because `design` is itself one of the genome's modules, the mind's power
 to redesign itself is part of what it redesigns: Mind = Kernel(Genome(Mind)).
 The kernel pins `design` (with time, user, self), so redesign stays reachable.
 Commits are refused in wakes caused only by others (as for the computer), so a
-partner's message cannot talk the mind into dismantling itself.
+partner's message cannot talk the mind into dismantling itself. After a commit
+or rollback it asks the kernel's context module (optional `context@1`) for a
+reorganization, so the next wake starts from the new design.
 """
 
 from __future__ import annotations
@@ -29,7 +31,8 @@ from typing import TYPE_CHECKING, Any
 
 from mindform.env.base import ActionError, ActionSpec, Module, schema
 from mindform.env.compose import Composite, CompositionError
-from mindform.genome import CODECS, PINNED, Genome, GenomeError
+from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
+from mindform.genome import CODECS, KERNEL, PINNED, Genome, GenomeError
 from mindform.llm.base import Tier
 from mindform.organizer import Organizer, PolicyError, WakeInput, parse_policy
 from mindform.perception import Trust
@@ -53,6 +56,7 @@ class Proposal:
 
 class DesignEnv(Module):
     name = "design"
+    requires = (NEEDS_CONTEXT,)
 
     def __init__(self, mind: Callable[[], Mind | None]) -> None:
         super().__init__()
@@ -229,7 +233,7 @@ class DesignEnv(Module):
             f"version: {g.version or 'initial (the operator design)'}; codec: {g.codec}",
             f"modules now: {', '.join(have)}",
             f"you may add: {', '.join(dict.fromkeys(addable)) or 'nothing'}; "
-            f"you may remove: {', '.join(n for n in have if n not in PINNED) or 'nothing'}",
+            f"you may remove: {', '.join(n for n in have if n not in PINNED and n not in KERNEL) or 'nothing'}",
             "tunables: "
             + (
                 "; ".join(
@@ -296,6 +300,7 @@ class DesignEnv(Module):
         saved = self.mind.adopt_genome(prop.genome, prop.organizer)
         self._commits.append(time.time())
         self.proposals.clear()
+        ask_reorganize(self, f"design version {saved.version}")
         return f"committed as design version {saved.version}; it takes effect when you next wake"
 
     def _rate_limit(self) -> None:
@@ -317,4 +322,5 @@ class DesignEnv(Module):
         saved = mind.adopt_genome(replace(old, reason=reason), organizer)
         self._commits.append(time.time())
         self.proposals.clear()
+        ask_reorganize(self, f"design version {saved.version}")
         return f"design version {saved.version} = version {old.version}; it takes effect when you next wake"

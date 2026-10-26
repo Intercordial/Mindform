@@ -14,6 +14,8 @@
 #   glob:<pattern>              several files, sorted by path
 #   module:instructions         usage notes of every module
 #   module:observe              current state of every module
+#   module:<module>/<segment>   a segment one module offers, in its declared tier or a less stable one
+#                               (e.g. module:board/open, semi; `mindform modules <name>` lists them)
 #   diary:recent                the last `days` diary files before today
 #   diary:today                 today's diary file
 #   history:recent              past wakes, one segment each (window of `min`..`max` wakes)

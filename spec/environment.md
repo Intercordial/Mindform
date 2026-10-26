@@ -74,3 +74,14 @@ module's.
   transcript of a wake stays consistent (and provider-side caches and thinking
   blocks stay valid); changes made during a wake apply at the next boundary.
 
+## The kernel's context module (R1)
+
+- **[E-11]** The context organizer is part of the kernel. It appears in every
+  composition as the module `context`, which provides the interface
+  `context@1` (request a reorganization of the mind's context; read the
+  current session's info) and the non-waking stream `reorganize`, and has no
+  actions and no instructions. The mind adds it itself (it is not in the
+  operator's module lists); hot-plugging never removes it and design changes
+  cannot remove it. Modules that change what the context is made of (the
+  design and self modules) may require it optionally to ask for a
+  reorganization.

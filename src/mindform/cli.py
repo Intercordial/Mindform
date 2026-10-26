@@ -209,6 +209,43 @@ def cmd_episodes(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_modules(a: argparse.Namespace) -> int:
+    from datetime import datetime
+    from pathlib import Path
+
+    from mindform.modules_view import render_html, render_text, snapshot_path
+
+    home = MindHome.named(a.name)
+    if not home.exists():
+        print(f"no mind named {a.name!r}; run `mindform birth {a.name}` first", file=sys.stderr)
+        return 1
+    path = snapshot_path(home.state_dir)
+    try:
+        snap = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        print(
+            f"no module snapshot for {a.name} yet ({path}); it is written when the mind runs: start it once "
+            f"(`mindform run {a.name}` or `mindform up {a.name} ...`)",
+            file=sys.stderr,
+        )
+        return 1
+    except (OSError, ValueError) as exc:
+        print(f"the module snapshot {path} cannot be read: {exc}", file=sys.stderr)
+        return 1
+    if a.html:
+        out = Path(a.html)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_html(snap), encoding="utf-8")
+        print(f"wrote {out}")
+    if a.json:
+        print(json.dumps(snap, ensure_ascii=False, indent=2))
+    elif not a.html:
+        when = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        print(render_text(snap))
+        print(f"\n(snapshot of {when})")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="mindform")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -265,6 +302,12 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("name")
     e.add_argument("-n", type=int, default=10)
     e.set_defaults(fn=cmd_episodes)
+
+    m = sub.add_parser("modules", help="show a mind's modules, their dependencies, its design and context churn")
+    m.add_argument("name")
+    m.add_argument("--json", action="store_true", help="print the raw snapshot (state/modules.json)")
+    m.add_argument("--html", metavar="PATH", help="write a self-contained HTML page with the dependency graph")
+    m.set_defaults(fn=cmd_modules)
 
     a = p.parse_args(argv)
     return a.fn(a)

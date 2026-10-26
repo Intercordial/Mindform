@@ -16,10 +16,11 @@ byte-identical between wakes.
 A policy draws segments from sources: the constitution (`asset:constitution`),
 ontology files (`file:<path>`, `glob:<pattern>`), the diary, the history,
 recalled notes, the wake's perceptions, and the modules' own contributions:
-`module:instructions` (the stable usage notes of every module, sorted by name)
-and `module:observe` (their current state). The older names `env:instructions`
-and `env:observe` are accepted as aliases and read as the `module:` sources, so
-the same rules apply to them.
+`module:instructions` (the stable usage notes of every module, sorted by name),
+`module:observe` (their current state) and `module:<module>/<segment>` (a
+context segment one module declares, see [O-9]). The older names
+`env:instructions` and `env:observe` are accepted as aliases and read as the
+`module:` sources, so the same rules apply to them.
 
 - **[O-1]** The organizer's policy is data in the ontology (`organizer.toml`),
   so the mind can change how its own context is assembled (recursive
@@ -49,3 +50,12 @@ the same rules apply to them.
   wake with absolute timestamps, inside a window whose start only moves in
   jumps, so between most consecutive wakes the earlier history segments are
   unchanged and the new wake is appended.
+- **[O-9]** Modules may declare context segments (a name, the most stable tier
+  the content may be placed in, a description and a render function); an
+  organizer policy references them as `module:<module>/<segment>`. A segment
+  may only be placed in the tier it declares or a less stable one; segments
+  declared stable or semi must render deterministically (the same state gives
+  the same bytes). A policy is checked only for the syntax of such a source:
+  while the module is not attached the segment is silently left out, and a
+  segment the module does not declare, or one placed in a tier more stable
+  than declared, is left out with a note to the mind.

@@ -182,7 +182,11 @@ scp ~/Downloads/<天野>.vrm example-host:/data/Mindform/assets/models/sora.vrm 
 uv run mindform episodes sora            # 每次醒来感知到了什么、想了什么、做了什么
 uv run mindform prompt-dump sora --full  # 最近一次请求的完整上下文、缓存断点和工具列表
 uv run mindform cost                     # 花费
+uv run mindform modules sora             # 装了哪些模块、谁依赖谁、设计版本、上下文段的变动统计
+uv run mindform modules sora --html /tmp/sora-modules.html   # 同样的内容，生成一个可以点开的网页（依赖图）
 ```
+
+`modules` 读的是 `var/minds/<名字>/state/modules.json`：心智体启动时、模块变化后、每次醒来后都会更新。没有这个文件时，先运行一次这个心智体。
 
 她们的文件都在 `var/minds/<名字>/ontology/`：
 
@@ -191,6 +195,16 @@ uv run mindform cost                     # 花费
 - `memory/notes/`：记忆笔记
 - `memory/episodic/`：日记
 - `organizer.toml`：上下文组织器，也就是她们自己的“DNA”，她们可以自己改。
+  - 模块可以提供自己的上下文段，写法是 `module:<模块>/<段>`。`mindform modules` 会列出每个模块提供的段。
+  - 例如项目板提供 `module:board/open`（进行中的事项，只列标题）。默认不启用；想让她一直看到项目板，就在 `organizer.toml` 里加一段（放在 semi 层，或者更靠后的 dynamic 层；放进 stable 层会被跳过，并提示她）：
+
+    ```toml
+    [[segments]]
+    key = "board"
+    tier = "semi"
+    source = "module:board/open"
+    title = "Open items on the project board"
+    ```
 
 每次 LLM 请求都完整记录在 `runs/<名字>/llm.jsonl`（密钥已脱敏）。
 

@@ -19,11 +19,13 @@ from mindform.codec import apply_codec, make_codec
 from mindform.config import MindConfig
 from mindform.env.base import Module, ModuleContext
 from mindform.env.compose import Composite, CompositionError
+from mindform.env.context import ContextModule
 from mindform.genome import Genome, GenomeError, GenomeStore
 from mindform.harness import WakeOutcome, run_wake
 from mindform.history import Episode, History
 from mindform.journal import Journal, dumps
 from mindform.llm.base import LLMBackend
+from mindform.modules_view import write_snapshot
 from mindform.ontology import MindHome
 from mindform.organizer import Organizer, WakeInput
 from mindform.perception import Modality, Perception, StreamSpec, Trust, new_id
@@ -219,6 +221,9 @@ class Mind:
         self.home = home
         self.config = config
         self.name = config.name
+        self.reorganize_requested: str | None = None  # set through context@1; the session reads and clears it
+        if env.get("context") is None:  # the organizer is a kernel module of every composition (context@1)
+            env = Composite([*env.modules, ContextModule(self)])
         self.env = env
         self.router = router
         self.clock = clock or Clock(config.timezone)
@@ -251,7 +256,7 @@ class Mind:
         self._park_dropped = 0
         self._park_limiter = RateLimiter(PARK_PER_SENDER_PER_HOUR, PARK_GLOBAL_PER_HOUR, self.clock)
         self._stopping = False
-        self.wake_listeners: list[Callable[[Episode], None]] = []
+        self.wake_listeners: list[Callable[[Episode], None]] = [self._write_snapshot]
         # hot-plug and the genome (M6): modules change only at wake boundaries
         self.env_factory = env_factory
         self.without = list(without or [])
@@ -299,6 +304,7 @@ class Mind:
             log.warning("%s: %s", self.name, problem)
         self.journal.event("start", envs=[m.name for m in self.env.modules], genome=self.genome.version)
         self._task = asyncio.create_task(self._loop(), name=f"mind:{self.name}")
+        self._write_snapshot()
 
     # ---- hot-plug ------------------------------------------------------------------
     def _mtime(self) -> float:
@@ -428,6 +434,8 @@ class Mind:
             self._applied_genome = self.genome
         for n in notes:
             self._tell_self(n)
+        if notes:
+            self._write_snapshot()
         return notes
 
     async def _replug(self) -> tuple[list[str], bool]:
@@ -496,6 +504,23 @@ class Mind:
         for name in remove:
             notes.append(f"module {name} detached" + (f" ({lost} buffered perceptions dropped)" if lost else ""))
         return notes, True
+
+    # ---- context@1 (the kernel's context module is backed by the mind) -----------------------------
+    def request_reorganize(self, reason: str) -> None:
+        """Ask for a fresh context: the next conversational activation reorganizes instead of continuing."""
+        self.reorganize_requested = reason
+        self.journal.event("reorganize_requested", reason=reason)
+
+    def session_info(self) -> dict[str, Any] | None:
+        session = getattr(self, "session", None)
+        return session.info() if session is not None else None
+
+    def _write_snapshot(self, *_: Any) -> None:
+        """state/modules.json for `mindform modules` (at start, after a change, after every activation)."""
+        try:
+            write_snapshot(self)
+        except Exception:  # noqa: BLE001 - a diagnostic view must never disturb the mind
+            log.exception("%s: modules snapshot failed", self.name)
 
     async def stop(self) -> None:
         self._stopping = True

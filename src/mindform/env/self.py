@@ -4,7 +4,9 @@ All paths are relative to the ontology root and confined to it. Some files are
 read-only (identity). Writing `organizer.toml` validates the new policy first;
 an invalid policy is rejected and the old file stays. Edits take effect at the
 next wake, because the organizer re-reads the ontology every wake. This is
-how recursive self-modification works.
+how recursive self-modification works. Changing the soul, the charter or the
+organizer policy also asks the kernel's context module (optional `context@1`)
+for a reorganization, so a running conversation does not carry the old ones.
 """
 
 from __future__ import annotations
@@ -12,15 +14,18 @@ from __future__ import annotations
 from typing import Any
 
 from mindform.env.base import ActionError, ActionSpec, Module, schema
+from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
 from mindform.ontology import ORGANIZER_PATH, Ontology, OntologyError
 from mindform.organizer import PolicyError, diary_path, parse_policy
 from mindform.perception import StreamSpec
 
 MAX_READ = 20000
+REORGANIZE_ON = ("self/soul.md", "self/charter.md", ORGANIZER_PATH)  # writes that change who the mind is
 
 
 class SelfEnv(Module):
     name = "self"
+    requires = (NEEDS_CONTEXT,)
 
     def __init__(self, ontology: Ontology) -> None:
         super().__init__()
@@ -114,6 +119,7 @@ class SelfEnv(Module):
         rel, content = args["path"], args["content"]
         note = self._check_organizer(rel, content)
         self._guard(self.ontology.write, rel, content)
+        self._changed(rel)
         return f"wrote {rel} ({len(content)} chars){note}"
 
     def _append(self, args: dict[str, Any]) -> str:
@@ -122,7 +128,12 @@ class SelfEnv(Module):
             current = self.ontology.read_or(ORGANIZER_PATH)
             self._check_organizer(rel, current + content)
         self._guard(self.ontology.append, rel, content)
+        self._changed(rel)
         return f"appended {len(content)} chars to {rel}"
+
+    def _changed(self, rel: str) -> None:
+        if self.ontology.same_path(rel, *REORGANIZE_ON):
+            ask_reorganize(self, f"{rel} changed")
 
     def _list(self, args: dict[str, Any]) -> str:
         items = self._guard(self.ontology.list, args.get("path", ""))
@@ -162,4 +173,5 @@ class SelfEnv(Module):
         if not p.is_file():
             raise ActionError(f"no such file: {rel}")
         p.unlink()
+        self._changed(rel)
         return f"deleted {rel}"

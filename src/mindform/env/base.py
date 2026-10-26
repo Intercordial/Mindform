@@ -4,7 +4,8 @@ A module is anything outside the mind that it can perceive or act on. It
 declares a name (its namespace), the modules it depends on (functor
 parameters: injected at construction, or required by interface and bound when
 a composition is formed), actions (tools), perception streams (pushed, with an
-overflow policy), stable usage instructions and a dynamic state snapshot.
+overflow policy), stable usage instructions, a dynamic state snapshot and
+context segments of its own that the organizer policy may place (SegmentDecl).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Any
 
 from mindform.clock import Clock
 from mindform.genome import Tunable
+from mindform.llm.base import TIER_ORDER, Tier
 from mindform.perception import Modality, Perception, StreamSpec, Trust
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -93,6 +95,27 @@ class Requirement:
     optional: bool = False
 
 
+@dataclass(frozen=True)
+class SegmentDecl:
+    """A piece of context a module offers; an organizer policy places it with the source `module:<module>/<name>`.
+
+    `tier` is the most stable tier the content may be placed in. A STABLE or SEMI segment must render
+    deterministically (the same state gives the same bytes: no timestamps, ids or unordered collections)."""
+
+    name: str  # lowercase id, unique within the module
+    tier: Tier
+    description: str
+    render: Callable[[], str | None]
+
+    def __post_init__(self) -> None:
+        check_name("segment", self.name)
+
+
+def allowed_in(declared: Tier, placed: Tier) -> bool:
+    """A segment may be placed in the tier it declares or in a less stable one."""
+    return TIER_ORDER[placed] >= TIER_ORDER[declared]
+
+
 @dataclass
 class ModuleContext:
     """What a running module gets from the mind: a push channel and services."""
@@ -154,6 +177,10 @@ class Module:
         """Dynamic state snapshot for the current wake."""
         return None
 
+    def segments(self) -> list[SegmentDecl]:
+        """Context segments this module offers to the organizer policy (`module:<name>/<segment>`)."""
+        return []
+
     # ---- lifecycle -------------------------------------------------------
     async def start(self, ctx: ModuleContext) -> None:
         self.ctx = ctx
@@ -203,6 +230,15 @@ class Module:
 
 class ActionError(Exception):
     """Raised by handlers for expected failures; becomes an error tool result."""
+
+
+def assert_segments_deterministic(module: Module) -> None:
+    """Test helper: every STABLE/SEMI segment of `module` renders byte-identically twice in a row."""
+    for decl in module.segments():
+        if decl.tier == Tier.DYNAMIC:
+            continue
+        first, second = decl.render(), decl.render()
+        assert first == second, f"segment {module.name}/{decl.name} ({decl.tier}) is not deterministic"
 
 
 # Legacy names ("environment modules"), kept until M7 (Xirang) lands.

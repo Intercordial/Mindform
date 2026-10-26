@@ -143,7 +143,7 @@ async def test_mind_runs_with_a_reduced_environment(home, journal, ledger):
         return FakeReply() if req.turns else FakeReply(calls=[("user__say", {"text": "ok"})])
 
     mind, fe, be = _mind(home, journal, ledger, policy=policy, without=["self"])
-    assert [m.name for m in mind.env.modules] == ["time", "user"]
+    assert [m.name for m in mind.env.modules] == ["context", "time", "user"]  # context: the kernel's organizer
     await mind.start()
     try:
         await _wait(lambda: fe._on_message is not None)
