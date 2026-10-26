@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import struct
 
 import pytest
@@ -303,7 +304,9 @@ async def test_rebase_keeps_authorship(house, holder, caplog):  # X-13
     )
     gone = {**element(house, "sofa"), "id": "gone", "kind": "std/sofa@7"}
     info = changed(house, lambda i: i["elements"].extend([odd, gone]))
-    out = plotinfo.rebase(info, new, kinds=STD, denied={"authors": [banned.public_key]})
+    # pin the level: another test may have quieted the "mindform" logger for the rest of the session
+    with caplog.at_level(logging.WARNING, logger="mindform.xirang.plotinfo"):
+        out = plotinfo.rebase(info, new, kinds=STD, denied={"authors": [banned.public_key]})
     assert out["holder"] == new and out["version"] == info["version"] + 1 and out["grants"] == []
     ids = [e["id"] for e in out["elements"]]
     assert "odd" not in ids and "gone" not in ids and len(ids) == len(house["elements"])
