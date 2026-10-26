@@ -160,7 +160,9 @@ class Env(Module):
         return None
 
     def segments(self) -> list[SegmentDecl]:
-        """Context segments this module offers to the organizer policy (`module:<name>/<segment>`)."""
+        """Context segments this module offers to the organizer policy (`module:<name>/<segment>`). Called when a
+        composition is formed (names are checked there): return declarations only, without touching bindings or
+        ctx; the `render` functions run later, at organize time."""
         return []
 
     # ---- helpers -----------------------------------------------------------

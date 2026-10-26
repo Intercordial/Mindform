@@ -1,7 +1,8 @@
 """`context@1`: what modules may ask of the context organizer.
 
-The organizer is a kernel member of every mind's composition (M8) and provides
-this interface next to `organizer v1`. Other modules may require it
+The kernel provides this interface (a fourth kernel interface, forwarded to the
+organizer, which keeps the conversation session; the organizer cannot provide
+it itself because it requires every environment). Other modules may require it
 (optionally) to ask for a reorganization of the mind's context, e.g. after a
 change that the running conversation session would otherwise carry stale, or to
 read what the current session looks like. It is deliberately narrow: no access

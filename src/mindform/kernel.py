@@ -115,7 +115,7 @@ KERNEL_INTERFACES = (KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES)
 
 
 class Kernel(Module):
-    """The mind's core as a member: a facade over the mind, exposing exactly the three kernel interfaces."""
+    """The mind's core as a member: a facade over the mind, exposing exactly the four kernel interfaces."""
 
     kind = "kernel"
     name = "kernel"

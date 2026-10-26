@@ -399,7 +399,7 @@ class Harness(Module):
     def activation_budget(self, route: str) -> float | None:
         """The cost cap of one activation on this (parameter) route."""
         value = self.kernel.setting(f"llm.activation_budget_usd.{route}", ACTIVATION_BUDGET_USD.get(route))
-        return None if value is None else float(value)
+        return float(value) if value else None  # 0 (like an absent llm.max_steps) means no cap
 
     async def wake(
         self,
