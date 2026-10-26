@@ -49,3 +49,21 @@ the same rules apply to them.
   wake with absolute timestamps, inside a window whose start only moves in
   jumps, so between most consecutive wakes the earlier history segments are
   unchanged and the new wake is appended.
+- **[O-10]** On the interactive route, consecutive activations continue one
+  session. Its first request is organized as usual; each later activation
+  appends to the same transcript only what is new: the perceptions, the
+  dynamic segments whose content changed since they were last shown, and the
+  mind's other wakes since its last activation, with a change of effort as a
+  turn of its own. Within a session the stable and semi segments, the tools
+  and every earlier message stay unchanged, so the provider's prefix cache
+  keeps serving them. The background route organizes every activation from
+  scratch.
+- **[O-11]** The policy's `[session]` table (bounds-checked; when absent its
+  defaults apply and sessions are on) decides when a session is reorganized,
+  that is dropped so that the next conversation is organized from the files
+  again: after an idle gap, on a new day, or when the context grew past a size
+  that a fresh session would be under. A session is also reorganized when it
+  is asked for, when the last activation ended early, and when the model, the
+  tools, the action encoding, the policy or the stable segments change. Before
+  a size-triggered reorganization the mind gets one more activation on the
+  session to save what lives only in the conversation.

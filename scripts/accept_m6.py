@@ -59,9 +59,9 @@ print(json.dumps({"type": "result", "is_error": False, "result": "写好了 poem
 
 def fake(name: str):
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        p = req.segments[-1].content
+        p = req.latest("perceptions").content
         tools = {t.name for t in req.tools}
         if name == "sora" and "石灯笼" in p:
             return FakeReply(calls=[

@@ -158,9 +158,9 @@ def _talker(other):
     count = {"n": 0}
 
     def policy(req):
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        text = req.segments[-1].content
+        text = req.latest("perceptions").content
         if "social.message" in text and count["n"] < 3:
             count["n"] += 1
             return FakeReply(calls=[("social__send", {"to": other, "text": f"line {count['n']}"})])

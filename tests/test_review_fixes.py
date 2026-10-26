@@ -79,17 +79,17 @@ def test_at_most_three_breakpoints(home):
 @pytest.mark.spec("M-6")
 async def test_a_crashing_source_or_organizer_does_not_kill_the_mind(home, journal, ledger, monkeypatch):
     def policy(req):
-        return FakeReply() if req.turns else FakeReply(calls=[("user__say", {"text": "ok"})])
+        return FakeReply() if not req.first_step else FakeReply(calls=[("user__say", {"text": "ok"})])
 
     mind, fe, be = _mind(home, journal, ledger, policy)
     calls = {"n": 0}
     real = mind.organizer.organize
 
-    def flaky(batch):
+    def flaky(batch, policy=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("organizer exploded")
-        return real(batch)
+        return real(batch, policy)
 
     monkeypatch.setattr(mind.organizer, "organize", flaky)
     await mind.start()
@@ -227,8 +227,8 @@ async def test_buffered_perceptions_survive_a_restart(home, journal, ledger):
     seen = []
 
     def policy(req):
-        if not req.turns:
-            seen.append(req.segments[-1].content)
+        if req.first_step:
+            seen.append(req.latest("perceptions").content)
         return FakeReply()
 
     mind, _, _ = _mind(home, journal, ledger, policy)
