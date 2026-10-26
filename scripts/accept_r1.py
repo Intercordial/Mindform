@@ -54,6 +54,7 @@ PASSAGE = (
     "游过来又游走了。廊下的石灯笼还亮着，照着刚冒出来的青苔。我想把这个早晨写成一首歌，"
     "开头是风，中间是花瓣落水的声音，结尾是灯笼慢慢熄灭。旋律不要太快，像散步一样。"
 )
+PUZZLE = "帮我想一道题：一筐樱桃，我拿走一半多两个，你拿走剩下的一半少一个，最后剩五个。原来有多少个？想清楚再告诉我。"
 NOON = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
 
 
@@ -291,7 +292,7 @@ class Scenario:
             await self.interrupt_check(mind, fe)
             if not self.real:
                 await self.yield_check(mind, bell, fe)
-            self.thinking_check(mind)
+            await self.thinking_check(mind, fe)
             await self.reorganize_checks(mind, fe, asker)
             await self.flush_check(mind, fe)
         finally:
@@ -369,16 +370,27 @@ class Scenario:
             f"background yielded={bg['yielded']} after {bg['steps']} step(s); then {conv['route']}",
         )  # fmt: skip
 
-    def thinking_check(self, mind) -> None:
+    async def thinking_check(self, mind, fe: QueueFrontend) -> None:
+        """Thinking (when the model thinks: ordinary chat at low effort often doesn't) becomes the episode's thoughts;
+        plain text never does. A small puzzle gives the model a reason to think."""
+        await self.converse(mind, fe.send, PUZZLE)
         eps = [e for e in mind.history.all() if e["route"] == "interactive"]
         thought = [t for e in eps for t in e["thoughts"]]
         texts = [t for e in eps for t in e.get("texts", [])]
         separate = all(set(e["thoughts"]).isdisjoint(e.get("texts", [])) for e in eps)
+        blocks = kept = 0
+        for e in eps:
+            for c in self.calls(e["wake_id"]):
+                content = (c.get("response") or {}).get("content") or []
+                joined = "\n\n".join(b.get("thinking", "") for b in content if b.get("type") == "thinking").strip()
+                if joined:
+                    blocks += 1
+                    kept += any(joined[:200] in t for t in e["thoughts"])
         self.check(
             "5 thinking is the monologue",
-            bool(thought) and separate,
-            f"{len(thought)} thoughts in {len(eps)} conversation episodes, {len(texts)} plain texts kept apart"
-            + (f"; e.g. {thought[0][:100]!r}" if thought else ""),
+            bool(thought) and separate and kept == blocks,
+            f"{len(thought)} thoughts in {len(eps)} conversation episodes ({blocks} responses with thinking, "
+            f"{kept} kept); {len(texts)} plain texts kept apart" + (f"; e.g. {thought[-1][:100]!r}" if thought else ""),
         )
 
     async def reorganize_checks(self, mind, fe: QueueFrontend, asker: Asker) -> None:
