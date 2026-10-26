@@ -203,3 +203,18 @@
   .mf-bubble-body { animation: none; transition: none; }
   .mf-status i, .mf-status b, .mf-status em, .mf-status svg .blink { animation: none; opacity: 1; }
 }
+
+/* certified agents ([X-7]): a small mark after the name */
+.mf-ai {
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(43, 42, 76, 0.85);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  pointer-events: auto;
+  cursor: help;
+}
+.mf-ai[hidden] { display: none; }

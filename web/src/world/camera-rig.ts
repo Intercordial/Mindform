@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { ViewSpec } from './stage';
+import type { ViewSpec } from './site';
 
 export interface SafeArea {
   x0: number;
@@ -23,24 +23,39 @@ interface Solved {
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
+const DEFAULT_NEAR = 0.1;
+const DEFAULT_FAR = 80;
+
 /**
  * Per-area camera viewpoints. Each view is solved so its bounds fit the part
  * of the screen not covered by the UI; switching flies the camera around the
  * house in an arc (a short orbit with a lift), then hands control back to the
- * orbit controls with limits around the new view.
+ * orbit controls with limits around the new view. Wide views (the map, open
+ * land) push the far plane out so the neighbouring plots show.
  */
 export class CameraRig {
   current = '';
-  /** 0 = studio .. 1 = garden, eased during transitions (the stage fades the roof and turns the light with it). */
+  /** 0 = studio .. 1 = garden, eased during transitions (the house fades the roof and turns the light with it). */
   gardenBlend = 0;
-  onBlend?: (k: number) => void;
-  private views: Record<string, ViewSpec> = {};
+  /** 0 = a close view (only the focus plot) .. 1 = a wide one (neighbours), eased the same way. */
+  wideBlend = 0;
+  /** 0 .. 1 = the map (plot boards). */
+  mapBlend = 0;
+  onBlend?: (k: number, wide: number, map: number) => void;
+  /** The viewpoints by id (set with setViews). */
+  views: Record<string, ViewSpec> = {};
   private from: Solved | null = null;
   private to: Solved | null = null;
   private t = 1;
   private dur = 1.8;
   private blendFrom = 0;
   private blendTo = 0;
+  private wideFrom = 0;
+  private wideTo = 0;
+  private mapFrom = 0;
+  private mapTo = 0;
+  private clipFrom: [number, number] = [DEFAULT_NEAR, DEFAULT_FAR];
+  private clipTo: [number, number] = [DEFAULT_NEAR, DEFAULT_FAR];
   private readonly tmp = new THREE.Vector3();
   private readonly dir = new THREE.Vector3();
 
@@ -64,13 +79,17 @@ export class CameraRig {
     if (!Object.hasOwn(this.views, id)) return;
     const view = this.views[id];
     const to = this.solve(view);
-    const blendTo = id === 'garden' ? 1 : 0;
+    const blendTo = view.blend ?? (id === 'garden' ? 1 : 0);
+    const wideTo = view.wide ?? 0;
+    const mapTo = view.map ?? 0;
+    const clipTo: [number, number] = [view.near ?? DEFAULT_NEAR, view.far ?? DEFAULT_FAR];
     if (instant || !this.current) {
       this.current = id;
       this.t = 1;
+      this.setClip(clipTo);
       this.apply(to);
       this.finish(to, view);
-      this.setBlend(blendTo);
+      this.setBlend(blendTo, wideTo, mapTo);
       return;
     }
     this.from = this.capture();
@@ -85,6 +104,14 @@ export class CameraRig {
     this.dur = 1.4 + Math.abs(daz) * 0.25;
     this.blendFrom = this.gardenBlend;
     this.blendTo = blendTo;
+    this.wideFrom = this.wideBlend;
+    this.wideTo = wideTo;
+    this.mapFrom = this.mapBlend;
+    this.mapTo = mapTo;
+    this.clipFrom = [this.camera.near, this.camera.far];
+    this.clipTo = clipTo;
+    // the whole flight sees as far as either end
+    this.setClip([Math.min(this.clipFrom[0], clipTo[0]), Math.max(this.clipFrom[1], clipTo[1])]);
     this.controls.enabled = false;
   }
 
@@ -117,16 +144,27 @@ export class CameraRig {
       dy: THREE.MathUtils.lerp(a.dy, b.dy, k),
     };
     this.apply(s);
-    this.setBlend(THREE.MathUtils.lerp(this.blendFrom, this.blendTo, k));
+    this.setBlend(THREE.MathUtils.lerp(this.blendFrom, this.blendTo, k), THREE.MathUtils.lerp(this.wideFrom, this.wideTo, k), THREE.MathUtils.lerp(this.mapFrom, this.mapTo, k));
     if (this.t >= 1) {
+      this.setClip(this.clipTo);
+      this.apply(b);
       if (Object.hasOwn(this.views, this.current)) this.finish(b, this.views[this.current]);
       this.controls.enabled = true;
     }
   }
 
-  private setBlend(k: number): void {
+  private setBlend(k: number, wide: number, map: number): void {
     this.gardenBlend = k;
-    this.onBlend?.(k);
+    this.wideBlend = wide;
+    this.mapBlend = map;
+    this.onBlend?.(k, wide, map);
+  }
+
+  private setClip([near, far]: [number, number]): void {
+    if (this.camera.near === near && this.camera.far === far) return;
+    this.camera.near = near;
+    this.camera.far = far;
+    this.camera.updateProjectionMatrix();
   }
 
   /** The camera's present state, in the same terms as a solved view. */
@@ -198,7 +236,7 @@ export class CameraRig {
       return { x0, y0, x1, y1 };
     };
     let lo = 3;
-    let hi = 80;
+    let hi = view.maxDist ?? 80;
     for (let i = 0; i < 30; i++) {
       const mid = (lo + hi) / 2;
       const b = bounds(mid);

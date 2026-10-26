@@ -20,7 +20,8 @@ export interface Speaker {
  * Show one line of speech. With audio (and audio on) the bubble waits for the
  * audio to start, reveals over its duration and the mouth follows the signal;
  * otherwise (or if the audio fails) the bubble types out with the placeholder
- * mouth. `onTiming` fires when the bubble appears.
+ * mouth. `onTiming` fires when the bubble appears. `queue`: lines in the same
+ * queue play one after another (default: per speaker).
  */
 export function presentSay(
   speaker: Speaker,
@@ -28,6 +29,7 @@ export function presentSay(
   audioUrl: string | null,
   player: SpeechPlayer | null,
   onTiming?: (t: SpeechTiming) => void,
+  queue: string = speaker.id,
 ): void {
   text = bubbleText(text);
   const silent = () => {
@@ -37,7 +39,7 @@ export function presentSay(
     onTiming?.(t);
   };
   if (!audioUrl || !player) return silent();
-  const queued = player.enqueue(speaker.id, audioUrl, {
+  const queued = player.enqueue(queue, audioUrl, {
     start: (durationMs, mouth) => {
       speaker.avatar?.setLipSync(mouth);
       const t = audioSpeechTiming(text, durationMs);

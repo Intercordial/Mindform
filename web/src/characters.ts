@@ -25,6 +25,18 @@ export function characterStyle(id: string, name?: string): CharacterStyle {
   return { id, name: name || id, color, hair: color };
 }
 
+/**
+ * A character named by an avatar (`char/sora` -> `sora`), or null. Avatars are
+ * resolved by each renderer locally ([X-31]): `char/<name>` is
+ * `models/<name>.vrm` when the server lists it, else the placeholder. Any
+ * presence may declare any avatar, so this only picks a look, never an
+ * identity (the pet finds its character by `mine` and name).
+ */
+export function avatarCharacter(avatar: string | null | undefined): string | null {
+  const m = avatar ? /^char\/([a-z0-9_]{1,40})$/.exec(avatar) : null;
+  return m ? m[1] : null;
+}
+
 /** Models live under /models (assets/models in the repo, gitignored). */
 export const PLACEHOLDER_MODEL = 'models/placeholder.vrm';
 

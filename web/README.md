@@ -1,9 +1,46 @@
 # Mindform world viewer
 
-The browser view of the studio where the minds live: a three.js scene with VRM
-characters, driven over WebSocket by the world environment
-(`docs/design/world-protocol.md`). The viewer only renders and forwards what
-the human types; the server owns the world state.
+The owner's window onto Xirang: a three.js scene with VRM characters, driven
+over WebSocket by the house's Gateway with the viewer protocol v2
+(`docs/design/M7.md` §8.1). The viewer only renders and forwards what the
+owner types; the plots and their state belong to the plot servers, and the
+browser trusts its own house ([X-8]): signatures and the denylist are checked
+there. Every message is still validated and bounded here (`src/protocol.ts`).
+
+What it shows (design §9):
+
+- **The 3x3 window** around the focus plot. Render coordinates have a fixed
+  origin at the home plot (render = local - 64 + 128 (plot - home)), so Sora's
+  house at (0, 0) sits exactly where the M6 house did.
+- **Plots drawn by kind** (`src/world/kinds/`): one renderer per standard kind
+  (`std/computer`, `std/tree`, ...); Sora's house is a site
+  (`std/spring_garden@1` + `std/room@1`, `src/world/site.ts`) whose cherry,
+  pond, lanterns and koto elements bind to the scene. A kind this viewer does
+  not know is a box of its declared size with its label ([X-3]).
+- **Neighbours** at low detail (no point lights or effects), shown in wide
+  views: the **map** (all nine plots with their names; click one to move the
+  window there) and open land. In the studio and garden views the house stays
+  a floating island on the sky. Ruins are grey, unreachable plots muted, free
+  land a bare board.
+- **AI mark**: presences whose agent certificate verified show "AI" by their
+  name, with the operator on hover ([X-7]). The owner's window presence is
+  never drawn; a presence without an avatar is a generic figure.
+- **Asset packages** ([X-30][X-31]): an element with an `asset` is drawn with
+  that glb (GLTFLoader, fetched from the Gateway at
+  `/assets/<i,j>/<package>/<path>`; size, magic and SHA-256 checked, nothing
+  loaded from inside the model). `?assets=0` keeps to the vocabulary; that is
+  also the low-power default.
+- **Following**: when the house's primary mind walks into another plot, the
+  window follows (sends `focus`), unless the map is open.
+- **Bounded cost**: anyone may claim the land next door, and a valid plot may
+  hold 4096 elements, so each plot has a detail budget (`plot-math.ts`
+  `DRAWN_KINDS`, `PLOT_DRAW_BUDGET`, `PLOT_LIGHTS`): elements past it are
+  drawn as generic boxes. Kinds are drawn by their own renderer only for the
+  exact versions it knows (`std/computer@1`; a newer version is another kind,
+  drawn generically). Name labels exist in the focus plot only (at most 128),
+  sign faces are shared and capped, at most 12 characters besides this
+  house's minds are drawn, and asset packages count against the per-plot
+  limit before they are fetched.
 
 ## Setup
 
@@ -17,16 +54,21 @@ Put the real character models at `assets/models/{sora,yui,nana}.vrm` (not in
 git). Any model that is missing falls back to the placeholder, with tinted hair
 and a note in the corner.
 
-## Run with the mock world server
+## Run with the mock Gateway
 
 ```sh
 cd web && npm run build && cd ..
 uv run python scripts/world_mock.py          # http://127.0.0.1:8770
 ```
 
-The mock serves `web/dist`, `/models/*` and `/ws`, and loops a scripted scene.
-If you type in the chat box, Sora answers. Options: `--port`, `--host`
-(default 127.0.0.1), `--daylight 0..1` (default: the local clock), `--speed 2`.
+The mock serves `web/dist`, `/models/*`, `/ws` (protocol v2), a demo asset
+package and `/world/plot/<i,j>.json`, and loops a scripted scene over Sora's
+house (0, 0) and the meadow (1, 0) that uses every message type: walking,
+talking, element uses and ambient events, music, a build, and Sora walking out
+of the east gate into the meadow and back. (-1, 0) is unreachable, (0, -1) a
+ruin; the meadow has two kinds the viewer does not know, one with a glb. If you
+type in the chat box, Sora answers. Options: `--port`, `--host` (default
+127.0.0.1), `--daylight 0..1` (default: the local clock), `--speed 2`.
 
 M5 in the mock: run it with `bash -ic '...'` so `AZURE_SPEECH_KEY` /
 `AZURE_SPEECH_REGION` come from `~/.bashrc`; then `/voice/config` hands out a
@@ -39,15 +81,17 @@ Azure voices instead. `--save-frames DIR` keeps the JPEGs received from
 
 ## Develop
 
-Keep the mock (or the real world server) running on port 8770, then:
+Keep the mock (or the house's Gateway) running on port 8770, then:
 
 ```sh
 cd web && npm run dev                       # http://127.0.0.1:5173
 ```
 
-Vite serves `/models/*` from `assets/models` and proxies `/ws`, `/voice` and
-`/audio` to `MINDFORM_WORLD` (default `http://127.0.0.1:8770`). `npm run build` type-checks,
-then bundles; `npm run preview` serves the build.
+Vite serves `/models/*` from `assets/models` and proxies `/ws`, `/voice`,
+`/audio`, `/world/plot` and the asset packages (`/assets/<i,j>/...`) to
+`MINDFORM_WORLD` (default `http://127.0.0.1:8770`). `npm run build` type-checks,
+then bundles; `npm run preview` serves the build; `npm test` runs the unit
+tests.
 
 ## URL parameters
 
@@ -56,12 +100,19 @@ then bundles; `npm run preview` serves the build.
 | `ws=wss://host/ws` | world server URL (default: same origin `/ws`); plain `ws://` only to localhost or the page's own host |
 | `name=...` | your name in `hello` (remembered) |
 | `daylight=0..1` | fix the time of day (testing) |
-| `offline` | don't connect; show the default cast at their spawn points |
+| `offline` | don't connect: Sora's house (`world/plots/house.json`) as (0, 0) and the meadow as (1, 0), with the default cast |
+| `view=studio\|garden\|grounds\|map` | the first view at home (remembered afterwards) |
+| `assets=0` / `assets=1` | vocabulary only / asset packages even in the low-power profile |
+| `spawn=sora:engawa,yui:pond` | where the default cast stands (offline) |
+| `lanterns=1`, `door=open` | the house's lanterns lit, its garden door open (offline) |
 | `stats` | FPS and draw calls |
 | `focus=sora&dist=2&az=36&fy=-0.2` | close-up on one character (pose checks) |
 
 `pet.html?agent=yui` is the desktop pet page (transparent; the Electron app in
-`../pet/` loads it): one character from the same WebSocket, filtered by agent.
+`../pet/` loads it): one character from the same WebSocket. It finds her among
+this house's minds (`mine`) by name, never by avatar alone (anyone may declare
+any avatar); when she is in another plot than the window shows it says so
+(不在这里).
 Add `ws=...` for another server, `bg=checker` to see the transparency in a
 browser, `offline` to try it without a server (click her for sample lines).
 
@@ -79,8 +130,8 @@ Controls under the chat box (and in the pet's toolbar):
 - **免提** (hands-free): continuous listening. Phrases that overlap her own
   speech audio are dropped (speaker echo).
 - **声音**: speech audio on/off (`audio_on`; off until clicked, since browsers
-  need a gesture). A `say` with `audio` plays through Web Audio, one queue per
-  character; the bubble lasts as long as the audio and the VRM mouth
+  need a gesture). A `say` with `audio` plays through Web Audio, all lines in
+  one queue, one after another (design §8); the bubble lasts as long as the audio and the VRM mouth
   (aa/ih/ou) follows an AnalyserNode instead of the typing placeholder.
 - **让她看看**: one frame from the camera or the screen, at most 1280 px,
   JPEG ~0.8, under 1.5 MB, with a thumbnail in the transcript; at most one
@@ -97,15 +148,22 @@ Camera, microphone and screen need a secure context: `http://localhost`
 - `src/character/`: reusable character layer (VRM loading, idle, walk, look,
   gestures, expressions, placeholder or audio-driven mouth movement, speech
   bubbles and status tags). It does not depend on the room.
-- `src/world/`: the procedural studio (furniture, lighting, window sky,
-  computer screen), navigation, and `WorldView`, which maps protocol messages
-  onto characters.
+- `src/world/`: `WorldView` (protocol messages onto plots and characters),
+  `PlotView` (one plot: elements by area, floors, paths, its board on the map),
+  `kinds/` (renderers by kind, the generic shape), `site.ts` with the house's
+  procedural scene (garden, architecture, pond, studio shell, `plan.ts`),
+  furniture, `lighting.ts` (sun and sky for every plot), navigation, and the
+  asset loader.
 - `src/net/world-client.ts`: WebSocket client with reconnect and backoff.
 - `src/media/`: voice input (Azure Speech SDK), speech playback with lip sync,
   camera/screen frames and the controls shared by the studio and the pet.
 - `src/ui/`: top bar, chat and transcript.
 - `src/pet.ts`: the desktop pet page.
-- `../world/studio.json`: room layout shared with the server.
+- `../world/plots/*.json`: the plot templates (offline mode, the mock).
+- `test/`: unit tests for the protocol validation and the plot view's pure
+  helpers (`src/world/plot-math.ts`: the plot grid, floors, generic shapes,
+  the detail budget), run by `npm test` (Node's test runner with type
+  stripping; modules that import three.js are checked in the browser).
 
 Characters are © the rights holder, used under the characters' license;
 the page shows the required credit.

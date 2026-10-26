@@ -1,0 +1,81 @@
+{
+  "id": "std/ambient@1",
+  "label": "Ambient events",
+  "params": {
+    "type": "object",
+    "properties": {
+      "events": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "times": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["dawn", "day", "dusk", "night"]
+              },
+              "minItems": 1,
+              "maxItems": 4
+            },
+            "weight": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "effect": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "requires": {
+              "type": "object",
+              "additionalProperties": {
+                "type": ["boolean", "number", "string", "null"],
+                "maxLength": 100
+              },
+              "description": "conditions on flags, e.g. {\"lanterns.lit\": false}"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["id", "text"]
+        },
+        "maxItems": 64
+      }
+    },
+    "additionalProperties": false,
+    "required": ["events"]
+  },
+  "state": {
+    "type": "object",
+    "properties": {
+      "flags": {
+        "type": "object",
+        "additionalProperties": {
+          "type": ["boolean", "number", "string", "null"],
+          "maxLength": 100
+        }
+      },
+      "next": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false,
+    "required": ["flags"]
+  },
+  "initial": {
+    "flags": {}
+  },
+  "bbox": [0.2, 0.2, 0.2],
+  "uses": []
+}

@@ -1,0 +1,23 @@
+{
+  "id": "std/plant_tall@1",
+  "label": "Tall plant",
+  "params": {
+    "type": "object",
+    "properties": {
+      "seed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000
+      }
+    },
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [0.5, 1.4, 0.5],
+  "uses": []
+}

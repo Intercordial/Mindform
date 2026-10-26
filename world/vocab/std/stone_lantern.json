@@ -1,0 +1,54 @@
+{
+  "id": "std/stone_lantern@1",
+  "label": "Stone lantern",
+  "params": {
+    "type": "object",
+    "properties": {
+      "notify": {
+        "type": "array",
+        "maxItems": 8,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": "elements told {lit} when it changes"
+      }
+    },
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {
+      "lit": {
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false,
+    "required": ["lit"]
+  },
+  "initial": {
+    "lit": false
+  },
+  "bbox": [3, 1.3, 3],
+  "uses": [
+    {
+      "id": "light",
+      "label": "Light the lantern",
+      "args": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "douse",
+      "label": "Put out the lantern",
+      "args": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ]
+}

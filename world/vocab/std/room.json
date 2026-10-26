@@ -1,0 +1,32 @@
+{
+  "id": "std/room@1",
+  "label": "Room",
+  "params": {
+    "type": "object",
+    "properties": {
+      "size": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 64
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "description": "[width, height, depth] in metres"
+      }
+    },
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": {
+    "param": "size",
+    "default": [6.4, 2.8, 5.2]
+  },
+  "uses": []
+}

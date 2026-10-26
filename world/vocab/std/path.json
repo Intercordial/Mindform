@@ -1,0 +1,40 @@
+{
+  "id": "std/path@1",
+  "label": "Path",
+  "params": {
+    "type": "object",
+    "properties": {
+      "points": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 64,
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -128,
+            "maximum": 128
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "description": "[x, z] points relative to the element's position"
+      },
+      "width": {
+        "type": "number",
+        "minimum": 0.1,
+        "maximum": 20
+      }
+    },
+    "additionalProperties": false,
+    "required": ["points", "width"]
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [1, 0.1, 1],
+  "uses": []
+}
