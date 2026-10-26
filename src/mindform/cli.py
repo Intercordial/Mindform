@@ -205,9 +205,14 @@ def cmd_modules(a: argparse.Namespace) -> int:
     if not home.exists():
         print(f"no mind named {a.name!r}; run `mindform birth {a.name}` first", file=sys.stderr)
         return 1
-    logging.getLogger("mindform").setLevel(logging.ERROR)  # the plan's notes (no shared world) are not output
-    world = None if a.no_world else World.load()  # the studio layout, unstarted: the world environments compose
-    data = plan_mind(home, profile=a.profile, world=world)
+    log = logging.getLogger("mindform")
+    level = log.level
+    log.setLevel(logging.ERROR)  # the plan's notes (no shared world) are not output
+    try:
+        world = None if a.no_world else World.load()  # the studio layout, unstarted: the world environments compose
+        data = plan_mind(home, profile=a.profile, world=world)
+    finally:
+        log.setLevel(level)
     sys.stdout.write(to_json(data) if a.json else render_text(data))
     return 0
 
