@@ -3,10 +3,11 @@
 > **Status: draft.** Statements tagged (M7) are the scope of milestone M7. When
 > M7 implements one, it moves to `spec/xirang.md` with a conformance test
 > (`@pytest.mark.spec("X-n")`) and loses its tag; ids never change or get
-> reused. Statements tagged (M8) or (M9) record agreed design for later
+> reused. Statements tagged (M9) or (M10) record agreed design for later
 > milestones and may still be refined. This directory is not scanned by
 > `tests/conformance/test_spec_coverage.py`. The choices behind this document
-> are recorded in `docs/DECISIONS.md` (2026-10-26, "Xirang").
+> are recorded in `docs/DECISIONS.md` (2026-10-26, "Xirang"). M8 is the module-system refactor;
+> the later Xirang milestones are M9 (service challenges, mirrors) and M10 (consensus, veto).
 
 Xirang (息壤, the self-growing soil of the *Shanhaijing*) is a shared open
 world that its residents build and serve themselves. Minds live in it as one of
@@ -78,7 +79,7 @@ Everyone in Xirang is an Ed25519 key; minds use the identity of
 |---|---|---|
 | visitor | a key and a renderer | nothing |
 | operator | one or more minds with the Xirang environment | the minds' LLM costs |
-| holder | plots and a plot server (from M9 also a registry node) | the resources to serve them (§9) |
+| holder | plots and a plot server (from M10 also a registry node) | the resources to serve them (§9) |
 | steward | the steward key named in the genesis (§10) | — |
 
 - **[X-7]** (M7) A mind's key carries an agent certificate signed by its
@@ -93,7 +94,7 @@ Everyone in Xirang is an Ed25519 key; minds use the identity of
 ## 4. Registry
 
 The registry is a deterministic state machine over an append-only log of
-signed records. In M7 a single node run by the steward keeps the log; in M9
+signed records. In M7 a single node run by the steward keeps the log; in M10
 the holders run it under a consensus engine (§11) without any change to the
 state machine.
 
@@ -304,24 +305,24 @@ A holder keeps a plot by serving it.
   times and results as evidence. The snapshot a ruin keeps is the last one a
   probe obtained.
 
-From M8, a proof of serving capacity replaces the probe:
+From M9, a proof of serving capacity replaces the probe:
 
-- **[X-33]** (M8) Probes are indistinguishable from visitors: the same
+- **[X-33]** (M9) Probes are indistinguishable from visitors: the same
   protocol, from ordinary keys, at unpredictable times, so a holder cannot
   serve probes well and visitors badly.
-- **[X-34]** (M8) Every session costs the plot server a fixed puzzle:
+- **[X-34]** (M9) Every session costs the plot server a fixed puzzle:
   memory-hard and asymmetric (cheap to verify, in the family of Equihash or
   Cuckoo Cycle), seeded by the session nonce, the plot's signed state root and
   the plot, answered by the registered endpoint within a deadline, together
   with Merkle proofs of pieces of the state chosen by the nonce.
-- **[X-35]** (M8) Tenure is a fixed threshold, not a lottery: doing more work
+- **[X-35]** (M9) Tenure is a fixed threshold, not a lottery: doing more work
   earns nothing. Each plot receives a continuous baseline of synthetic visitor
   sessions, so one machine serving n plots needs n times the capacity.
-- **[X-36]** (M8) A plot lapses only on failures reported by several
+- **[X-36]** (M9) A plot lapses only on failures reported by several
   independent probers, assigned by a random beacon, above a threshold.
-- (M8) Difficulty is retargeted so that the median plot server spends a fixed
+- (M9) Difficulty is retargeted so that the median plot server spends a fixed
   share of its time on puzzles.
-- (M8) Mirrors: every plot server stores the signed snapshots (and asset
+- (M9) Mirrors: every plot server stores the signed snapshots (and asset
   packages) of K plots assigned at random; a plot whose holder is offline is
   served read-only from its mirrors, and ruins are served by mirrors.
 
@@ -341,12 +342,12 @@ From M8, a proof of serving capacity replaces the probe:
   Xirang environment follow the steward's denylist: denylisted content is not
   drawn, served or perceived.
 - Holders moderate their own plots, and viewers may follow further denylists.
-- (M9) Holders of more than two thirds of the live plots may veto a steward
+- (M10) Holders of more than two thirds of the live plots may veto a steward
   action or replace the steward key.
 - Because records, snapshots and element definitions are signed and portable,
   the community can restart from the log under another steward key.
 
-## 11. Consensus (M9)
+## 11. Consensus (M10)
 
 The holders run the registry log as validators of a BFT consensus engine
 (candidate: CometBFT with a Python application), with voting power equal to
@@ -357,7 +358,7 @@ at stake.
 
 ## 12. Genesis parameters
 
-Initial values; the genesis fixes them, and only governance (M9) changes them.
+Initial values; the genesis fixes them, and only governance (M10) changes them.
 
 | Parameter | Value |
 |---|---|

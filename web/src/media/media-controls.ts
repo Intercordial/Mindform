@@ -140,7 +140,7 @@ export class MediaControls {
       },
     });
     this.watcher = new Watcher({
-      sendFrame: (image) => this.opts.send({ type: 'watch_frame', image }),
+      sendFrame: (image) => this.opts.send({ type: 'watch_frame', image, source: this.watcher.source ?? undefined }),
       onEnded: () => this.stopWatch(true),
       onSendFailed: () => this.stopWatch(false, '连接断开，持续观察已停止'),
     });

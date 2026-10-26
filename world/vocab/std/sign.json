@@ -1,0 +1,24 @@
+{
+  "id": "std/sign@1",
+  "label": "Sign",
+  "params": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "additionalProperties": false,
+    "required": ["text"]
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [0.8, 1.6, 0.15],
+  "uses": []
+}

@@ -7,13 +7,16 @@ const webDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(webDir, '..');
 const modelsDir = path.join(repoRoot, 'assets', 'models');
 
-// The world server (or scripts/world_mock.py) listens here in dev; `npm run dev`
-// proxies same-origin /ws, /voice and /audio to it so the client code never needs to know.
+// The house's Gateway (or scripts/world_mock.py) listens here in dev; `npm run dev`
+// proxies same-origin /ws, /voice, /audio and the plots' asset packages to it so the client
+// code never needs to know. Asset packages live under /assets/<i,j>/ (a comma: never a bundle file).
 const worldServer = process.env.MINDFORM_WORLD ?? 'http://127.0.0.1:8770';
 const worldProxy = {
   '/ws': { target: worldServer, ws: true },
   '/voice': { target: worldServer },
   '/audio': { target: worldServer },
+  '^/assets/-?\\d+,-?\\d+/': { target: worldServer },
+  '/world/plot': { target: worldServer },
 };
 
 /** Serve /models/* from assets/models (gitignored; real VRMs are placed by hand). */

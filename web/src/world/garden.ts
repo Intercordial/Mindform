@@ -49,11 +49,16 @@ export interface Garden {
   setPixelScale(px: number): void;
   /** Runtime quality: reflection, petal and firefly counts. */
   setQuality(q: RuntimeQuality): void;
+  /** World position (x, z) of the garden's origin (the pond shader works in the garden's frame). */
+  setOrigin(x: number, z: number): void;
+  /** A neighbour plot seen from afar: no point lights, no falling petals, fireflies or bird. */
+  setLowDetail(on: boolean): void;
   update(dt: number): void;
   dispose(): void;
 }
 
-function buildKoto(): { group: THREE.Group; notes: MusicNotes } {
+/** The koto on the pavilion floor (at KOTO; move the group to place it elsewhere). */
+export function buildKoto(): { group: THREE.Group; notes: MusicNotes } {
   const k = new Kit();
   const wood = toon('#a8743f');
   const dark = toon('#5b3a22');
@@ -189,6 +194,11 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
 
   let time = 0;
   let gustRipples = 0;
+  let low = false;
+  const lanternLights: THREE.PointLight[] = [];
+  lanterns.group.traverse((o) => {
+    if ((o as THREE.PointLight).isPointLight) lanternLights.push(o as THREE.PointLight);
+  });
   const night = new THREE.Color('#7d86c4');
   const day = new THREE.Color('#ffffff');
   const petalLight = new THREE.Color();
@@ -216,6 +226,7 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
       pond.setSky(skyTop, skyLow, d, sunDir, sunColor);
       lanterns.setDaylight(d);
       fireflies.setNight(nightK);
+      if (low) fireflies.points.visible = false;
       petalLight.lerpColors(night, day, THREE.MathUtils.smoothstep(d, 0.05, 0.6));
       falling.setLight(petalLight);
     },
@@ -235,6 +246,7 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
           pond.splash();
           break;
         case 'bird':
+          if (low) break;
           bird.visit(tree.perches[Math.floor(Math.random() * tree.perches.length)]);
           break;
         case 'wind_chime':
@@ -253,6 +265,15 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
     },
     setPixelScale(px) {
       fireflies.setScale(px);
+    },
+    setOrigin(x, z) {
+      pond.setOrigin(x, z);
+    },
+    setLowDetail(on) {
+      low = on;
+      for (const l of lanternLights) l.visible = !on;
+      falling.mesh.visible = !on;
+      if (on) fireflies.points.visible = false;
     },
     setQuality(q) {
       pond.setReflectQuality(q.reflectScale, q.reflectSamples);

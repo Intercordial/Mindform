@@ -1,0 +1,17 @@
+{
+  "id": "std/wall_shelf@1",
+  "label": "Wall shelf",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [0.95, 0.3, 0.25],
+  "uses": []
+}

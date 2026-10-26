@@ -1,0 +1,17 @@
+{
+  "id": "std/rug@1",
+  "label": "Rug",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [2.3, 0.02, 2.3],
+  "uses": []
+}

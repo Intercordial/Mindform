@@ -59,7 +59,7 @@ export class AvatarOverlay {
     this.el.innerHTML = `
       <div class="mf-bubble" hidden><div class="mf-bubble-body"><p class="mf-bubble-text"><span class="mf-shown"></span><span class="mf-rest" aria-hidden="true"></span></p><div class="mf-bubble-tail"></div></div></div>
       <div class="mf-leader" hidden></div>
-      <div class="mf-tag"><span class="mf-tag-name"></span><span class="mf-status" data-status="idle"></span></div>`;
+      <div class="mf-tag"><span class="mf-tag-name"></span><span class="mf-ai" hidden>AI</span><span class="mf-status" data-status="idle"></span></div>`;
     this.tag = this.el.querySelector('.mf-tag')!;
     this.statusEl = this.el.querySelector('.mf-status')!;
     this.bubble = this.el.querySelector('.mf-bubble')!;
@@ -74,6 +74,28 @@ export class AvatarOverlay {
 
   attach(avatar: Avatar | null): void {
     this.avatar = avatar;
+  }
+
+  /** Not drawn now (in a plot out of view): the tag and bubble stay hidden. */
+  hidden = false;
+
+  setName(name: string): void {
+    this.el.querySelector('.mf-tag-name')!.textContent = name;
+    this.el.setAttribute('aria-label', name);
+    this.tagH = this.tag.offsetHeight || this.tagH;
+  }
+
+  /**
+   * The "AI" mark of a certified agent, with its operator ([X-7]); null: a
+   * person (or an agent whose certificate did not verify).
+   */
+  setAgent(agent: { operator: string; operator_name?: string } | null): void {
+    const mark = this.el.querySelector('.mf-ai') as HTMLElement;
+    mark.hidden = !agent;
+    const who = agent ? agent.operator_name || `${agent.operator.slice(0, 8)}…` : '';
+    mark.title = agent ? `AI · 由 ${who} 运行` : '';
+    mark.setAttribute('aria-label', agent ? `AI，由 ${who} 运行` : '');
+    this.tagH = this.tag.offsetHeight || this.tagH;
   }
 
   get bubbleVisible(): boolean {
@@ -150,7 +172,7 @@ export class AvatarOverlay {
 
   /** Project the head anchor to screen space. */
   project(camera: THREE.Camera, width: number, height: number): void {
-    if (!this.avatar) {
+    if (!this.avatar || this.hidden) {
       this.onScreen = false;
       return;
     }

@@ -54,7 +54,8 @@ void main() {
 const WATER_FRAG = /* glsl */ `
 uniform sampler2D tReflect;
 uniform sampler2D tMask;
-uniform vec4 uBox;          // x0, z0, 1/w, 1/d
+uniform vec4 uBox;          // x0, z0, 1/w, 1/d (site frame)
+uniform vec2 uOrigin;       // the site's origin in world space (x, z)
 uniform float uTime;
 uniform vec2 uWind;
 uniform vec3 uSkyTop;
@@ -84,11 +85,12 @@ float waves(vec2 p) {
 }
 
 void main() {
-  vec2 muv = (vWorld.xz - uBox.xy) * uBox.zw;
+  // the mask, waves and ripples live in the site's frame (the plot may sit anywhere in the world)
+  vec2 p = vWorld.xz - uOrigin;
+  vec2 muv = (p - uBox.xy) * uBox.zw;
   vec4 mask = texture2D(tMask, muv);
   float inside = mask.r;
   // surface normal from noise waves plus ripple rings
-  vec2 p = vWorld.xz;
   float e = 0.05;
   float h0 = waves(p);
   vec2 grad = vec2(waves(p + vec2(e, 0.0)) - h0, waves(p + vec2(0.0, e)) - h0) / e;
@@ -271,6 +273,8 @@ export interface Pond {
   setReflect(k: number): void;
   /** Reflection resolution scale (0 = none: the water reflects only the sky) and MSAA samples. */
   setReflectQuality(scale: number, samples: number): void;
+  /** World position (x, z) of the site's origin, for the shader's site-frame coordinates. */
+  setOrigin(x: number, z: number): void;
   update(dt: number, time: number): void;
   dispose(): void;
 }
@@ -303,6 +307,7 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
     tReflect: { value: rt.texture },
     tMask: { value: pondMask() },
     uBox: { value: new THREE.Vector4(POND_BOX.x0, POND_BOX.z0, 1 / w, 1 / d) },
+    uOrigin: { value: new THREE.Vector2(0, 0) },
     uTime: { value: 0 },
     uWind: { value: new THREE.Vector2(0.2, 0.1) },
     uSkyTop: { value: new THREE.Color('#9cc6ea') },
@@ -499,6 +504,9 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
     setReflect(k) {
       viewReflect = k;
       uniforms.uReflect.value = reflectScale > 0 ? k : 0;
+    },
+    setOrigin(x, z) {
+      uniforms.uOrigin.value.set(x, z);
     },
     setReflectQuality(scale, samples) {
       reflectScale = scale;

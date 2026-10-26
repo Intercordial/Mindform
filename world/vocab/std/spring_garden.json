@@ -1,0 +1,17 @@
+{
+  "id": "std/spring_garden@1",
+  "label": "Spring garden",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [13.2, 7, 31.6],
+  "uses": []
+}

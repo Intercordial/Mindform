@@ -45,7 +45,7 @@ async def test_identity_mints_scoped_xirang_signers(tmp_path):  # X-40
     signer = Signer(SigningKey.generate())
     env = IdentityEnv(signer, "sora")
     xs = env.xirang_signers()
-    assert xs.world.purposes == {"action", "session", "element", "kind"}
+    assert xs.world.purposes == {"action", "session", "element", "kind", "asset", "cert"}
     assert xs.land.purposes == {"record", "grant"}
     assert xs.host.purposes == {"snapshot"}
     assert signer.mode("xirang") == "auto" and signer.mode("xirang_host") == "auto"

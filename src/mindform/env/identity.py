@@ -28,7 +28,8 @@ STATEMENT_DOMAIN = b"mindform/statement/v1\n"  # [I-18]: a statement can never b
 class XirangSigners:
     """The key capabilities of the Xirang environment [X-40], each bound to one caller and scoped to purposes."""
 
-    world: ScopedSigner  # caller "xirang" (auto): actions, sessions, element and kind definitions
+    world: ScopedSigner  # caller "xirang" (auto): actions, sessions, element, kind and asset definitions,
+    # and its consent to an operator's agent certificate
     land: ScopedSigner  # caller "xirang_land" (ask): registry records and grants
     host: ScopedSigner  # caller "xirang_host" (auto): snapshots of the plots the mind holds, signed by its host
 
@@ -74,7 +75,9 @@ class IdentityEnv(Env):
 
     def xirang_signers(self) -> XirangSigners:
         return XirangSigners(
-            world=ScopedSigner(self._signer.handle("xirang"), {"action", "session", "element", "kind"}),
+            world=ScopedSigner(
+                self._signer.handle("xirang"), {"action", "session", "element", "kind", "asset", "cert"}
+            ),
             land=ScopedSigner(self._signer.handle("xirang_land"), {"record", "grant"}),
             host=ScopedSigner(self._signer.handle("xirang_host"), {"snapshot"}),
         )

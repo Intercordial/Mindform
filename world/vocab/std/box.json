@@ -1,0 +1,35 @@
+{
+  "id": "std/box@1",
+  "label": "Box",
+  "params": {
+    "type": "object",
+    "properties": {
+      "size": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 32
+        },
+        "minItems": 3,
+        "maxItems": 3
+      },
+      "color": {
+        "type": "string",
+        "enum": ["white", "grey", "black", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "brown", "wood", "stone"]
+      }
+    },
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": {
+    "param": "size",
+    "default": [1, 1, 1]
+  },
+  "uses": []
+}

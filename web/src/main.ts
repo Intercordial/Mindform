@@ -4,23 +4,26 @@ import './ui/styles.css';
 import './ui/tones.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import studio from '../../world/studio.json';
+import houseTemplate from '../../world/plots/house.json';
+import meadowTemplate from '../../world/plots/meadow.json';
 import { OverlayLayer } from './character/overlay';
+import { CHARACTERS } from './characters';
 import { backdropFor, daylightAt } from './daylight';
-import { characterStyle } from './characters';
 import { InstrumentPlayer } from './media/instruments';
 import { MediaControls } from './media/media-controls';
 import { WorldClient, resolveHttpBase, resolveWorldUrl, stripTokenFromAddress } from './net/world-client';
-import { parseLayout, parseServerMsg, type AmbientMsg, type Layout, type PlayMsg } from './protocol';
+import { parsePlotInfo, parseServerMsg, plotKey, samePlot, type AgentInfo, type PlayMsg, type PlotId, type PlotInfo } from './protocol';
 import { AreaSwitch } from './ui/area-switch';
 import { Chat } from './ui/chat';
 import { Hud } from './ui/hud';
+import { AssetLoader } from './world/assets';
 import { CameraRig } from './world/camera-rig';
 import { FrameBudget, QUALITY, chooseQuality, profile, setQuality } from './world/quality';
-import { WorldView } from './world/world-view';
+import { MAP_VIEW, WorldView, type ElementEffect } from './world/world-view';
 
 stripTokenFromAddress();
 const params = new URLSearchParams(location.search);
+const offline = params.has('offline');
 // phones: portrait (narrow) or landscape (short); the same queries as in styles.css
 const phoneLayout = matchMedia('(max-width: 760px), (max-height: 500px) and (orientation: landscape)');
 const phoneLandscape = matchMedia('(max-height: 500px) and (orientation: landscape)');
@@ -50,6 +53,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 
 const scene = new THREE.Scene();
+// clipping follows the view (camera-rig): close views as in M6, wide ones out to the neighbouring plots
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 80);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
@@ -66,6 +70,8 @@ const worldUrl = resolveWorldUrl();
 const httpBase = resolveHttpBase(worldUrl);
 const viewerName = params.get('name') || safeStorage('mindform.viewer') || '访客';
 if (params.get('name')) safeStore('mindform.viewer', viewerName);
+// asset packages ([X-31]): on by default, off with ?assets=0 and in the low-power profile (?assets=1 forces them)
+const assetsOn = params.get('assets') === '1' || (params.get('assets') !== '0' && QUALITY.level === 'high');
 
 const hud = new Hud(app, () => client.retryNow());
 // typed lines go through the media controls: with observation on, a fresh frame goes first (M6)
@@ -84,7 +90,7 @@ const media = new MediaControls({
 chat.mountMic(media.micButton);
 chat.mountTools(media.el);
 const instruments = new InstrumentPlayer(media.player);
-const areaSwitch = new AreaSwitch(app, (id) => goView(id));
+const areaSwitch = new AreaSwitch(app, (id) => goView(id), (id) => view.memberStyle(id));
 // on phones the area switch sits in the thumb row above the composer
 function placeAreaSwitch(): void {
   const parent = phoneLayout.matches ? chat.barSlot : app;
@@ -152,8 +158,8 @@ function paintStars(): void {
 paintStars();
 
 // ---- camera ------------------------------------------------------------------------
-// One viewpoint per area (studio, garden), each solved so the area fits the part
-// of the screen not covered by the HUD and the chat column.
+// One viewpoint per area of the focus plot (and the map), each solved so the
+// area fits the part of the screen not covered by the HUD and the chat column.
 function safeArea(w: number, h: number): { x0: number; y0: number; x1: number; y1: number; spill?: number } {
   const chatEl = document.querySelector('.chat') as HTMLElement | null;
   const chat = chatEl?.getBoundingClientRect();
@@ -170,13 +176,15 @@ function safeArea(w: number, h: number): { x0: number; y0: number; x1: number; y
   return { x0: 8, y0: (hud?.bottom ?? 60) + 6, x1: w - 8, y1: (chat?.top ?? h * 0.6) - 6, spill: phoneLayout.matches ? 1.15 : 1 };
 }
 const rig = new CameraRig(camera, controls, safeArea);
-const startView = params.get('view') ?? safeStorage('mindform.view') ?? 'studio';
+// `?view=` and the remembered view name an area of the home plot (studio, garden) or the map
+const viewParam = params.get('view');
+const startView = viewParam === 'map' ? MAP_VIEW : (viewParam ?? safeStorage('mindform.view') ?? 'studio');
 
-function goView(id: string): void {
-  if (!Object.hasOwn(view.stage.views, id)) return;
-  rig.go(id);
+function goView(id: string, instant = false): void {
+  if (!Object.hasOwn(rig.views, id)) return;
+  rig.go(id, instant);
   areaSwitch.setCurrent(id);
-  view.setViewArea(id);
+  view.setView(id);
   safeStore('mindform.view', id);
 }
 
@@ -184,7 +192,7 @@ function resize(): void {
   renderer.setPixelRatio(pixelRatio());
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-  view?.stage.setPixelScale(size.y / 2);
+  view.setPixelScale(size.y / 2);
   rig.reframe();
 }
 
@@ -195,57 +203,106 @@ function note(text: string): void {
 const INSTRUMENT_NAMES: Record<string, string> = { piano: '键盘', koto: '筝' };
 function onPlay(msg: PlayMsg): void {
   void instruments.play(msg);
-  const who = characterStyle(msg.agent).name;
+  const who = view.memberStyle(msg.agent).name;
   const title = msg.title ? `《${msg.title}》` : '一段曲子';
   note(`♪ ${who}在${INSTRUMENT_NAMES[msg.instrument] ?? msg.instrument}上弹了${title}`);
 }
 
-function onAmbient(msg: AmbientMsg): void {
+function onEffect(e: ElementEffect): void {
+  if (!e.inFocus) return;
   // the sounds belong to the garden's effects; other areas have none (yet)
-  const garden = msg.area === undefined || msg.area === 'garden';
-  if (garden && msg.effect === 'wind_chime') void instruments.windChime();
-  else if (garden && msg.effect === 'bird') void instruments.birdCall();
-  if (msg.text) note(msg.text);
+  const garden = e.areaKind === 'garden';
+  if (garden && e.effect === 'wind_chime') void instruments.windChime();
+  else if (garden && e.effect === 'bird') void instruments.birdCall();
+  if (e.text) note(e.text);
 }
 
 // ---- world -------------------------------------------------------------------------
-const view: WorldView = new WorldView(
-  {
-    scene,
-    camera,
-    overlays,
-    renderer,
-    daylightOverride,
-    onTranscript: (e) => chat.add(e),
-    onHistory: (entries) => chat.mergeHistory(entries),
-    onDaylight: (d, iso) => {
-      applyBackdrop(d);
-      if (iso) hud.setTime(iso);
-    },
-    onLayout: (layout, stage) => {
-      stage.setQuality(QUALITY);
-      hud.setTitle(layout.title);
-      // only areas with a viewpoint get a button (an unknown area is shown from wherever the camera is)
-      areaSwitch.setAreas((layout.areas ?? []).filter((a) => Object.hasOwn(stage.views, a.id)));
-      rig.setViews(stage.views);
-      const has = (v: string) => Object.hasOwn(stage.views, v);
-      const id = rig.current && has(rig.current) ? rig.current : has(startView) ? startView : 'studio';
-      rig.go(id, true);
-      areaSwitch.setCurrent(id);
-      stage.setViewBlend(rig.gardenBlend);
-      queueMicrotask(() => view.setViewArea(id));
-    },
-    onPlay,
-    onAmbient,
-    onReset: () => instruments.stop(),
-    onAreas: (members) => areaSwitch.setMembers(members),
-    onModels: (state) => hud.setModels(state),
-    speech: media.player,
-    resolveUrl: (path) => new URL(path, httpBase).href,
+/** The focus moved: the next layout picks a view of the new plot. */
+let freshFocus = true;
+let lastFocus = '';
+
+const view: WorldView = new WorldView({
+  scene,
+  camera,
+  overlays,
+  renderer,
+  daylightOverride,
+  assets: assetsOn ? new AssetLoader((path) => new URL(path, httpBase).href) : null,
+  onTranscript: (e) => chat.add(e),
+  onHistory: (entries) => chat.mergeHistory(entries),
+  onDaylight: (d, iso) => {
+    applyBackdrop(d);
+    if (iso) hud.setTime(iso);
   },
-  // normalised like a server layout, so the snapshot's copy compares equal and the stage is not rebuilt
-  parseLayout(structuredClone(studio)) ?? (structuredClone(studio) as unknown as Layout),
-);
+  onLayout: relayout,
+  onPlay,
+  onEffect,
+  onReset: () => instruments.stop(),
+  onAreas: (members) => areaSwitch.setMembers(members),
+  onModels: (state) => hud.setModels(state),
+  // a mind of this house walked on into another plot: the window goes with her (unless the map is open)
+  onFollow: (plot) => {
+    if (rig.current !== MAP_VIEW) focusTo(plot);
+  },
+  speech: media.player,
+  resolveUrl: (path) => new URL(path, httpBase).href,
+});
+
+/** The focus plot's views and areas changed: buttons, viewpoints, and a view to show. */
+function relayout(): void {
+  const plot = view.focusPlot;
+  const focusKey = view.focusKey;
+  if (focusKey !== lastFocus) {
+    lastFocus = focusKey;
+    freshFocus = true;
+  }
+  // nothing to show of the new focus yet: keep the camera until its plot arrives
+  if (!plot || (plot.status === 'live' && !plot.info)) return;
+  const views = view.views();
+  rig.setViews(views);
+  hud.setTitle(plot.info?.title ?? `(${focusKey})`);
+  const areas = (plot.info?.areas ?? []).filter((a) => Object.hasOwn(views, a.id));
+  areaSwitch.setAreas(areas, MAP_VIEW);
+  const has = (v: string) => Object.hasOwn(views, v);
+  if (freshFocus) {
+    // a new plot in the window: the remembered view at home, else its first area (or the map, if open)
+    freshFocus = false;
+    const home = samePlot(view.focus, view.home);
+    const id = home && has(startView) ? startView : rig.current === MAP_VIEW ? MAP_VIEW : (areas[0]?.id ?? MAP_VIEW);
+    goView(id, !rig.current);
+  } else if (rig.current && has(rig.current)) {
+    rig.reframe();
+    areaSwitch.setCurrent(rig.current);
+  } else goView(areas[0]?.id ?? MAP_VIEW, true);
+}
+
+/** Move the owner's window to another plot (the server may refuse: an `error`, and the focus stays). */
+function focusTo(plot: PlotId): void {
+  if (samePlot(plot, view.focus)) return;
+  if (offline) offlineWorld(plot);
+  else client.send({ type: 'focus', plot });
+}
+
+// in the map view, a click on a plot moves the focus there (a drag only turns the camera)
+let downAt: { x: number; y: number } | null = null;
+canvas.addEventListener('pointerdown', (e) => (downAt = { x: e.clientX, y: e.clientY }));
+canvas.addEventListener('pointerup', (e) => {
+  const d = downAt;
+  downAt = null;
+  if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6 || rig.current !== MAP_VIEW || rig.transitioning) return;
+  const r = canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+  if (!hit) return;
+  const plot = view.plotAt(hit.x, hit.z);
+  if (!view.plots.has(plotKey(plot))) return;
+  if (samePlot(plot, view.focus)) goView(view.focusPlot?.info?.areas.find((a) => Object.hasOwn(rig.views, a.id))?.id ?? MAP_VIEW);
+  else focusTo(plot);
+});
+
 // slow frames for a few seconds: step down (high -> low -> minimal), unless the URL chose the quality
 const budget = QUALITY.forced
   ? null
@@ -257,12 +314,11 @@ const budget = QUALITY.forced
       setQuality({ ...p, lanternLights: QUALITY.lanternLights, fairyFills: QUALITY.fairyFills, blossomDensity: QUALITY.blossomDensity });
       document.documentElement.dataset.quality = next;
       console.info(`[quality] frames are slow: stepping down to "${next}"`);
-      view.stage.setQuality(QUALITY);
+      view.setQuality(QUALITY);
       resize();
       return next !== 'minimal';
     });
-rig.onBlend = (k) => view.stage.setViewBlend(k);
-view.stage.setViewBlend(rig.gardenBlend);
+rig.onBlend = (k, wide, map) => view.setViewBlend(k, wide, map);
 resize();
 window.addEventListener('resize', resize);
 // the notebook grows and shrinks (transcript opened, tools wrapping, keyboard): re-fit the scene
@@ -275,27 +331,63 @@ new ResizeObserver(() => {
     rig.reframe();
   });
 }).observe(document.querySelector('.chat')!);
-view.spawnDefaults();
-// debugging and screenshots: ?spawn=sora:engawa,yui:pond places characters (offline),
-// ?lanterns=1 lights the lanterns, ?cam=x,y,z,tx,ty,tz fixes the camera
-const spawnParam = params.get('spawn');
-if (spawnParam) {
-  const where = new Map(spawnParam.split(',').map((p) => p.split(':') as [string, string]));
-  view.handle({
-    type: 'snapshot',
-    agents: Object.keys(view.layout.spawn).map((id) => ({
-      id,
-      name: characterStyle(id).name,
-      zone: where.get(id) ?? view.layout.spawn[id],
-      expression: 'happy',
-      status: 'idle',
-    })),
-  });
+
+// ---- the world before (or without) a server: the plot templates ------------------------
+// ?offline shows Sora's house (world/plots/house.json) as (0, 0) and the meadow east of it, with the
+// default cast; online, the same stands in until the house's Gateway sends its world.
+const TEMPLATES = new Map<string, PlotInfo | null>([
+  ['0,0', parsePlotInfo(structuredClone(houseTemplate), { template: true })],
+  ['1,0', parsePlotInfo(structuredClone(meadowTemplate), { template: true })],
+]);
+const DEFAULT_CAST: [string, string][] = [
+  ['sora', 'desk'],
+  ['yui', 'sofa'],
+  ['nana', 'bookshelf'],
+];
+// debugging and screenshots: ?spawn=sora:engawa,yui:pond places the cast
+const spawnAt = new Map((params.get('spawn') ?? '').split(',').filter(Boolean).map((p) => p.split(':') as [string, string]));
+function castAgent(id: string, zone: string): AgentInfo {
+  return {
+    id,
+    key: '',
+    name: CHARACTERS[id]?.name ?? id,
+    avatar: `char/${id}`,
+    window: false,
+    mine: true,
+    agent: { operator: '', operator_name: viewerName },
+    zone: spawnAt.get(id) ?? zone,
+    area: null,
+    expression: 'neutral',
+    status: 'idle',
+  };
 }
-if (params.get('lanterns') === '1') view.handle({ type: 'object', id: 'lanterns', state: { lit: true } });
-if (params.get('door') === 'open') view.handle({ type: 'object', id: 'window', state: { open: true } });
+
+function offlineWorld(focus: PlotId = [0, 0]): void {
+  view.handle({ type: 'world', you: { key: '', name: viewerName }, home: [0, 0], focus });
+  for (let di = -1; di <= 1; di++) {
+    for (let dj = -1; dj <= 1; dj++) {
+      const plot: PlotId = [focus[0] + di, focus[1] + dj];
+      const info = TEMPLATES.get(plotKey(plot)) ?? null;
+      if (view.plots.has(plotKey(plot))) continue;
+      view.handle({
+        type: 'plot',
+        plot,
+        status: info ? 'live' : 'free',
+        readonly: true,
+        ...(info ? { info: structuredClone(info) } : {}),
+        presences: plotKey(plot) === '0,0' ? DEFAULT_CAST.map(([id, zone]) => castAgent(id, zone)) : [],
+      });
+    }
+  }
+}
+offlineWorld();
+let placeholder = true;
+
+if (params.get('lanterns') === '1') view.handle({ type: 'element', plot: [0, 0], id: 'lanterns', state: { lit: true } });
+if (params.get('door') === 'open') view.handle({ type: 'element', plot: [0, 0], id: 'window', state: { open: true } });
 const camParam = params.get('cam')?.split(',').map(Number);
 if (camParam?.length === 6 && camParam.every(Number.isFinite)) {
+  rig.current = '';
   camera.clearViewOffset();
   camera.position.set(camParam[0], camParam[1], camParam[2]);
   controls.target.set(camParam[3], camParam[4], camParam[5]);
@@ -319,9 +411,16 @@ client = new WorldClient({
   url: worldUrl,
   name: viewerName,
   onMessage: (msg) => {
-    if (msg.type === 'time' || (msg.type === 'snapshot' && msg.time)) lastServerTime = Date.now();
+    if (msg.type === 'world' && placeholder) {
+      // the house's own world replaces the stand-in
+      placeholder = false;
+      freshFocus = true;
+      view.reset();
+    }
+    if (placeholder) return;
+    if (msg.type === 'time' || (msg.type === 'world' && msg.time)) lastServerTime = Date.now();
     if (msg.type === 'watching') media.setWatching(msg.enabled);
-    else if (msg.type === 'snapshot' && typeof msg.watching === 'boolean') media.setWatching(msg.watching);
+    else if (msg.type === 'world' && typeof msg.watching === 'boolean') media.setWatching(msg.watching);
     else if (msg.type === 'error') media.serverError(msg.error);
     view.handle(msg);
   },
@@ -330,9 +429,13 @@ client = new WorldClient({
     chat.setConnected(s.kind === 'open');
     media.setConnected(s.kind === 'open');
   },
-  onOpen: () => media.onOpen(),
+  onOpen: () => {
+    // after a reconnect, the next snapshots say where everyone is now
+    view.newConnection();
+    media.onOpen();
+  },
 });
-if (!params.has('offline')) {
+if (!offline) {
   client.start();
   void media.init();
 }
@@ -385,7 +488,7 @@ function frame(time: number): void {
       camera.clearViewOffset();
       av.getHeadAnchor(focusTmp, focusY);
       controls.target.copy(focusTmp);
-      const az = Number.isFinite(focusAz) ? focusAz : (view.stage.views[rig.current]?.az ?? 0.6);
+      const az = Number.isFinite(focusAz) ? focusAz : (rig.views[rig.current]?.az ?? 0.6);
       const dir = new THREE.Vector3(Math.sin(az) * Math.cos(0.12), Math.sin(0.12), Math.cos(az) * Math.cos(0.12));
       camera.position.copy(controls.target).addScaledVector(dir, focusDist);
       controls.minDistance = 0.3;
@@ -411,4 +514,4 @@ function frame(time: number): void {
 requestAnimationFrame(frame);
 
 // handy for debugging from the console / automated screenshots
-Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls, rig, instruments, goView, parse: parseServerMsg } });
+Object.assign(window, { __mindform: { view, client, media, renderer, scene, camera, controls, rig, instruments, goView, focusTo, parse: parseServerMsg } });

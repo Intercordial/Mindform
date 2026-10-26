@@ -1,0 +1,18 @@
+{
+  "id": "std/koto@1",
+  "label": "Koto",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [1.9, 0.3, 0.45],
+  "uses": [],
+  "instrument": "koto"
+}

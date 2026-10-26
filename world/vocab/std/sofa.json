@@ -1,0 +1,17 @@
+{
+  "id": "std/sofa@1",
+  "label": "Sofa",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [2.0, 0.9, 0.85],
+  "uses": []
+}
