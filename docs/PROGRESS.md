@@ -1,6 +1,13 @@
 # 进度
 
-## 当前：M7 Xirang，实现中（2026-10-26）
+## 当前：M8 模块系统，实现中（2026-10-26，分支 `worktree-m8-modules`）
+
+- 种子：`docs/SPEC-SEED/Module.md`。设计：`docs/design/M8.md`。决策：`docs/DECISIONS.md` 2026-10-26 "M8 模块系统" 两条。
+- 内容：Module 基类与 Signature；Functor 目录替换装配 if 链；Kernel / Organizer / Codec / LLM / Router / Harness 成为模块，Mind 成为求值器；热插拔推广；genome 静态检查；`spec/module.md` [S-1..8]；`mindform modules` 与 `web/modules.html` 可视化。
+- 顺序：T1 核心 → T2 内核 ∥ T3 规范 ∥ T4 可视化 → T5 验收、审查、报告（设计第 12 节）。
+- 与 M7 并行：XirangEnv 按现有 Env 子类表面写（设计第 11 节）；合并时 `assembly.py` 由 M8 一方解决冲突。
+
+## 并行：M7 Xirang，实现中（2026-10-26）
 
 - 规范草案：`spec/draft/xirang.md`。标 (M7) 的条文是 M7 的范围；标 (M8)/(M9) 的是以后的设计。
 - 设计选择已和用户逐项确认，记录在 `docs/DECISIONS.md` 的 2026-10-26 "Xirang" 各条。

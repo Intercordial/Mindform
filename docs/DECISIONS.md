@@ -145,3 +145,13 @@
 - 选择：用户把规范的种子文档放进 `docs/SPEC-SEED/`：`PRODUCT.md`（从 `docs/` 移入）、`Xirang.md`（原 `PRIVATE/Xirang.md`，现在纳入版本库）、`XRSupport.md`（原 `PRIVATE/VisionProSupport.md`）、`ArtStyle.md`（新）。`docs/instruction.md` 删除，仍有效的工作规则并入 AGENTS.md 的 "Working rules"；`docs/PROGRESS.md` 保留。
 - 理由：种子是用户自己的文档，规范（`spec/`）从它们生长出来；最初给实现 agent 的说明已经完成了使命。
 - 改回：`git show <commit>^:docs/instruction.md`。
+
+## 2026-10-26 M8 模块系统：范围与语义
+- 选择：模块系统推广到全部核心组件——Kernel、Organizer、Codec、LLM 后端、Router、Harness 和环境都是同一个组合的成员，`Mind` 是这个组合的求值器（唤醒循环不是模块）。函子类型由 `requires -> provides` 从结果类导出，不另设声明，不做高阶函子和 sharing 约束。函子语义纯 generative：每次应用造新实例，共享靠组合里的实例引用（显式绑定消歧，`many` 的 requirement 绑定全部提供者）。模块到模块的感知流只写规范草案（`spec/draft/streams.md`），实现等音频环境出现。设计：`docs/design/M8.md`。
+- 理由：种子 `docs/SPEC-SEED/Module.md` 要求把签名/函子/实例推到极致；requires/provides 已经就是函子类型，命名它即可做无实例化的静态检查和可视化；generative 最简单，Python 里共享就是传同一个对象。
+- 改回：`Env` 子类表面不变，`build_mind` 签名不变，所以退回 M6 的装配只需恢复 `assembly.py` 的工厂分支。
+
+## 2026-10-26 M8 模块系统：里程碑编号与外部服务
+- 选择：模块系统占用 M8；Xirang 草案里标 (M8)/(M9) 的服务挑战和共识顺延为 (M9)/(M10)。house 级别的共享世界 / Gateway / relay 不是模块，是函子参数里的外部服务（`Args.services`），可视化画在组合外；Gateway 的心智体登记改为显式的 `attach_mind / detach_mind`。
+- 理由：心智体组合描述的是一个心智体的视角；把 house 也做成组合是另一个层次，这次不做。
+- 改回：`spec/draft/xirang.md` 的里程碑标签；`docs/design/M7.md` §8。
