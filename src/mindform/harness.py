@@ -17,12 +17,12 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mindform.budget import BudgetExceeded, Ledger
-from mindform.codec import Call, Codec, CodecError, NativeCodec, Outcome
+from mindform.codec import Call, Codec, CodecError, NativeCodec, Outcome, apply_codec
 from mindform.env.base import WIRE_SEP, ActionResult, from_wire
-from mindform.env.compose import Composite
+from mindform.env.compose import EMPTY, Composite
 from mindform.history import ActionRecord
 from mindform.journal import Journal
 from mindform.llm.base import (
@@ -39,12 +39,20 @@ from mindform.llm.base import (
     Turn,
     Usage,
 )
+from mindform.llm.router import Router
+from mindform.module import Interface, Module, Requirement
+from mindform.organizer import Organizer, WakeInput
+from mindform.perception import Modality, Trust
 from mindform.schema_check import validate
+
+if TYPE_CHECKING:
+    from mindform.kernel import KernelProto
 
 log = logging.getLogger("mindform.harness")
 
 Act = Callable[[str, dict[str, Any]], Awaitable[ActionResult]]
 MAX_RESULT_CHARS = 8000
+HARNESS = Interface("harness", 1)
 
 
 def tool_specs(env: Composite) -> list[ToolSpec]:
@@ -62,7 +70,8 @@ class WakeOutcome:
     first_usage: Usage | None = None
     cost_usd: float = 0.0
     steps: int = 0
-    model: str = ""
+    model: str = ""  # the backend's label
+    route: str = ""
     error: str | None = None
     budget_exceeded: bool = False
 
@@ -89,16 +98,16 @@ async def run_wake(
     With `env`, `tools` default to `codec.tools(env)`, `act` to `env.act`, and calls are type-checked against the
     env's action schemas. Without it (native only), the schemas come from `tools`. `codec` defaults to native."""
     out = out if out is not None else WakeOutcome()
-    out.model = backend.name
+    out.model = backend.label
     codec = codec if codec is not None else NativeCodec()
     if env is not None:
         tools = tools if tools is not None else codec.tools(env)
         act = act if act is not None else env.act
         schemas = {q: spec.params for q, (_, spec) in env.actions().items()}
-    elif codec.name == "native":
+    elif codec.encoding == "native":
         schemas = {from_wire(t.name): t.input_schema for t in tools or []}
     else:
-        raise ValueError(f"the {codec.name} codec needs `env` (the action signatures)")
+        raise ValueError(f"the {codec.encoding} codec needs `env` (the action signatures)")
     if tools is None:
         raise ValueError("run_wake needs `tools` or `env`")
     for step in range(max_steps):
@@ -116,7 +125,7 @@ async def run_wake(
         except Exception as exc:  # noqa: BLE001 - provider failures end the wake, never the mind
             kind = "LLM error" if isinstance(exc, LLMError) else f"backend failure ({type(exc).__name__})"
             out.error = f"{kind}: {exc}"
-            journal.llm_call({"wake_id": wake_id, "step": step, "backend": backend.name, "error": out.error})
+            journal.llm_call({"wake_id": wake_id, "step": step, "backend": backend.label, "error": out.error})
             break
         latency = time.monotonic() - t0
         out.steps = step + 1
@@ -124,12 +133,12 @@ async def run_wake(
         out.first_usage = out.first_usage or resp.usage
         out.cost_usd += resp.cost_usd
         if backend.is_real and ledger is not None:
-            ledger.record(mind=mind, backend=backend.name, model=resp.model, cost_usd=resp.cost_usd, tag=wake_id)
+            ledger.record(mind=mind, backend=backend.label, model=resp.model, cost_usd=resp.cost_usd, tag=wake_id)
         journal.llm_call(
             {
                 "wake_id": wake_id,
                 "step": step,
-                "backend": backend.name,
+                "backend": backend.label,
                 "model": resp.model,
                 "segments": [
                     {"tier": str(s.tier), "key": s.key, "cache_ttl": s.cache_ttl, "content": s.content}
@@ -151,7 +160,7 @@ async def run_wake(
             out.thoughts.append(resp.text.strip())
             if on_step:
                 on_step("thought", resp.text.strip())
-        out.turns.append(AssistantTurn(resp.text, resp.tool_calls, resp.raw_assistant, backend.name))
+        out.turns.append(AssistantTurn(resp.text, resp.tool_calls, resp.raw_assistant, backend.label))
         if not resp.tool_calls:
             break
         results: list[ToolResult] = []
@@ -225,3 +234,87 @@ async def _run_calls(
         out.actions.append(ActionRecord(c.name, c.args, content, res.is_error))
         failed = res.is_error
     return codec.render_results(outcomes), failed
+
+
+# ---- the harness as a member of the mind -------------------------------------------------------------
+
+
+class Harness(Module):
+    """One wake over the mind's members: picks the route and backend, organizes the context, applies the codec and
+    runs the tool loop. A module of kind "harness" over the kernel, organizer, codec, router and all environments."""
+
+    kind = "harness"
+    name = "harness"
+    provides = (HARNESS,)
+    requires = (
+        Requirement("kernel", 1),
+        Requirement("organizer", 1),
+        Requirement("codec", 1),
+        Requirement("router", 1),
+        Requirement("env", 1, many=True),
+    )
+
+    def __init__(self, name: str | None = None) -> None:
+        super().__init__(name)
+        self.kernel: KernelProto = None  # type: ignore[assignment]  # bound when the composition is formed
+        self.organizer: Organizer = None  # type: ignore[assignment]
+        self.codec: Codec = None  # type: ignore[assignment]
+        self.router: Router = None  # type: ignore[assignment]
+        self.env: Composite = EMPTY
+
+    def bind(self, name: str, provider: Module | list[Module] | None) -> None:
+        super().bind(name, provider)
+        if name == "env":
+            self.env = Composite.view(provider if isinstance(provider, list) else [])
+        else:
+            setattr(self, name, provider)
+
+    def route(self, batch: WakeInput) -> str:
+        streams = self.env.streams()
+        for p in batch.perceptions:
+            spec = streams.get(f"{p.source}.{p.stream}")
+            if spec is not None and spec.interactive and p.trust == Trust.OWNER:
+                return "interactive"
+        return "background"
+
+    def params_route(self, batch: WakeInput, route: str) -> str:
+        """Spoken conversation may use its own parameters (e.g. lower effort for latency), same backend."""
+        if route == "interactive" and self.kernel.config.get("llm.params.voice"):
+            if any(p.modality == Modality.AUDIO and p.trust == Trust.OWNER for p in batch.perceptions):
+                return "voice"
+        return route
+
+    async def wake(self, batch: WakeInput, out: WakeOutcome | None = None) -> WakeOutcome:
+        """Run one wake over the composition as it is now. Pass `out` to keep partial progress if this coroutine
+        is cancelled or raises; its route and model are set before anything can fail."""
+        out = out if out is not None else WakeOutcome()
+        k = self.kernel
+        out.route = route = self.route(batch)
+        backend = self.router.pick(route)
+        out.model = backend.label
+        segments = apply_codec(self.organizer.organize(batch), self.env, self.codec)
+        k.journal.event(
+            "wake_start",
+            wake_id=batch.wake_id,
+            route=route,
+            backend=backend.label,
+            perceptions=[p.id for p in batch.perceptions],
+        )
+
+        def on_step(kind: str, data: Any) -> None:
+            k.events.publish({"type": kind, "mind": k.mind, "data": data})
+
+        return await run_wake(
+            backend=backend,
+            segments=segments,
+            codec=self.codec,
+            env=self.env,
+            params=k.config.params(self.params_route(batch, route)),
+            journal=k.journal,
+            ledger=k.ledger,
+            wake_id=batch.wake_id,
+            mind=k.mind,
+            max_steps=int(k.config.get("llm.max_steps", 12)),
+            on_step=on_step,
+            out=out,
+        )

@@ -117,8 +117,9 @@ class Genome:
 
         With a `catalog`, the environments this genome yields are also checked statically as a composition
         (names, dependencies, versions, explicit `binds`, DAG) from the functors' types, before anything is
-        instantiated: adding `social` without `identity` fails here. `instances` maps renamed instances to their
-        functor ids (`[envs.instances]`); names the catalog does not know (extra modules) are left out.
+        instantiated: adding `social` without `identity` fails here. `instances` maps instance names to functor
+        ids: renamed instances (`[envs.instances]`) and, from a mind, its whole plan (the kernel members); the
+        kernel itself is always a member. Names the catalog does not know (extra modules) are left out.
         """
         allowed = set(enabled) | set(available)
         for e in self.envs_added:
@@ -138,10 +139,16 @@ class Genome:
                 raise GenomeError(f"unknown tunable {key!r} (tunables: {', '.join(sorted(tunables)) or 'none'})")
             values[key] = tunables[key].check(value)
         if catalog is not None:
-            names = self.effective_envs(enabled, available)
-            plan = {n: f for n in names if (f := (instances or {}).get(n, n)) in catalog}
+            from mindform.env.compose import Composite
+            from mindform.kernel import KERNEL_FUNCTOR
+
+            table = dict(instances or {})
+            for n in self.effective_envs(enabled, available):
+                table.setdefault(n, n)
+            plan = {n: catalog.get(f) for n, f in table.items() if f in catalog}
+            plan.setdefault("kernel", KERNEL_FUNCTOR)
             try:
-                catalog.check(plan, binds)
+                Composite.check(plan, binds)
             except ValueError as exc:  # CompositionError
                 raise GenomeError(f"the environments do not compose: {exc}") from None
         return replace(self, tunables=values)

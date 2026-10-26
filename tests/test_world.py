@@ -5,10 +5,11 @@ import pytest
 
 from mindform.clock import Clock
 from mindform.env.base import EnvContext
+from mindform.env.compose import Composite
 from mindform.env.world import WorldEnv
 from mindform.perception import Trust
-from mindform.rx import Stream
 from mindform.world import World, daylight_at
+from tests.test_kernel import StubKernel
 
 
 @pytest.fixture
@@ -96,10 +97,13 @@ async def test_agents_hear_each_other_and_owner_presence(world, tmp_path):
 
 
 @pytest.mark.spec("W-3")
+@pytest.mark.spec("S-5")
 async def test_mind_activity_is_mirrored_into_the_world(world, tmp_path):
     sora, _ = await body(world, "sora", "天野空", (), tmp_path)
-    events = Stream()
-    sora.attach(events)
+    kernel = StubKernel()
+    assert Composite([sora]).bindings == {("world", "kernel"): None}  # a body without a mind: nothing to mirror
+    Composite([sora, kernel])  # bound to a kernel, the world follows its events
+    events = kernel.events
     async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
         await recv_until(ws, "snapshot")
         await sora.act("move_to", {"zone": "sofa"})

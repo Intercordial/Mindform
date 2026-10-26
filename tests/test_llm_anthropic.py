@@ -390,7 +390,7 @@ async def test_complete_through_sdk_uses_main_key_beta_path_and_parses(monkeypat
     assert r.text == "done" and r.stop_reason == "end_turn" and r.tool_calls == []
     assert r.wire_request["model"] == OPUS and r.wire_response["id"] == "msg_1"
     assert r.cost_usd > 0
-    assert backend.name == "anthropic:claude-opus-5-5" and backend.is_real
+    assert backend.label == "anthropic:claude-opus-5-5" and backend.name == "anthropic" and backend.is_real
 
 
 @pytest.mark.asyncio

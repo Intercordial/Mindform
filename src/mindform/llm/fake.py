@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from mindform.llm.base import (
+    LLM,
     AssistantTurn,
     LLMRequest,
     LLMResponse,
@@ -23,6 +24,7 @@ from mindform.llm.base import (
     Usage,
     ordered,
 )
+from mindform.module import Module
 
 
 @dataclass
@@ -72,12 +74,16 @@ def render_neutral(req: LLMRequest) -> dict[str, Any]:
     }
 
 
-class FakeBackend:
+class FakeBackend(Module):
+    kind = "llm"
+    name = "fake"
+    provides = (LLM,)
     is_real = False
 
     def __init__(self, policy: Policy | None = None, name: str = "fake") -> None:
+        super().__init__(name)
         self.policy = policy or (lambda req: FakeReply())
-        self.name = name
+        self.label = name
         self.model = name
         self.requests: list[LLMRequest] = []
         self._ids = itertools.count(1)

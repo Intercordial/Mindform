@@ -25,11 +25,12 @@ import json
 import keyword
 import math
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from mindform.env.base import WIRE_SEP, ActionSpec, from_wire, to_wire
 from mindform.env.compose import Composite
 from mindform.llm.base import Segment, Tier, ToolCall, ToolSpec
+from mindform.module import Interface, Module
 from mindform.schema_check import show, validate
 
 META_TOOL = "call"
@@ -81,8 +82,11 @@ class Outcome:
     is_error: bool = False
 
 
+@runtime_checkable
 class Codec(Protocol):
-    name: str
+    """A codec is a module of kind "codec" (the `codec v1` interface); a mind has one, named `codec`."""
+
+    encoding: str  # "native" | "meta"
 
     def tools(self, env: Composite) -> list[ToolSpec]: ...
 
@@ -93,6 +97,9 @@ class Codec(Protocol):
     def render_results(self, outcomes: list[Outcome]) -> str: ...
 
     def render_rejected(self, calls: list[Call], problems: list[tuple[int, str]]) -> str: ...
+
+
+CODEC = Interface("codec", 1, Codec)
 
 
 # ---- schema helpers ------------------------------------------------------------------------------------
@@ -214,10 +221,13 @@ def _paren(notes: list[str]) -> str:
 # ---- native ----------------------------------------------------------------------------------------------
 
 
-class NativeCodec:
+class NativeCodec(Module):
     """One provider tool per action (`env__action`); the shallow embedding."""
 
-    name = "native"
+    kind = "codec"
+    name = "codec"  # the instance name in a mind: a change of codec replaces this member
+    provides = (CODEC,)
+    encoding = "native"
 
     def tools(self, env: Composite) -> list[ToolSpec]:
         """Tools in deterministic (sorted) order, so the cached prefix stays stable."""
@@ -278,10 +288,13 @@ class _Reject(Exception):
         self.message = message
 
 
-class MetaCodec:
+class MetaCodec(Module):
     """One constant tool `call(code)` whose code is parsed and type-checked here; the deep embedding."""
 
-    name = "meta"
+    kind = "codec"
+    name = "codec"
+    provides = (CODEC,)
+    encoding = "meta"
 
     def tools(self, env: Composite) -> list[ToolSpec]:
         return [ToolSpec(name=META_TOOL, description=META_DESCRIPTION, input_schema=META_SCHEMA)]
@@ -524,10 +537,10 @@ def _literal(node: ast.expr) -> Any:
 CODECS: dict[str, type[NativeCodec] | type[MetaCodec]] = {"native": NativeCodec, "meta": MetaCodec}
 
 
-def make_codec(name: str) -> Codec:
-    cls = CODECS.get(name)
+def make_codec(encoding: str) -> Codec:
+    cls = CODECS.get(encoding)
     if cls is None:
-        raise ValueError(f"unknown tool codec {name!r}; expected one of {', '.join(CODECS)}")
+        raise ValueError(f"unknown tool codec {encoding!r}; expected one of {', '.join(CODECS)}")
     return cls()
 
 

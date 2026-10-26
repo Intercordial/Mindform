@@ -31,13 +31,18 @@ def _config(home, **envs) -> MindConfig:
 
 
 def test_builtin_catalog_lists_every_environment_with_its_type():
-    assert set(BUILTINS.ids("env")) == KNOWN_ENVS and BUILTINS.ids() == BUILTINS.ids("env")
+    assert set(BUILTINS.ids("env")) == KNOWN_ENVS and KNOWN_ENVS < set(BUILTINS.ids())
     assert "design" in KNOWN_ENVS and "social" in KNOWN_ENVS
+    kernel_members = {"organizer", "native", "meta", "fake", "anthropic", "deepseek", "router", "harness"}
+    assert set(BUILTINS.ids()) - KNOWN_ENVS == kernel_members
+    assert BUILTINS.ids("codec") == ["meta", "native"] and BUILTINS.ids("llm") == ["anthropic", "deepseek", "fake"]
     assert BUILTINS.get("social").type() == ((Requirement("identity", 1),), (ENV,))
     assert BUILTINS.get("identity").type() == ((), (ENV, IDENTITY))
     assert BUILTINS.get("time").config == ("heartbeat_seconds", "heartbeat_min", "active_every")
-    for fid in BUILTINS.ids():
+    for fid in BUILTINS.ids("env"):
         assert BUILTINS.get(fid).kind == "env" and ENV in BUILTINS.get(fid).cls.provides
+    for fid in kernel_members:
+        assert BUILTINS.get(fid).kind != "env" and ENV not in BUILTINS.get(fid).cls.provides
 
 
 def test_instance_table_and_binds_from_config(home):

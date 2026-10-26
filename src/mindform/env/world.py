@@ -13,8 +13,9 @@ import asyncio
 from typing import Any
 
 from mindform import music
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Module, Requirement, schema
 from mindform.perception import StreamSpec, Trust
+from mindform.rx import Stream
 from mindform.speech import TONES
 from mindform.world import EXPRESSIONS, GESTURES, FloorBusy, World, sky_word
 
@@ -29,6 +30,7 @@ def speech_duration_ms(text: str) -> int:
 
 class WorldEnv(Env):
     name = "world"
+    requires = (Requirement("kernel", 1, optional=True),)  # with a kernel, the mind's activity is mirrored
 
     def __init__(
         self,
@@ -46,6 +48,7 @@ class WorldEnv(Env):
         self.voice = dict(voice or {})
         self.mind_status = "idle"  # last status reported by the mind (to restore after speaking)
         self._speech_end: asyncio.Task | None = None
+        self._events: Stream[dict[str, Any]] | None = None  # the kernel's events, once bound
         self._dispose = None
 
     # ---- signature -------------------------------------------------------------
@@ -163,9 +166,17 @@ class WorldEnv(Env):
         return " ".join(lines)
 
     # ---- lifecycle -------------------------------------------------------------
+    def bind(self, name: str, provider: Module | list[Module] | None) -> None:
+        super().bind(name, provider)
+        if name == "kernel":
+            self._events = provider.events if provider is not None else None  # type: ignore[union-attr]
+            if self.ctx is not None:
+                self._subscribe()
+
     async def start(self, ctx: EnvContext) -> None:
         await super().start(ctx)
         self.world.register(self)
+        self._subscribe()
 
     async def stop(self) -> None:
         self.world.unregister(self)
@@ -175,9 +186,13 @@ class WorldEnv(Env):
             self._dispose()
             self._dispose = None
 
-    def attach(self, events) -> None:
-        """Mirror the mind's activity (status, computer use) into the world. `events` is Mind.events."""
-        self._dispose = events.subscribe(self._on_mind_event)
+    def _subscribe(self) -> None:
+        """Mirror the mind's activity (status, computer use) into the world: the kernel's events, if bound."""
+        if self._dispose:
+            self._dispose()
+            self._dispose = None
+        if self._events is not None:
+            self._dispose = self._events.subscribe(self._on_mind_event)
 
     def _on_mind_event(self, ev: dict[str, Any]) -> None:
         if ev.get("type") == "status":

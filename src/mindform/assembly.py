@@ -1,9 +1,13 @@
 """Builds a runnable Mind from its home directory and operator config.
 
-The environments are functors in the `BUILTINS` catalog (one small maker per
-environment); `mind.toml` names the instances (`[envs] enabled / available`,
-instance name = functor id by default), may declare renamed or repeated
-instances (`[envs.instances]`) and explicit bindings (`[envs.bind]`).
+Every member of a mind but the kernel is a functor in the `BUILTINS` catalog
+(one small maker each): the environments, the organizer, the codecs (`native`
+/ `meta`), the LLM backends (`fake` / `anthropic` / `deepseek`), the router
+and the harness. `mind.toml` names the environment instances (`[envs] enabled
+/ available`, instance name = functor id by default), may declare renamed or
+repeated instances (`[envs.instances]`) and explicit bindings (`[envs.bind]`),
+and its `[llm]` routes yield the backend instances (one per distinct spec) and
+the router's route table. The mind itself plans and applies them (`mind.py`).
 """
 
 from __future__ import annotations
@@ -11,8 +15,9 @@ from __future__ import annotations
 import logging
 import shutil
 
-from mindform.catalog import Args, Catalog, Functor, Services
+from mindform.catalog import Args, Catalog, Functor, Services, binds_of, functor_of, instances_of
 from mindform.clock import Clock
+from mindform.codec import MetaCodec, NativeCodec
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.board import BoardEnv
@@ -29,15 +34,34 @@ from mindform.env.user import Frontend, UserEnv
 from mindform.env.vision import GlanceEnv, WatchEnv
 from mindform.env.voice import VoiceEnv
 from mindform.env.world import WorldEnv
-from mindform.genome import Genome, GenomeError, GenomeStore
+from mindform.harness import Harness
 from mindform.identity import DEFAULT_POLICY, Signer, directory_from_minds, ensure_identity
 from mindform.journal import Journal
+from mindform.llm.anthropic import AnthropicBackend
 from mindform.llm.base import LLMBackend
+from mindform.llm.deepseek import DeepSeekBackend
 from mindform.llm.fake import FakeBackend, FakeReply
-from mindform.mind import EnvFactory, Mind, Router
+from mindform.llm.router import Router
+from mindform.mind import Mind, apply_without
 from mindform.module import Module
 from mindform.ontology import MindHome
+from mindform.organizer import Organizer
 from mindform.world import World
+
+__all__ = [
+    "BUILTINS",
+    "KNOWN_ENVS",
+    "AssemblyEnvFactory",
+    "binds_of",
+    "build_envs",
+    "build_mind",
+    "functor_of",
+    "instances_of",
+    "make_backend",
+]
+
+DEFAULT_ANTHROPIC = "claude-sonnet-5-5"
+DEFAULT_DEEPSEEK = "deepseek-flash"
 
 
 def make_backend(spec: str) -> LLMBackend:
@@ -46,13 +70,9 @@ def make_backend(spec: str) -> LLMBackend:
     if kind == "fake":
         return FakeBackend(_echo_policy)
     if kind == "deepseek":
-        from mindform.llm.deepseek import DeepSeekBackend
-
-        return DeepSeekBackend(model or "deepseek-flash")
+        return DeepSeekBackend(model or DEFAULT_DEEPSEEK)
     if kind == "anthropic":
-        from mindform.llm.anthropic import AnthropicBackend
-
-        return AnthropicBackend(model or "claude-sonnet-5-5")
+        return AnthropicBackend(model or DEFAULT_ANTHROPIC)
     raise ValueError(f"unknown backend spec {spec!r}")
 
 
@@ -169,7 +189,24 @@ def _make_claude_code(a: Args) -> ClaudeCodeEnv | None:
 
 
 def _make_design(a: Args) -> DesignEnv:
-    return DesignEnv(a.services.mind)
+    return DesignEnv()
+
+
+# ---- the kernel functors (the kernel itself is built by the mind) -----------------------------------
+def _make_fake(a: Args) -> FakeBackend:
+    return FakeBackend(_echo_policy)
+
+
+def _make_anthropic(a: Args) -> AnthropicBackend:
+    return AnthropicBackend(str(a.get("model") or DEFAULT_ANTHROPIC))
+
+
+def _make_deepseek(a: Args) -> DeepSeekBackend:
+    return DeepSeekBackend(str(a.get("model") or DEFAULT_DEEPSEEK))
+
+
+def _make_router(a: Args) -> Router:
+    return Router({str(route): str(inst) for route, inst in (a.get("routes") or {}).items()})
 
 
 BUILTINS = Catalog(
@@ -193,40 +230,23 @@ BUILTINS = Catalog(
             config=("binary", "model", "per_hour", "timeout_s", "max_turns", "web"),
         ),  # fmt: skip
         Functor("design", DesignEnv, _make_design),
+        Functor("organizer", Organizer, lambda a: Organizer(), kind="organizer"),
+        Functor("native", NativeCodec, lambda a: NativeCodec(), kind="codec"),
+        Functor("meta", MetaCodec, lambda a: MetaCodec(), kind="codec"),
+        Functor("fake", FakeBackend, _make_fake, kind="llm"),
+        Functor("anthropic", AnthropicBackend, _make_anthropic, kind="llm", config=("model",)),
+        Functor("deepseek", DeepSeekBackend, _make_deepseek, kind="llm", config=("model",)),
+        Functor("router", Router, _make_router, kind="router", config=("routes",)),
+        Functor("harness", Harness, lambda a: Harness(), kind="harness"),
     ]
 )
 
 KNOWN_ENVS = frozenset(BUILTINS.ids("env"))
 
 
-# ---- the instance table of a config ---------------------------------------------------------------
-def functor_of(config: MindConfig, name: str) -> tuple[str, dict]:
-    """(functor id, per-instance overrides) of instance `name`: `[envs.instances.<name>]` if declared, else the
-    name is the functor id."""
-    spec = config.get(f"envs.instances.{name}") or {}
-    if not isinstance(spec, dict):
-        raise ValueError(f"[envs.instances] {name}: expected a table with a 'functor' key")
-    return str(spec.get("functor", name)), {k: v for k, v in spec.items() if k != "functor"}
-
-
-def instances_of(config: MindConfig, names: list[str]) -> dict[str, str]:
-    """Instance name -> functor id for the planned `names`."""
-    return {n: functor_of(config, n)[0] for n in names}
-
-
-def binds_of(config: MindConfig) -> Binds:
-    """`[envs.bind] <instance>.<interface> = "<provider instance>"` as a binding table."""
-    table = config.get("envs.bind") or {}
-    return {
-        (inst, iface): str(provider)
-        for inst, ifaces in sorted(table.items())
-        for iface, provider in sorted((ifaces or {}).items())
-    }
-
-
-class AssemblyEnvFactory(EnvFactory):
-    """Applies the catalog's environment functors for one mind, at birth of the composition and when
-    hot-plugging: `factory(name)` is `catalog.apply(functor of name, args)`."""
+class AssemblyEnvFactory:
+    """Applies the catalog's environment functors for one mind outside a running `Mind` (reports, tests):
+    `factory(name)` is `catalog.apply(functor of name, args)`."""
 
     catalog: Catalog = BUILTINS
 
@@ -244,17 +264,15 @@ class AssemblyEnvFactory(EnvFactory):
         self.home = home
         self.config = config
         self.catalog = catalog or BUILTINS
-        self.mind: Mind | None = None  # set once the mind exists (the design environment acts on it)
         self.services = Services(
             frontends=list(frontends or []),
             heartbeat_seconds=heartbeat_seconds,
             relay_url=relay_url,
             world=world,
-            mind=lambda: self.mind,
         )
 
     @property
-    def names(self) -> frozenset[str]:  # type: ignore[override]
+    def names(self) -> frozenset[str]:
         """The instance names this factory can build: the catalog's environments and the config's instances."""
         return frozenset(self.catalog.ids("env")) | frozenset(self.config.get("envs.instances") or {})
 
@@ -288,6 +306,8 @@ def build_envs(
     factory: AssemblyEnvFactory | None = None,
     names: list[str] | None = None,
 ) -> Composite:
+    """The environments of a config as a composition of their own (no kernel: an environment that requires one,
+    like `design`, does not compose here; a mind's full composition is `build_mind(...).composition`)."""
     factory = factory or AssemblyEnvFactory(
         home, config, frontends=frontends, heartbeat_seconds=heartbeat_seconds, relay_url=relay_url, world=world
     )
@@ -310,37 +330,25 @@ def build_mind(
     relay_url: str | None = None,
     without: list[str] | None = None,
     world: World | None = None,
+    catalog: Catalog | None = None,
 ) -> Mind:
+    """A mind over its home: the configuration and current genome planned and applied from the catalog, with
+    pre-built `backends` (route -> backend) and `extra_envs` as members that stay."""
     config = MindConfig.load(home.config_path)
-    if without:
-        config.data.setdefault("envs", {})["enabled"] = [e for e in config.envs if e not in without]
-    factory = AssemblyEnvFactory(
-        home, config, frontends=frontends, heartbeat_seconds=heartbeat_seconds, relay_url=relay_url, world=world
+    apply_without(config, list(without or []))
+    services = Services(
+        frontends=list(frontends or []), heartbeat_seconds=heartbeat_seconds, relay_url=relay_url, world=world
     )
-    try:
-        genome = GenomeStore(home.ontology.root).current()
-    except (GenomeError, ValueError):
-        genome = Genome()  # the mind reports it; the operator's design applies
-    available = [e for e in config.get("envs.available", []) if e not in (without or [])]
-    env = build_envs(
-        home, config, extra=extra_envs, factory=factory, names=genome.effective_envs(config.envs, available)
-    )
-    if backends is None:
-        cache: dict[str, LLMBackend] = {}
-        backends = {}
-        for route in ("interactive", "background"):
-            spec = config.route_backend(route, profile)
-            backends[route] = cache.setdefault(spec, make_backend(spec))
-    mind = Mind(
+    return Mind(
         home,
         config,
-        env,
-        Router(backends),
+        catalog=catalog or BUILTINS,
+        services=services,
         clock=clock or Clock(config.timezone),
         journal=journal,
         ledger=ledger,
-        env_factory=factory,
+        backends=backends,
+        extra=extra_envs,
+        profile=profile,
         without=without,
     )
-    factory.mind = mind
-    return mind

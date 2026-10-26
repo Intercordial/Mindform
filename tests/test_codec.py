@@ -106,7 +106,7 @@ def test_both_codecs_decode_to_the_same_internal_calls():
     native = NativeCodec().decode(ToolCall("1", "world__say", {"text": "hi", "tone": "cheerful"}), env)
     meta = MetaCodec().decode(ToolCall("2", META_TOOL, {"code": 'world.say(text="hi", tone="cheerful")'}), env)
     assert native == meta == [Call("world.say", {"text": "hi", "tone": "cheerful"})]
-    assert make_codec("native").name == "native" and make_codec("meta").name == "meta"
+    assert make_codec("native").encoding == "native" and make_codec("meta").encoding == "meta"
     with pytest.raises(ValueError, match="native, meta"):
         make_codec("xml")
 

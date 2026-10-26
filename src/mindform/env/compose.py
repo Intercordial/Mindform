@@ -166,6 +166,16 @@ class Composite:
             for (module, iface), provider in sorted(bindings.items()):
                 by_name[module].bind(iface, provider)
 
+    @classmethod
+    def view(cls, modules: Iterable[Module]) -> Composite:
+        """A view over members of a composition that is already formed, in the given order: nothing is resolved,
+        bound or checked (e.g. the environments of a mind, as the organizer and the codecs see them)."""
+        out = cls.__new__(cls)
+        out.modules = list(modules)
+        out.binds = {}
+        out.bindings = {}
+        return out
+
     def _deps(self, m: Module, bindings: dict[tuple[str, str], Binding]) -> list[Module]:
         """Constructor dependencies plus the providers this composition resolves (not bindings left over from an
         earlier composition)."""

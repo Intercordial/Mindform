@@ -30,7 +30,6 @@ class Services:
     heartbeat_seconds: float | None = None  # operator override of the heartbeat (time environment)
     relay_url: str | None = None  # the house's message relay (social environment)
     world: Any | None = None  # the shared studio server under `mindform up`, else None
-    mind: Callable[[], Any | None] = lambda: None  # the mind, for the design environment (T2: the kernel interface)
 
 
 @dataclass(frozen=True)
@@ -105,3 +104,28 @@ class Catalog:
     def check(self, instances: dict[str, str], binds: Binds | None = None) -> None:
         """Statically check a plan (see Composite.check); raises CompositionError or KeyError."""
         Composite.check(self.plan(instances), binds)
+
+
+# ---- the instance table of a config ---------------------------------------------------------------
+def functor_of(config: MindConfig, name: str) -> tuple[str, dict[str, Any]]:
+    """(functor id, per-instance overrides) of instance `name`: `[envs.instances.<name>]` if declared, else the
+    name is the functor id."""
+    spec = config.get(f"envs.instances.{name}") or {}
+    if not isinstance(spec, dict):
+        raise ValueError(f"[envs.instances] {name}: expected a table with a 'functor' key")
+    return str(spec.get("functor", name)), {k: v for k, v in spec.items() if k != "functor"}
+
+
+def instances_of(config: MindConfig, names: list[str]) -> dict[str, str]:
+    """Instance name -> functor id for the planned `names`."""
+    return {n: functor_of(config, n)[0] for n in names}
+
+
+def binds_of(config: MindConfig) -> Binds:
+    """`[envs.bind] <instance>.<interface> = "<provider instance>"` as a binding table."""
+    table = config.get("envs.bind") or {}
+    return {
+        (inst, iface): str(provider)
+        for inst, ifaces in sorted(table.items())
+        for iface, provider in sorted((ifaces or {}).items())
+    }
