@@ -1,6 +1,6 @@
 # 决策记录
 
-每条：日期、问题、选择、理由、怎么改回来。D 开头的是 `instruction.md` 第 4 节里必须问用户的决策点；其余是实现过程中自主做的非关键选择。
+每条：日期、问题、选择、理由、怎么改回来。D 开头的是最初的工作说明 `instruction.md`（2026-10-26 删除，见 git 历史；仍有效的工作规则已并入 AGENTS.md）第 4 节里必须问用户的决策点；其余是实现过程中自主做的非关键选择。
 
 ## 2026-10-25 D1 GitHub 仓库
 - 选择：现在创建私有仓库 `Intercordial/Mindform`，每个里程碑结束时 push 一次作为备份。公开与否以后再问。
@@ -140,3 +140,8 @@
 - 选择：由我们担任管家。管家可以暂停地块和密钥（附固定的理由代码），发布签名的屏蔽名单和标准词表；不能夺地、不能改内容和签名、不能改创世规则；所有操作都上链留痕。M9 起持有三分之二以上在役地块的地主可以否决管家的操作或更换管家密钥。
 - 理由：先例是 Bluesky 的默认审核加可叠加的标注服务；若在中国大陆运营，《区块链信息服务管理规定》要求具备对违法信息的应急处置能力。
 - 改回：`spec/draft/xirang.md` §10。
+
+## 2026-10-26 文档重组：规范种子
+- 选择：用户把规范的种子文档放进 `docs/SPEC-SEED/`：`PRODUCT.md`（从 `docs/` 移入）、`Xirang.md`（原 `PRIVATE/Xirang.md`，现在纳入版本库）、`XRSupport.md`（原 `PRIVATE/VisionProSupport.md`）、`ArtStyle.md`（新）。`docs/instruction.md` 删除，仍有效的工作规则并入 AGENTS.md 的 "Working rules"；`docs/PROGRESS.md` 保留。
+- 理由：种子是用户自己的文档，规范（`spec/`）从它们生长出来；最初给实现 agent 的说明已经完成了使命。
+- 改回：`git show <commit>^:docs/instruction.md`。

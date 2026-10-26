@@ -8,8 +8,9 @@ actions), and an interaction layer (a three.js world view and a desktop pet).
 The demo embodies Sora Amano and partner characters (the character license Character
 License, non-commercial fan work).
 
-Product intent: `docs/PRODUCT.md`. Working rules and milestones:
-`docs/instruction.md`. Decisions: `docs/DECISIONS.md`. Status: `docs/PROGRESS.md`.
+Spec seeds (the user's own documents the spec grows from: product intent, Xirang, XR support, art style):
+`docs/SPEC-SEED/`, starting with `docs/SPEC-SEED/PRODUCT.md`. The normative spec in `spec/` wins where they
+differ. Decisions: `docs/DECISIONS.md`. Status: `docs/PROGRESS.md`.
 
 ## Layout
 
@@ -48,7 +49,7 @@ pet/                  Electron desktop pet (runs on the owner's laptop)
 sandbox/              Dockerfile of the minds' computer
 world/                world layout (areas, zones, objects, uses) shared by server and client; ambient.json
 library/              the minds' library (catalog.json + texts; rebuilt by library/tools/build.py)
-docs/                 GUIDE (user guide, Chinese), design/, reports/, DECISIONS, PROGRESS
+docs/                 SPEC-SEED/ (spec seeds), GUIDE (user guide, Chinese), design/, reports/, DECISIONS, PROGRESS
 var/  runs/           runtime state and logs (gitignored)
 ```
 
@@ -81,6 +82,19 @@ cd web && npm install && npm run build   # world view
 - A new normative rule goes into `spec/` with an id and gets a test marked `@pytest.mark.spec("<id>")`.
 - Tests use the fake backend; never call paid APIs from `pytest`.
 - Conventional Commits. Commit only when asked or at logical steps of a milestone.
+
+## Working rules
+
+- The user answers design questions but does not review code. Ask only at real decision points, with
+  AskUserQuestion: 2-4 options, the recommended one first and marked "(Recommended)", each with its consequences
+  spelled out. Batch questions. Other choices: take the sensible default and record it in `docs/DECISIONS.md`
+  (date, question, choice, reason, how to revert).
+- Per milestone: a design in `docs/design/Mx.md`; the implementation with tests; an acceptance script
+  `scripts/accept_mx.py` (fake backend by default, `--real` once with paid APIs, logs in `runs/`); an independent
+  review at the end (a fresh reviewer given the code, not your conclusions), with the real findings fixed; a short
+  report in `docs/reports/Mx.md` (what it does, how to run it, acceptance results, API spend, known issues,
+  decisions the user needs to make). The next milestone starts only when the acceptance passes.
+- Keep `docs/PROGRESS.md` current (milestone, done, next, known issues), so work can resume after an interruption.
 
 ## Hard constraints
 
