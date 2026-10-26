@@ -160,3 +160,34 @@
 - 选择：独立审查指出 `KernelProto` 远宽于"design 环境的权力"（world 只要事件流，却拿到可写的配置、本体、账本和基因组存储）。改为同一个 Kernel 成员提供三个接口：`kernel.events`（事件流；world 等表现层可选依赖）、`kernel.services`（时钟、本体、历史、日志、账本、只读配置；organizer 和 harness 用）、`kernel.design`（基因组读写、dry-run、planned_envs、tunable 边界、成员签名；design 环境只依赖这一个）。[S-5] 的措辞相应改为"design 环境的权力 = `kernel.design` 接口"。
 - 理由：接口就是权限声明；一个成员声明的 requires 应当恰好等于它用到的东西，可视化上也才诚实。
 - 改回：三个接口合并回一个 `kernel`，各成员的 `requires` 改名即可。
+
+## 2026-10-27 R2：只用 meta 编码
+- 选择：线上编码只有 meta（一个 `call(code)` 工具）。删除 `NativeCodec`、`[llm] tools`、基因组的 `codec` 字段；`codec` 仍是组合成员，由内核加入，不在心智体的定义里。设计：`docs/design/R2.md` §8。
+- 理由：用户的决定。M6 实测 meta 便宜约 18%、快约 21%，插拔环境不改工具数组，缓存不失效；所有调用本来就在客户端做类型检查。
+- 改回：从 git 历史恢复 `NativeCodec` 和目录里的 `native` 函子。
+
+## 2026-10-27 R2：高阶函子与真正的不动点
+- 选择：心智体的设计是一个带类型注解的 def 程序（Python 子集，只解析不执行），顶层 `def mind(me: Mind) -> Mind`，内核取 `fix`：`Mind = fix(mind)`。函子是一等值，类型 `Fn[A, B]`，可以作为参数传递（高阶）；没有 lambda、闭包和递归，求值终止。design 环境 `Redesign : Fn[Mind, Env]` 接受并返回定义。推翻 M8 的"不做高阶函子"。设计：`docs/design/R2.md` §1–§3。
+- 理由：用户的决定，对应其 2026-10-25 的设想"修改 agent 设计的环境模块接受和返回 agent 模块，递归自调整成为递归定义"。带注解的 def 使类型错误能精确报告，也不需要类型推断。
+- 改回：`definition/` 的语言只是 Genome 的超集；退回时把定义投影成 M6 的差异表。
+
+## 2026-10-27 R2：改造范围与上下界
+- 选择：心智体能改内核以外的全部内部：环境（只从运营者的 `enabled ∪ available` 里选）、各函子声明的可设参数（在上下界内，其余参数固定）、组织器策略、harness 与路由参数（只能调低）、显式实例与绑定、自己定义的函子。模型只能在 `[llm] allowed` 里选，默认只有当前 profile 已配置的模型。组织器策略只经 design 改，`organizer.toml` 对 self 环境变为只读镜像。
+- 理由：用户的决定（推荐项）。白名单的默认值保证不会因为改造多花钱；组织器只留一条修改路径，版本才完整。
+- 改回：`[llm] allowed` 放宽白名单；self 环境恢复写 organizer.toml。
+
+## 2026-10-27 R2：试运行
+- 选择：新增 `design.trial`：对提议的定义取不动点，造隔离的克隆（动作不执行、不发感知、不写历史），用后台模型在 2–3 个探针情境上和当前设计各跑一步，并排报告。每天最多 6 次，花费入账。
+- 理由：用户的决定（推荐项）。RSI 需要在提交前评估；Haiku 一次约 $0.01。
+- 改回：去掉 `trial` 动作和 `mind.trial`。
+
+## 2026-10-27 R2：默认的做法（未问用户）
+- 选择：
+  - 这一轮叫 R2，和 R1 一样不占 M 编号。
+  - 在 R1 合入 main 之后开工（R1 大改 kernel、harness、organizer、design）；R1 迟迟不合就基于 `r1-m8` 加最新 main。
+  - 内建 `operator(me)` 由运营者当前的 `mind.toml` 生成，引用它的定义会跟着运营者的改动走（保留 M6 [G-1] 的语义）；v0 就是 `return operator(me)`。
+  - 旧基因组在读入时转换成 `extend(operator(me), …)` 程序，计划必须不变；`codec` 字段丢弃。
+  - 心智体自己的参数叫 `me`，因为 `self` 是本体环境的函子名。
+  - house 这一轮不写成定义。
+- 理由：最小改动、保持现有语义。
+- 改回：见 `docs/design/R2.md` 各节。
