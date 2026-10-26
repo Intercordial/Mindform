@@ -68,7 +68,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     mind = build_mind(home, profile=a.profile, frontends=frontends, heartbeat_seconds=a.heartbeat)
     print(
         f"{mind.config.display_name} is awake (profile {a.profile or mind.config.profile}; "
-        f"interactive={mind.router.pick('interactive').name}, background={mind.router.pick('background').name}). "
+        f"interactive={mind.router.pick('interactive').label}, background={mind.router.pick('background').label}). "
         "Type to talk; Ctrl-C to stop.",
         flush=True,
     )
@@ -196,6 +196,22 @@ def cmd_cost(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_modules(a: argparse.Namespace) -> int:
+    """The composition report ([S-8]) of a mind that is not running: built from its config and genome."""
+    from mindform.report import plan_mind, render_text, to_json
+    from mindform.world import World
+
+    home = MindHome.named(a.name)
+    if not home.exists():
+        print(f"no mind named {a.name!r}; run `mindform birth {a.name}` first", file=sys.stderr)
+        return 1
+    logging.getLogger("mindform").setLevel(logging.ERROR)  # the plan's notes (no shared world) are not output
+    world = None if a.no_world else World.load()  # the studio layout, unstarted: the world environments compose
+    data = plan_mind(home, profile=a.profile, world=world)
+    sys.stdout.write(to_json(data) if a.json else render_text(data))
+    return 0
+
+
 def cmd_episodes(a: argparse.Namespace) -> int:
     from mindform.clock import Clock
     from mindform.history import History
@@ -260,6 +276,13 @@ def main(argv: list[str] | None = None) -> int:
 
     c = sub.add_parser("cost", help="show real API spend")
     c.set_defaults(fn=cmd_cost)
+
+    m = sub.add_parser("modules", help="show a mind's composition: instances, bindings, functors, genome")
+    m.add_argument("name")
+    m.add_argument("--json", action="store_true", help="the deterministic JSON report (also at /modules.json)")
+    m.add_argument("--no-world", action="store_true", help="the composition of `mindform run` (no shared studio)")
+    m.add_argument("--profile", help="llm profile (test, dev, demo, accept): picks the backend members")
+    m.set_defaults(fn=cmd_modules)
 
     e = sub.add_parser("episodes", help="show recent wakes of a mind")
     e.add_argument("name")

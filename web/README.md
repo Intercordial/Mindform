@@ -17,6 +17,23 @@ Put the real character models at `assets/models/{sora,yui,nana}.vrm` (not in
 git). Any model that is missing falls back to the placeholder, with tinted hair
 and a note in the corner.
 
+## Module view (`modules.html`)
+
+`web/modules.html` draws a mind's composition ([S-8]): the type layer
+(interfaces as nodes, functors as arrows `requires -> provides`), the instance
+layer (instances grouped kernel / env / interaction, bindings as edges, house
+services outside the box) and the signature of the selected instance. One
+file, no build, no network beyond the JSON it reads.
+
+- Under `mindform up` it is served at `http://127.0.0.1:8770/modules` and reads
+  the live `/modules.json` (every resident mind; the usual `?token=` applies).
+- Offline: `uv run mindform modules sora --json --profile test > /tmp/sora.json`, then open the
+  page with the **File** button, paste the JSON, or serve the repo
+  (`python -m http.server 8000`) and open
+  `http://127.0.0.1:8000/web/modules.html?src=/testdata/modules_sample.json`.
+- URL parameters: `src`, `view=types|instances`, `select=<instance>|f:<functor>|i:<interface>`,
+  `theme=light|dark` (default: the system's).
+
 ## Run with the mock world server
 
 ```sh

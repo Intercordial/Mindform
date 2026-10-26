@@ -1,0 +1,363 @@
+"""Conformance tests for spec/module.md ([S-1]..[S-8]): the module system as the root of a mind."""
+
+import importlib
+import inspect
+import json
+import pkgutil
+from typing import Protocol, runtime_checkable
+
+import pytest
+
+import mindform.env as env_pkg
+from mindform.assembly import BUILTINS, build_mind
+from mindform.catalog import Args, Catalog, Functor, Services
+from mindform.clock import Clock
+from mindform.codec import MetaCodec, NativeCodec
+from mindform.config import MindConfig
+from mindform.env.base import ENV, ActionSpec, Env, Interface, Requirement, schema
+from mindform.env.compose import Composite, CompositionError
+from mindform.env.design import DesignEnv
+from mindform.env.social import SocialEnv
+from mindform.env.world import WorldEnv
+from mindform.genome import Genome, GenomeError
+from mindform.harness import Harness
+from mindform.kernel import KERNEL, KernelProto
+from mindform.module import Module, Signature
+from mindform.perception import StreamSpec
+from mindform.report import report_mind, to_json
+from mindform.world import World
+from tests.test_kernel import StubKernel, make, set_envs
+
+# ---- a small module language for the tests ------------------------------------------------------------
+
+
+async def _ok(args):
+    return "ok"
+
+
+@runtime_checkable
+class Clockish(Protocol):
+    def now(self) -> float: ...
+
+
+class Clock1(Env):
+    name = "clock1"
+    provides = (Interface("clockish", 1, Clockish),)
+
+    def now(self) -> float:
+        return 1.0
+
+
+class Clock2(Clock1):
+    name = "clock2"
+
+
+class ClockV2(Clock1):
+    name = "clockv2"
+    provides = (Interface("clockish", 2, Clockish),)  # the right name, the wrong major version
+
+
+class Pretender(Env):
+    name = "pretender"
+    provides = (Interface("clockish", 1, Clockish),)  # claims the interface, lacks now()
+
+
+class Consumer(Env):
+    name = "consumer"
+    requires = (Requirement("clockish", 1),)
+
+
+class AllClocks(Module):
+    name = "allclocks"
+    requires = (Requirement("clockish", 1, many=True),)
+
+
+class Tool(Env):
+    name = "tool"
+
+    def actions(self):
+        return [ActionSpec("run", "run it", schema({"x": {"type": "integer"}}), _ok)]
+
+    def streams(self):
+        return [StreamSpec("done", wake=False), StreamSpec("alerts")]
+
+
+def _keys_sorted(obj) -> bool:
+    """Every object in a JSON value has its keys in sorted order."""
+    if isinstance(obj, dict):
+        return list(obj) == sorted(obj) and all(_keys_sorted(v) for v in obj.values())
+    if isinstance(obj, list):
+        return all(_keys_sorted(v) for v in obj)
+    return True
+
+
+def _args(name: str, functor: str) -> Args:
+    return Args(name, MindConfig({"name": "t"}), None, Services(), functor=functor)  # type: ignore[arg-type]
+
+
+# ---- [S-1] signatures are data -------------------------------------------------------------------------
+
+
+@pytest.mark.spec("S-1")
+def test_static_signature_comes_from_the_class_alone():
+    # no instance: SocialEnv needs a signer and a relay to be built, its type does not
+    sig = SocialEnv.static_signature()
+    assert sig == Signature("social", 1, "env", (ENV,), (Requirement("identity", 1),))
+    assert Harness.static_signature().requires == Harness.requires and Harness.static_signature().kind == "harness"
+    assert sig.tunables == () and sig.actions == () and sig.streams == ()  # may depend on configuration
+    # the instance adds only what the class could not know: tunables, and for an environment actions and streams
+    full = Tool().signature()
+    assert (full.name, full.version, full.kind, full.provides, full.requires) == ("tool", 1, "env", (ENV,), ())
+    assert Tool.static_signature() == Signature("tool", 1, "env", (ENV,), ())
+    assert [a.name for a in full.actions] == ["run"] and {s.name for s in full.streams} == {"alerts", "done"}
+
+
+@pytest.mark.spec("S-1")
+def test_signature_serializes_deterministically():
+    first, second = Tool().signature().to_json(), Tool().signature().to_json()
+    assert first == second
+    data = json.loads(first)
+    assert _keys_sorted(data)
+    assert set(data) == {"name", "version", "kind", "provides", "requires", "tunables", "actions", "streams"}
+    assert [s["name"] for s in data["streams"]] == ["alerts", "done"]  # sorted, not declaration order
+    assert not any(k in first for k in ('"ts"', '"id"', '"time"', '"created"'))
+    static = json.loads(SocialEnv.static_signature().to_json())
+    assert static["requires"] == [{"name": "identity", "version": 1, "optional": False, "many": False}]
+    assert static["provides"] == [{"name": "env", "version": 1, "protocol": None}]
+
+
+# ---- [S-2] functors ------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("S-2")
+def test_functors_are_typed_by_their_result_class_and_generative():
+    cat = Catalog([Functor("clock", Clock1, lambda a: Clock1(a.name)), Functor("tool", Tool, lambda a: Tool(a.name))])
+    assert cat.get("clock").type() == (Clock1.requires, Clock1.provides)
+    assert cat.get("clock").type() == ((), (ENV, Interface("clockish", 1, Clockish)))
+    for fid in BUILTINS.ids():  # every builtin functor's type is its result class's static signature
+        f = BUILTINS.get(fid)
+        assert f.type() == (tuple(f.cls.requires), tuple(f.cls.provides))
+    # every application is a new instance; the same functor under two names in one composition
+    a, b = cat.apply("tool", _args("tool", "tool")), cat.apply("tool", _args("tool_b", "tool"))
+    assert a is not b and type(a) is type(b) and (a.name, b.name) == ("tool", "tool_b")
+    assert cat.apply("tool", _args("tool", "tool")) is not a
+    comp = Composite([a, b])
+    assert [m.name for m in comp.modules] == ["tool", "tool_b"]
+    assert list(comp.actions()) == ["tool.run", "tool_b.run"]
+    with pytest.raises(CompositionError, match="namespace conflict"):
+        Composite([a, cat.apply("tool", _args("tool", "tool"))])
+
+
+# ---- [S-3] compositions: sharing by reference, explicit binds -------------------------------------------
+
+
+@pytest.mark.spec("S-3")
+def test_a_requirement_is_bound_to_exactly_one_member_shared_by_reference():
+    clock, a, b = Clock1(), Consumer(), type("Consumer2", (Consumer,), {"name": "consumer2"})()
+    comp = Composite([b, a, clock])
+    assert comp.get("consumer") is a and comp.get("clock1") is clock  # a table from names to instances
+    assert a.bound["clockish"] is clock and b.bound["clockish"] is clock  # one member, two dependents
+    assert comp.bindings == {("consumer", "clockish"): clock, ("consumer2", "clockish"): clock}
+    with pytest.raises(CompositionError, match="no module provides"):
+        Composite([Consumer()])
+    with pytest.raises(CompositionError, match="several"):
+        Composite([Consumer(), Clock1(), Clock2()])
+
+
+@pytest.mark.spec("S-3")
+def test_an_explicit_bind_picks_the_member_and_is_still_checked():
+    c1, c2, consumer = Clock1(), Clock2(), Consumer()
+    Composite([consumer, c1, c2], binds={("consumer", "clockish"): "clock2"})
+    assert consumer.bound["clockish"] is c2
+    with pytest.raises(CompositionError, match="version 2"):  # [E-8]: the version check
+        Composite([Consumer(), ClockV2()], binds={("consumer", "clockish"): "clockv2"})
+    with pytest.raises(CompositionError, match="incompatible"):  # [E-8]: the structural check
+        Composite([Consumer(), Pretender(), c1], binds={("consumer", "clockish"): "pretender"})
+    with pytest.raises(CompositionError, match="does not provide"):
+        Composite([Consumer(), Tool(), c1], binds={("consumer", "clockish"): "tool"})
+
+
+# ---- [S-4] many ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("S-4")
+def test_a_many_requirement_binds_every_provider_sorted_by_name():
+    c1, c2, alls = Clock1(), Clock2(), AllClocks()
+    comp = Composite([alls, c2, c1])  # listed out of order
+    assert alls.bound == {"clockish": [c1, c2]} and comp.bindings[("allclocks", "clockish")] == [c1, c2]
+    assert [m.name for m in comp.modules] == ["clock1", "clock2", "allclocks"]  # providers start first
+    alone = AllClocks()
+    Composite([alone])
+    assert alone.bound == {"clockish": []}  # possibly empty
+    with pytest.raises(CompositionError, match="incompatible"):  # every provider passes the structural check
+        Composite([AllClocks(), Clock1(), Pretender()])
+    with pytest.raises(CompositionError, match="version 2"):
+        Composite([AllClocks(), Clock1(), ClockV2()])
+
+
+# ---- [S-5] the mind is one composition ------------------------------------------------------------------
+
+
+@pytest.mark.spec("S-5")
+async def test_a_built_mind_is_one_composition_of_kernel_members_and_environments(home, journal, ledger):
+    set_envs(home, ["time", "user", "self", "design"])
+    mind, be = make(home, journal, ledger)
+    members = {m.name: m for m in mind.composition.modules}
+    assert {"kernel", "organizer", "codec", "llm", "router", "harness", "design", "self", "time", "user"} == set(
+        members
+    )
+    assert {members[n].kind for n in ("kernel", "organizer", "codec", "llm", "router", "harness")} == {
+        "kernel", "organizer", "codec", "llm", "router", "harness"
+    }  # fmt: skip
+    assert members["kernel"] is mind.kernel and isinstance(mind.kernel, KernelProto)
+    assert members["llm"] is be  # a pre-built backend is a member like any other
+    # the design environment's whole power is the kernel interface
+    design = members["design"]
+    assert DesignEnv.requires == (Requirement("kernel", 1),) and KERNEL.protocol is KernelProto
+    assert design.bound == {"kernel": mind.kernel}
+    assert isinstance(design.bound["kernel"], KernelProto)
+    # the evaluator's bindings: everything a member gets comes from its context or its bindings
+    assert mind.harness.bound["kernel"] is mind.kernel and mind.harness.bound["codec"] is members["codec"]
+    assert mind.harness.bound["env"] == mind.composition.envs()
+    assert mind.organizer.bound["env"] == mind.composition.envs()
+    order = [m.name for m in mind.composition.modules]
+    assert order.index("kernel") < order.index("design") < order.index("organizer") < order.index("harness")
+
+
+@pytest.mark.spec("S-5")
+def test_environments_reach_the_mind_only_through_context_and_bindings():
+    envs: list[type[Env]] = []
+    for info in pkgutil.iter_modules(env_pkg.__path__):
+        mod = importlib.import_module(f"{env_pkg.__name__}.{info.name}")
+        for _, cls in inspect.getmembers(mod, inspect.isclass):
+            if issubclass(cls, Env) and cls is not Env and cls.__module__ == mod.__name__:
+                envs.append(cls)
+    assert {WorldEnv, DesignEnv, SocialEnv} <= set(envs)
+    for cls in envs:
+        assert not hasattr(cls, "attach"), f"{cls.__name__} has a back door besides its context and bindings"
+        assert list(inspect.signature(cls.start).parameters) == ["self", "ctx"], cls.__name__
+    # the world mirrors the mind's activity through its optional `kernel` binding, nothing else
+    assert WorldEnv.requires == (Requirement("kernel", 1, optional=True),)
+    w = World.load(clock=Clock())
+    body = WorldEnv(w, "sora", "Sora", ())
+    assert Composite([body]).bindings == {("world", "kernel"): None}  # a body without a mind
+    kernel = StubKernel()
+    comp = Composite([body, kernel])
+    assert comp.bindings == {("world", "kernel"): kernel} and body.bound["kernel"] is kernel
+    assert body._events is kernel.events  # what it subscribes to when started: the kernel's event stream
+
+
+# ---- [S-6] static check of a plan ------------------------------------------------------------------------
+
+
+@pytest.mark.spec("S-6")
+def test_a_genome_whose_plan_does_not_compose_is_rejected_before_instantiation():
+    applied: list[str] = []
+
+    def boom(a: Args) -> Module:
+        applied.append(a.name)
+        raise AssertionError("a functor was applied during a static check")
+
+    cat = Catalog([Functor(f.id, f.cls, boom, kind=f.kind) for f in (BUILTINS.get(i) for i in BUILTINS.ids())])
+    enabled, available = ["time", "user", "self", "design"], ["social", "identity"]
+    with pytest.raises(GenomeError, match="do not compose.*requires identity"):
+        Genome(envs_added=("social",)).checked(enabled, available, {}, catalog=cat)
+    ok = Genome(envs_added=("identity", "social")).checked(enabled, available, {}, catalog=cat)
+    assert ok.envs_added == ("identity", "social") and applied == []
+
+
+@pytest.mark.spec("S-6")
+def test_the_static_check_finds_name_conflicts_missing_ambiguous_and_cycles():
+    class Loop(Module):
+        name = "loop"
+        provides = (Interface("a"),)
+        requires = (Requirement("b"),)
+
+    class Loop2(Module):
+        name = "loop2"
+        provides = (Interface("b"),)
+        requires = (Requirement("a"),)
+
+    cat = Catalog(
+        [
+            Functor("clock", Clock1, lambda a: Clock1(a.name)),
+            Functor("clockv2", ClockV2, lambda a: ClockV2(a.name)),
+            Functor("consumer", Consumer, lambda a: Consumer(a.name)),
+            Functor("loop", Loop, lambda a: Loop(), kind="x"),
+            Functor("loop2", Loop2, lambda a: Loop2(), kind="x"),
+        ]
+    )
+    cat.check({"consumer": "consumer", "clock": "clock"})
+    with pytest.raises(CompositionError, match="cycle"):
+        cat.check({"loop": "loop", "loop2": "loop2"})
+    with pytest.raises(CompositionError, match="no module provides"):
+        cat.check({"consumer": "consumer"})
+    with pytest.raises(CompositionError, match="several"):
+        cat.check({"consumer": "consumer", "c1": "clock", "c2": "clock"})
+    with pytest.raises(CompositionError, match="version 2"):
+        cat.check({"consumer": "consumer", "clock": "clockv2"})
+    with pytest.raises(CompositionError, match="does not provide"):
+        cat.check({"consumer": "consumer", "clock": "clock"}, {("consumer", "clockish"): "consumer"})
+    with pytest.raises(ValueError, match="invalid module name"):
+        cat.check({"Clock": "clock"})
+
+
+# ---- [S-7] hot-plug of any member but the kernel --------------------------------------------------------
+
+
+@pytest.mark.spec("S-7")
+async def test_a_codec_change_replaces_one_member_and_never_the_kernel(home, journal, ledger):
+    set_envs(home, ["time", "user", "self", "design"], ["board"])
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        before = {m.name: m for m in mind.composition.modules}
+        design = before["design"]
+        assert isinstance(before["codec"], NativeCodec)
+        await design.act("propose", {"codec": "meta", "reason": "one tool"})
+        await design.act("commit", {"proposal": "p1"})
+        assert mind.composition.get("codec") is before["codec"]  # nothing changes until the wake boundary
+        await mind.replan()
+        after = {m.name: m for m in mind.composition.modules}
+        assert set(after) == set(before)
+        assert isinstance(after["codec"], MetaCodec) and after["codec"] is not before["codec"]
+        assert all(after[n] is before[n] for n in before if n != "codec")  # exactly one member replaced
+        assert mind.harness.bound["codec"] is after["codec"]  # the dependents are rebound to it
+        # an environment change at the next boundary: the kernel still keeps its identity
+        set_envs(home, ["time", "user", "self", "design", "board"], ["board"])
+        await mind.replan()
+        assert mind.composition.get("board") is not None
+        assert mind.composition.get("kernel") is mind.kernel is before["kernel"]
+        assert mind.composition.get("codec") is after["codec"]
+    finally:
+        await mind.stop()
+
+
+# ---- [S-8] the report ------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("S-8")
+def test_the_report_lists_the_catalog_and_every_member_byte_identically(home, journal, ledger):
+    set_envs(home, ["time", "user", "self", "design"])
+
+    def build():
+        return build_mind(home, profile="test", journal=journal, ledger=ledger, heartbeat_seconds=0)
+
+    first, second = to_json(report_mind(build())), to_json(report_mind(build()))
+    assert first == second
+    data = json.loads(first)
+    assert _keys_sorted(data) and data["mind"] == "testmind"
+    assert {f["id"] for f in data["catalog"]} >= set(BUILTINS.ids())  # the functor catalog: types
+    for f in data["catalog"]:
+        assert set(f) >= {"id", "kind", "requires", "provides"}
+    mind = build()
+    comp = data["composition"]
+    assert comp["order"] == [m.name for m in mind.composition.modules]  # the instances, in start order
+    assert {"kernel", "organizer", "codec", "llm", "router", "harness", "design"} <= set(comp["order"])
+    by_name = {i["name"]: i for i in comp["instances"]}
+    for m in mind.composition.modules:  # full signatures, as the members report them
+        sig = m.signature().to_dict()
+        assert all(by_name[m.name][k] == v for k, v in sig.items()), m.name
+    assert {"instance": "design", "interface": "kernel", "to": "kernel"} in comp["bindings"]
+    assert {"instance": "router", "interface": "llm", "to": ["llm"]} in comp["bindings"]
+    assert data["genome"]["version"] == mind.genome.version
