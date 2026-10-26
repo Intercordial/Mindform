@@ -109,8 +109,8 @@ Client → server:
 
 | type | fields | meaning |
 |---|---|---|
-| `voice` | + `mode?: "ptt"\|"handsfree"` (default `"ptt"`) | how the segment was heard. Push-to-talk speech that names nobody goes to the mind in an ongoing conversation, else the host; hands-free speech that names nobody goes to the mind in an ongoing conversation, else nobody (every mind overhears it). Segments merged into one utterance count as hands-free only if all of them were |
-| `barge_in` | — | hands-free with headphones: the owner started talking while speech audio was playing (the viewer has already stopped its own playback) |
+| `voice` | + `mode?: "ptt"\|"handsfree"` (default `"ptt"`) | how the segment was heard. Push-to-talk speech that names nobody goes to the mind in an ongoing conversation, else the host; hands-free speech that names nobody goes to the mind in an ongoing conversation, else nobody (every mind overhears it). Segments merged into one utterance count as hands-free only if all of them were; at most 40 segments wait to be merged, more are dropped |
+| `barge_in` | `agent?` | hands-free with headphones: the owner started talking while speech audio of `agent` was playing (one message per character playing; the viewer has already stopped its own playback of them) |
 
 Server → client:
 
@@ -118,21 +118,35 @@ Server → client:
 |---|---|---|
 | `speech_cut` | `agent` | the line this character was saying was cut by the owner (barge-in): stop its speech audio (playing and queued) |
 
-On `barge_in` the server takes the last `say` whose floor window (the line plus
-the pause after it) contains the present; if there is none, nothing happens.
-Otherwise it gives the rest of that floor back (unless another line is already
+On `barge_in` with a known `agent` the server takes that character's last `say`
+if its floor window (the line plus the pause after it) plus 2 s of slack
+contains the present: the viewer plays behind the server (download and decoding).
+Without `agent` (or with an unknown one) it takes the last `say` whose floor
+window contains the present. If there is none, nothing happens. Otherwise it
+gives the rest of that floor back (unless another line is already
 queued behind it), broadcasts `speech_cut`, and the next owner speech that
 reaches that mind carries `note_for_mind` in its payload: "I was interrupted
 while saying «…»; they may not have heard the rest." (the line clipped to 60
 characters; once; only within two minutes of the cut). A line of the same mind
 that was already waiting for the floor is not said; its `world.say` action
-fails with "not said: …".
+fails with "not said: …". A line can be cut only once its `say` has been sent,
+so viewers never get `speech_cut` before the `say` it cuts, and the
+`status: speaking` of a cut line is followed by the mind's own status.
 
 A mind is engaged when the owner addresses it (by voice, or typed: typed speech
 that names nobody goes to the host and engages it) and stays engaged for 75 s
-(`World(attention_window_s=…)`) after the last exchange: the owner speaking to
-it, or its own `say`. The logic is `mindform.attention.Attention` (pure, clock
-injected).
+(`World(attention_window_s=…)`) after the owner last addressed it or its own
+last `say`; unnamed follow-ups do not extend it. The logic is
+`mindform.attention.Attention` (pure, clock injected).
+
+Names (`attention.called`): Latin-letter names match whole words only
+("Yui", not "spring"). In hands-free utterances a short name (any alias but the
+full display name) counts only in a calling position — after the start, a
+pause, a space or an interjection, and followed by a pause, a space, the end or
+你/您 ("小铃，…", "…，小铃？", "未来你好"), or (longer than one character, not after
+的) followed by a comma and more words ("对了小铃，你呢") — so "未来几天天气怎么样"
+and "门铃" wake nobody. Push-to-talk, typed and mind-to-mind speech keep
+matching names anywhere.
 
 The viewer setting `headphones` (localStorage `mf.headphones`, default on):
 with it on, hands-free keeps what it hears while her speech plays (there is no

@@ -634,15 +634,37 @@ class Mind:
         self._parked[str(decision)] += 1
         return True
 
-    def _requeue(self, batch: WakeInput) -> None:
-        """Put a batch back (front of the queue order is kept by arrival sequence) and retry with backoff."""
+    def _requeue(self, perceptions: list[Perception], causes: list[Perception]) -> None:
+        """Put perceptions back (keeping whether each one causes a wake) and retry with backoff."""
         self._failures += 1
-        causes = {id(p) for p in batch.causes}
-        for p in batch.perceptions:
+        cause_ids = {id(p) for p in causes}
+        for p in perceptions:
             if f"{p.source}.{p.stream}" in self.inbox.buffers:
-                self.inbox.put(p, wake=False, trigger=id(p) in causes)
+                self.inbox.put(p, wake=False, trigger=id(p) in cause_ids)
         if not self._stopping:
             self._wake_later(min(60.0 * 2 ** (self._failures - 1), 1800.0))
+
+    def _give_back(
+        self,
+        batch: WakeInput,
+        interruptions: list[tuple[int, WakeInput]],
+        steps: int,
+        everything: bool,
+        housekeeping: set[int],
+    ) -> bool:
+        """Requeue what an activation did not handle: everything when it failed before acting, else the
+        perceptions of interruptions that the model never saw (delivered after its last successful response).
+        Housekeeping perceptions (a flush's note) are never requeued. Returns whether anything was."""
+        if everything:
+            items, causes = batch.perceptions, batch.causes
+        else:
+            unseen = [more for seen_after, more in interruptions if steps <= seen_after]
+            items = [p for more in unseen for p in more.perceptions]
+            causes = [p for more in unseen for p in more.causes]
+        items = [p for p in items if id(p) not in housekeeping]
+        if items:
+            self._requeue(items, causes)
+        return bool(items)
 
     def _wake_later(self, delay: float) -> None:
         """A rate-limited perception still gets handled: wake once the limit allows."""
@@ -704,15 +726,19 @@ class Mind:
         value = self.config.get(f"llm.activation_budget_usd.{route}", ACTIVATION_BUDGET_USD.get(route))
         return None if value is None else float(value)
 
-    def _interrupter(self, batch: WakeInput, policy: Policy) -> Callable[[], Awaitable[UserTurn | None]]:
+    def _interrupter(
+        self, batch: WakeInput, policy: Policy, outcome: WakeOutcome, delivered: list[tuple[int, WakeInput]]
+    ) -> Callable[[], Awaitable[UserTurn | None]]:
         """Between the steps of a conversation activation: when the owner said something meanwhile, everything
         waiting in the inbox joins this activation (as a user turn after the step's tool results) instead of
-        waiting for the next one."""
+        waiting for the next one. Each delivery is recorded in `delivered` with the number of successful model
+        calls before it (the model has seen it once a later call succeeded)."""
 
         async def interrupt() -> UserTurn | None:
             if not self._owner_waiting():
                 return None
             more = self.inbox.drain(batch.wake_id)
+            delivered.append((outcome.steps, more))
             causes = list(batch.causes)  # before extending: `causes` may be `perceptions` itself
             batch.perceptions.extend(more.perceptions)  # the running wake's provenance includes the new causes
             batch.triggers = causes + more.causes
@@ -799,7 +825,9 @@ class Mind:
                 self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
         outcome = WakeOutcome(model=backend.name)
         error: str | None = None
-        requeue = False
+        failed_before_acting = False
+        interruptions: list[tuple[int, WakeInput]] = []
+        housekeeping = {id(p) for p in batch.perceptions} if flush else set()  # a flush's note is never requeued
         session: Session | None = None
         reorganized: str | None = None
         policy: Policy | None = None
@@ -811,7 +839,7 @@ class Mind:
             params_route = self._params_route(batch, route)
             run: dict[str, Any] = {"segments": segments, "params": self.config.params(params_route)}
             if route == "interactive":
-                run["interrupt"] = self._interrupter(batch, policy)
+                run["interrupt"] = self._interrupter(batch, policy, outcome, interruptions)
                 if policy.session.enabled:
                     session, reorganized, more = self._session_turns(
                         segments, policy, backend, codec.name, tools, run["params"], started, flush
@@ -855,18 +883,18 @@ class Mind:
                 log.error("%s: %s", self.name, outcome.error)
             # nothing was done (e.g. the provider was down): give the perceptions back and try again later
             # (also on budget exhaustion: the perceptions wait in the inbox while the mind is paused)
-            requeue = bool(outcome.error) and not outcome.actions
+            failed_before_acting = bool(outcome.error) and not outcome.actions
         except asyncio.CancelledError:
             error = "interrupted (the mind was stopped during this wake)"
-            requeue = not outcome.actions
+            failed_before_acting = not outcome.actions
             raise
         except Exception as exc:  # noqa: BLE001 - recorded in the episode, the mind keeps running
             log.exception("%s: wake %s crashed", self.name, batch.wake_id)
             error = f"internal error: {type(exc).__name__}: {exc}"
-            requeue = not outcome.actions
+            failed_before_acting = not outcome.actions
         finally:
-            if requeue:
-                self._requeue(batch)
+            # what the model never got to handle goes back to the inbox (interruptions it did not see included)
+            requeue = self._give_back(batch, interruptions, outcome.steps, failed_before_acting, housekeeping)
             ended = self.clock.now()
             if session is not None:
                 if error or outcome.error:

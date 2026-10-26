@@ -45,10 +45,11 @@ def make_backend(spec: str) -> LLMBackend:
 
 
 def _echo_policy(req) -> FakeReply:
-    """Offline stand-in: echo the owner's last message once per wake."""
-    if req.turns:
+    """Offline stand-in: echo the owner's last message once per activation (also in a continued session)."""
+    if not req.first_step:
         return FakeReply()
-    text = req.segments[-1].content if req.segments else ""
+    seg = req.latest("perceptions")
+    text = seg.content if seg else ""
     last = [line for line in text.splitlines() if "user.message" in line]
     if last:
         msg = last[-1].split("«", 1)[-1].rsplit("»", 1)[0]

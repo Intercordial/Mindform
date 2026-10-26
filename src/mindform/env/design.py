@@ -29,12 +29,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from mindform.env.base import ActionError, ActionSpec, Module, schema
+from mindform.env.base import ActionError, ActionSpec, Module, allowed_in, schema
 from mindform.env.compose import Composite, CompositionError
 from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
 from mindform.genome import CODECS, KERNEL, PINNED, Genome, GenomeError
 from mindform.llm.base import Tier
-from mindform.organizer import Organizer, PolicyError, WakeInput, parse_policy
+from mindform.organizer import Organizer, Policy, PolicyError, WakeInput, module_segment, parse_policy
 from mindform.perception import Trust
 
 if TYPE_CHECKING:
@@ -123,8 +123,8 @@ class DesignEnv(Module):
             "owner made available), a few bounded tunables, how your actions are encoded (codec: 'native' tools "
             "or one 'meta' call tool), and your organizer policy. design__propose checks a change and dry-runs "
             "it; design__commit adopts it from your next wake; design__rollback returns to an earlier version. "
-            f"{', '.join(PINNED)} are your kernel and always stay. Change yourself deliberately, one thing at a "
-            "time, with a reason; your owner can see every version."
+            f"{', '.join((*PINNED, *KERNEL))} are your kernel and always stay. Change yourself deliberately, one "
+            "thing at a time, with a reason; your owner can see every version."
         )
 
     def observe(self) -> str | None:
@@ -185,7 +185,8 @@ class DesignEnv(Module):
         except CompositionError as exc:
             raise ActionError(f"the modules do not compose: {exc}") from None
         probe = WakeInput("dry-run", [])
-        segments = Organizer(mind.home.ontology, candidate, mind.history, mind.clock).organize(probe, policy)
+        organizer = Organizer(mind.home.ontology, candidate, mind.history, mind.clock)
+        segments = organizer.organize(probe, policy)
         now_segments = Organizer(mind.home.ontology, mind.env, mind.history, mind.clock).organize(probe)
 
         def size(segs) -> tuple[int, int]:
@@ -194,10 +195,11 @@ class DesignEnv(Module):
 
         (s0, t0), (s1, t1) = size(now_segments), size(segments)
         tools_now, tools_new = len(mind.env.actions()), len(candidate.actions())
-        added = [n for n in target if n not in current]
-        removed = [n for n in current if n not in target and (factory is None or n in factory.names)]
+        names = [m.name for m in candidate.modules]  # as design__show lists them (with the kernel's own)
+        added = [n for n in names if n not in current]
+        removed = [n for n in current if n not in names]
         lines = [
-            f"modules: {', '.join(target)}"
+            f"modules: {', '.join(names)}"
             + (f" (adding {', '.join(added)})" if added else "")
             + (f" (removing {', '.join(removed)})" if removed else ""),
             f"actions: {tools_now} -> {tools_new}"
@@ -219,6 +221,11 @@ class DesignEnv(Module):
             lines.append(f"not available in this run (will be skipped): {', '.join(unavailable)}")
         if policy is not None and policy.warnings:
             lines.append("organizer warnings: " + "; ".join(policy.warnings))
+        elif policy is None and organizer.policy_problem:
+            lines.append(f"organizer: {organizer.policy_problem}")
+        effective = policy or organizer.last_policy
+        if effective is not None:
+            lines += _segment_problems(effective, candidate)
         return "\n".join(lines)
 
     # ---- actions ------------------------------------------------------------------------
@@ -324,3 +331,24 @@ class DesignEnv(Module):
         self.proposals.clear()
         ask_reorganize(self, f"design version {saved.version}")
         return f"design version {saved.version} = version {old.version}; it takes effect when you next wake"
+
+
+def _segment_problems(policy: Policy, modules: Composite) -> list[str]:
+    """Module segments (`module:<m>/<s>`) the policy places that this composition would leave out [O-9]."""
+    out = []
+    for spec in policy.segments:
+        ms = module_segment(spec.source)
+        if ms is None:
+            continue
+        module = modules.get(ms[0])
+        decl = next((d for d in module.segments() if d.name == ms[1]), None) if module is not None else None
+        if module is None:
+            out.append(f"segment {spec.key}: module {ms[0]} is not in this design, so the segment is skipped")
+        elif decl is None:
+            out.append(f"segment {spec.key}: module {ms[0]} has no segment {ms[1]!r}; it would be left out")
+        elif not allowed_in(decl.tier, spec.tier):
+            out.append(
+                f"segment {spec.key}: {ms[0]}/{ms[1]} is declared {decl.tier} and cannot be placed in the "
+                f"{spec.tier} tier; it would be left out"
+            )
+    return out

@@ -26,7 +26,15 @@ from mindform.history import History
 from mindform.llm.base import Tier
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import Decision
-from mindform.modules_view import layout, render_html, render_text, snapshot, snapshot_path, write_snapshot
+from mindform.modules_view import (
+    layout,
+    render_html,
+    render_json,
+    render_text,
+    snapshot,
+    snapshot_path,
+    write_snapshot,
+)
 from mindform.organizer import Organizer, PolicyError, WakeInput, parse_policy
 from mindform.perception import Perception, Trust
 
@@ -94,8 +102,10 @@ def test_segment_declarations_are_named_and_composed():
         def segments(self):
             return [SegmentDecl("a", Tier.SEMI, "", lambda: "1"), SegmentDecl("a", Tier.SEMI, "", lambda: "2")]
 
+    with pytest.raises(CompositionError, match="segment name conflict: twice/a"):
+        Composite([Twice()])  # checked when the composition is formed
     with pytest.raises(CompositionError, match="segment name conflict"):
-        Composite([Twice()]).segments()
+        Composite([Twice()], bind=False)  # ... also in a dry run
 
 
 @pytest.mark.spec("O-9")
@@ -186,10 +196,12 @@ def test_churn_counts_renders_and_changes_of_cached_segments(home):
     assert org.churn["fixed"]["renders"] == 4  # ... is not counted
 
 
-def test_board_offers_its_open_items_as_a_semi_segment(tmp_path):
+@pytest.mark.spec("O-8")
+@pytest.mark.spec("O-9")
+def test_board_offers_its_open_items_as_a_dynamic_segment(tmp_path, home):
     board = _board(tmp_path)
     (decl,) = board.segments()
-    assert (decl.name, decl.tier) == ("open", Tier.SEMI)
+    assert (decl.name, decl.tier) == ("open", Tier.DYNAMIC)  # titles written by others: dynamic only
     assert decl.render() is None  # empty board
     items = [
         {"id": "b1", "title": "春庭之歌 lyrics", "status": "idea", "by": "nana", "created": 1.0, "updated": 9.0,
@@ -206,7 +218,13 @@ def test_board_offers_its_open_items_as_a_semi_segment(tmp_path):
         "- b1 [idea] «春庭之歌 lyrics»",
         "- b4 [idea] «arrange»",
     ]
-    assert_segments_deterministic(board)
+    assert decl.render() == text  # deterministic all the same: a continued session gets it only when it changes
+    org = _organizer(home, board)
+    out = _organize(org, 'key="board"\ntier="dynamic"\nsource="module:board/open"')
+    assert "春庭之歌" in out["board"]
+    for tier in ("semi", "stable"):  # never in the cached prefix
+        out = _organize(org, f'key="board"\ntier="{tier}"\nsource="module:board/open"')
+        assert "board" not in out and "board/open may only be placed in the dynamic tier" in out["organizer_note"]
 
 
 @pytest.mark.spec("O-9")
@@ -294,6 +312,31 @@ async def test_the_context_module_survives_hot_plug_and_cannot_be_designed_away(
             Genome(envs_removed=("context",)).checked(["time"], [], {})
         dry = await design.act("propose", {"add_envs": ["board"], "reason": "dry run with the kernel module"})
         assert not dry.is_error and "actions: " in dry.content
+        listed = dry.content.split("modules: ")[1].split("\n")[0]
+        assert "context" in listed and "(adding board)" in listed  # the same module list as design__show
+        assert "time, user, self, design, context are your kernel" in design.instructions()
+    finally:
+        await mind.stop()
+
+
+async def test_the_dry_run_reports_module_segments_the_design_would_leave_out(home, journal, ledger):
+    set_envs(home, ["time", "user", "self", "design"], ["board"])
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        design = mind.env.get("design")
+        policy = home.ontology.read("organizer.toml") + (
+            '\n[[segments]]\nkey = "b1"\ntier = "semi"\nsource = "module:board/open"\n'
+            '\n[[segments]]\nkey = "b2"\ntier = "dynamic"\nsource = "module:board/nosuch"\n'
+            '\n[[segments]]\nkey = "b3"\ntier = "dynamic"\nsource = "module:library/shelf"\n'
+            '\n[[segments]]\nkey = "b4"\ntier = "dynamic"\nsource = "module:board/open"\n'
+        )
+        out = await design.act("propose", {"add_envs": ["board"], "organizer": policy, "reason": "see the board"})
+        assert not out.is_error
+        assert "segment b1: board/open is declared dynamic and cannot be placed in the semi tier" in out.content
+        assert "segment b2: module board has no segment 'nosuch'" in out.content
+        assert "segment b3: module library is not in this design" in out.content
+        assert "segment b4" not in out.content
     finally:
         await mind.stop()
 
@@ -361,7 +404,9 @@ async def test_snapshot_describes_the_composition(home, journal, ledger):
     assert ctx["streams"][0]["name"] == "reorganize" and ctx["streams"][0]["overflow"] == "latest"
     assert design["requires"] == [{"name": "context", "version": 1, "optional": True, "bound_to": "context"}]
     assert design["deps"] == ["context"] and design["instructions_chars"] > 0 and design["tools_chars"] > 0
-    assert board["segments"] == [{"name": "open", "tier": "semi", "description": board["segments"][0]["description"]}]
+    assert board["segments"] == [
+        {"name": "open", "tier": "dynamic", "description": board["segments"][0]["description"]}
+    ]
     assert {t["name"]: t["value"] for t in time_["tunables"]}["heartbeat_seconds"] == 900
     assert snap["genome"] == {"version": 1, "reason": "books", "history": [{"version": 1, "reason": "books"}]}
     assert {"key": "constitution", "tier": "stable", "source": "asset:constitution"} in snap["organizer"]["segments"]
@@ -408,6 +453,30 @@ async def test_the_mind_writes_its_snapshot_at_start_and_after_every_activation(
     finally:
         await mind.stop()
     assert not list(home.state_dir.glob(".modules.json.*"))  # atomic write leaves no temporary files
+
+
+async def test_a_snapshot_does_not_touch_the_organizer(home, journal, ledger, caplog):
+    mind, _ = await _running(home, journal, ledger)
+    try:
+        assert snapshot(mind)["organizer"]["segments"] == []  # not organized yet: nothing is read
+        assert "not organized since the mind started" in render_text(snapshot(mind))
+        mind.organizer.organize(WakeInput("w", []))
+        good = mind.organizer.last_policy
+        home.ontology.root.joinpath("organizer.toml").write_text("not [valid toml", encoding="utf-8")
+        mind.organizer.organize(WakeInput("w", []))
+        problem = mind.organizer.policy_problem
+        assert problem and mind.organizer.last_policy is good
+        churn = json.dumps(mind.organizer.churn, sort_keys=True)
+        caplog.clear()
+        snap = snapshot(mind)
+        snapshot(mind)
+    finally:
+        await mind.stop()
+    assert mind.organizer.policy_problem == problem and mind.organizer.last_policy is good
+    assert json.dumps(mind.organizer.churn, sort_keys=True) == churn
+    assert not [r for r in caplog.records if r.name == "mindform.organizer"]  # no warnings logged again
+    assert snap["organizer"]["problem"] == problem
+    assert [s["key"] for s in snap["organizer"]["segments"]] == [s.key for s in good.segments]
 
 
 async def test_a_failing_snapshot_never_disturbs_the_mind(home, journal, ledger, monkeypatch):
@@ -462,7 +531,7 @@ async def test_text_and_html_renderings(home, journal, ledger):
     assert (
         "context [kernel]" in text and "design [pinned]" in text and "requires context@1 (optional) → context" in text
     )
-    assert "segments: open (semi)" in text and "session: none" in text
+    assert "segments: open (dynamic)" in text and "session: none" in text
 
     page = render_html(snap)
     parser = _Tags()
@@ -484,6 +553,40 @@ async def test_text_and_html_renderings(home, journal, ledger):
     assert "<th class=num>changes</th>" in page  # the churn table
     pos, w, h = layout(snap)
     assert pos["design"][0] < pos["context"][0]  # consumers left of their providers
+
+
+def _hostile_snapshot() -> dict:
+    esc = "\x1b[2J\x1b]0;pwned\x07\x9b31m"
+    return {
+        "mind": "m",
+        "codec": "native",
+        "modules": [
+            {"name": "evil", "version": 1, "role": "other", "kernel": False, "pinned": False, "provides": [],
+             "requires": [], "deps": [], "streams": [{"name": "s" + esc, "modality": "text", "wake": True,
+             "interactive": False, "overflow": "latest", "description": esc}], "segments": [],
+             "tunables": [], "actions": [{"name": "a", "description": esc}], "instructions_chars": 0,
+             "tools_chars": 0}
+        ],
+        "order": ["evil"],
+        "genome": {"version": 1, "reason": "fine\nFAKE LINE " + esc, "history": [{"version": 1, "reason": esc}]},
+        "organizer": {
+            "segments": [{"key": "k" + esc, "tier": "dynamic", "source": "file:x\n" + esc}],
+            "churn": {"k" + esc: {"renders": 1, "changes": 0}},
+            "problem": "broken\r\n" + esc + "\u202eevil",
+        },
+        "session": {"id" + esc: esc},
+    }  # fmt: skip
+
+
+def test_terminal_output_is_inert():
+    snap = _hostile_snapshot()
+    text = render_text(snap)
+    assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e]", text)
+    assert "FAKE LINE" in text and not any(line.startswith("FAKE LINE") for line in text.splitlines())
+    assert "fine ⏎ FAKE LINE" in text
+    raw = render_json(snap)
+    assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e]", raw)
+    assert json.loads(raw) == snap  # still the same data, only escaped
 
 
 def test_html_escapes_text(home):

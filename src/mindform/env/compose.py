@@ -73,6 +73,7 @@ class Composite:
                 raise CompositionError(f"namespace conflict: two modules are named {m.name!r}")
             names[m.name] = m
         self.modules: list[Module] = list(names.values())
+        self.segments()  # segment names must be unique within each module
         bindings = resolve(self.modules)
         self._check_deps(bindings)
         self.modules = self._topo_order(bindings)

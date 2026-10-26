@@ -221,8 +221,11 @@ export interface VoiceMsg {
   offset_ms?: number;
   mode?: 'ptt' | 'handsfree';
 }
-/** Hands-free with headphones: the owner started talking while speech audio was playing (R1). */
-export interface BargeInMsg { type: 'barge_in' }
+/**
+ * Hands-free with headphones: the owner started talking while speech audio was playing (R1). `agent` is the
+ * character this viewer was playing, so its line is cut even if the server's floor window has already moved on.
+ */
+export interface BargeInMsg { type: 'barge_in'; agent?: string }
 export interface AudioOnMsg { type: 'audio_on'; enabled: boolean }
 export interface GlanceMsg { type: 'glance'; source: VisionSource; image: string }
 export interface WatchMsg { type: 'watch'; enabled: boolean }

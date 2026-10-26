@@ -11,7 +11,16 @@ from mindform.clock import ScaledClock
 from mindform.env.base import ActionSpec, Module, schema
 from mindform.env.user import QueueFrontend
 from mindform.history import Episode, History
-from mindform.llm.base import AssistantTurn, EffortTurn, LLMParams, Segment, Tier, ToolResultsTurn, UserTurn
+from mindform.llm.base import (
+    AssistantTurn,
+    EffortTurn,
+    LLMError,
+    LLMParams,
+    Segment,
+    Tier,
+    ToolResultsTurn,
+    UserTurn,
+)
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.organizer import (
     MEANWHILE_KEY,
@@ -564,3 +573,110 @@ async def test_an_activation_stops_at_its_route_budget(home, journal, ledger):
         await mind.stop()
     ep = mind.history.recent(1)[0]
     assert ep["error"] == "activation budget ($0.1) reached" and ep["steps"] == 3 and not mind.paused_reason
+
+
+# ---- review fixes: the offline echo backend, failed flushes, unseen interruptions -------------------------------
+
+
+async def test_the_offline_fake_backend_answers_every_message_of_a_session(home, journal, ledger):
+    from mindform.assembly import make_backend
+
+    mind, fe, be = make(home, journal, ledger, backend=make_backend("fake"))
+    await mind.start()
+    try:
+        await until(lambda: fe._on_message is not None)
+        first = await converse(mind, fe, "一")
+        second = await converse(mind, fe, "二")
+    finally:
+        await mind.stop()
+    assert second["session"] == first["session"] and second["reorganized"] is None  # a continued session
+    assert fe.said == ["(fake backend) 我听到了：一", "(fake backend) 我听到了：二"]
+
+
+class FailingFlush(Big):
+    """Crosses max_tokens like Big; the flush activation's call fails (or hangs, to be cancelled)."""
+
+    hang = False
+
+    async def complete(self, req):
+        if "context.reorganize" in req.latest("perceptions").content:
+            if self.hang:
+                await asyncio.sleep(3600)
+            raise LLMError("provider down")
+        return await super().complete(req)
+
+
+@pytest.mark.parametrize("hang", [False, True])
+async def test_a_failed_flush_is_never_requeued_or_persisted(home, journal, ledger, hang):
+    write_policy(home, "[session]\nmax_tokens = 8000\n")
+    be = FailingFlush(said_policy)
+    be.hang = hang
+    mind, fe, _ = make(home, journal, ledger, backend=be)
+    await mind.start()
+    try:
+        await until(lambda: fe._on_message is not None)
+        fe.send("一")
+        if hang:
+            await until(lambda: mind.wakes == 1 and mind.busy)  # the flush is running
+        else:
+            await until(lambda: mind.wakes == 2 and not mind.busy)
+            flush = mind.history.recent(1)[0]
+            assert flush["error"].startswith("LLM error") and "requeued" not in flush["error"]
+            assert mind.inbox.pending_count() == 0 and mind._failures == 0
+    finally:
+        await mind.stop()  # (cancels a hanging flush)
+    inbox = home.state_dir / "inbox.jsonl"
+    assert not inbox.exists() or "reorganize" not in inbox.read_text()
+    assert [ep["perceptions"][0]["stream"] for ep in mind.history.all()] == ["message", "reorganize"]
+
+
+class FailAfterInterruption(FakeBackend):
+    """The model call that follows the `fail_after`-th successful one raises (once)."""
+
+    def __init__(self, policy, fail_at):
+        super().__init__(policy)
+        self.fail_at, self.calls = fail_at, 0
+
+    async def complete(self, req):
+        self.calls += 1
+        if self.calls == self.fail_at:
+            raise LLMError("provider down")
+        return await super().complete(req)
+
+
+def interrupted_policy(req):
+    """Speak slowly at first; after the interruption speak again; then stop."""
+    if req.first_step:
+        return FakeReply(calls=[("user__say", {"text": "嗯…"})], delay_s=0.4)
+    if isinstance(req.turns[-1], UserTurn):
+        return FakeReply(calls=[("user__say", {"text": "好的"})])
+    return FakeReply()
+
+
+@pytest.mark.spec("M-3")
+@pytest.mark.parametrize("seen", [False, True])
+async def test_interruptions_the_model_never_saw_are_requeued(home, journal, ledger, seen):
+    # unseen: the call right after the interruption fails; seen: that call succeeds and the next one fails
+    be = FailAfterInterruption(interrupted_policy, fail_at=3 if seen else 2)
+    mind, fe, _ = make(home, journal, ledger, backend=be)
+    await mind.start()
+    try:
+        await until(lambda: fe._on_message is not None)
+        fe.send("先说一件事")
+        await until(lambda: mind.busy and be.requests)
+        fe.send("等一下！")
+        await until(lambda: mind.wakes == 1 and not mind.busy)
+        ep = mind.history.recent(1)[0]
+        assert ep["interrupts"] == 1 and ep["error"].startswith("LLM error") and ep["actions"]
+        waiting = [p.text for b in mind.inbox.buffers.values() for _, p in b]
+        if seen:
+            assert waiting == [] and "requeued" not in ep["error"]  # the model saw it (and answered)
+        else:
+            assert waiting == ["等一下！"] and ep["error"].endswith("perceptions requeued")
+            assert mind.inbox.has_trigger(lambda p: p.text == "等一下！")  # still a cause of a wake
+            await until(lambda: mind.wakes == 2 and not mind.busy, timeout=10)  # retried after the backoff
+            again = mind.history.recent(1)[0]
+            assert [p["payload"]["text"] for p in again["perceptions"]] == ["等一下！"]
+            assert again["route"] == "interactive"
+    finally:
+        await mind.stop()

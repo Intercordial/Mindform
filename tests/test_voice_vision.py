@@ -250,17 +250,32 @@ async def test_hands_free_wakes_only_whom_it_is_for(ticked, tmp_path):
     assert owner_speech(mw) == owner_speech(rw) == [("overheard", "今天好累啊")]
     await said(world, "小铃，你在干嘛", "handsfree")  # named: yui, who is engaged now
     assert [p.text for p in rv] == ["小铃，你在干嘛"] and mv == []
-    ticks.t += 60
+    ticks.t += 30
     await said(world, "我也想去", "handsfree")  # a follow-up inside the window
     assert [p.text for p in rv][-1] == "我也想去" and mv == []
-    ticks.t += 60
+    ticks.t += 30
     await world.say("yui", "那一起去吧", duration_ms=1000)  # her answer keeps the conversation going
-    ticks.t += 60
+    ticks.t += 60  # 120 s after she was named, 60 s after she spoke
     await said(world, "好呀", "handsfree")
     assert [p.text for p in rv][-1] == "好呀"
-    ticks.t += world.attention_window_s  # quiet for a while: the conversation is over
+    ticks.t += 30  # the owner's follow-up did not extend the window: 90 s after she spoke, it is over
     await said(world, "唉，作业还没写", "handsfree")
     assert rv[-1].text == "好呀" and mv == [] and owner_speech(rw)[-1] == ("overheard", "唉，作业还没写")
+
+
+@pytest.mark.spec("V-5")
+async def test_hands_free_names_count_only_as_calls(ticked, tmp_path):
+    world, ticks = ticked
+    mw, mv, rw, rv = await two_minds(world, tmp_path)
+    await said(world, "未来几天天气怎么样", "handsfree")  # "the next few days", not Sora
+    await said(world, "门口的小铃铛响了", "handsfree")  # a little bell, not Yui
+    assert mv == [] and rv == []
+    await said(world, "门口的小铃铛响了")  # push-to-talk is deliberate: names match anywhere, as before
+    assert [p.text for p in rv] == ["门口的小铃铛响了"] and mv == []
+    ticks.t += 1000
+    await said(world, "未来，几点了", "handsfree")
+    await said(world, "天野空的歌真好听", "handsfree")  # the full name counts anywhere
+    assert [p.text for p in mv] == ["未来，几点了", "天野空的歌真好听"] and len(rv) == 1
 
 
 @pytest.mark.spec("V-5")
@@ -297,6 +312,17 @@ async def test_the_voice_message_carries_its_mode(ticked, tmp_path):
         await ws.send_json({"type": "voice", "text": "你好", "final": True})  # an old client: push-to-talk
         await asyncio.sleep(0.15)
         assert [p.text for p in mv] == ["你好"]
+
+
+async def test_a_flood_of_segments_is_bounded(ticked, tmp_path):
+    world, _ = ticked
+    _, mv, _, _ = await two_minds(world, tmp_path)
+    world._ear = Coalescer(world._utterance, quiet_s=0.2, max_wait_s=1.0)
+    for i in range(100):
+        await world.voice(f"段{i}")
+    assert len(world._ear) == 40  # the rest is dropped
+    await asyncio.sleep(0.4)
+    assert len(mv) == 1 and mv[0].text.split("，") == [f"段{i}" for i in range(40)]
 
 
 async def test_hands_free_without_voice_modules_is_overheard_room_speech(ticked, tmp_path):
@@ -386,3 +412,53 @@ async def test_a_line_waiting_behind_the_cut_one_is_not_said(ticked, tmp_path, m
     assert [t["text"] for t in world.transcript if t["type"] == "say"] == ["第一句话"]
     third = await sora.act("say", {"text": "好的，你说"})  # asked after the cut: said as usual
     assert not third.is_error and world.transcript[-1]["text"] == "好的，你说"
+
+
+@pytest.mark.spec("V-6")
+async def test_a_viewer_behind_the_server_names_the_character_it_plays(ticked, tmp_path):
+    world, ticks = ticked
+    mw, mv, rw, rv = await two_minds(world, tmp_path)
+    await world.say("sora", "我唱一首歌给你听", duration_ms=1000)
+    ticks.t += 3  # the server's floor window is over, but the viewer still plays her (fetch + decode lag)
+    assert await world.barge_in() is None
+    async with aiohttp.ClientSession() as s, s.ws_connect(f"http://127.0.0.1:{world.port}/ws") as ws:
+        await ws.receive_json()
+        for bad in ("nobody", 5):  # an unknown or malformed agent falls back to the floor window: nothing
+            await ws.send_json({"type": "barge_in", "agent": bad})
+        await ws.send_json({"type": "barge_in", "agent": "sora"})
+        assert await recv_type(ws, "speech_cut") == {"type": "speech_cut", "agent": "sora"}
+    await world.user_say("等一下")
+    assert "我唱一首歌给你听" in mw[-1].payload["note_for_mind"]
+    # beyond the slack the line is long over
+    await world.say("yui", "我也唱", duration_ms=1000)
+    ticks.t += 4
+    assert await world.barge_in("yui") is None
+    # the character named is cut even when another one holds the floor now (which keeps it)
+    await world.say("sora", "第一句", duration_ms=1000)
+    ticks.t += 1.5
+    await world.say("yui", "轮到我了", duration_ms=1000)
+    floor = world._floor_free_at
+    assert await world.barge_in("sora") == "sora" and world._floor_free_at == floor
+    assert await world.barge_in() == "yui"
+
+
+@pytest.mark.spec("V-6")
+@pytest.mark.parametrize("agent", [None, "sora"])
+async def test_a_cut_never_overtakes_its_line(ticked, tmp_path, agent):
+    world, _ = ticked
+    await two_minds(world, tmp_path)
+    sent = []
+    broadcast = world.broadcast
+
+    async def owner_talks_at_every_step(msg):
+        sent.append(msg)
+        await broadcast(msg)
+        if msg.get("agent") == "sora" and not any(m["type"] == "speech_cut" for m in sent):
+            await world.barge_in(agent)  # the owner starts talking at every point where say yields
+
+    world.broadcast = owner_talks_at_every_step
+    await world.say("sora", "一句很长的话", duration_ms=5000)
+    kinds = [m["type"] for m in sent]
+    assert "speech_cut" in kinds and kinds.index("say") < kinds.index("speech_cut")
+    assert world.agents["sora"].status != "speaking" and sent[-1] == {"type": "status", "agent": "sora",
+                                                                       "status": "idle"}  # fmt: skip

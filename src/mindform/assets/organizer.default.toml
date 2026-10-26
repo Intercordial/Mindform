@@ -6,7 +6,9 @@
 # tier order: stable -> semi -> dynamic. Keep stable segments byte-identical
 # between wakes so they stay cached. Cache breakpoints go at the end of the
 # stable and semi tiers ([cache]) and after any segment with `breakpoint`.
-# (Providers allow at most 4 breakpoints per request; one is used inside a wake.)
+# (Providers allow at most 4 breakpoints per request; one is used inside a wake.
+# A conversation session uses two, so there one breakpoint of the first user
+# message is left out: a 5m one, else the earliest.)
 #
 # Sources:
 #   asset:constitution          the framework constitution (always first, fixed)
@@ -15,7 +17,7 @@
 #   module:instructions         usage notes of every module
 #   module:observe              current state of every module
 #   module:<module>/<segment>   a segment one module offers, in its declared tier or a less stable one
-#                               (e.g. module:board/open, semi; `mindform modules <name>` lists them)
+#                               (e.g. module:board/open, dynamic; `mindform modules <name>` lists them)
 #   diary:recent                the last `days` diary files before today
 #   diary:today                 today's diary file
 #   history:recent              past wakes, one segment each (window of `min`..`max` wakes)

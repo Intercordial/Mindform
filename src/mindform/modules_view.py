@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -122,7 +123,7 @@ def snapshot(mind: Mind) -> dict[str, Any]:
         g = _safe(lambda v=v: mind.genomes.load(v)[0], None)
         history.append({"version": v, "reason": g.reason if g is not None else "(unreadable)"})
     org = mind.organizer
-    policy = org.policy()
+    policy = org.last_policy  # no side effects, no file reads: what the last organization used (None before one)
     churn = {k: {"renders": v["renders"], "changes": v["changes"]} for k, v in sorted(org.churn.items())}
     return {
         "mind": mind.name,
@@ -131,7 +132,9 @@ def snapshot(mind: Mind) -> dict[str, Any]:
         "order": [m.name for m in mind.env.modules],
         "genome": {"version": genome.version, "reason": genome.reason, "history": history},
         "organizer": {
-            "segments": [{"key": s.key, "tier": str(s.tier), "source": s.source} for s in policy.segments],
+            "segments": [{"key": s.key, "tier": str(s.tier), "source": s.source} for s in policy.segments]
+            if policy is not None
+            else [],
             "churn": churn,
             "problem": org.policy_problem,
         },
@@ -155,6 +158,35 @@ def write_snapshot(mind: Mind) -> Path:
 
 
 # ---- text ---------------------------------------------------------------------------------------------
+
+# control characters (ANSI escape sequences, C1 controls) and bidi overrides: never sent to a terminal
+_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+TEXT_LIMIT = 400
+
+
+def terminal_safe(text: Any, limit: int = TEXT_LIMIT) -> str:
+    """One line of inert text: newlines shown as ⏎, control characters and bidi overrides replaced, length capped.
+    Much of a snapshot is written by the mind (genome reasons, organizer.toml keys and sources, its problems)."""
+    t = str(text).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ⏎ ").replace("\t", " ")
+    t = _UNSAFE.sub(" ", t)
+    return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def _inert(x: Any) -> Any:
+    if isinstance(x, str):
+        return terminal_safe(x)
+    if isinstance(x, dict):
+        return {terminal_safe(k): _inert(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_inert(v) for v in x]
+    return x
+
+
+def render_json(snap: dict[str, Any]) -> str:
+    """The snapshot as JSON for a terminal: json escapes C0 controls itself; C1 controls and bidi overrides are
+    escaped too (they can only occur inside strings, so the result stays valid JSON)."""
+    text = json.dumps(snap, ensure_ascii=False, indent=2)
+    return _UNSAFE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
 def _iface(d: dict[str, Any]) -> str:
@@ -188,6 +220,7 @@ def _module_lines(m: dict[str, Any]) -> list[str]:
 
 
 def render_text(snap: dict[str, Any]) -> str:
+    snap = _inert(snap)  # every string becomes one inert line before it reaches the terminal
     mods = snap["modules"]
     g = snap["genome"]
     actions = sum(len(m["actions"]) for m in mods)
@@ -215,6 +248,8 @@ def render_text(snap: dict[str, Any]) -> str:
         lines.append(f"  v{h['version']}: {h['reason'] or '-'}")
     org = snap["organizer"]
     lines += ["", "context segments (organizer.toml; renders / changes of cached ones):"]
+    if not org["segments"]:
+        lines.append("  (not organized since the mind started)")
     kw = max((len(s["key"]) for s in org["segments"]), default=0)
     sw = max((len(s["source"]) for s in org["segments"]), default=0)
     for s in org["segments"]:

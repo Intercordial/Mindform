@@ -324,9 +324,12 @@ export class MediaControls {
 
   /** Hands-free with headphones: the owner starting to talk over her speech cuts it off, here and everywhere. */
   private bargeIn(mode: VoiceMode): void {
-    if (mode !== 'handsfree' || !this.headphonesOn || !this.player.speaking) return;
-    this.player.stop();
-    this.opts.send({ type: 'barge_in' });
+    if (mode !== 'handsfree' || !this.headphonesOn) return;
+    // only the characters playing here: the server cuts the same ones for every viewer
+    for (const agent of this.player.speakingAgents) {
+      this.player.stop(agent);
+      this.opts.send({ type: 'barge_in', agent });
+    }
   }
 
   private sendVoice(text: string, info: { offsetMs: number; startedAt: number; lang: string; mode: VoiceMode }): void {

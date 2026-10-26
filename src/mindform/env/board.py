@@ -5,8 +5,10 @@ long-running work (a song written together, a garden habit) outlives a single
 wake and gives the minds reasons to talk to each other. The board is one JSON
 file (var/shared/board.json); writes are atomic under a file lock. Minds in the
 same process notice each other's changes on a non-waking stream. The open
-items (titles only) are also offered as a semi-tier context segment,
-`module:board/open`, which an organizer policy may place.
+items (titles only) are also offered as a context segment, `module:board/open`,
+which an organizer policy may place. Its titles are written by others (partners,
+the owner), so it is declared dynamic [O-8]: it never enters the cached system
+prompt, and a continued session sees it again only when it changes.
 """
 
 from __future__ import annotations
@@ -109,11 +111,12 @@ class BoardEnv(Module):
         return f"Project board, {len(items)} open: {shown}{more}."
 
     def segments(self) -> list[SegmentDecl]:
-        return [SegmentDecl("open", Tier.SEMI, "the open items on the project board (titles only)", self._open)]
+        # titles written by others: dynamic only [O-8]
+        return [SegmentDecl("open", Tier.DYNAMIC, "the open items on the project board (titles only)", self._open)]
 
     def _open(self) -> str | None:
-        """Deterministic: ids, statuses and titles only (no times, notes or authors), doing before idea, oldest
-        first, so the segment changes only when the set of open items or their titles or statuses do."""
+        """Deterministic all the same: ids, statuses and titles only (no times, notes or authors), doing before
+        idea, oldest first, so a continued session gets it as a delta only when the open items change."""
         items = [i for i in self._load() if i["status"] in OPEN]
         if not items:
             return None

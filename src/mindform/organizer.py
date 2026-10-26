@@ -49,6 +49,10 @@ TTLS = (None, "5m", "1h")
 DYNAMIC_ONLY = {"wake:perceptions", "module:observe", "recall:notes", "diary:today"}
 NOT_STABLE = {"history:recent"}
 INT_PARAMS = {"min", "max", "days", "limit"}
+# Providers allow four breakpoints per request. A one-shot activation uses the fourth as the tool loop's moving
+# breakpoint. A conversation session needs two (an anchor before the current activation and the moving one), so
+# from its second request on the Anthropic backend drops one of the first user message's breakpoints (a 5m one,
+# else the earliest; the anchor's cache entry covers that prefix within the session).
 MAX_BREAKPOINTS = 3
 MAX_IMAGES = 3
 STALE_FRAME_S = 180
@@ -253,6 +257,11 @@ class Organizer:
             self.policy_problem = "; ".join(pol.warnings)
         self._last_good = pol
         return pol
+
+    @property
+    def last_policy(self) -> Policy | None:
+        """The policy in force at the last organization (None before the first); reading it has no side effects."""
+        return self._last_good
 
     # ---- synthesis -----------------------------------------------------------
     def organize(self, wake: WakeInput, policy: Policy | None = None, *, count: bool | None = None) -> list[Segment]:

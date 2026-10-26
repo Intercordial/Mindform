@@ -213,7 +213,7 @@ def cmd_modules(a: argparse.Namespace) -> int:
     from datetime import datetime
     from pathlib import Path
 
-    from mindform.modules_view import render_html, render_text, snapshot_path
+    from mindform.modules_view import render_html, render_json, render_text, snapshot_path
 
     home = MindHome.named(a.name)
     if not home.exists():
@@ -238,7 +238,7 @@ def cmd_modules(a: argparse.Namespace) -> int:
         out.write_text(render_html(snap), encoding="utf-8")
         print(f"wrote {out}")
     if a.json:
-        print(json.dumps(snap, ensure_ascii=False, indent=2))
+        print(render_json(snap))
     elif not a.html:
         when = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
         print(render_text(snap))

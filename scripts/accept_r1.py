@@ -266,7 +266,7 @@ class Scenario:
         policy = self.home.ontology.read("organizer.toml")
         policy = policy.replace(
             '[[segments]]\nkey = "mood"',
-            '[[segments]]\nkey = "board"\ntier = "semi"\nsource = "module:board/open"\n'
+            '[[segments]]\nkey = "board"\ntier = "dynamic"\nsource = "module:board/open"\n'
             'title = "Open on the project board"\n\n[[segments]]\nkey = "mood"',
             1,
         )

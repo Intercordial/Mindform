@@ -37,7 +37,11 @@ context segment one module declares, see [O-9]). The older names
 - **[O-5]** Cache control is explicit: a breakpoint with a TTL (`5m` or `1h`)
   is placed after the last segment of the stable and semi tiers and after any
   segment that requests one. A `1h` breakpoint never follows a `5m` one, and
-  at most three breakpoints are placed (one is left for the tool loop).
+  at most three breakpoints are placed (one is left for the tool loop). In a
+  session ([O-10]) the request needs two of the provider's four (an anchor
+  before the current activation and the moving one), so the backend leaves
+  out one of the first user message's breakpoints (a `5m` one, else the
+  earliest); the anchor's cache entry covers that prefix within the session.
 - **[O-6]** Stable segments must be byte-identical across wakes unless the
   underlying files or module configuration changed: no timestamps,
   random ids or unordered collections in them.
@@ -55,7 +59,9 @@ context segment one module declares, see [O-9]). The older names
   organizer policy references them as `module:<module>/<segment>`. A segment
   may only be placed in the tier it declares or a less stable one; segments
   declared stable or semi must render deterministically (the same state gives
-  the same bytes). A policy is checked only for the syntax of such a source:
+  the same bytes), and a segment that carries text from outside the mind
+  (written by others) must be declared dynamic, as [O-8] requires of such
+  sources. A policy is checked only for the syntax of such a source:
   while the module is not attached the segment is silently left out, and a
   segment the module does not declare, or one placed in a tier more stable
   than declared, is left out with a note to the mind.

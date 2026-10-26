@@ -1,6 +1,6 @@
 import pytest
 
-from mindform.attention import ENGAGEMENT_WINDOW_S, Attention
+from mindform.attention import ENGAGEMENT_WINDOW_S, Attention, called
 
 
 class Ticks:
@@ -32,10 +32,10 @@ def test_routing_table(clock):
     # a follow-up inside the window goes to the engaged mind, in both modes
     clock.t += 30
     assert a.route(addressed=[], host="sora", hands_free=True) == ["yui"]
-    clock.t += 70  # the follow-up refreshed the window
+    clock.t += 30
     assert a.route(addressed=[], host="sora", hands_free=False) == ["yui"]
-    # after the window: hands-free is overheard again, push-to-talk goes to the host
-    clock.t += 75
+    # follow-ups do not extend the window (unrelated chatter cannot keep it open): it counts from the naming
+    clock.t += 15
     assert a.engaged() is None
     assert a.route(addressed=[], host="sora", hands_free=True) == []
     assert a.route(addressed=[], host="sora", hands_free=False) == ["sora"]
@@ -85,3 +85,47 @@ def test_addressing_nobody_changes_nothing_and_the_window_is_configurable(clock)
     off = Attention(clock, window_s=0.0)  # no follow-ups at all
     off.addressed(["sora"])
     assert off.route(addressed=[], host="sora", hands_free=True) == []
+
+
+SORA = ("天野空", ("sora", "天野", "空", "Sora", "ソラ", "小空"))
+YUI = ("白石结衣", ("yui", "结衣", "小衣", "Yui", "ユイ"))
+
+
+@pytest.mark.spec("V-5")
+@pytest.mark.parametrize(
+    ("text", "hands_free", "push_to_talk"),
+    [
+        # common words that contain a short name: not a call when the microphone is always on
+        ("未来几天天气怎么样", [], ["sora"]),
+        ("铃声响了", [], ["yui"]),
+        ("门铃", [], ["yui"]),
+        ("门铃，你去开一下门", [], ["yui"]),
+        ("我在想未来。", [], ["sora"]),
+        ("我们的未来，会怎样", [], ["sora"]),
+        ("リンゴ食べたい", [], ["yui"]),
+        # ASCII names are whole words in every mode
+        ("spring is here", [], []),
+        ("bring it", [], []),
+        ("Yui, come here", ["yui"], ["yui"]),
+        ("hey SORA!", ["sora"], ["sora"]),
+        # a name used to call someone
+        ("小铃，你在干嘛", ["yui"], ["yui"]),
+        ("你在干嘛，小铃？", ["yui"], ["yui"]),
+        ("对了小铃，你呢", ["yui"], ["yui"]),
+        ("铃，过来", ["yui"], ["yui"]),
+        ("ユイ、こっち", ["yui"], ["yui"]),
+        ("未来你好", ["sora"], ["sora"]),
+        ("未来！", ["sora"], ["sora"]),
+        ("嘿未来，听我说", ["sora"], ["sora"]),
+        ("小铃 你好", ["yui"], ["yui"]),
+        # the full display name counts anywhere
+        ("天野空的新歌真好听", ["sora"], ["sora"]),
+    ],
+)
+def test_names_count_in_a_calling_position_when_hands_free(text, hands_free, push_to_talk):
+    def names(strict):
+        minds = {"sora": SORA, "yui": YUI}
+        return [n for n, (display, aliases) in minds.items() if called(text, display, aliases, strict=strict)]
+
+    assert names(True) == hands_free
+    assert names(False) == push_to_talk

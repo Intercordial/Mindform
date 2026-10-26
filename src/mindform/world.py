@@ -29,7 +29,7 @@ import aiohttp
 from aiohttp import web
 
 from mindform import music
-from mindform.attention import ENGAGEMENT_WINDOW_S, Attention
+from mindform.attention import ENGAGEMENT_WINDOW_S, Attention, called
 from mindform.clock import Clock
 from mindform.paths import REPO_ROOT
 from mindform.rx import Coalescer
@@ -64,6 +64,9 @@ MAX_FRAME_BYTES = 2 * 1024 * 1024
 INTERRUPTED_QUOTE_CHARS = 60
 INTERRUPTED_NOTE = "I was interrupted while saying «{}»; they may not have heard the rest."
 INTERRUPTED_NOTE_S = 120.0  # a cut line is mentioned with owner speech that follows within this time
+# a viewer naming the character it plays may cut its line this long after the floor moved on (fetch + decode lag)
+BARGE_IN_SLACK_S = 2.0
+MAX_UTTERANCE_PARTS = 40  # recognized segments merged into one utterance; more pending ones are dropped
 
 
 def daylight_at(hour: float) -> float:
@@ -187,7 +190,8 @@ class World:
     monotonic: Callable[[], float] = field(default_factory=lambda: time.monotonic)
     attention_window_s: float = ENGAGEMENT_WINDOW_S  # an owner-mind conversation stays engaged this long [V-5]
     attention: Attention = field(init=False)
-    _on_air: OnAir | None = None
+    _on_air: OnAir | None = None  # the last line said
+    _lines: dict[str, OnAir] = field(default_factory=dict)  # agent -> its last line (until cut)
     _interrupted: dict[str, tuple[str, float]] = field(default_factory=dict)  # agent -> (line talked over, when)
     _cut_at: dict[str, float] = field(default_factory=dict)  # agent -> when the owner last cut it off
 
@@ -295,15 +299,10 @@ class World:
             "watching": self.watching,
         }
 
-    def addressed(self, text: str, exclude: str | None = None) -> list[str]:
-        low = text.lower()
-        out = []
-        for a in self.agents.values():
-            if a.id == exclude:
-                continue
-            if any(alias and alias.lower() in low for alias in (a.name, a.id, *a.aliases)):
-                out.append(a.id)
-        return out
+    def addressed(self, text: str, exclude: str | None = None, strict: bool = False) -> list[str]:
+        """The minds called by name in `text` (attention.called; `strict` for hands-free speech)."""
+        return [a.id for a in self.agents.values()
+                if a.id != exclude and called(text, a.name, (a.id, *a.aliases), strict=strict)]  # fmt: skip
 
     # ---- changes (from minds) ------------------------------------------------
     async def move(self, agent_id: str, zone: str) -> None:
@@ -362,12 +361,13 @@ class World:
             if self._floor_free_at == until:
                 self._floor_free_at = start
             raise SpeechCut("not said: your owner started talking while you were speaking, so you stopped")
-        self._on_air = OnAir(agent_id, text, start, until)
         self.attention.spoke(agent_id)
-        await self.set_status(agent_id, "speaking")
         self.transcript.append({"type": "say", "agent": agent_id, "text": text, "ts": time.time()})
         self.last_duration[agent_id] = length
         await self.broadcast(msg)
+        # only a line that went out can be cut: a speech_cut never reaches a viewer before its say
+        self._on_air = self._lines[agent_id] = OnAir(agent_id, text, start, until)
+        await self.set_status(agent_id, "speaking")  # sets the status before yielding: a cut that follows wins
         near = self.listeners(agent_id)
         to = [x for x in self.addressed(text, exclude=agent_id) if any(e.agent_id == x for e in near)]
         for env in near:
@@ -526,17 +526,19 @@ class World:
         if self._ear is None:
             # browser recognition already ends a segment at a pause; this only joins segments said in one go
             self._ear = Coalescer(self._utterance, quiet_s=0.7, max_wait_s=8.0)
-        self._ear.push((text, mode == "handsfree"))
+        if len(self._ear) < MAX_UTTERANCE_PARTS:  # a flood of segments cannot grow it without limit
+            self._ear.push((text, mode == "handsfree"))
 
     def _utterance(self, parts: list[tuple[str, bool]]) -> None:
-        texts = [t for t, _ in parts[:40]]
+        texts = [t for t, _ in parts[:MAX_UTTERANCE_PARTS]]
         text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in texts).rstrip("，,")
         # hands-free only if every segment was: a push-to-talk segment makes the whole utterance deliberate
         hands_free = all(h for _, h in parts)
         self.spawn(self._dispatch_utterance(text[:MAX_VIEWER_TEXT], hands_free))
 
     async def _dispatch_utterance(self, text: str, hands_free: bool = False) -> None:
-        to = self.attention.route(addressed=self.addressed(text), host=self.host_agent(), hands_free=hands_free)
+        named = self.addressed(text, strict=hands_free)
+        to = self.attention.route(addressed=named, host=self.host_agent(), hands_free=hands_free)
         if to:
             self._mind_talk.clear()
         await self.broadcast({"type": "heard", "text": text, "from": self.owner})
@@ -554,16 +556,27 @@ class World:
                 env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed,
                          note=note)  # fmt: skip
 
-    async def barge_in(self) -> str | None:
+    async def barge_in(self, agent: str | None = None) -> str | None:
         """The owner started talking over the line being played (hands-free, wearing headphones) [V-6]: every
         viewer stops it, the rest of its floor is given back, and the mind is told with the next owner speech it
-        receives. Returns the mind that was cut off, if a line was on the air."""
-        line, now = self._on_air, self.monotonic()
-        if line is None or not line.start <= now < line.until:
-            return None
-        self._on_air = None
+        receives. `agent` is the character the viewer was playing: its last line is cut up to BARGE_IN_SLACK_S
+        after its floor window (the viewer plays behind the server); without it, the line whose floor window
+        contains now. Returns the mind that was cut off, if any."""
+        now = self.monotonic()
+        if agent is not None:
+            line = self._lines.get(agent)
+            if line is None or not line.start <= now < line.until + BARGE_IN_SLACK_S:
+                return None
+        else:
+            line = self._on_air
+            if line is None or not line.start <= now < line.until:
+                return None
+        if self._lines.get(line.agent) is line:
+            del self._lines[line.agent]
+        if self._on_air is line:
+            self._on_air = None
         if self._floor_free_at == line.until:  # nobody queued behind it (a queued line keeps its turn)
-            self._floor_free_at = now
+            self._floor_free_at = min(now, line.until)
         self._interrupted[line.agent] = (line.text, now)
         self._cut_at[line.agent] = now
         await self.broadcast({"type": "speech_cut", "agent": line.agent})
@@ -645,7 +658,8 @@ class World:
                     elif kind == "voice" and isinstance(msg.get("text"), str):
                         await self.voice(msg["text"], mode=str(msg.get("mode") or "ptt"))
                     elif kind == "barge_in":
-                        await self.barge_in()
+                        agent = msg.get("agent")
+                        await self.barge_in(agent if isinstance(agent, str) and agent in self.agents else None)
                     elif kind == "audio_on":
                         (self._audio_viewers.add if msg.get("enabled") else self._audio_viewers.discard)(ws)
                     elif kind in ("glance", "watch_frame") and isinstance(msg.get("image"), str):
