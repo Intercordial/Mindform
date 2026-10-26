@@ -102,6 +102,7 @@ export class XRAudio implements XRModule {
     // one context: three's audio objects must use the speech player's
     THREE.AudioContext.setContext(ac);
     const listener = new THREE.AudioListener();
+    rampOnlyWhenRunning(listener);
     this.ctx.camera.add(listener);
     this.listener = listener;
     this.ownerArea = this.ctx.rig.area();
@@ -120,6 +121,7 @@ export class XRAudio implements XRModule {
       const ac = listener.context;
       const input = ac.createGain();
       const audio = new THREE.PositionalAudio(listener);
+      rampOnlyWhenRunning(audio);
       audio.name = `xr-audio:${channel}`;
       audio.setDistanceModel('linear');
       audio.setRefDistance(REF_DISTANCE);
@@ -193,5 +195,20 @@ export class XRAudio implements XRModule {
     const ac = this.ctx.media.player.context;
     if (!this.presenting || !ac || !this.ctx.media.player.enabled || ac.state === 'running' || ac.state === 'closed') return;
     void ac.resume().catch(() => undefined);
+  };
+}
+
+/**
+ * three schedules a position/orientation ramp on every matrix update (the
+ * listener rides on the camera: several per frame). Only a running context
+ * prunes past ramps, so while visionOS keeps it suspended they would pile up
+ * without bound: then only the matrices are updated. (The first ramp after a
+ * resume spans the pause, but the next frame's ramps come before its end.)
+ */
+function rampOnlyWhenRunning(o: THREE.AudioListener | THREE.PositionalAudio): void {
+  const update = o.updateMatrixWorld.bind(o);
+  o.updateMatrixWorld = (force?: boolean) => {
+    if (o.context.state === 'running') update(force);
+    else THREE.Object3D.prototype.updateMatrixWorld.call(o, force);
   };
 }

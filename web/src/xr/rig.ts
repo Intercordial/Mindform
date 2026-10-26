@@ -22,6 +22,8 @@ const FLOOR_RATE = 12;
 export class Rig implements PlayerRig, XRModule {
   readonly group = new THREE.Group();
   private presenting = false;
+  /** A viewer pose arrived in this session (before that three's XR camera holds an old or an empty pose). */
+  private hasPose = false;
   private pendingSpawn: string | null = null;
   private floorTarget = 0;
   private turnArmed = true;
@@ -38,6 +40,10 @@ export class Rig implements PlayerRig, XRModule {
     this.group.name = 'xr-rig';
     scene.add(this.group);
     this.group.add(camera);
+  }
+
+  get posed(): boolean {
+    return this.hasPose;
   }
 
   headPosition(out: THREE.Vector3): THREE.Vector3 {
@@ -65,13 +71,20 @@ export class Rig implements PlayerRig, XRModule {
 
   /**
    * First thing in every XR frame: this frame's head pose into the camera (three
-   * otherwise updates it only inside `render`), then a pending spawn.
+   * otherwise updates it only inside `render`), then a pending spawn. Nothing
+   * until the session's first viewer pose: three keeps the last session's head
+   * in its XR camera (or none at all) and copies that on frames without one.
    */
-  beginFrame(): void {
+  beginFrame(frame: XRFrame | undefined): void {
     if (!this.presenting) return;
+    if (!this.hasPose) {
+      const space = this.renderer.xr.getReferenceSpace();
+      if (!frame || !space || !frame.getViewerPose(space)) return;
+      this.hasPose = true;
+    }
     this.group.updateMatrixWorld(true);
     this.renderer.xr.updateCamera(this.camera);
-    if (this.pendingSpawn !== null && this.renderer.xr.getCamera().cameras.length > 0) {
+    if (this.pendingSpawn !== null) {
       const area = this.pendingSpawn;
       this.pendingSpawn = null;
       this.spawn(area);
@@ -125,6 +138,7 @@ export class Rig implements PlayerRig, XRModule {
 
   start(): void {
     this.presenting = true;
+    this.hasPose = false;
     this.pendingSpawn = null;
     this.turnArmed = true;
     this.floorTarget = 0;
@@ -137,6 +151,7 @@ export class Rig implements PlayerRig, XRModule {
 
   end(): void {
     this.presenting = false;
+    this.hasPose = false;
     this.pendingSpawn = null;
     this.reset();
     // the XR pose decomposed into the camera may carry a scale of 0.9999...

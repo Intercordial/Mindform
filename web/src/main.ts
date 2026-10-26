@@ -290,16 +290,19 @@ rig.onBlend = (k) => view.stage.setViewBlend(k);
 view.stage.setViewBlend(rig.gardenBlend);
 resize();
 window.addEventListener('resize', resize);
-// the notebook grows and shrinks (transcript opened, tools wrapping, keyboard): re-fit the scene
+// the notebook grows and shrinks (transcript opened, tools wrapping, keyboard), and so does the HUD
+// (the VR button appearing, the web font arriving, a second row on narrow screens): re-fit the scene
 let reframeQueued = false;
-new ResizeObserver(() => {
+const reframeOnResize = new ResizeObserver(() => {
   if (reframeQueued || document.body.classList.contains('kb-open') || renderer.xr.isPresenting) return;
   reframeQueued = true;
   requestAnimationFrame(() => {
     reframeQueued = false;
     rig.reframe();
   });
-}).observe(document.querySelector('.chat')!);
+});
+reframeOnResize.observe(document.querySelector('.chat')!);
+reframeOnResize.observe(document.querySelector('.hud')!);
 view.spawnDefaults();
 // debugging and screenshots: ?spawn=sora:engawa,yui:pond places characters (offline),
 // ?lanterns=1 lights the lanterns, ?cam=x,y,z,tx,ty,tz fixes the camera

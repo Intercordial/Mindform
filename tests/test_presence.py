@@ -3,9 +3,11 @@ XR hub (body ownership, validation, rate limits, pointing, gestures) and viewer 
 
 import asyncio
 import json
+import logging
 import math
 import os
 import re
+from collections import Counter
 
 import aiohttp
 import pytest
@@ -18,6 +20,7 @@ from mindform.env.presence import PresenceEnv
 from mindform.env.voice import VoiceEnv
 from mindform.env.world import WorldEnv
 from mindform.organizer import render_episode, render_perception
+from mindform.paths import REPO_ROOT
 from mindform.perception import Modality, Trust
 from mindform.rx import Coalescer
 from mindform.world import World
@@ -153,6 +156,10 @@ async def enter(world, ws=OWNER, **kw):
     await world.xr.message(ws, "presence", sample(**kw))
 
 
+async def point(world, target, ws=OWNER):
+    await world.xr.message(ws, "point", {"type": "point", "target": target})
+
+
 async def send(world, msg_type, ws=OWNER, dt=0.5, **msg):
     """An XR message a little later (so the per-connection rate limits refill while the clock stands still)."""
     world.clock.t += dt
@@ -170,6 +177,22 @@ def ws_url(world):
     return f"http://127.0.0.1:{world.port}/ws"
 
 
+async def until(cond, timeout=3.0):
+    """Wait (real time, briefly) until `cond()` holds."""
+    for _ in range(int(timeout / 0.005)):
+        if cond():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("timed out waiting")
+
+
+async def barrier(world, ws, text):
+    """A round trip on one connection: once the owner's typed `text` is in the transcript, the server has handled
+    everything this connection sent before it (messages of a connection are handled in order)."""
+    await ws.send_json({"type": "user_say", "text": text})
+    await until(lambda: any(t.get("text") == text for t in world.transcript))
+
+
 # ---- the pure tracker ------------------------------------------------------------------------------
 
 
@@ -179,6 +202,7 @@ def test_places_map_positions_to_zones_of_the_area():
     assert places.zone_near("studio", (0.5, 1.6, 0.2)) == "desk"
     assert places.zone_near("studio", (2.2, 1.6, 0.0)) == "sofa"
     assert places.zone_near("studio", (1.5, 1.6, 9.0)) is None  # no zone within 2 m
+    assert places.zone_near("studio", (2.5, 1.6, 9.0), math.inf) == "sofa"  # the nearest at any distance
     assert places.zone_near("garden", (0.2, 1.6, -0.5)) is None  # the desk is close, but in another area
     assert places.zone_pos("pond") == (3.0, 0.0, -5.0) and places.zone_pos("moon") is None
     single = pr.Places({"id": "studio", "zones": [{"id": "desk", "pos": [0, 0, 0]}]})
@@ -329,7 +353,7 @@ async def test_streams_trust_and_text_without_coordinates(world, tmp_path):
     assert g.wake and g.interactive and g.overflow == "keep_all:5"
     await enter(world, x=0.4, facing="yui")
     world.clock.t += 2.5
-    await asyncio.sleep(0.05)  # the dwell ticker notices the attention
+    await until(lambda: yui.on("presence", "attention"))  # the dwell ticker notices the attention
     await enter(world, x=1.3, facing="yui")  # close to yui
     await world.xr.message(OWNER, "gesture", {"type": "gesture", "kind": "wave", "to": "yui"})
     world.xr.end()
@@ -364,6 +388,24 @@ async def test_observation_names_area_place_distance_and_facing(world, tmp_path)
     assert sora.presence.observe().endswith("from you.")
     await world.xr.message(OWNER, "presence", {"type": "presence", "xr": False})
     assert sora.presence.observe() is None
+
+
+@pytest.mark.spec("R-1")
+async def test_the_nearest_place_is_named_even_far_from_every_place(tmp_path):
+    world = World.load(REPO_ROOT / "world" / "studio.json", clock=StepClock(), port=0, owner="Yingte",
+                       static_dir=tmp_path / "nodist")  # fmt: skip
+    try:
+        sora = await mind(world, tmp_path, "sora")
+        await enter(world, area="garden", x=0.4, z=-11.55)  # the stepping stones of the south bank
+        assert world.xr.body.zone is None and world.xr.body.nearest == "bridge"  # 3.2 m away: not "near" it
+        where = "in the spring garden, a few metres from bridge (On the arched bridge)"
+        assert sora.on("presence")[-1].text == f"Yingte stepped into the world in person (VR headset), {where}."
+        seen = sora.presence.observe()
+        assert seen == f"Your owner Yingte is here in person (VR headset), {where}, not in your area."
+        await enter(world, area="garden", x=-1.5, z=-9.3)
+        assert ", near bridge (On the arched bridge), not in your area." in sora.presence.observe()
+    finally:
+        await world.stop()
 
 
 async def test_instructions_are_identical_whatever_the_body_state(world, tmp_path):
@@ -416,7 +458,7 @@ async def test_facing_names_and_pinches_choose_who_is_meant(world, tmp_path):
     world._ear = Coalescer(world._utterance, quiet_s=0.05, max_wait_s=1.0)
     await world.voice("那个", "yui", "pinch")
     await world.voice("这个", "sora", "facing")
-    await asyncio.sleep(0.15)
+    await until(lambda: world.transcript[-1]["text"] == "那个，这个")  # dispatched (and delivered)
     assert addressed(yui)[-1].text == "那个，这个" and addressed(yui)[-1].payload["note_for_mind"].startswith(
         "Yingte looked at you")  # fmt: skip
 
@@ -430,6 +472,7 @@ async def test_without_a_body_or_presence_module_addressing_is_unchanged(world, 
     assert world.xr.hint(OTHER, {"to": "yui", "by": "pinch"}) == (None, None)  # only the body owner gives hints
     await enter(world, x=2.9, facing="yui")
     assert world.xr.hint(OWNER, {"to": "yui", "by": "pinch"}) == ("yui", "pinch")
+    assert world.xr.hint(OTHER, {"to": "yui", "by": "pinch"}) == (None, None)  # nor while another viewer owns it
     for m in (sora, yui, nana):  # the presence modules go away: the body no longer counts
         await m.presence.stop()
     await speak(world, "再说一遍", "yui", "pinch")
@@ -472,6 +515,22 @@ async def test_a_pointed_referent_travels_with_the_next_speech_and_stays_in_hist
     world.clock.t += 10.5  # too long before the speech
     await speak(world, "这个呢")
     assert "pointed" not in addressed(sora)[-1].payload["note_for_mind"]
+    await enter(world, x=0.4)  # a keep-alive (a body without a sample for 15 s ends)
+    await point(world, "lanterns")
+    world.clock.t += 9.5  # within the window
+    await speak(world, "点亮它")
+    assert addressed(sora)[-1].payload["note_for_mind"].endswith("pointed at the stone lanterns (lanterns).")
+    await enter(world, x=0.4)
+    await point(world, "nonsense")  # only known ids, and only from the viewer owning the body
+    await point(world, "x" * 100_000)
+    await point(world, "computer", ws=OTHER)
+    await speak(world, "这是什么")
+    assert "pointed" not in addressed(sora)[-1].payload["note_for_mind"]
+    await point(world, "lanterns")  # a point ends with the body: re-entering at once does not bring it back
+    await world.xr.message(OWNER, "presence", {"type": "presence", "xr": False})
+    await enter(world, x=0.4)
+    await speak(world, "那个呢")
+    assert "pointed" not in addressed(sora)[-1].payload["note_for_mind"]
 
 
 @pytest.mark.spec("R-5")
@@ -494,8 +553,59 @@ async def test_only_gestures_wake_and_at_most_every_20_s(world, tmp_path):
     await send(world, "gesture", kind="wave", to="ghost")  # no valid target, nobody faced: the nearest
     assert len(sora.on("presence", "gesture")) == 1
     world.clock.t += 20.0
+    await enter(world, x=0.4, facing=None)  # a keep-alive (a body without a sample for 15 s ends)
     await send(world, "gesture", kind="wave", to="nana")
     assert len(nana.on("presence", "gesture")) == 2
+
+
+@pytest.mark.spec("R-2")
+async def test_rate_limits_hold_per_connection_and_per_kind(world, tmp_path):
+    await three(world, tmp_path)
+    calls = []
+
+    def spy(name):  # counts what got past the rate limits
+        real = getattr(world.xr, name)
+        return lambda ws, msg, now: (calls.append((name, ws)), real(ws, msg, now))
+
+    for name in ("_presence", "_point_at", "_gesture"):
+        setattr(world.xr, name, spy(name))
+    for ws in (OWNER, OTHER):  # the clock stands still: each connection gets exactly its own bursts
+        for i in range(40):
+            await enter(world, ws=ws, x=0.01 * i)
+        for _ in range(10):
+            await point(world, "lanterns", ws=ws)
+            await world.xr.message(ws, "gesture", {"type": "gesture", "kind": "wave", "to": "yui"})
+    assert Counter(calls) == {(name, ws): n for ws in (OWNER, OTHER)
+                              for name, n in (("_presence", 16), ("_point_at", 4), ("_gesture", 4))}  # fmt: skip
+    assert world.xr.owner_ws is OWNER and world.xr._point is not None
+
+
+@pytest.mark.spec("R-2")
+async def test_a_silent_body_ends_and_another_viewer_may_take_it(world, tmp_path):
+    sora, yui, _ = await three(world, tmp_path)
+    pinch_yui = {"to": "yui", "by": "pinch"}
+    await enter(world, x=0.2)  # next to sora; then the page loses its network, its socket left half-open
+    world.clock.t += xr_mod.STALE_S - 1
+    await enter(world, ws=OTHER, x=2.9, facing="yui")  # the page reconnected, next to yui: too early to take over
+    assert world.xr.owner_ws is OWNER and world.xr.hint(OTHER, pinch_yui) == (None, None)
+    world.clock.t += 1.5
+    await enter(world, ws=OTHER, x=2.9, facing="yui")  # no sample from the owner for more than 15 s
+    assert world.xr.owner_ws is OTHER and world.xr.body.facing == "yui"
+    assert world.xr.hint(OTHER, pinch_yui) == ("yui", "pinch") and world.xr.hint(OWNER, pinch_yui) == (None, None)
+    assert [p.text.split(",")[0] for p in sora.on("presence")] == [
+        "Yingte stepped into the world in person (VR headset)",
+        "Yingte came up close to you (in person).",
+        "Yingte took off the headset and is no longer here in person.",
+        "Yingte stepped into the world in person (VR headset)",
+    ]
+    await world.xr.message(OWNER, "presence", {"type": "presence", "xr": False})  # the old page cannot end it
+    await speak(world, "你好")
+    assert addressed(yui)[-1].payload["note_for_mind"].endswith("you were the nearest (no name was heard).")
+    assert not addressed(sora)
+    world.clock.t += xr_mod.STALE_S + 1  # silence ends the body without any message
+    await until(lambda: world.xr.body is None)
+    assert world.xr.owner_ws is None and sora.on("presence")[-1].text.startswith("Yingte took off the headset")
+    assert len(sora.on("presence")) == 5
 
 
 # ---- the WebSocket ----------------------------------------------------------------------------------
@@ -504,33 +614,42 @@ async def test_only_gestures_wake_and_at_most_every_20_s(world, tmp_path):
 @pytest.mark.spec("R-2")
 async def test_one_viewer_owns_the_body_until_it_leaves(served, tmp_path):
     world = served
-    sora, yui, _ = await three(world, tmp_path)
+    minds = await three(world, tmp_path)
+    sora = minds[0]
     async with aiohttp.ClientSession() as s:
         a = await s.ws_connect(ws_url(world))
         b = await s.ws_connect(ws_url(world))
         await recv_until(a, "snapshot")
         await recv_until(b, "snapshot")
         await a.send_json(sample(x=1.5, z=2.5))  # in the studio, not close to anyone
+        await barrier(world, a, "a1")
+        owner = world.xr.owner_ws
         await b.send_json(sample(area="garden", x=3.0, z=-5.0))  # a second immersive viewer only watches
         await b.send_json({"type": "point", "target": "lanterns"})
-        await asyncio.sleep(0.1)
-        assert world.xr.body.area == "studio" and world.xr._point is None
+        await b.send_json({"type": "presence", "xr": False})  # ... and cannot end the body either
+        await barrier(world, b, "b1")  # (typed speech: a point accepted from b would travel with it)
+        assert world.xr.owner_ws is owner and world.xr.body.area == "studio" and world.xr._point is None
+        assert not any("pointed" in (p.payload.get("note_for_mind") or "") for m in minds for p in m.got)
         assert [p.text.split(",")[0] for p in sora.on("presence")] == [
             "Yingte stepped into the world in person (VR headset)"
         ]
         await a.send_json({"type": "presence", "xr": False})  # leaving immersion ends it
-        await asyncio.sleep(0.1)
+        await barrier(world, a, "a2")
         assert world.xr.body is None and sora.on("presence")[-1].text.startswith("Yingte took off the headset")
         await b.send_json(sample(area="garden", x=3.0, z=-5.0))  # now b may have it
-        await asyncio.sleep(0.1)
-        assert world.xr.body.area == "garden"
+        await barrier(world, b, "b2")
+        owner = world.xr.owner_ws
+        assert world.xr.body.area == "garden" and owner is not None
         await a.send_json(sample(x=0.4))
-        await asyncio.sleep(0.05)
-        assert world.xr.body.area == "garden"
-        await b.close()  # disconnecting ends it too
-        await asyncio.sleep(0.1)
+        await barrier(world, a, "a3")
+        assert world.xr.owner_ws is owner and world.xr.body.area == "garden"
+        await a.close()  # a viewer that does not own the body disconnects: the body stays
+        await until(lambda: len(world.viewers) == 1)
+        assert world.xr.owner_ws is owner and len(sora.on("presence")) == 3
+        await b.close()  # disconnecting ends it
+        await until(lambda: not world.viewers)
         assert world.xr.body is None and world.xr.owner_ws is None
-        await a.close()
+        assert sora.on("presence")[-1].text.startswith("Yingte took off the headset")
 
 
 @pytest.mark.spec("R-2")
@@ -588,6 +707,10 @@ async def test_heard_names_the_addressees_after_addressing(served, tmp_path):
         assert heard["to"] == ["nana"]
         await ws.send_json({"type": "voice", "text": "未来呢", "final": True, "to": "nana", "by": "pinch"})
         assert (await recv_until(ws, "heard"))["to"] == ["nana", "sora"]
+        async with s.ws_connect(ws_url(world)) as other:  # hints from a viewer that does not own the body
+            await recv_until(other, "snapshot")
+            await other.send_json({"type": "voice", "text": "你们呢", "final": True, "to": "nana", "by": "pinch"})
+            assert (await recv_until(other, "heard"))["to"] == ["yui"]  # the nearest to the owner's body
 
 
 async def test_the_body_ends_when_the_world_stops(tmp_path):
@@ -676,6 +799,9 @@ async def test_telemetry_is_written_bounded_and_redacted_under_runs_xr(served, t
         await recv_until(b, "snapshot")
         await a.send_json({"type": "xr_debug", "event": "hello", "data": {"ua": "AVP-like", "key": secret}})
         await a.send_json({"type": "xr_debug", "event": "frame", "data": {"fps": 90, "blob": "x" * 20_000}})
+        batch = [{"msg": f"short {i}"} if i % 2 else {"msg": "m" * 500, "stack": "s" * 1500} for i in range(20)]
+        await a.send_json({"type": "xr_debug", "event": "log", "data": batch})
+        await a.send_json({"type": "xr_debug", "event": "numbers", "data": list(range(5000))})
         await a.send_json({"type": "xr_debug", "event": "error", "data": [1, {"msg": f"Bearer {secret}"}]})
         for i in range(40):
             await a.send_json({"type": "xr_debug", "event": "spam", "data": i})
@@ -693,17 +819,47 @@ async def test_telemetry_is_written_bounded_and_redacted_under_runs_xr(served, t
     raw = files[0].read_text(encoding="utf-8")
     assert secret not in raw and "[REDACTED]" in raw
     lines = [json.loads(x) for x in raw.splitlines()]
-    assert [x["event"] for x in lines[:3]] == ["hello", "frame", "error"]
-    assert (
-        lines[1]["data"] == {"truncated": True, "bytes": lines[1]["data"]["bytes"]}
-        and lines[1]["data"]["bytes"] > 16384
-    )
+    assert [x["event"] for x in lines[:5]] == ["hello", "frame", "log", "numbers", "error"]
+    # oversized data keeps its shape: long strings are clipped (as little as needed), short entries stay whole
+    assert lines[1]["data"] == {"fps": 90, "blob": "x" * 4096 + "…(clipped, 20000 chars)"}
+    logged = lines[2]["data"]
+    assert len(json.dumps(logged, ensure_ascii=False).encode()) <= 16384 and len(logged) == 20
+    assert [e["msg"] for e in logged[1::2]] == [f"short {i}" for i in range(1, 20, 2)]
+    assert all(e["msg"] == "m" * 500 and e["stack"] == "s" * 1024 + "…(clipped, 1500 chars)" for e in logged[::2])
+    numbers = lines[3]["data"]  # nothing to clip: a truncation marker
+    assert numbers == {"truncated": True, "bytes": numbers["bytes"]} and numbers["bytes"] > 16384
     assert len(lines) == 30 and len({x["viewer"] for x in lines}) == 1 and len(lines[0]["viewer"]) == 6
     assert set(lines[0]) == {"ts", "viewer", "event", "data"}
     assert not sora.got or all("hello" not in p.text and "spam" not in p.text for p in sora.got)
     monkeypatch.setattr(xr_mod, "MAX_DAY_BYTES", len(raw.encode()) + 10)
     assert not world.xr.telemetry.write(world.clock.now(), files[0].stem, "abc", "late", {"x": 1})
     assert files[0].read_text(encoding="utf-8") == raw  # the day's file is full
+
+
+@pytest.mark.spec("R-7")
+def test_telemetry_shares_a_day_between_viewers_warns_once_and_keeps_two_weeks(tmp_path, monkeypatch, caplog):
+    root = tmp_path / "xr"
+    (root / "shots").mkdir(parents=True)
+    for name in ("2026-10-11", "2026-10-12", "2026-10-25", "notes"):
+        (root / f"{name}.jsonl").write_text("{}\n", encoding="utf-8")
+    line = len(json.dumps({"data": "x" * 180, "event": "log", "ts": 0.0, "viewer": "aaaaaa"}).encode()) + 1
+    monkeypatch.setattr(xr_mod, "MAX_VIEWER_BYTES", 4 * line + 10)
+    monkeypatch.setattr(xr_mod, "MAX_DAY_BYTES", 10 * line + 10)
+    t = xr_mod.XRTelemetry(root)
+
+    def burst(viewer, day="2026-10-26"):
+        return sum(t.write(0.0, day, viewer, "log", "x" * 180) for _ in range(20))
+
+    with caplog.at_level(logging.WARNING, logger="mindform.xr"):
+        assert burst("aaaaaa") == 4 and burst("bbbbbb") == 4  # a runaway page cannot starve the others
+        assert burst("cccccc") == 2 and burst("dddddd") == 0  # the day's file is full
+    warned = [r.getMessage() for r in caplog.records if r.name == "mindform.xr"]
+    assert len(warned) == 3 and "aaaaaa" in warned[0] and "bbbbbb" in warned[1] and "is full" in warned[2]
+    # the first write of a day deletes the day files older than 14 days
+    assert sorted(f.name for f in root.iterdir()) == [
+        "2026-10-12.jsonl", "2026-10-25.jsonl", "2026-10-26.jsonl", "notes.jsonl", "shots"]  # fmt: skip
+    assert burst("aaaaaa", day="2026-10-27") == 4  # a new day, new shares
+    assert not (root / "2026-10-12.jsonl").exists() and (root / "2026-10-25.jsonl").exists()
 
 
 @pytest.mark.spec("R-7")
@@ -717,13 +873,16 @@ async def test_debug_pages_are_told_about_a_new_build(served, monkeypatch):
         await recv_until(debug, "snapshot")
         await recv_until(plain, "snapshot")
         await debug.send_json({"type": "xr_debug", "event": "hello", "data": {}})
-        await asyncio.sleep(0.1)
+        await plain.send_json(sample(x=0.4))  # an immersed page that is not a debug page
+        await barrier(world, debug, "debug")  # the poller has started and read the current build
+        await barrier(world, plain, "plain")
+        assert sorted(c.debug for c in world.xr.conns.values()) == [False, True]
+        assert world.xr._reloader is not None and not world.xr._reloader.done()
         st = index.stat()
         os.utime(index, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
         assert (await recv_until(debug, "reload", timeout=2.0)) == {"type": "reload"}
         with pytest.raises(asyncio.TimeoutError):
             await recv_until(plain, "reload", timeout=0.3)
         await debug.close()
-        await asyncio.sleep(0.1)
-        assert world.xr._reloader is None or world.xr._reloader.done()  # no debug page: no polling
+        await until(lambda: world.xr._reloader.done())  # no debug page: no polling
         await plain.close()

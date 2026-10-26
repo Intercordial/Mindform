@@ -44,6 +44,8 @@ export const BOARD = { x0: -6.4, x1: 6.1, z0: -12.6, z1: HOUSE.z0 } as const;
 export const NAV_BOX = { x0: BOARD.x0, x1: BOARD.x1, z0: BOARD.z0, z1: HOUSE.z1 } as const;
 
 export const CHERRY = { x: 1.55, z: -6.55, height: 4.9, radius: 3.0 } as const;
+/** The smaller weeping cherry beside the house. */
+export const CHERRY_SMALL = { x: -5.25, z: -4.35, height: 3.2, radius: 1.75 } as const;
 
 /** Gourd-shaped pond (hyōtan-ike): two ellipse lobes joined at a waist. */
 const LOBES = [
@@ -182,6 +184,52 @@ export function pathDistance(x: number, z: number): number {
     }
   }
   return best;
+}
+
+/** Garden spots one walks to under the trees (kept clear below head height). */
+const CLEAR_SPOTS: [number, number][] = [
+  [0.35, -5.75],
+  [-0.55, -6.95],
+  [(STEPS.x0 + STEPS.x1) / 2, -4.8],
+];
+
+/**
+ * How low blossom may hang at (x, z): never through the engawa, its eave or
+ * the corridor; above head height over the paths and the spots one stands in.
+ * `margin` shrinks those clear places (where a head of that size stays clear).
+ */
+export function blossomClearance(x: number, z: number, margin = 0): number {
+  if (z > ENGAWA.z0 - 0.35 + margin && x > ENGAWA.x0 - 0.4 + margin) return 2.9; // engawa and its eave
+  if (x > CORRIDOR.x0 - 0.55 + margin && z > PAVILION.z0 - 0.4 + margin) return 3.05; // corridor and pavilion roofs
+  const head = GROUND_Y + 2.0;
+  if (pathDistance(x, z) < 0.6 - margin) return head;
+  for (const [cx, cz] of CLEAR_SPOTS) if (Math.hypot(x - cx, z - cz) < 0.75 - margin) return head;
+  return -Infinity;
+}
+
+/**
+ * Where the cherries' strands hang below head height (~1.95 m): a ring under
+ * the big tree (its middle stays clear: one can stand under it) and all of the
+ * small one. Measured on the built trees (sakura.ts), with room for a head.
+ */
+const CURTAINS = [
+  { x: CHERRY.x, z: CHERRY.z, r0: 1.2, r1: 3.6 },
+  { x: CHERRY_SMALL.x, z: CHERRY_SMALL.z, r0: 0, r1: 2.3 },
+] as const;
+/** A head, the flowers' size and their sway: closer than this to hanging blossom is in it. */
+const HEAD_MARGIN = 0.35;
+
+/**
+ * Whether a standing person's head would be in hanging blossom at (x, z)
+ * (where the owner may not teleport while immersed; the characters' own
+ * paths keep to the navigation grid).
+ */
+export function underBlossom(x: number, z: number): boolean {
+  for (const c of CURTAINS) {
+    const r = Math.hypot(x - c.x, z - c.z);
+    if (r > c.r0 && r < c.r1) return blossomClearance(x, z, HEAD_MARGIN) === -Infinity;
+  }
+  return false;
 }
 
 /** Interface of the navigation grid used for painting walkable areas. */

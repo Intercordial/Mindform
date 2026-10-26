@@ -189,6 +189,9 @@ export class CanvasSurface {
   readonly material: THREE.MeshBasicMaterial;
   private texture: THREE.Texture;
   private data: Uint8Array | null = null;
+  /** Canvas rows (top-down) that `crop` shows: the only ones `data` mode reads back. */
+  private rowFrom = 0;
+  private rows: number;
 
   constructor(
     readonly width: number,
@@ -198,6 +201,7 @@ export class CanvasSurface {
     this.canvas = document.createElement('canvas');
     this.canvas.width = width;
     this.canvas.height = height;
+    this.rows = height;
     this.g = this.canvas.getContext('2d')!;
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.setup(this.texture, anisotropy);
@@ -215,12 +219,18 @@ export class CanvasSurface {
   crop(x: number, y: number, w: number, h: number): void {
     this.texture.offset.set(x / this.width, y / this.height);
     this.texture.repeat.set(w / this.width, h / this.height);
+    this.rowFrom = Math.max(0, Math.floor(this.height - y - h));
+    this.rows = Math.min(this.height, Math.ceil(this.height - y)) - this.rowFrom;
   }
 
   /** Upload what was painted. */
   commit(): void {
     if (CANVAS_UPLOAD.mode === 'data' && !this.data) this.toData();
-    if (this.data) this.data.set(this.g.getImageData(0, 0, this.width, this.height).data);
+    if (this.data && this.rows > 0) {
+      // the shown rows only (a bubble's crop is often a small part): the readback allocates what it reads
+      const rows = this.g.getImageData(0, this.rowFrom, this.width, this.rows).data;
+      this.data.set(rows, this.rowFrom * this.width * 4);
+    }
     this.texture.needsUpdate = true;
   }
 

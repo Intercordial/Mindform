@@ -266,6 +266,8 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
       p.glow.scale.setScalar(p.glowSize * (0.9 + 0.1 * fl));
       if (p.light) {
         p.light.intensity = p.lightBase * v * nightK;
+        // by day or unlit the light costs nothing (as in room.ts; toggling recompiles shaders, but only at dusk, dawn or lighting)
+        p.light.visible = p.light.intensity > 0.01;
       }
     }
     poolMat.opacity = level * nightK * 0.75;

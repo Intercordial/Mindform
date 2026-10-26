@@ -33,6 +33,13 @@ interface LogEntry {
 const MAX_MSG = 500;
 const MAX_STACK = 1500;
 const BATCH = 20;
+/**
+ * Encoded size of one `log` batch's entries: the server keeps an event's data
+ * whole only up to 16 KB (beyond that it clips the long strings, or writes a
+ * truncation marker), so batches stay well below that. One entry is at most
+ * ~6 KB (2000 UTF-16 units of 3-byte text).
+ */
+const BATCH_BYTES = 12 * 1024;
 /** Log entries waiting to be sent; beyond this they are counted, not kept. */
 const MAX_QUEUED = 200;
 const FRAMES_EVERY_MS = 2000;
@@ -46,6 +53,8 @@ const RING = 1024;
 export function scrub(s: string): string {
   return s.replace(/token=[^&\s'"#]*/gi, 'token=…').replace(/\b(?:https?|wss?|blob):\/\/[^/\s'")]+/gi, '');
 }
+
+const utf8 = new TextEncoder();
 
 function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
@@ -334,10 +343,17 @@ export class Telemetry implements XRModule {
     this.queue.push(entry);
   }
 
-  /** At most one batch per second (called by the interval). */
+  /** At most one batch per second (called by the interval); the rest waits for the next one. */
   private flush(): void {
     if (!this.queue.length && !this.dropped) return;
-    const entries = this.queue.slice(0, BATCH);
+    const entries: LogEntry[] = [];
+    let bytes = 0;
+    for (const e of this.queue) {
+      const n = utf8.encode(JSON.stringify(e)).length + 1;
+      if (entries.length >= BATCH || (entries.length > 0 && bytes + n > BATCH_BYTES)) break;
+      entries.push(e);
+      bytes += n;
+    }
     if (this.send('log', { entries, dropped: this.dropped })) {
       this.queue.splice(0, entries.length);
       this.dropped = 0;

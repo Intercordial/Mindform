@@ -44,7 +44,7 @@ src/mindform/
   assets/             constitution.md (immutable), default organizer and mind config
 prefab/<id>/          persona prefabs (ontology seed + prefab.toml + mind.extra.toml)
 tests/                unit, integration and conformance tests (Docker-based ones skip without the image)
-scripts/              accept_m0..m5.py (fake by default, --real for paid APIs), up.sh, world_mock.py, smoke_llm.py
+scripts/              accept_m0..m6.py, accept_xr.py (fake by default, --real for paid APIs), up.sh, world_mock.py, smoke_llm.py
 web/                  three.js + three-vrm studio and pet page (TypeScript, Vite); src/xr/ the WebXR mode; e2e/ its browser test
 pet/                  Electron desktop pet (runs on the owner's laptop)
 sandbox/              Dockerfile of the minds' computer
@@ -58,10 +58,12 @@ var/  runs/           runtime state and logs (gitignored)
 
 ```
 uv sync                                  # install
-uv run pytest -q                         # all tests (offline, deterministic; the `browser` XR test needs web/dist, node, Chromium)
+uv run pytest -q                         # all tests (offline, deterministic); the `browser` XR test is skipped
+MINDFORM_BROWSER=1 uv run pytest -q tests/test_xr_browser.py   # opt-in (or -m browser): WebXR e2e in headless Chromium (~3 min; needs a fresh web/dist, node, Chromium)
 uv run ruff check src tests && uv run ruff format src tests
 uv run python scripts/accept_m0.py       # milestone acceptance with the fake backend (m0..m5)
 bash -ic 'uv run python scripts/accept_m0.py --real'   # with real APIs (keys come from ~/.bashrc)
+uv run python scripts/accept_xr.py [--no-browser]   # the owner in person (WebXR presence) over a real WebSocket, fake backend; then the browser e2e
 ./scripts/up.sh                          # the demo: three minds + studio (+ terminal chat with Sora)
 docker build -t mindform-sandbox:0.1 sandbox/   # the sandbox image (up.sh does it once)
 uv run mindform birth sora               # create a mind from prefab/sora into var/minds/sora

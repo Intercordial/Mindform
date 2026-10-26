@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WATER_Y, overWater } from '../world/plan';
+import { WATER_Y, overWater, underBlossom } from '../world/plan';
 import type { PickShape } from '../world/stage';
 import type { PickHit, Ray, XRContext, XRSurface } from './types';
 
@@ -41,8 +41,9 @@ export function copyHit(out: PickHit, src: PickHit): PickHit {
  * of characters (head sphere + body capsule, never the skinned meshes),
  * objects (the stage's analytic pick shapes, walls stopping rays) and the
  * floor (a march along the ray against `stage.floorY`, refined by bisection;
- * walkable where the nav grid is free and no character stands close). The
- * math is allocation-free; pass `out` to reuse a hit.
+ * walkable where the nav grid is free, the cherries' blossom does not hang to
+ * head height and no character stands close). The math is allocation-free;
+ * pass `out` to reuse a hit.
  */
 export class Picker {
   private readonly raycaster = new THREE.Raycaster();
@@ -131,11 +132,11 @@ export class Picker {
     return this.fill(out, kind, id, best);
   }
 
-  /** Whether the owner may stand at a floor point: on the nav grid, free, clear of characters. */
+  /** Whether the owner may stand at a floor point: on the nav grid, free, head clear of hanging blossom, clear of characters. */
   walkable(x: number, z: number): boolean {
     const view = this.ctx.view;
     const nav = view.stage.nav;
-    if (!nav.contains(x, z) || !nav.isFree(x, z)) return false;
+    if (!nav.contains(x, z) || !nav.isFree(x, z) || underBlossom(x, z)) return false;
     for (const agentId of view.agentIds) {
       const av = view.avatarOf(agentId);
       if (!av) continue;

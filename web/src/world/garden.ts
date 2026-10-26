@@ -6,7 +6,7 @@ import { MusicNotes } from './furniture';
 import { Kit, mergeStatic } from './kit';
 import { buildLanterns } from './lanterns';
 import { toon } from './materials';
-import { CHERRY, CORRIDOR, ENGAWA, GROUND_Y, KOTO, LANTERNS, PAVILION, STEPS, WATER_Y, overWater, paintGardenNav, pathDistance, type NavPainter } from './plan';
+import { CHERRY, CHERRY_SMALL, GROUND_Y, KOTO, LANTERNS, WATER_Y, blossomClearance, overWater, paintGardenNav, type NavPainter } from './plan';
 import { buildSakura } from './sakura';
 import { buildTerrain, groundHeight } from './terrain';
 import { REFLECT_LAYER, buildPond } from './water';
@@ -85,26 +85,6 @@ function buildKoto(): { group: THREE.Group; notes: MusicNotes } {
   return { group: k.group, notes };
 }
 
-/** Garden zones one walks to under the trees (kept clear below head height). */
-const CLEAR_SPOTS: [number, number][] = [
-  [0.35, -5.75],
-  [-0.55, -6.95],
-  [(STEPS.x0 + STEPS.x1) / 2, -4.8],
-];
-
-/**
- * How low blossom may hang at (x, z): never through the engawa, its eave or
- * the corridor; above head height over the paths and the spots one stands in.
- */
-function treeClearance(x: number, z: number): number {
-  if (z > ENGAWA.z0 - 0.35 && x > ENGAWA.x0 - 0.4) return 2.9; // engawa and its eave
-  if (x > CORRIDOR.x0 - 0.55 && z > PAVILION.z0 - 0.4) return 3.05; // corridor and pavilion roofs
-  const head = GROUND_Y + 2.0;
-  if (pathDistance(x, z) < 0.6) return head;
-  for (const [cx, cz] of CLEAR_SPOTS) if (Math.hypot(x - cx, z - cz) < 0.75) return head;
-  return -Infinity;
-}
-
 export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
   const group = new THREE.Group();
   group.name = 'garden';
@@ -124,13 +104,13 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
   const pond = buildPond(renderer);
   group.add(pond.group);
 
-  const tree = buildSakura({ x: CHERRY.x, z: CHERRY.z, groundY: GROUND_Y - 0.02, height: CHERRY.height, radius: CHERRY.radius, seed: 7, density: QUALITY.blossomDensity, clearance: treeClearance });
+  const tree = buildSakura({ x: CHERRY.x, z: CHERRY.z, groundY: GROUND_Y - 0.02, height: CHERRY.height, radius: CHERRY.radius, seed: 7, density: QUALITY.blossomDensity, clearance: blossomClearance });
   group.add(tree.group);
   reflect(tree.group);
   footprints.push({ x: CHERRY.x, z: CHERRY.z, r: tree.trunkRadius + 0.15 });
   // a smaller weeping cherry beside the house
-  const t2 = { x: -5.25, z: -4.35 };
-  const tree2 = buildSakura({ x: t2.x, z: t2.z, groundY: groundHeight(t2.x, t2.z) - 0.02, height: 3.2, radius: 1.75, seed: 19, density: 0.5 * QUALITY.blossomDensity, clearance: treeClearance });
+  const t2 = CHERRY_SMALL;
+  const tree2 = buildSakura({ x: t2.x, z: t2.z, groundY: groundHeight(t2.x, t2.z) - 0.02, height: t2.height, radius: t2.radius, seed: 19, density: 0.5 * QUALITY.blossomDensity, clearance: blossomClearance });
   group.add(tree2.group);
   reflect(tree2.group);
   footprints.push({ x: t2.x, z: t2.z, r: tree2.trunkRadius + 0.1 });

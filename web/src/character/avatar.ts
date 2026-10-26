@@ -183,6 +183,10 @@ export class Avatar {
   private gestures = new GesturePlayer();
   private readonly walkSpeed: number;
 
+  // rendering cost (XR steps these down)
+  private outlines = true;
+  private castsShadow = true;
+
   constructor(loaded: LoadedVRM, opts: AvatarOptions = {}) {
     this.vrm = loaded.vrm;
     this.isPlaceholder = loaded.isFallback || /placeholder/.test(loaded.url);
@@ -376,6 +380,29 @@ export class Avatar {
   /** Busy hands: typing at the desk or playing the keyboard (only visible in those hand modes). */
   setHandsBusy(busy: boolean): void {
     this.handsBusy = busy;
+  }
+
+  /**
+   * Toon outlines on or off. MToon draws them as a second hull of every mesh,
+   * in each eye and in the shadow map, so they cost as much as the body.
+   */
+  setOutlines(on: boolean): void {
+    if (this.outlines === on) return;
+    this.outlines = on;
+    this.vrm.scene.traverse((o) => {
+      const mats = (o as THREE.Mesh).material;
+      if (!Array.isArray(mats)) return;
+      for (const m of mats) if ((m as THREE.Material & { isOutline?: boolean }).isOutline) m.visible = on;
+    });
+  }
+
+  /** Whether the body casts real shadows (the blob shadow under the feet stays either way). */
+  setCastShadow(on: boolean): void {
+    if (this.castsShadow === on) return;
+    this.castsShadow = on;
+    this.vrm.scene.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) o.castShadow = on;
+    });
   }
 
   /** World position slightly above the head, for anchoring bubbles and tags. */

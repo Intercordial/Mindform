@@ -12,12 +12,15 @@ the addressing of the owner's speech (`mindform.presence`, `mindform.xr`).
   presence only on a semantic change (arrived, left, changed area, came close,
   stepped away, looked at this mind for a while, gestured at it), built from
   validated ids only, on bounded `latest` streams (gestures: a small
-  `keep_all` buffer), as text without coordinates; its observation names the
-  area, the nearest place, a rounded distance and whom the owner faces.
+  `keep_all` buffer), as text without coordinates. Arrivals, area changes and
+  its observation name the area and the nearest place of that area (the owner
+  is near it within 2 m, else a few metres from it); the observation also
+  gives a rounded distance and whom the owner faces.
 - **[R-2]** At most one viewer owns the owner's body: the first one that
-  reports being immersed. Another viewer cannot take it over; the body ends
-  when its viewer leaves immersion or disconnects (or the world stops), and
-  only the owning viewer may point or gesture. A malformed message (wrong
+  reports being immersed. Another viewer cannot take it over while it lasts;
+  the body ends when its viewer leaves immersion, disconnects or has sent no
+  sample for 15 s (viewers send one at least every 5 s), or the world stops,
+  and only the owning viewer may point or gesture. A malformed message (wrong
   types, non-finite or out-of-range numbers, unknown ids, unbounded strings,
   invalid JSON) is ignored without closing the connection, and presence input
   is rate-limited per connection (token buckets per message kind).
@@ -40,7 +43,10 @@ the addressing of the owner's speech (`mindform.presence`, `mindform.xr`).
   and the perceptions of owner speech are exactly those of W-2 and V-1 (hints
   are ignored, no notes).
 - **[R-7]** Viewer telemetry (`xr_debug`, debug pages only) is written only
-  under `runs/xr/` (one JSONL file per day), bounded per message (oversized
-  data is replaced by a truncation marker), per connection (rate) and per day
-  (file size), with known secrets redacted; it never reaches a mind or another
-  viewer. Debug pages are told when a new viewer build is on disk.
+  under `runs/xr/` (one JSONL file per day, deleted after 14 days), bounded
+  per message (the long strings of oversized data are clipped, or the data is
+  replaced by a truncation marker when that is not enough), per connection
+  (rate, and at most a quarter of a day's bytes) and per day (file size; the
+  first time a bound is hit a warning is logged), with known secrets redacted;
+  it never reaches a mind or another viewer. Debug pages are told when a new
+  viewer build is on disk.

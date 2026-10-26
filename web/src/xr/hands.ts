@@ -79,6 +79,9 @@ export class XRHands implements XRModule {
     const factory = new XRHandModelFactory();
     for (let i = 0; i < 2; i++) {
       const hand = ctx.renderer.xr.getHand(i);
+      // the factory builds a new primitive model on every connect and only clears it on disconnect:
+      // free its sphere and instance buffers first (listeners run in order: this one before the factory's)
+      hand.addEventListener('disconnected', () => this.release(this.models[i]));
       const model = factory.createHandModel(hand, 'spheres');
       hand.add(model);
       this.hands.push(hand);
@@ -127,6 +130,17 @@ export class XRHands implements XRModule {
         tracker.reset();
         this.ctx.presence.gesture('wave');
       }
+    }
+  }
+
+  /** GPU resources of a hand's primitive model (its shared material stays). */
+  private release(model: THREE.Object3D | undefined): void {
+    for (const child of model?.children ?? []) {
+      const mesh = child as THREE.InstancedMesh;
+      if (!mesh.isInstancedMesh) continue;
+      mesh.geometry.dispose();
+      if (mesh.material !== this.material) (mesh.material as THREE.Material).dispose();
+      mesh.dispose();
     }
   }
 

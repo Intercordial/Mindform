@@ -106,10 +106,18 @@ to point at it; a notebook panel shows the conversation and has the buttons.
 Design: `docs/design/XR.md`; user guide: `docs/GUIDE.md` §2c.
 
 End-to-end test (headless Chromium with IWER emulating a Vision-Pro-like
-headset, against a running world server): `node e2e/xr.mjs --base
-http://127.0.0.1:8770/ --out ../runs/xr/shots`. The Python test
-`tests/test_xr_browser.py` starts a world and runs it. IWER and playwright-core
-are devDependencies used only there (never imported from `src/`).
+headset), from the repository root: `MINDFORM_BROWSER=1 uv run pytest -q
+tests/test_xr_browser.py` (opt-in: a plain `uv run pytest` skips it, `-m
+browser` selects it too). It starts an in-process world on a free port, whose
+three minds only collect what they perceive, runs `e2e/xr.mjs --base <that
+URL> --out <dir>` against it and asserts on what the page, the server and the
+minds saw; screenshots go to `runs/xr/shots/`. Build first (`npm run build`):
+the test fails when `dist/` is older than its sources. Never run `e2e/xr.mjs`
+against the live world (`mindform up`, `scripts/up.sh`): it speaks, points
+and pinches as the owner, so the minds would wake on words nobody said (paid
+calls) and remember them; that is why it has no default `--base`. IWER and
+playwright-core are devDependencies used only there (never imported from
+`src/`).
 
 ## Layout
 

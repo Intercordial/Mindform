@@ -61,6 +61,8 @@ export class VoiceInput {
   /** A microphone stream kept open while immersed (`warmUp`): sessions record from clones of it. */
   private warm: MediaStream | null = null;
   private warming: Promise<boolean> | null = null;
+  /** Push-to-talk pressed again while the last one is still winding down: it starts as soon as that one ends. */
+  private pressPending = false;
 
   constructor(private readonly opts: VoiceInputOptions) {}
 
@@ -183,6 +185,7 @@ export class VoiceInput {
   private shutDown(): void {
     this.releaseWarm();
     this.handsFree = false;
+    this.pressPending = false;
     window.clearTimeout(this.restartTimer);
     const s = this.session;
     if (s) {
@@ -191,14 +194,20 @@ export class VoiceInput {
     }
   }
 
-  /** Push-to-talk pressed. */
+  /** Push-to-talk pressed (during the last one's tail or stop it waits for that to end, see `finish`). */
   press(): void {
-    if (this.handsFree || this.session) return;
+    if (this.handsFree) return;
+    const s = this.session;
+    if (s) {
+      if (s.mode === 'ptt' && s.stopRequested) this.pressPending = true;
+      return;
+    }
     void this.start('ptt');
   }
 
   /** Push-to-talk released: keep a short tail, then stop (pending text is finalized). */
   release(): void {
+    this.pressPending = false; // released before it could start
     const s = this.session;
     if (!s || s.mode !== 'ptt' || s.stopRequested) return;
     s.stopRequested = true;
@@ -352,6 +361,14 @@ export class VoiceInput {
     s.stream = null;
     if (this.session === s) this.session = null;
     this.opts.onState('idle', null);
+    if (this.pressPending && !this.session) {
+      // a push-to-talk pressed while this one wound down (its finals have gone out above)
+      this.pressPending = false;
+      if (!this.handsFree && this.enabled) {
+        void this.start('ptt');
+        return;
+      }
+    }
     if (this.handsFree && this.enabled && !(s.mode === 'handsfree' && s.stopRequested)) {
       if (this.failures >= 3) {
         this.handsFree = false;

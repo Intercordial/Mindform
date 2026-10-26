@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { MediaControls } from '../media/media-controls';
 import type { ClientMsg } from '../protocol';
-import { QUALITY, XRFrameBudget, stepDownXR, xrQuality, type RuntimeQuality } from '../world/quality';
+import { QUALITY, XRFrameBudget, stepDownXR, xrQuality, type XRQuality } from '../world/quality';
 import type { WorldView } from '../world/world-view';
 import { XRAudio } from './audio';
 import { XRHands } from './hands';
@@ -121,7 +121,7 @@ export class XRMode {
    * module that throws is logged once and does not stop the frame.
    */
   update(dt: number, now: number, frame: XRFrame | undefined): void {
-    this.rig.beginFrame();
+    this.rig.beginFrame(frame);
     const mods = this.modules;
     for (let i = 0; i < mods.length; i++) {
       const m = mods[i];
@@ -201,20 +201,23 @@ export class XRMode {
 }
 
 /**
- * The stage while immersed: the XR runtime quality (with its frame budget),
- * the roof on as a ceiling, the light blend and the characters' "away" tags
- * from where the owner stands, point sprites sized for the eye's viewport.
- * The page restores its own view blend, area and pixel scale when the
- * session ends (`main.ts` `onEnd`).
+ * The stage while immersed: the XR runtime quality (with its frame budget,
+ * including the characters' outlines and shadows), the roof on as a ceiling,
+ * the light blend and the characters' "away" tags from where the owner
+ * stands, point sprites sized for the eye's viewport. The page restores its
+ * own view blend, area and pixel scale when the session ends (`main.ts`
+ * `onEnd`); the characters are drawn in full again.
  */
 class XRStageControl implements XRModule {
   /** The runtime quality while immersed (null outside a session). */
-  quality: RuntimeQuality | null = null;
+  quality: XRQuality | null = null;
   private readonly budget: XRFrameBudget;
   private blend = -1;
   private applied = -1;
   private area = '';
   private pixelScaled = false;
+  /** Seconds until the characters are checked again (models still loading). */
+  private charactersIn = 0;
 
   constructor(private readonly ctx: XRContext) {
     this.budget = new XRFrameBudget((median, reference) => {
@@ -223,6 +226,7 @@ class XRStageControl implements XRModule {
       if (!q || !step) return false;
       console.info(`[quality] XR frames are slow (median ${median.toFixed(1)} ms, display ${reference.toFixed(1)} ms): ${step}`);
       this.ctx.view.stage.setQuality(q);
+      this.drawCharacters(q.outlines, q.characterShadows);
       return true;
     });
   }
@@ -241,6 +245,7 @@ class XRStageControl implements XRModule {
     const stage = this.ctx.view.stage;
     stage.setRoofOverride(null);
     stage.setQuality(QUALITY);
+    this.drawCharacters(true, true);
   }
 
   stageChanged(): void {
@@ -254,6 +259,12 @@ class XRStageControl implements XRModule {
   update(dt: number, now: number): void {
     if (!this.quality) return;
     this.budget.frame(now);
+    this.charactersIn -= dt;
+    if (this.charactersIn <= 0) {
+      // a model that loaded since is drawn like the others (nothing to do when they all are)
+      this.charactersIn = 1;
+      this.drawCharacters(this.quality.outlines, this.quality.characterShadows);
+    }
     const stage = this.ctx.view.stage;
     if (!this.pixelScaled) {
       // fireflies: point size scales with half the eye's viewport height (known from the first posed frame)
@@ -282,5 +293,16 @@ class XRStageControl implements XRModule {
     if (this.quality) stage.setQuality(this.quality);
     stage.setRoofOverride(1);
     this.pixelScaled = false;
+    this.charactersIn = 0;
+  }
+
+  /** The characters' toon outlines and real shadows on or off. */
+  private drawCharacters(outlines: boolean, shadows: boolean): void {
+    const view = this.ctx.view;
+    for (const id of view.agentIds) {
+      const av = view.avatarOf(id);
+      av?.setOutlines(outlines);
+      av?.setCastShadow(shadows);
+    }
   }
 }

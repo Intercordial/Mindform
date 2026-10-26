@@ -32,14 +32,14 @@ const ICON = `<svg class="hud-xr-icon" viewBox="0 0 24 16" aria-hidden="true"><p
  * `requestSession` needs a live user activation, so nothing is awaited before
  * it: when the microphone is not open yet (its permission prompt), the first
  * click only prepares the media and asks for a second click; without voice
- * input one click turns the sound on and enters.
+ * input one click turns the sound on and enters. Every entry is prepared
+ * afresh: the media side closes the warm microphone when a session ends, or
+ * when no session followed the preparation for a while.
  */
 export class XRSessionControl {
   readonly button: HTMLButtonElement;
   private readonly label: HTMLElement;
   private state: ButtonState = 'idle';
-  /** One preparation per page: the click after it enters even if a permission was refused. */
-  private prepared = false;
   /** `sessionstart` seen (three also fires `sessionend` for a session that never started). */
   private started = false;
   private errorTimer = 0;
@@ -81,6 +81,10 @@ export class XRSessionControl {
         console.error('[xr] session end failed:', err);
       }
     });
+    // the preparation lapsed (the warm microphone was closed again): the next click prepares again
+    ctx.media.onChange(() => {
+      if (this.state === 'ready' && !ctx.media.immersiveReady) this.setState('idle');
+    });
     void this.detect();
     navigator.xr?.addEventListener('devicechange', () => void this.detect());
   }
@@ -119,8 +123,8 @@ export class XRSessionControl {
       return;
     }
     if (this.state === 'preparing' || this.state === 'starting' || this.state === 'unavailable') return;
-    if (!this.prepared && !this.ctx.media.immersiveReady) {
-      this.prepared = true;
+    // ready after a preparation, even one whose permission was refused (this click enters); not after a session or once the warm microphone closed
+    if (!this.ctx.media.immersiveReady) {
       if (!this.ctx.media.voiceEnabled) {
         // only audio to start (no prompt to wait for): it starts synchronously inside this click, and so does the session
         this.hooks.prepare().catch((err) => console.warn('[xr] preparing audio failed:', err));

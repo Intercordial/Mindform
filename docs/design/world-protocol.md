@@ -128,8 +128,11 @@ Rules on the server:
 
 - **One body.** The first connection that sends a valid `presence` with
   `xr: true` owns the owner's body; others are ignored until it ends (that
-  connection sends `xr: false`, disconnects, or the server stops). Only the
-  owning connection may `point`, `gesture` or give `voice` hints.
+  connection sends `xr: false`, disconnects, sends no valid `presence` for
+  15 s, or the server stops). A silent owner is noticed even while its socket
+  still looks open (a half-open connection after a network drop), so the
+  page's next connection can take the body back. Only the owning connection
+  may `point`, `gesture` or give `voice` hints.
 - **Validation.** Numbers must be finite with |v| ≤ 100, `pos` exactly three
   numbers, `area` a known area id, `target` / `to` known ids (at most 64
   characters); an unknown `facing` counts as `null`. Anything malformed
@@ -144,12 +147,18 @@ Rules on the server:
   pinch, else the last facing). Without a body every hint is ignored.
 - **Presence perceptions** (`presence.near`, `presence.attention`,
   `presence.gesture`) carry no coordinates: arrival, leaving and area changes
-  (stable for 1 s) go to every mind; close (≤ 1.8 m) / away (> 2.6 m), looking
-  at a mind (facing it ≥ 2 s, at most every 30 s) and gestures (at most every
-  20 s per mind; the only ones that wake) go to the mind concerned.
+  (stable for 1 s, naming the nearest zone of the area: "near" it within 2 m,
+  else "a few metres from" it) go to every mind; close (≤ 1.8 m) / away
+  (> 2.6 m), looking at a mind (facing it ≥ 2 s, at most every 30 s) and
+  gestures (at most every 20 s per mind; the only ones that wake) go to the
+  mind concerned.
 - **Telemetry** is appended to `runs/xr/<YYYY-MM-DD>.jsonl` as
   `{ts, viewer, event, data}` (`viewer`: a short random id per connection;
-  `data` over 16 KB is replaced by `{"truncated": true, "bytes": n}`; at most
-  50 MB per day; known secrets redacted). It is never forwarded to minds or
-  other viewers. While a debug page is connected the server polls
-  `index.html` every 2 s and sends `reload` once a changed build has settled.
+  `data` over 16 KB has its long strings clipped, to 4096 characters, then
+  2048, … down to 64, until it fits, else it is replaced by
+  `{"truncated": true, "bytes": n}`; at most 50 MB per day and 12.5 MB per
+  viewer per day, with a warning in the server log the first time either is
+  reached; day files older than 14 days are deleted; known secrets
+  redacted). It is never forwarded to minds or other viewers. While a debug
+  page is connected the server polls `index.html` every 2 s and sends
+  `reload` once a changed build has settled.

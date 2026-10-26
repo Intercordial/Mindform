@@ -160,7 +160,8 @@ export class Presence implements PresenceApi, XRModule {
   }
 
   update(): void {
-    if (!this.active) return;
+    // no head yet: the body the minds first hear of is where the owner was placed, not the rig's origin
+    if (!this.active || !this.ctx.rig.posed) return;
     const t = performance.now();
     this.track(t);
     this.glance(t);

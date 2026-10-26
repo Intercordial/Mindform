@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import { backdropFor } from '../daylight';
 import type { XRContext, XRModule } from './types';
 
-/** Equirect canvas size (2:1). Stars stay small at about 5.7 texels per degree. */
+/**
+ * Equirect canvas size (2:1) when stars show: they stay small at about 5.7
+ * texels per degree. A plain gradient (by day) is painted at half, which looks
+ * the same: three turns the background into a cube map with faces as tall as
+ * the canvas (colour and depth), about 56 MB of GPU memory at full size and
+ * 14 MB at half, made afresh on each repaint.
+ */
 const W = 2048;
 const H = 1024;
 /** Repaint when the daylight moved this much, at most this often (ms). */
@@ -83,9 +89,17 @@ export class XRSky implements XRModule {
     const top = rgb(b.top);
     const low = rgb(b.bottom);
     const below = mix(low, [0, 0, 0], 0.38);
+    const night = 1 - THREE.MathUtils.smoothstep(d, 0.06, 0.32);
+    const stars = night > 0.01;
+    const w = stars ? W : W / 2;
+    const h = stars ? H : H / 2;
+    if (this.canvas.width !== w) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
     const g = this.canvas.getContext('2d')!;
-    // rows: zenith (0) .. horizon (H/2) .. nadir (H)
-    const grad = g.createLinearGradient(0, 0, 0, H);
+    // rows: zenith (0) .. horizon (h/2) .. nadir (h)
+    const grad = g.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, css(top));
     grad.addColorStop(0.2, css(mix(top, low, 0.3)));
     grad.addColorStop(0.4, css(mix(top, low, 0.75)));
@@ -93,10 +107,9 @@ export class XRSky implements XRModule {
     grad.addColorStop(0.56, css(mix(low, below, 0.5)));
     grad.addColorStop(1, css(below));
     g.fillStyle = grad;
-    g.fillRect(0, 0, W, H);
-    const night = 1 - THREE.MathUtils.smoothstep(d, 0.06, 0.32);
-    if (night > 0.01) this.stars(g, night);
-    // the background's cube map is converted once per texture: a new texture per repaint
+    g.fillRect(0, 0, w, h);
+    if (stars) this.stars(g, night);
+    // the background's cube map is converted once per texture: a new texture per repaint (disposing the old one frees its cube map)
     const old = this.texture;
     const tex = new THREE.CanvasTexture(this.canvas);
     tex.mapping = THREE.EquirectangularReflectionMapping;
@@ -115,7 +128,7 @@ export class XRSky implements XRModule {
     if (this.ctx.debug) console.info(`[xr] sky painted (#${this.repaints}, daylight ${d.toFixed(2)})`);
   }
 
-  /** A fixed field of stars over the upper half, widened toward the zenith (equirect stretch), faint near the horizon. */
+  /** A fixed field of stars over the upper half (of the full-size canvas), widened toward the zenith (equirect stretch), faint near the horizon. */
   private stars(g: CanvasRenderingContext2D, night: number): void {
     let seed = 11;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);

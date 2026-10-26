@@ -7,19 +7,28 @@ import { CanvasSurface, INK, YOU, breakLines, charWidth, ensureFont, font, mixCo
 import type { Telemetry } from './telemetry';
 import type { PointerPhase, XRContext, XRModule, XRSurface } from './types';
 
-/** The notebook: 0.56 x 0.36 m, ahead of and below the eyes, a little to the left. */
-const SIZE_W = 0.56;
-const SIZE_H = 0.36;
-const AHEAD = 0.55;
-const BELOW = 0.4;
-const LEFT = THREE.MathUtils.degToRad(22);
-/** It comes back when it has been out of view this long, or the owner moved away from it. */
-const OUT_OF_VIEW = THREE.MathUtils.degToRad(50);
+/**
+ * The notebook: 0.40 x 0.26 m, 0.6 m ahead of the eyes (0.75 m away, 30
+ * degrees wide), 0.45 m below them and 28 degrees to the left: below the
+ * characters and clear of the floor straight ahead (where a teleport pinch
+ * looks at any distance), read with a glance down. A canvas pixel is about a
+ * headset pixel there.
+ */
+const SIZE_W = 0.4;
+const SIZE_H = (SIZE_W * 9) / 14;
+const AHEAD = 0.6;
+const BELOW = 0.45;
+const LEFT = THREE.MathUtils.degToRad(28);
+/**
+ * It comes back when it has been out of view this long (it rests ~45 degrees
+ * off a level line of sight: past this the owner turned ~16 degrees away from
+ * it), or the owner moved away from it. A teleport, spawn or snap turn puts it
+ * back at once.
+ */
+const OUT_OF_VIEW = THREE.MathUtils.degToRad(55);
 const OUT_OF_VIEW_MS = 2000;
 const LEFT_BEHIND_M = 1.6;
 const GLIDE_TAU = 0.16;
-/** Right after the session starts the rig still moves to its spawn point: jumps snap instead of gliding. */
-const SETTLE_MS = 1500;
 const W = 1024;
 const H = Math.round((W * SIZE_H) / SIZE_W);
 const REPAINT_MS = 100;
@@ -73,7 +82,10 @@ export class XRPanel implements XRModule, XRSurface {
   private readonly surface: CanvasSurface;
   private active = false;
   private placed = false;
-  private startedAt = 0;
+  /** Where the rig stood when the panel was last placed (x, z, yaw): it jumps along when the rig jumps. */
+  private rigX = 0;
+  private rigZ = 0;
+  private rigYaw = 0;
   private gliding = false;
   private outSince = 0;
   private dirty = true;
@@ -116,7 +128,6 @@ export class XRPanel implements XRModule, XRSurface {
   start(): void {
     this.active = true;
     this.placed = false;
-    this.startedAt = performance.now();
     this.page = 'talk';
     this.connection = this.ctx.feed.connection;
     this.unsubscribe = [
@@ -220,12 +231,18 @@ export class XRPanel implements XRModule, XRSurface {
 
   private place(t: number, dt: number): void {
     const mesh = this.mesh;
-    const settling = t - this.startedAt < SETTLE_MS;
-    if (!this.placed || (settling && mesh.position.distanceTo(this.ctx.rig.headPosition(this.head)) > LEFT_BEHIND_M)) {
+    const rig = this.ctx.rig.group;
+    // floor following only changes the rig's height; a teleport, a spawn or a snap turn moves or turns it
+    if (!this.placed || rig.position.x !== this.rigX || rig.position.z !== this.rigZ || rig.rotation.y !== this.rigYaw) {
       this.targetPose();
       mesh.position.copy(this.target);
       mesh.quaternion.copy(this.aim.quaternion);
       this.placed = true;
+      this.gliding = false;
+      this.outSince = 0;
+      this.rigX = rig.position.x;
+      this.rigZ = rig.position.z;
+      this.rigYaw = rig.rotation.y;
       return;
     }
     const head = this.ctx.rig.headPosition(this.head);
@@ -554,7 +571,7 @@ export class XRPanel implements XRModule, XRSurface {
     g.font = font(24, 700);
     g.fillStyle = talking ? YOU : INK;
     if (left) g.fillText(left, PAD, STATUS_Y);
-    g.font = font(22);
+    g.font = font(24);
     g.fillStyle = 'rgba(43, 42, 76, 0.62)';
     g.textAlign = 'right';
     g.fillText(right, W - PAD - 8, STATUS_Y);

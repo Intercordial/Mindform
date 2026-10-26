@@ -21,6 +21,8 @@ export interface RuntimeQuality {
   reflectSamples: number;
   petals: number;
   fireflies: number;
+  /** Whether the cherry trees cast shadows (their dappled shade on the lawn; alpha-tested, so costly). */
+  treeShadows: boolean;
 }
 
 export interface Quality extends RuntimeQuality {
@@ -36,10 +38,10 @@ export interface Quality extends RuntimeQuality {
 }
 
 const PROFILES: Record<QualityLevel, Omit<Quality, 'level' | 'forced'>> = {
-  high: { dprCap: 2, shadowSize: 2048, reflectScale: 0.4, reflectSamples: 2, petals: 1500, fireflies: 46, lanternLights: 3, fairyFills: true, blossomDensity: 1 },
-  low: { dprCap: 1.5, shadowSize: 1024, reflectScale: 0.22, reflectSamples: 0, petals: 600, fireflies: 24, lanternLights: 1, fairyFills: false, blossomDensity: 0.72 },
+  high: { dprCap: 2, shadowSize: 2048, reflectScale: 0.4, reflectSamples: 2, petals: 1500, fireflies: 46, treeShadows: true, lanternLights: 3, fairyFills: true, blossomDensity: 1 },
+  low: { dprCap: 1.5, shadowSize: 1024, reflectScale: 0.22, reflectSamples: 0, petals: 600, fireflies: 24, treeShadows: true, lanternLights: 1, fairyFills: false, blossomDensity: 0.72 },
   // only reached by stepping down at run time (build-time parts stay as built)
-  minimal: { dprCap: 1, shadowSize: 512, reflectScale: 0, reflectSamples: 0, petals: 300, fireflies: 12, lanternLights: 1, fairyFills: false, blossomDensity: 0.72 },
+  minimal: { dprCap: 1, shadowSize: 512, reflectScale: 0, reflectSamples: 0, petals: 300, fireflies: 12, treeShadows: true, lanternLights: 1, fairyFills: false, blossomDensity: 0.72 },
 };
 
 /** Phones, tablets and small screens: a coarse pointer or a small screen. */
@@ -109,13 +111,21 @@ export function xrFramebufferScale(param: string | null): number {
   return Number.isFinite(v) && v > 0 ? Math.min(1, Math.max(0.5, v)) : XR_FRAMEBUFFER_SCALE;
 }
 
+/** The immersive runtime quality: the stage's settings plus how the characters are drawn (applied by the XR mode). */
+export interface XRQuality extends RuntimeQuality {
+  /** The characters' toon outlines: MToon draws a second hull of every mesh, in both eyes and in the shadow map. */
+  outlines: boolean;
+  /** Whether the characters cast real shadows (off: only the soft blob shadow under their feet). */
+  characterShadows: boolean;
+}
+
 /**
  * The runtime quality while immersed, from the page's profile: both eyes are
  * rendered every frame at a high resolution, so the reflection pass is off
  * (on at 0.3 only with `?quality=high`), shadows are 1024 and there are fewer
  * particles. The pixel ratio cap does not apply (the XR layer has its own size).
  */
-export function xrQuality(base: Quality): RuntimeQuality {
+export function xrQuality(base: Quality): XRQuality {
   return {
     dprCap: base.dprCap,
     shadowSize: Math.min(base.shadowSize, 1024),
@@ -123,14 +133,37 @@ export function xrQuality(base: Quality): RuntimeQuality {
     reflectSamples: 0,
     petals: Math.round(base.petals * 0.5),
     fireflies: Math.round(base.fireflies * 0.6),
+    treeShadows: base.treeShadows,
+    outlines: true,
+    characterShadows: true,
   };
 }
 
-/** One step down of the XR runtime quality (reflection off, then shadows 512, then fewer particles); null at the bottom. */
-export function stepDownXR(q: RuntimeQuality): string | null {
+/**
+ * One step down of the XR runtime quality, the biggest saving first; null at
+ * the bottom. Per frame (both eyes and the shadow map) in the garden with the
+ * three characters, about 900k triangles and 280 draw calls at the start: the
+ * reflection is a whole extra scene per eye; the outlines are about 240k
+ * triangles and 55 calls; the characters' shadows 80k and 20 more; the trees'
+ * shadows 90k (alpha-tested); a 512 shadow map saves fill rate only; the
+ * particles a few thousand (docs/design/XR.md §7).
+ */
+export function stepDownXR(q: XRQuality): string | null {
   if (q.reflectScale > 0) {
     q.reflectScale = 0;
     return 'reflection off';
+  }
+  if (q.outlines) {
+    q.outlines = false;
+    return 'outlines off';
+  }
+  if (q.characterShadows) {
+    q.characterShadows = false;
+    return 'character shadows off';
+  }
+  if (q.treeShadows) {
+    q.treeShadows = false;
+    return 'tree shadows off';
   }
   if (q.shadowSize > 512) {
     q.shadowSize = 512;
@@ -144,13 +177,25 @@ export function stepDownXR(q: RuntimeQuality): string | null {
   return null;
 }
 
+/** The display rate taken when the session reports none: visionOS shows immersive pages at 90 Hz and has no frame-rate API. */
+export const XR_ASSUMED_HZ = 90;
+
+/**
+ * A window's median frame interval above this many display intervals is slow.
+ * On a display paced by vsync a missed frame doubles the interval, so any factor
+ * between 1 and 2 sees the same; 1.6 also leaves alone a 60 Hz display that
+ * reports no rate (taken as 90 Hz).
+ */
+export const XR_SLOW_FACTOR = 1.6;
+
 /**
  * Watches XR frame intervals: after a settling time, the median of each
- * window of frames is compared with the shortest stable interval seen (the
- * display's own rate: the 10th percentile of a window, or the session's
- * nominal frame rate where the browser reports one). A median above 1.5x that
- * asks to step down; `onSlow` returns false when there is nothing left to drop.
- * The framebuffer scale cannot change during a session, so it is not a step.
+ * window of frames is compared with the display's frame interval (the
+ * session's nominal frame rate, else `XR_ASSUMED_HZ`; lowered to the shortest
+ * stable interval seen, the 10th percentile of a window, if the display turns
+ * out faster). A median above `XR_SLOW_FACTOR` times that asks to step down;
+ * `onSlow` returns false when there is nothing left to drop. The framebuffer
+ * scale cannot change during a session, so it is not a step.
  */
 export class XRFrameBudget {
   private readonly samples = new Float64Array(150);
@@ -162,12 +207,13 @@ export class XRFrameBudget {
 
   constructor(private readonly onSlow: (median: number, reference: number) => boolean) {}
 
-  /** Session start (`now` on the frame clock): settle 5 s before judging. */
+  /** Session start (`now` on the frame clock), with the session's nominal frame rate if it reports one: settle 5 s before judging. */
   start(now: number, nominalHz?: number): void {
     this.n = 0;
     this.last = 0;
     this.waitUntil = now + 5000;
-    this.reference = nominalHz && nominalHz > 0 ? 1000 / nominalHz : Infinity;
+    // not from measurement alone: a session slow from its first frame would take its own rate for the display's
+    this.reference = 1000 / (nominalHz && nominalHz > 0 ? nominalHz : XR_ASSUMED_HZ);
   }
 
   stop(): void {
@@ -186,7 +232,7 @@ export class XRFrameBudget {
     this.sorted.sort();
     const median = this.sorted[this.sorted.length >> 1];
     this.reference = Math.min(this.reference, this.sorted[Math.floor(this.sorted.length * 0.1)]);
-    if (median <= 1.5 * this.reference) return;
+    if (median <= XR_SLOW_FACTOR * this.reference) return;
     // let a new level settle (shadow maps, shaders) before judging it
     this.waitUntil = now + 3000;
     if (!this.onSlow(median, this.reference)) this.waitUntil = Infinity;

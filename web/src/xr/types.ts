@@ -66,6 +66,8 @@ export interface XRSurface {
 /** The owner's body in the world: a rig that carries the XR camera and the input sources. */
 export interface PlayerRig {
   readonly group: THREE.Group;
+  /** This session's first viewer pose arrived (set at the start of that frame): the head and the spawn are real. */
+  readonly posed: boolean;
   /** Head position in world space (fresh for this frame). */
   headPosition(out: THREE.Vector3): THREE.Vector3;
   /** Horizontal-ish forward of the head in world space (normalised, full 3D). */

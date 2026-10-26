@@ -58,7 +58,7 @@ class PresenceEnv(Env):
         body = w.xr.body
         if body is None:
             return None
-        where = self._where(body.area, body.zone)
+        where = self._where(body.area, body.zone, body.nearest)
         me, spot = w.agents.get(self.agent_id), w.xr.spots().get(self.agent_id)
         parts = [f"Your owner {w.owner} is here in person (VR headset), {where}"]
         if me is not None and spot is not None and spot.pos is not None and spot.area == body.area:
@@ -84,7 +84,7 @@ class PresenceEnv(Env):
     def presence(self, ev: PresenceEvent) -> None:
         if self.ctx is None or ev.agent not in (None, self.agent_id):
             return
-        owner, where = self.world.owner, self._where(ev.area, ev.zone)
+        owner, where = self.world.owner, self._where(ev.area, ev.zone, ev.nearest)
         if ev.type == "arrived":
             stream, text = "near", f"{owner} stepped into the world in person (VR headset), {where}."
         elif ev.type == "area_changed":
@@ -104,10 +104,14 @@ class PresenceEnv(Env):
         self.emit(stream, ev.type, {"text": text, "sender": "owner", "sender_name": owner},
                   trust=Trust.OWNER, modality=Modality.EVENT)  # fmt: skip
 
-    def _where(self, area: str | None, zone: str | None) -> str:
-        """'in the spring garden, near pond (By the koi pond)' — words and ids, never coordinates."""
+    def _where(self, area: str | None, zone: str | None, nearest: str | None = None) -> str:
+        """'in the spring garden, near pond (By the koi pond)' within 2 m of a place, else the nearest place of the
+        area: 'in the spring garden, a few metres from bridge (On the arched bridge)' — words and ids, never
+        coordinates."""
         w = self.world
         out = f"in the {w.area_label(area).lower()}" if area else "in the world"
         if zone and zone in w.zones:
             out += f", near {zone} ({w.zones[zone].get('label', zone)})"
+        elif nearest and nearest in w.zones:
+            out += f", a few metres from {nearest} ({w.zones[nearest].get('label', nearest)})"
         return out

@@ -49,13 +49,15 @@ RATES: dict[str, tuple[float, float]] = {
 @dataclass(frozen=True)
 class OwnerBody:
     """The owner's head in the world: area id, position (m, world space), yaw (rad), the agent the head faces
-    (validated id or None) and the nearest zone of that area (derived from the layout)."""
+    (validated id or None), the zone of that area the owner is near (within ZONE_RADIUS_M) and the nearest zone
+    of that area at any distance (both derived from the layout)."""
 
     area: str
     pos: Vec3
     yaw: float
     facing: str | None = None
     zone: str | None = None
+    nearest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,13 +70,14 @@ class Spot:
 
 @dataclass(frozen=True)
 class PresenceEvent:
-    """A semantic change: arrived / left / area_changed (area, zone; for every mind), near / far / attention (for
-    `agent`), gesture (`kind`, for `agent`)."""
+    """A semantic change: arrived / left / area_changed (area, zone, nearest; for every mind), near / far /
+    attention (for `agent`), gesture (`kind`, for `agent`)."""
 
     type: str
     agent: str | None = None
     area: str | None = None
     zone: str | None = None
+    nearest: str | None = None
     kind: str | None = None
 
 
@@ -185,11 +188,12 @@ class PresenceTracker:
     _last_gesture: dict[str, float] = field(default_factory=dict)
 
     def update(self, body: OwnerBody, agents: Mapping[str, Spot], now: float) -> list[PresenceEvent]:
-        body = replace(body, zone=self.places.zone_near(body.area, body.pos))
+        area, pos = body.area, body.pos
+        body = replace(body, zone=self.places.zone_near(area, pos), nearest=self.places.zone_near(area, pos, math.inf))
         out: list[PresenceEvent] = []
         if self.body is None:
             self._area, self._pending = body.area, None
-            out.append(PresenceEvent("arrived", area=body.area, zone=body.zone))
+            out.append(PresenceEvent("arrived", area=body.area, zone=body.zone, nearest=body.nearest))
         elif body.area == self._area:
             self._pending = None  # back before the change became stable: nothing happened
         elif self._pending is None or self._pending[0] != body.area:
@@ -207,7 +211,7 @@ class PresenceTracker:
         out: list[PresenceEvent] = []
         if self._pending and now - self._pending[1] >= AREA_STABLE_S:
             self._area, self._pending = self._pending[0], None
-            out.append(PresenceEvent("area_changed", area=self._area, zone=body.zone))
+            out.append(PresenceEvent("area_changed", area=self._area, zone=body.zone, nearest=body.nearest))
         for agent in sorted(set(agents) | self._near):
             spot = agents.get(agent)
             d = horizontal(body.pos, spot.pos) if spot and spot.pos and spot.area == self._area else math.inf

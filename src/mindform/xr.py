@@ -3,11 +3,11 @@
 A viewer in immersive mode sends `presence` samples, `point`, `gesture` and, on
 debug pages, `xr_debug` (docs/design/world-protocol.md). `XRHub` rate-limits
 them per connection, validates them (presence.py; nothing malformed is ever
-acted on), gives the owner's body to one connection at a time, runs the
-`PresenceTracker` and fans its events out to the minds' presence modules
-(env/presence.py). It also decides who owner speech is for (R-3) and the notes
-that travel with it. Telemetry is written under runs/xr and never reaches a
-mind or another viewer.
+acted on), gives the owner's body to one connection at a time (until it
+leaves, disconnects or falls silent), runs the `PresenceTracker` and fans its
+events out to the minds' presence modules (env/presence.py). It also decides
+who owner speech is for (R-3) and the notes that travel with it. Telemetry is
+written under runs/xr and never reaches a mind or another viewer.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import contextlib
 import json
 import logging
 import secrets
+from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -33,34 +34,79 @@ log = logging.getLogger("mindform.xr")
 
 MESSAGES = ("presence", "point", "gesture", "xr_debug")
 TICK_S = 0.5  # dwell events (area, attention) are checked this often while a body exists
+STALE_S = 15.0  # a body without a sample for this long has ended (three missed keep-alives of 5 s)
 RELOAD_POLL_S = 2.0
 MAX_EVENT_CHARS = 64
 MAX_DATA_BYTES = 16 * 1024
+CLIP_CHARS = (4096, 2048, 1024, 512, 256, 128, 64)  # long strings of oversized data are cut to these, in turn
 MAX_DAY_BYTES = 50 * 1024 * 1024
+MAX_VIEWER_BYTES = MAX_DAY_BYTES // 4  # one viewer's share of a day, so a runaway page cannot starve the others
+KEEP_DAYS = 14  # day files older than this are deleted
+
+
+def _json_size(data: Any) -> int | None:
+    try:
+        return len(json.dumps(data, ensure_ascii=False, sort_keys=True).encode())
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def _clip(data: Any, chars: int) -> Any:
+    if isinstance(data, str):
+        return data if len(data) <= chars else f"{data[:chars]}…(clipped, {len(data)} chars)"
+    if isinstance(data, dict):
+        return {k: _clip(v, chars) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_clip(v, chars) for v in data]
+    return data
+
+
+def fit(data: Any) -> Any:
+    """`data` if it is at most MAX_DATA_BYTES as JSON; else with its long strings clipped (shorter and shorter)
+    until it fits, so a batch of log entries keeps its short ones whole; else a truncation marker."""
+    size = _json_size(data)
+    if size is not None and size <= MAX_DATA_BYTES:
+        return data
+    if size is not None:
+        with contextlib.suppress(RecursionError):
+            for chars in CLIP_CHARS:
+                clipped = _clip(data, chars)
+                if (n := _json_size(clipped)) is not None and n <= MAX_DATA_BYTES:
+                    return clipped
+    return {"truncated": True, "bytes": size}
 
 
 class XRTelemetry:
-    """Viewer telemetry as JSON lines, one file per day under runs/xr: each entry's data is at most
-    MAX_DATA_BYTES (else a truncation marker), each file at most MAX_DAY_BYTES, every line redacted."""
+    """Viewer telemetry as JSON lines, one file per day under runs/xr: each entry's data at most MAX_DATA_BYTES
+    (`fit`), each viewer at most MAX_VIEWER_BYTES and each file at most MAX_DAY_BYTES a day (a warning once when a
+    bound is first hit), every line redacted. The first write of a day deletes day files older than KEEP_DAYS."""
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = root  # None: runs_dir()/xr, resolved at each write
+        self._day: str | None = None  # the day the counters below are for
+        self._spent: dict[str, int] = {}  # viewer -> bytes written that day
+        self._warned: set[str] = set()  # the bounds hit that day: a viewer id, or "" for the day's file
+
+    def dir(self) -> Path:
+        return self.root or runs_dir() / "xr"
 
     def path(self, day: str) -> Path:
-        return (self.root or runs_dir() / "xr") / f"{day}.jsonl"
+        return self.dir() / f"{day}.jsonl"
 
     def write(self, ts: float, day: str, viewer: str, event: str, data: Any) -> bool:
-        try:
-            size = len(json.dumps(data, ensure_ascii=False, sort_keys=True).encode())
-        except (TypeError, ValueError, RecursionError):
-            size = None
-        if size is None or size > MAX_DATA_BYTES:
-            data = {"truncated": True, "bytes": size}
-        entry = {"ts": ts, "viewer": viewer, "event": event, "data": data}
+        if day != self._day:
+            self._day, self._spent, self._warned = day, {}, set()
+            self._prune(day)
+        entry = {"ts": ts, "viewer": viewer, "event": event, "data": fit(data)}
         line = (redact(json.dumps(entry, ensure_ascii=False, sort_keys=True)) + "\n").encode()
+        spent = self._spent.get(viewer, 0)
+        if spent + len(line) > MAX_VIEWER_BYTES:
+            self._warn(viewer, f"viewer {viewer} used its share of the day ({MAX_VIEWER_BYTES} bytes)")
+            return False
         path = self.path(day)
         try:
             if path.exists() and path.stat().st_size + len(line) > MAX_DAY_BYTES:
+                self._warn("", f"{path.name} is full ({MAX_DAY_BYTES} bytes)")
                 return False
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("ab") as f:
@@ -68,7 +114,26 @@ class XRTelemetry:
         except OSError as exc:
             log.warning("xr telemetry not written: %s", exc)
             return False
+        self._spent[viewer] = spent + len(line)
         return True
+
+    def _warn(self, key: str, what: str) -> None:
+        if key not in self._warned:
+            self._warned.add(key)
+            log.warning("xr telemetry: %s; dropped until tomorrow", what)
+
+    def _prune(self, today: str) -> None:
+        try:
+            cutoff = date.fromisoformat(today) - timedelta(days=KEEP_DAYS)
+            files = list(self.dir().glob("*.jsonl"))
+        except (ValueError, OSError):
+            return
+        for f in files:
+            try:
+                if date.fromisoformat(f.stem) < cutoff:
+                    f.unlink(missing_ok=True)
+            except (ValueError, OSError):
+                continue  # not a day file, or already gone
 
 
 def _mtime(path: Path) -> int | None:
@@ -86,6 +151,7 @@ class XRHub:
         self.world = world
         self.tracker: pr.PresenceTracker | None = None
         self.owner_ws: web.WebSocketResponse | None = None  # the connection that owns the body
+        self._sampled = 0.0  # when owner_ws last sent a valid sample
         self.conns: dict[web.WebSocketResponse, pr.Connection] = {}
         self.telemetry = XRTelemetry()
         self._places: pr.Places | None = None
@@ -156,14 +222,16 @@ class XRHub:
         self.conns.clear()
 
     def _presence(self, ws: web.WebSocketResponse, msg: dict[str, Any], now: float) -> None:
-        if self.owner_ws is not None and ws is not self.owner_ws:
-            return  # one body: a second immersive viewer only watches
         body = pr.parse_presence(msg, self.places.areas, self.world.agents)
         if body is None:
             return
+        if self.owner_ws is not None and ws is not self.owner_ws:
+            if now - self._sampled <= STALE_S:
+                return  # one body: a second immersive viewer only watches
+            self.end()  # the owning page fell silent (e.g. a half-open socket after a reconnect): this one takes over
         if self.tracker is None:
             self.tracker = pr.PresenceTracker(self.places)
-        self.owner_ws = ws
+        self.owner_ws, self._sampled = ws, now
         self._fan(self.tracker.update(body, self.spots(), now))
         if self._ticker is None or self._ticker.done():
             self._ticker = self.world.spawn(self._tick())
@@ -171,8 +239,13 @@ class XRHub:
     async def _tick(self) -> None:
         while self.body is not None:
             await self.world.clock.sleep(TICK_S)
+            now = self.world.clock.now()
+            if now - self._sampled > STALE_S:  # no keep-alive: the page is gone even if its socket is not
+                self._ticker = None  # this task ends here (end() would cancel it)
+                self.end()
+                return
             if self.tracker is not None:
-                self._fan(self.tracker.tick(self.spots(), self.world.clock.now()))
+                self._fan(self.tracker.tick(self.spots(), now))
 
     def _point_at(self, ws: web.WebSocketResponse, msg: dict[str, Any], now: float) -> None:
         if ws is not self.owner_ws:

@@ -19,7 +19,7 @@ if ! docker image inspect mindform-sandbox:0.1 >/dev/null 2>&1; then
   echo "building the sandbox image (once)…"
   docker build -q -t mindform-sandbox:0.1 sandbox/ >/dev/null
 fi
-if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/motions web/index.html web/pet.html web/package.json -newer web/dist/index.html -print -quit 2>/dev/null)" ]; then
+if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/motions web/index.html web/pet.html web/package.json web/vite.config.ts -newer web/dist/index.html -print -quit 2>/dev/null)" ]; then
   echo "building the web view…"
   (cd web && npm install --silent && npm run build --silent)
 fi

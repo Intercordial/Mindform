@@ -76,7 +76,7 @@ export interface Stage {
   /** Where an ambient effect's sound comes from (XR spatial audio; the same vector each call), null if nowhere. */
   soundAt(effect: AmbientEffect): THREE.Vector3 | null;
   setPixelScale(px: number): void;
-  /** Runtime quality (shadow map size, reflection, particles). */
+  /** Runtime quality (shadow map size, the trees' shadows, reflection, particles). */
   setQuality(q: RuntimeQuality): void;
   update(dt: number): void;
   dispose(): void;
@@ -120,6 +120,13 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
   const room = buildRoom(layout, nav);
   for (const f of garden.footprints) nav.addFootprint(f.hx ? { hx: f.hx, hz: f.hz ?? f.hx } : { r: f.r }, f.x, f.z, 0);
   group.add(room.group, garden.group);
+  // the cherry trees' shadow casters (`RuntimeQuality.treeShadows`)
+  const treeCasters: THREE.Object3D[] = [];
+  for (const tree of garden.group.getObjectsByProperty('name', 'sakura')) {
+    tree.traverse((o) => {
+      if (o.castShadow) treeCasters.push(o);
+    });
+  }
 
   const anchors = new Map(room.anchors);
   for (const obj of layout.objects) {
@@ -345,6 +352,7 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
         sun.shadow.map?.dispose();
         sun.shadow.map = null; // re-created at the new size on the next frame
       }
+      for (const o of treeCasters) o.castShadow = q.treeShadows;
       garden.setQuality(q);
     },
     update(dt) {
