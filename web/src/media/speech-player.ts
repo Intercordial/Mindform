@@ -127,6 +127,18 @@ export class SpeechPlayer {
     return this.on;
   }
 
+  /**
+   * Cut speech off (barge-in): stop what `agent` (default: every character) is saying and drop its waiting
+   * lines, without the silent-bubble fallback (the transcript still has them).
+   */
+  stop(agent?: string): void {
+    const agents = agent === undefined ? new Set([...this.playing.keys(), ...this.queues.keys()]) : [agent];
+    for (const a of agents) {
+      this.stopAgent(a);
+      for (const job of this.queues.get(a)?.splice(0) ?? []) job.abort.abort(new Error('cut off'));
+    }
+  }
+
   /** Stop everything; queued lines fall back to silent bubbles and their downloads are aborted. */
   disable(): void {
     this.on = false;

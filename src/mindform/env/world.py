@@ -199,12 +199,19 @@ class WorldEnv(Env):
                 self.world.spawn(self.world.set_object("computer", title=name.split(".")[1], text=f"$ {shown}"))
 
     # ---- perceptions (called by the World) -------------------------------------------
-    def hear(self, *, speaker_id: str, speaker_name: str, text: str, owner: bool, addressed: bool) -> None:
+    def hear(
+        self, *, speaker_id: str, speaker_name: str, text: str, owner: bool, addressed: bool, note: str | None = None
+    ) -> None:
+        """Speech in the room: waking `speech` when addressed, else `overheard`. `note` is a remark for the mind
+        shown with it (e.g. that its own line was just cut off, [V-6])."""
         if self.ctx is None:
             return
         stream = "speech" if addressed else "overheard"
         trust = Trust.OWNER if owner else Trust.KNOWN
-        self.emit(stream, "speech", {"text": text, "sender": speaker_id, "sender_name": speaker_name}, trust=trust)
+        payload = {"text": text, "sender": speaker_id, "sender_name": speaker_name}
+        if note:
+            payload["note_for_mind"] = note
+        self.emit(stream, "speech", payload, trust=trust)
 
     def notice(self, stream: str, text: str) -> None:
         if self.ctx is None:

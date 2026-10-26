@@ -98,3 +98,44 @@ may have `uses` (`{id, label, set?, event?}`). New server messages: `play`
 `clap`, `stretch`, `dance`, `shy`, `laugh`. `watch_frame` is accepted every 3 s,
 so the client can send a fresh frame with each thing the owner says.
 
+
+## R1 additions: attention and barge-in (spec [V-5], [V-6])
+
+The owner may keep the microphone on (hands-free) and is assumed to wear
+headphones. Backward compatible: old clients send no `mode` (push-to-talk) and
+ignore `speech_cut`.
+
+Client → server:
+
+| type | fields | meaning |
+|---|---|---|
+| `voice` | + `mode?: "ptt"\|"handsfree"` (default `"ptt"`) | how the segment was heard. Push-to-talk speech that names nobody goes to the mind in an ongoing conversation, else the host; hands-free speech that names nobody goes to the mind in an ongoing conversation, else nobody (every mind overhears it). Segments merged into one utterance count as hands-free only if all of them were |
+| `barge_in` | — | hands-free with headphones: the owner started talking while speech audio was playing (the viewer has already stopped its own playback) |
+
+Server → client:
+
+| type | fields | meaning |
+|---|---|---|
+| `speech_cut` | `agent` | the line this character was saying was cut by the owner (barge-in): stop its speech audio (playing and queued) |
+
+On `barge_in` the server takes the last `say` whose floor window (the line plus
+the pause after it) contains the present; if there is none, nothing happens.
+Otherwise it gives the rest of that floor back (unless another line is already
+queued behind it), broadcasts `speech_cut`, and the next owner speech that
+reaches that mind carries `note_for_mind` in its payload: "I was interrupted
+while saying «…»; they may not have heard the rest." (the line clipped to 60
+characters; once; only within two minutes of the cut). A line of the same mind
+that was already waiting for the floor is not said; its `world.say` action
+fails with "not said: …".
+
+A mind is engaged when the owner addresses it (by voice, or typed: typed speech
+that names nobody goes to the host and engages it) and stays engaged for 75 s
+(`World(attention_window_s=…)`) after the last exchange: the owner speaking to
+it, or its own `say`. The logic is `mindform.attention.Attention` (pure, clock
+injected).
+
+The viewer setting `headphones` (localStorage `mf.headphones`, default on):
+with it on, hands-free keeps what it hears while her speech plays (there is no
+echo to drop) and the owner talking over speech sends `barge_in`; with it off,
+segments heard while speech audio played are dropped as probable echo, as
+before.

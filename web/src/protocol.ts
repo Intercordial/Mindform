@@ -182,6 +182,8 @@ export interface HeardMsg { type: 'heard'; text: string; from?: string }
 export interface WatchingMsg { type: 'watching'; enabled: boolean }
 /** Something this viewer sent could not be handled (e.g. a glance that was not delivered). */
 export interface ErrorMsg { type: 'error'; error: string }
+/** The owner talked over this character's line (barge-in, R1): stop its speech audio. */
+export interface SpeechCutMsg { type: 'speech_cut'; agent: string }
 
 export type ServerMsg =
   | SnapshotMsg
@@ -197,7 +199,8 @@ export type ServerMsg =
   | WatchingMsg
   | ErrorMsg
   | PlayMsg
-  | AmbientMsg;
+  | AmbientMsg
+  | SpeechCutMsg;
 
 // ---- client -> server ------------------------------------------------------
 
@@ -206,14 +209,26 @@ export interface UserSayMsg { type: 'user_say'; text: string }
 
 export type VisionSource = 'camera' | 'screen';
 
-/** One final recognized segment from the owner's microphone (interim results are never sent). */
-export interface VoiceMsg { type: 'voice'; text: string; final: true; lang?: string; offset_ms?: number }
+/**
+ * One final recognized segment from the owner's microphone (interim results are never sent). `mode` (R1):
+ * hands-free speech that names nobody wakes nobody unless a conversation is going on; default push-to-talk.
+ */
+export interface VoiceMsg {
+  type: 'voice';
+  text: string;
+  final: true;
+  lang?: string;
+  offset_ms?: number;
+  mode?: 'ptt' | 'handsfree';
+}
+/** Hands-free with headphones: the owner started talking while speech audio was playing (R1). */
+export interface BargeInMsg { type: 'barge_in' }
 export interface AudioOnMsg { type: 'audio_on'; enabled: boolean }
 export interface GlanceMsg { type: 'glance'; source: VisionSource; image: string }
 export interface WatchMsg { type: 'watch'; enabled: boolean }
 export interface WatchFrameMsg { type: 'watch_frame'; image: string }
 
-export type ClientMsg = HelloMsg | UserSayMsg | VoiceMsg | AudioOnMsg | GlanceMsg | WatchMsg | WatchFrameMsg;
+export type ClientMsg = HelloMsg | UserSayMsg | VoiceMsg | AudioOnMsg | GlanceMsg | WatchMsg | WatchFrameMsg | BargeInMsg;
 
 /** `GET /voice/config`: a short-lived Azure Speech token (the key itself never leaves the server). */
 export interface VoiceConfig {
@@ -441,6 +456,8 @@ export function validateServerMsg(data: unknown): ServerMsg | null {
       return typeof d.enabled === 'boolean' ? { type: 'watching', enabled: d.enabled } : null;
     case 'error':
       return isStr(d.error, 2000) ? { type: 'error', error: d.error } : null;
+    case 'speech_cut':
+      return isId(d.agent) ? { type: 'speech_cut', agent: d.agent } : null;
     case 'play': {
       const notes = playNotes(d.notes);
       if (!isId(d.agent) || !oneOf(d.instrument, INSTRUMENTS) || !notes || !isNum(d.duration_ms) || d.duration_ms < 0) return null;
