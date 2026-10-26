@@ -145,3 +145,38 @@
 - 选择：用户把规范的种子文档放进 `docs/SPEC-SEED/`：`PRODUCT.md`（从 `docs/` 移入）、`Xirang.md`（原 `PRIVATE/Xirang.md`，现在纳入版本库）、`XRSupport.md`（原 `PRIVATE/VisionProSupport.md`）、`ArtStyle.md`（新）。`docs/instruction.md` 删除，仍有效的工作规则并入 AGENTS.md 的 "Working rules"；`docs/PROGRESS.md` 保留。
 - 理由：种子是用户自己的文档，规范（`spec/`）从它们生长出来；最初给实现 agent 的说明已经完成了使命。
 - 改回：`git show <commit>^:docs/instruction.md`。
+
+## 2026-10-26 R1：与 M7 并行的运行时改动
+- 选择：会话、可打断的激活、去掉步数上限、思维即独白、Module 改名、`context@1` 与模块段、模块可视化、免提注意力与打断，作为独立的一轮 R1，在分支 `r1-runtime` 上实现（设计 `docs/design/R1.md`，验收 `scripts/accept_r1.py`，报告 `docs/reports/R1.md`）。不占用 M8/M9 的编号（它们属于 Xirang）。
+- 理由：M7 正在主工作区重写 world/assembly/genome；单独分支、单独编号，合并时冲突面最小。
+- 改回：不合并 `r1-runtime`。
+
+## 2026-10-26 Module 改名分阶段
+- 选择：概念、规范、文档和心智体看到的文字统一叫 module；`Module`/`ModuleContext` 是正式类名，`Env`/`EnvContext` 保留为别名；包名 `src/mindform/env/`、具体模块类名、配置键 `envs.*`、基因组字段 `envs_added/envs_removed`、`KNOWN_ENVS` 暂不改；组织器来源 `module:instructions/observe` 为正式名，`env:*` 作为别名继续可用。
+- 理由：这些名字被持久化（心智体的配置、基因组版本、organizer.toml），或正被 M7 修改；分阶段改可以避免和 M7 大面积冲突。
+- 收尾：M7 合入后，一次性把包改名为 `modules/`、具体类改名，并为持久化的键做加载时迁移。
+
+## 2026-10-26 会话的默认值
+- 选择：对话路由默认开启会话（organizer.toml 没有 `[session]` 表时也开启）；`idle_minutes = 55`、`max_tokens = 60000`、`new_day = true`；只有因为长度触发重组时才做 flush（给心智体一次存档的机会）；会话的顶层 effort 取第一次激活的值，之后用逐条消息的 effort（beta）改变。
+- 理由：缓存用 1h TTL，闲置超过 55 分钟后缓存已经冷了，继续用旧会话要整段重写，不如重组；60k 时每步读缓存约 $0.012（Sonnet 5.5），再长就不划算；闲置和改稳定层触发的重组不做 flush，因为缓存已经失效，flush 要付全价，而 episode 已经记在历史里。
+- 改回：organizer.toml 里写 `[session] enabled = false`，回到每次重新组织（M6 的行为）。
+
+## 2026-10-26 激活的保护代替步数上限
+- 选择：默认没有步数上限；每次激活的花费上限按路由（对话 $1.0、语音 $0.5、后台 $0.1），重复保护（同样的调用和结果连续 3 次），连续 6 步全部失败就停，后台激活在主人说话时让出。
+- 理由：长任务（比如专注时段）需要很多步；真正要防的是失控的花费和死循环，花费上限和重复保护直接对准它们。
+- 改回：`mind.toml` 里设置 `llm.max_steps`。
+
+## 2026-10-26 思维即内心独白
+- 选择：episode 的"想法"保存思维摘要（`display: "summarized"`）；纯文本只记日志，不再作为想法保存，也不交给任何人。
+- 理由：思维才是真正驱动决定的内容；Sonnet/Opus 5.5 把工具调用之间稍长的文字本来就作为 thinking 块返回。已知代价：摘要常是分析口吻、英文。
+- 改回：`harness.py` 里把 `thoughts` 改回取纯文本。
+
+## 2026-10-26 免提注意力与打断
+- 选择：假设主人一直戴耳机。免提时，没有点名、也不在进行中的对话里（最近 75 秒内她和主人有来回）的话，不唤醒任何心智体，作为 overheard 搭下一次唤醒；按键说话的行为不变（没点名就给主角）。戴耳机时去掉回声保护，主人开口就打断正在播放的语音，并告诉被打断的心智体。网页设置 `mf.headphones` 默认开启。
+- 理由：一直开麦时不能每句话都唤醒她；戴耳机就不会把她自己的声音录进去，可以安全地打断。
+- 改回：网页里关掉 headphones（恢复回声保护、不打断）；按键说话不受影响。
+
+## 2026-10-26 组织器是内核模块
+- 选择：每个组合里都有内核模块 `context`（接口 `context@1`：请求重组、读取会话信息），设计修改不能移除它；组织器本身的可塑性仍然通过 organizer.toml 体现。模块可以声明上下文段，组织器用 `module:<m>/<s>` 引用。
+- 理由：模块需要能告诉组织器"该重组了"；如果组织器可以被热插拔卸掉或改坏，心智体就无法醒来修复自己。
+- 改回：去掉 `env/context.py` 和 Mind 里的构造。
