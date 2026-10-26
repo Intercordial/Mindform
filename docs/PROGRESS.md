@@ -1,23 +1,28 @@
 # 进度
 
-## 当前：M8 模块系统，验收完成，待合并（2026-10-26，分支 `worktree-m8-modules`）
+## 当前：M7 Xirang，实现中（2026-10-26）
 
-- 种子：`docs/SPEC-SEED/Module.md`。设计：`docs/design/M8.md`。报告：`docs/reports/M8.md`。决策：`docs/DECISIONS.md` 2026-10-26 "M8 模块系统" 三条。
-- 已交付：Module / Signature / Functor / Catalog；Composite 推广（原子绑定、many、显式绑定、静态检查）；Kernel（三接口）/ Organizer / Codec / LLM / Router / Harness 成为模块，Mind 成为求值器；热插拔按（函子，参数）推广；`spec/module.md` [S-1..8]（112 条规范，均有一致性测试）；`mindform modules`、`/modules`、`web/modules.html`。
-- 测试 324；fake 验收 `scripts/accept_m8.py` 全过；独立审查的全部问题已修复。
-- 真实验收 ALL PASS（$0.0463，一次 Sonnet 5.5 唤醒走 meta codec）。分支已合入 main 最新提交，可快进合并（主检出先删除未跟踪的 `docs/SPEC-SEED/Module.md`，与分支里的相同）。
+- 规范草案：`spec/draft/xirang.md`。标 (M7) 的条文是 M7 的范围；标 (M9)/(M10) 的是以后的设计（M8 是模块系统）。
+- 设计选择已和用户逐项确认，记录在 `docs/DECISIONS.md` 的 2026-10-26 "Xirang" 各条；讨论背景在 `docs/SPEC-SEED/Xirang.md`。
+- 设计：`docs/design/M7.md`。第二版吸收了三份独立审查；实现记录在第 18、19 节；第 3 波按 M8 接口的约定在第 20 节。
+- 已完成（每个模块实现后都有独立审查和修复）：
+  - 基础：canon、geometry、sky、ScopedSigner、[I-18]、`ManualClock`、地块模板；
+  - 第 1 波：注册表（records / registry / node / regclient）；地块模型与标准词表（vocab / plotinfo / assets / `world/vocab/std`）；
+    脚本宿主（QuickJS 子进程）；网页按类型渲染（观看者协议 v2）。
+  - 第 2 波：地块接口（protocol / plotserver / plotclient），测试辅助 `tests/xirang/fixtures.py`。
+  - certify 需要 agent 同意；只有失效的废墟会被暂停冻结并延长宽限期。
+- M8（模块系统）已合并进 main（f1d7612，用户同意在第 2 波之后合并）。
+- 进行中：第 3a 波，Xirang 环境（F）和主人窗口 Gateway / 部署 / house / CLI（G）。
+- 之后：
+  - 第 3b 波：移植 W/V 测试和旧验收脚本，删除 `World`；
+  - 第 4 波：规范晋升（`spec/xirang.md`）、一致性测试、`scripts/accept_m7.py`、文档（含 AGENTS.md 的布局一节）；
+  - 第 5 波：独立审查与修复，然后写报告。
+- 已知风险（设计第 19.4 节）：访客可以独占发言权、动作没有绑定 world、大批量建造会阻塞、资源包不随换手迁移。
 
-## 并行：M7 Xirang，实现中（2026-10-26）
+## 上一个状态：M8 模块系统，已交付并合并（2026-10-26）
 
-- 规范草案：`spec/draft/xirang.md`。标 (M7) 的条文是 M7 的范围；标 (M9)/(M10) 的是以后的设计。
-- 设计选择已和用户逐项确认，记录在 `docs/DECISIONS.md` 的 2026-10-26 "Xirang" 各条。
-- 讨论背景（链游调研、激励模型的推导）在 `docs/SPEC-SEED/Xirang.md`（规范种子，用户的文档）。
-- 设计：`docs/design/M7.md`（第二版，吸收了安全、规范符合性、可实现性三份独立审查）。实现顺序见其第 16 节。
-- 已完成：`src/mindform/xirang/` 的 canon（规范编码、按用途限定的签名能力）、geometry、sky；身份环境的 xirang 签名能力和 [I-18]
-  声明的域分隔；`ManualClock`；地块模板 `world/plots/house.json`、`meadow.json`（`scripts/convert_studio.py` 生成）。
-- 进行中：第 1 波（注册表、地块模型与标准词表、脚本宿主、网页），每个模块实现后有独立审查。
-- 之后：第 2 波地块服务器；第 3 波 Xirang 环境、Gateway、house/CLI、移植 W/V 测试和旧验收脚本；第 4 波规范晋升
-  （`spec/xirang.md`）、一致性测试、`scripts/accept_m7.py`、文档（含 AGENTS.md 的布局一节）；第 5 波独立审查与修复。
+- 种子 `docs/SPEC-SEED/Module.md`，设计 `docs/design/M8.md`，报告 `docs/reports/M8.md`。
+- 真实验收 ALL PASS（$0.0463）。
 
 ## 上一个状态：M6 完成（2026-10-26），已交付
 
