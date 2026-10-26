@@ -200,6 +200,43 @@ body {
 }
 @keyframes conn-pulse { 50% { opacity: 0.35; } }
 
+/* enter VR (only where the browser can do immersive VR: xr/session.ts) */
+.hud-xr {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px 6px 11px;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.86);
+  border: 1.5px solid rgba(43, 42, 76, 0.75);
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hud-xr[hidden] { display: none; }
+.hud-xr:hover:not(:disabled) { background: #fff; }
+.hud-xr:focus-visible { outline: 3px solid var(--you); outline-offset: 2px; }
+.hud-xr:disabled { cursor: default; }
+.hud-xr-icon { width: 20px; height: 14px; flex: none; }
+.hud-xr[data-state='ready'] { border-color: #39c5bb; box-shadow: 0 0 0 3px rgba(57, 197, 187, 0.25); }
+.hud-xr[data-state='preparing'] .hud-xr-icon,
+.hud-xr[data-state='starting'] .hud-xr-icon { animation: conn-pulse 1.2s ease-in-out infinite; }
+.hud-xr[data-state='error'] { color: #8f1f33; background: #fff1f3; border-color: #e0566b; }
+.hud-xr[data-state='unavailable'] { font-weight: 400; color: rgba(43, 42, 76, 0.6); border-style: dashed; }
+@media (max-width: 760px), (max-height: 500px) and (orientation: landscape) {
+  .hud-xr { font-size: 12.5px; padding: 4px 11px 5px 9px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud-xr-icon { animation: none !important; }
+}
+
+/* immersed: the DOM name tags and bubbles would freeze where they were (the headset shows its own in 3D) */
+body.xr-presenting #overlay { visibility: hidden; }
+
 /* ---- notebook: transcript + composer ----------------------------------------- */
 .chat {
   position: absolute;

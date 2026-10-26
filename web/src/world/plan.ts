@@ -115,14 +115,26 @@ const inRect = (r: { x0: number; x1: number; z0: number; z1: number }, x: number
 
 const ramp = (a: number, b: number, x: number) => THREE.MathUtils.clamp((x - a) / (b - a), 0, 1);
 
+const BRIDGE_COS = Math.cos(BRIDGE.yaw);
+const BRIDGE_SIN = Math.sin(BRIDGE.yaw);
+// the span runs along +z rotated by yaw
+const bridgeS = (x: number, z: number) => (x - BRIDGE.x) * BRIDGE_SIN + (z - BRIDGE.z) * BRIDGE_COS;
+const bridgeT = (x: number, z: number) => (x - BRIDGE.x) * BRIDGE_COS - (z - BRIDGE.z) * BRIDGE_SIN;
+
 /** Bridge frame: (s along the span from -L/2..L/2, t across). */
 export function bridgeLocal(x: number, z: number): { s: number; t: number } {
-  const c = Math.cos(BRIDGE.yaw);
-  const sn = Math.sin(BRIDGE.yaw);
-  const dx = x - BRIDGE.x;
-  const dz = z - BRIDGE.z;
-  // the span runs along +z rotated by yaw
-  return { s: dx * sn + dz * c, t: dx * c - dz * sn };
+  return { s: bridgeS(x, z), t: bridgeT(x, z) };
+}
+
+/** Whether a floor point is on the bridge deck (where `floorY` follows the arch). */
+export function onBridge(x: number, z: number): boolean {
+  return Math.abs(bridgeS(x, z)) <= BRIDGE.length / 2 && Math.abs(bridgeT(x, z)) <= BRIDGE.width / 2 + 0.05;
+}
+
+/** Whether a point is over open water (in the pond and not on the bridge). */
+export function overWater(x: number, z: number): boolean {
+  if (x < POND_BOX.x0 || x > POND_BOX.x1 || z < POND_BOX.z0 || z > POND_BOX.z1) return false;
+  return pondSdf(x, z) < 0 && !onBridge(x, z);
 }
 
 /** Deck height of the arched bridge at span position s. */
@@ -138,8 +150,8 @@ export function bridgeDeckY(s: number): number {
  * so their "floor" there is the garden.
  */
 export function floorY(x: number, z: number): number {
-  const b = bridgeLocal(x, z);
-  if (Math.abs(b.s) <= BRIDGE.length / 2 && Math.abs(b.t) <= BRIDGE.width / 2 + 0.05) return bridgeDeckY(b.s);
+  // (allocation-free: XR picking marches rays against it)
+  if (onBridge(x, z)) return bridgeDeckY(bridgeS(x, z));
   if (x >= HOUSE.x0 && x <= HOUSE.x1 && z >= HOUSE.z0) return 0;
   if (inRect(STEPS, x, z) || (x >= STEPS.x0 && x <= STEPS.x1 && z >= ENGAWA.z0 && z <= -3.4)) {
     return GROUND_Y * ramp(-3.5, -4.6, z);

@@ -27,6 +27,7 @@ src/mindform/
     board.py library.py           shared project board; public-domain library with bookmarks
     claude_code.py                the owner's Claude Code CLI as a restricted headless contractor
     design.py                     the Redesign functor: propose / dry-run / commit / rollback of the genome
+    presence.py                   the owner visiting in person (WebXR): near / attention / gesture perceptions
   organizer.py        context organizer (policy = ontology/organizer.toml)
   harness.py          tool-calling loop of one wake
   codec.py schema_check.py  action encodings (native tools / one "meta" call tool) and the shared schema checker
@@ -36,6 +37,7 @@ src/mindform/
   llm/                backends: fake (tests), anthropic, deepseek; pricing
   identity.py relay.py  Signer + sealed codec; local message relay
   world.py speech.py  shared 3D studio server (viewer WebSocket, TTS audio, tokens); Azure speech helpers
+  presence.py xr.py   the owner's body in XR as pure logic (tracker, addressing R-3); the World's XR hub and telemetry
   house.py            several minds + relay + world in one process (`mindform up`)
   journal.py budget.py  JSONL logs with redaction; global spend ledger with a hard cap
   assembly.py cli.py  builds minds from var/minds/<name>/; the `mindform` command
@@ -43,7 +45,7 @@ src/mindform/
 prefab/<id>/          persona prefabs (ontology seed + prefab.toml + mind.extra.toml)
 tests/                unit, integration and conformance tests (Docker-based ones skip without the image)
 scripts/              accept_m0..m5.py (fake by default, --real for paid APIs), up.sh, world_mock.py, smoke_llm.py
-web/                  three.js + three-vrm studio and pet page (TypeScript, Vite)
+web/                  three.js + three-vrm studio and pet page (TypeScript, Vite); src/xr/ the WebXR mode; e2e/ its browser test
 pet/                  Electron desktop pet (runs on the owner's laptop)
 sandbox/              Dockerfile of the minds' computer
 world/                world layout (areas, zones, objects, uses) shared by server and client; ambient.json
@@ -56,7 +58,7 @@ var/  runs/           runtime state and logs (gitignored)
 
 ```
 uv sync                                  # install
-uv run pytest -q                         # all tests (offline, deterministic)
+uv run pytest -q                         # all tests (offline, deterministic; the `browser` XR test needs web/dist, node, Chromium)
 uv run ruff check src tests && uv run ruff format src tests
 uv run python scripts/accept_m0.py       # milestone acceptance with the fake backend (m0..m5)
 bash -ic 'uv run python scripts/accept_m0.py --real'   # with real APIs (keys come from ~/.bashrc)

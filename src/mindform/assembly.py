@@ -11,6 +11,7 @@ from mindform.env.board import BoardEnv
 from mindform.env.compose import Composite
 from mindform.env.computer import ComputerEnv
 from mindform.env.identity import IdentityEnv
+from mindform.env.presence import PresenceEnv
 from mindform.env.self import SelfEnv
 from mindform.env.social import SocialEnv, contacts_from_config
 from mindform.env.time import TimeEnv
@@ -61,8 +62,8 @@ log = logging.getLogger("mindform.assembly")
 DEFAULT_RELAY = "ws://127.0.0.1:8771/relay"
 
 KNOWN_ENVS = frozenset(
-    {"time", "user", "self", "identity", "social", "computer", "world", "voice", "glance", "watch", "board",
-     "library", "claude_code", "design"}
+    {"time", "user", "self", "identity", "social", "computer", "world", "voice", "glance", "watch", "presence",
+     "board", "library", "claude_code", "design"}
 )  # fmt: skip
 
 
@@ -114,14 +115,14 @@ class AssemblyEnvFactory(EnvFactory):
             return UserEnv(config.owner, config.display_name, self.frontends, config.get("owner_language", "Chinese"))
         if name == "self":
             return SelfEnv(home.ontology)
-        if name in ("world", "voice", "glance", "watch"):
+        if name in ("world", "voice", "glance", "watch", "presence"):
             if world is None:  # the shared studio only exists under `mindform up`; run without it otherwise
                 log.info("%s: no shared world in this run; the %s environment is left out", config.name, name)
                 return None
             if name == "world":
                 aliases = tuple(config.get("world.aliases", []))
                 return WorldEnv(world, config.name, config.display_name, aliases, config.get("voice", {}))
-            cls = {"voice": VoiceEnv, "glance": GlanceEnv, "watch": WatchEnv}[name]
+            cls = {"voice": VoiceEnv, "glance": GlanceEnv, "watch": WatchEnv, "presence": PresenceEnv}[name]
             return cls(world, config.name)
         if name == "computer":
             return ComputerEnv(

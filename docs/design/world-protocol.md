@@ -98,3 +98,58 @@ may have `uses` (`{id, label, set?, event?}`). New server messages: `play`
 `clap`, `stretch`, `dance`, `shy`, `laugh`. `watch_frame` is accepted every 3 s,
 so the client can send a fresh frame with each thing the owner says.
 
+
+## XR additions: the owner in person (WebXR)
+
+See docs/design/XR.md §5–6 and spec/presence.md. A viewer in immersive mode
+(WebXR, e.g. Vision Pro) reports the owner's head and deixis; the server turns
+it into semantic perceptions for the minds' `presence` modules and into the
+addressing of the owner's speech. Older servers ignore these message types.
+
+Client → server:
+
+| type | fields | meaning |
+|---|---|---|
+| `presence` | `xr: true`, `area` (area id), `pos: [x, y, z]` (head, metres, world space), `yaw` (radians, `atan2(fx, fz)`), `facing` (agent id or `null`) | the owner's head while immersed; sent on change (moved > 0.25 m, turned > 15°, `facing` or `area` changed), at most 4/s, a keep-alive every 5 s, and again after a reconnect |
+| `presence` | `xr: false` | the owner left immersion |
+| `point` | `target` (object id of the layout or agent id) | a pinch on a thing or a character ("this one"); travels as a note with the next thing said within 10 s |
+| `gesture` | `kind: "wave"`, `to` (agent id or `null`) | a recognised hand gesture (only with hand tracking, `?hands=1`); `null`: whoever the owner faces, else the nearest in the area |
+| `voice` | + `to?` (agent id), `by?: "pinch" \| "facing"` | the addressee of this segment and how the client chose it (pinch-and-hold on a character, or the character the head faced) |
+| `xr_debug` | `event` (1–64 chars), `data` (any JSON) | telemetry from `?debug=1` pages; `event: "hello"` marks the connection as a debug page |
+
+Server → client:
+
+| type | fields | meaning |
+|---|---|---|
+| `heard` | + `to: [agent ids]` | the minds the utterance was addressed to (decided before it is broadcast); the snapshot transcript's `heard` items carry it too |
+| `reload` | — | a new viewer build (`web/dist/index.html` changed); sent only to debug pages |
+
+Rules on the server:
+
+- **One body.** The first connection that sends a valid `presence` with
+  `xr: true` owns the owner's body; others are ignored until it ends (that
+  connection sends `xr: false`, disconnects, or the server stops). Only the
+  owning connection may `point`, `gesture` or give `voice` hints.
+- **Validation.** Numbers must be finite with |v| ≤ 100, `pos` exactly three
+  numbers, `area` a known area id, `target` / `to` known ids (at most 64
+  characters); an unknown `facing` counts as `null`. Anything malformed
+  (including invalid JSON) is dropped; it never closes the connection.
+- **Rate limits** (token buckets per connection, tokens per second / burst):
+  `presence` 8 / 16 (`xr: false` is never limited), `point` 2 / 4, `gesture`
+  2 / 4, `xr_debug` 5 / 30. Excess messages are dropped silently.
+- **Addressing** of the owner's speech (typed or spoken; typed text has no
+  hints): pinch target ∪ names, else names, else the faced character, else
+  (with a body) the nearest character in the owner's area, else the host.
+  An utterance made of several segments takes the strongest hint (the last
+  pinch, else the last facing). Without a body every hint is ignored.
+- **Presence perceptions** (`presence.near`, `presence.attention`,
+  `presence.gesture`) carry no coordinates: arrival, leaving and area changes
+  (stable for 1 s) go to every mind; close (≤ 1.8 m) / away (> 2.6 m), looking
+  at a mind (facing it ≥ 2 s, at most every 30 s) and gestures (at most every
+  20 s per mind; the only ones that wake) go to the mind concerned.
+- **Telemetry** is appended to `runs/xr/<YYYY-MM-DD>.jsonl` as
+  `{ts, viewer, event, data}` (`viewer`: a short random id per connection;
+  `data` over 16 KB is replaced by `{"truncated": true, "bytes": n}`; at most
+  50 MB per day; known secrets redacted). It is never forwarded to minds or
+  other viewers. While a debug page is connected the server polls
+  `index.html` every 2 s and sends `reload` once a changed build has settled.

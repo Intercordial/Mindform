@@ -123,7 +123,7 @@ export interface WorldTime {
 export type TranscriptItem =
   | { type: 'say'; agent: string; text: string; ts?: number }
   | { type: 'user_said'; text: string; from?: string; ts?: number }
-  | { type: 'heard'; text: string; from?: string; ts?: number };
+  | { type: 'heard'; text: string; from?: string; ts?: number; to?: string[] };
 
 export interface SnapshotMsg {
   type: 'snapshot';
@@ -177,11 +177,19 @@ export interface AmbientMsg { type: 'ambient'; area?: string; effect: AmbientEff
 export interface UserSaidMsg { type: 'user_said'; text: string; from?: string }
 export interface TimeMsg { type: 'time'; iso: string; daylight: number }
 /** The owner's recognized speech, as it was passed to the minds. */
-export interface HeardMsg { type: 'heard'; text: string; from?: string }
+export interface HeardMsg {
+  type: 'heard';
+  text: string;
+  from?: string;
+  /** The characters it was addressed to (the server's choice: a name, a pinch, facing, nearest, host). */
+  to?: string[];
+}
 /** Continuous observation on/off, so every viewer can show it. */
 export interface WatchingMsg { type: 'watching'; enabled: boolean }
 /** Something this viewer sent could not be handled (e.g. a glance that was not delivered). */
 export interface ErrorMsg { type: 'error'; error: string }
+/** A newer build of the page is on the server (sent only to viewers that sent `xr_debug` hello). */
+export interface ReloadMsg { type: 'reload' }
 
 export type ServerMsg =
   | SnapshotMsg
@@ -197,7 +205,8 @@ export type ServerMsg =
   | WatchingMsg
   | ErrorMsg
   | PlayMsg
-  | AmbientMsg;
+  | AmbientMsg
+  | ReloadMsg;
 
 // ---- client -> server ------------------------------------------------------
 
@@ -206,14 +215,52 @@ export interface UserSayMsg { type: 'user_say'; text: string }
 
 export type VisionSource = 'camera' | 'screen';
 
+/** How the client chose the addressee of a line it heard (docs/design/XR.md §6). */
+export type AddressedBy = 'pinch' | 'facing';
+
 /** One final recognized segment from the owner's microphone (interim results are never sent). */
-export interface VoiceMsg { type: 'voice'; text: string; final: true; lang?: string; offset_ms?: number }
+export interface VoiceMsg {
+  type: 'voice';
+  text: string;
+  final: true;
+  lang?: string;
+  offset_ms?: number;
+  /** While immersed: the character the line is for (pinch-and-hold on her, or the one the owner faced). */
+  to?: string;
+  by?: AddressedBy;
+}
 export interface AudioOnMsg { type: 'audio_on'; enabled: boolean }
 export interface GlanceMsg { type: 'glance'; source: VisionSource; image: string }
 export interface WatchMsg { type: 'watch'; enabled: boolean }
 export interface WatchFrameMsg { type: 'watch_frame'; image: string }
 
-export type ClientMsg = HelloMsg | UserSayMsg | VoiceMsg | AudioOnMsg | GlanceMsg | WatchMsg | WatchFrameMsg;
+/**
+ * The owner's body while immersed (docs/design/XR.md §5): head position in
+ * metres (world space, cm-rounded), heading `yaw` = atan2(fx, fz), the area
+ * the head is in and the character the head faces. `xr: false` when leaving.
+ */
+export type PresenceMsg =
+  | { type: 'presence'; xr: true; area: string; pos: Vec3; yaw: number; facing: string | null }
+  | { type: 'presence'; xr: false };
+/** A deliberate pinch on an object or a character (deixis for the next line). */
+export interface PointMsg { type: 'point'; target: string }
+/** A recognised hand gesture (only with hand tracking). */
+export interface GestureMsg { type: 'gesture'; kind: 'wave'; to: string | null }
+/** Development telemetry (`?debug=1` only): never reaches the minds. */
+export interface XRDebugMsg { type: 'xr_debug'; event: string; data: Record<string, unknown> }
+
+export type ClientMsg =
+  | HelloMsg
+  | UserSayMsg
+  | VoiceMsg
+  | AudioOnMsg
+  | GlanceMsg
+  | WatchMsg
+  | WatchFrameMsg
+  | PresenceMsg
+  | PointMsg
+  | GestureMsg
+  | XRDebugMsg;
 
 /** `GET /voice/config`: a short-lived Azure Speech token (the key itself never leaves the server). */
 export interface VoiceConfig {
@@ -355,8 +402,22 @@ function transcriptItem(v: unknown): TranscriptItem | null {
   if (!isObj(v) || !isStr(v.text, LIMITS.sayText)) return null;
   const ts = isNum(v.ts) ? v.ts : undefined;
   if (v.type === 'say') return isId(v.agent) ? { type: 'say', agent: v.agent, text: v.text, ts } : null;
-  if (v.type === 'user_said' || v.type === 'heard') return { type: v.type, text: v.text, from: optStr(v.from, LIMITS.label), ts };
+  if (v.type === 'user_said') return { type: 'user_said', text: v.text, from: optStr(v.from, LIMITS.label), ts };
+  if (v.type === 'heard') {
+    const item: TranscriptItem = { type: 'heard', text: v.text, from: optStr(v.from, LIMITS.label), ts };
+    const to = idList(v.to);
+    if (to) item.to = to;
+    return item;
+  }
   return null;
+}
+
+/** A bounded list of distinct ids (bad entries are left out); undefined when absent or not a list. */
+function idList(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: string[] = [];
+  for (const x of v.slice(0, LIMITS.agents)) if (isId(x) && !out.includes(x)) out.push(x);
+  return out;
 }
 
 function playNotes(v: unknown): PlayNote[] | null {
@@ -433,8 +494,14 @@ export function validateServerMsg(data: unknown): ServerMsg | null {
       return msg;
     }
     case 'user_said':
-    case 'heard':
-      return isStr(d.text, LIMITS.sayText) ? { type: d.type, text: d.text, from: optStr(d.from, LIMITS.label) } : null;
+      return isStr(d.text, LIMITS.sayText) ? { type: 'user_said', text: d.text, from: optStr(d.from, LIMITS.label) } : null;
+    case 'heard': {
+      if (!isStr(d.text, LIMITS.sayText)) return null;
+      const msg: HeardMsg = { type: 'heard', text: d.text, from: optStr(d.from, LIMITS.label) };
+      const to = idList(d.to);
+      if (to) msg.to = to;
+      return msg;
+    }
     case 'time':
       return isStr(d.iso, 64) && isNum(d.daylight) ? { type: 'time', iso: d.iso, daylight: d.daylight } : null;
     case 'watching':
@@ -464,6 +531,8 @@ export function validateServerMsg(data: unknown): ServerMsg | null {
       if (isStr(d.text)) msg.text = d.text.slice(0, LIMITS.sayText);
       return msg;
     }
+    case 'reload':
+      return { type: 'reload' };
     default:
       return null; // unknown types are ignored (newer servers may send more)
   }

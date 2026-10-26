@@ -97,3 +97,98 @@ export class FrameBudget {
     if (median > 30 && !this.onSlow()) this.waitUntil = Infinity;
   }
 }
+
+// ---- immersive (XR) ---------------------------------------------------------------------
+
+/** XR framebuffer scale (below 1 saves fill rate; above 1 has no effect on visionOS). Set before the session starts. */
+export const XR_FRAMEBUFFER_SCALE = 0.85;
+
+/** The framebuffer scale for a session: `?xrscale=` (clamped to 0.5..1) or the default. */
+export function xrFramebufferScale(param: string | null): number {
+  const v = param === null ? NaN : Number(param);
+  return Number.isFinite(v) && v > 0 ? Math.min(1, Math.max(0.5, v)) : XR_FRAMEBUFFER_SCALE;
+}
+
+/**
+ * The runtime quality while immersed, from the page's profile: both eyes are
+ * rendered every frame at a high resolution, so the reflection pass is off
+ * (on at 0.3 only with `?quality=high`), shadows are 1024 and there are fewer
+ * particles. The pixel ratio cap does not apply (the XR layer has its own size).
+ */
+export function xrQuality(base: Quality): RuntimeQuality {
+  return {
+    dprCap: base.dprCap,
+    shadowSize: Math.min(base.shadowSize, 1024),
+    reflectScale: base.forced && base.level === 'high' ? 0.3 : 0,
+    reflectSamples: 0,
+    petals: Math.round(base.petals * 0.5),
+    fireflies: Math.round(base.fireflies * 0.6),
+  };
+}
+
+/** One step down of the XR runtime quality (reflection off, then shadows 512, then fewer particles); null at the bottom. */
+export function stepDownXR(q: RuntimeQuality): string | null {
+  if (q.reflectScale > 0) {
+    q.reflectScale = 0;
+    return 'reflection off';
+  }
+  if (q.shadowSize > 512) {
+    q.shadowSize = 512;
+    return 'shadows 512';
+  }
+  if (q.petals > 150) {
+    q.petals = Math.round(q.petals / 2);
+    q.fireflies = Math.round(q.fireflies / 2);
+    return `particles ${q.petals} petals / ${q.fireflies} fireflies`;
+  }
+  return null;
+}
+
+/**
+ * Watches XR frame intervals: after a settling time, the median of each
+ * window of frames is compared with the shortest stable interval seen (the
+ * display's own rate: the 10th percentile of a window, or the session's
+ * nominal frame rate where the browser reports one). A median above 1.5x that
+ * asks to step down; `onSlow` returns false when there is nothing left to drop.
+ * The framebuffer scale cannot change during a session, so it is not a step.
+ */
+export class XRFrameBudget {
+  private readonly samples = new Float64Array(150);
+  private readonly sorted = new Float64Array(150);
+  private n = 0;
+  private last = 0;
+  private waitUntil = Infinity;
+  private reference = Infinity;
+
+  constructor(private readonly onSlow: (median: number, reference: number) => boolean) {}
+
+  /** Session start (`now` on the frame clock): settle 5 s before judging. */
+  start(now: number, nominalHz?: number): void {
+    this.n = 0;
+    this.last = 0;
+    this.waitUntil = now + 5000;
+    this.reference = nominalHz && nominalHz > 0 ? 1000 / nominalHz : Infinity;
+  }
+
+  stop(): void {
+    this.waitUntil = Infinity;
+  }
+
+  /** Call once per XR frame with the frame's timestamp (ms). */
+  frame(now: number): void {
+    const dt = now - this.last;
+    this.last = now;
+    if (now < this.waitUntil || dt <= 0 || dt > 250) return;
+    this.samples[this.n++] = dt;
+    if (this.n < this.samples.length) return;
+    this.n = 0;
+    this.sorted.set(this.samples);
+    this.sorted.sort();
+    const median = this.sorted[this.sorted.length >> 1];
+    this.reference = Math.min(this.reference, this.sorted[Math.floor(this.sorted.length * 0.1)]);
+    if (median <= 1.5 * this.reference) return;
+    // let a new level settle (shadow maps, shaders) before judging it
+    this.waitUntil = now + 3000;
+    if (!this.onSlow(median, this.reference)) this.waitUntil = Infinity;
+  }
+}

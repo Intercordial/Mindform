@@ -31,6 +31,8 @@ export interface TranscriptEntry {
   key?: string;
   /** When it was said (Unix seconds), if known. */
   ts?: number;
+  /** For the owner's heard lines: the characters it was addressed to (`heard.to`). */
+  to?: string[];
 }
 
 export interface WorldViewOptions {
@@ -100,6 +102,8 @@ export class WorldView {
   private areaKey = '';
   /** The area the camera shows: characters elsewhere get a faded tag. */
   private viewArea = '';
+  /** Bumped when a character is added or removed (cheap change detection for per-frame users). */
+  private version = 0;
 
   constructor(private readonly opts: WorldViewOptions, layout: Layout) {
     this.layout = layout;
@@ -124,6 +128,36 @@ export class WorldView {
 
   avatarOf(id: string): Avatar | null {
     return this.agents.get(id)?.avatar ?? null;
+  }
+
+  /** Changes whenever a character is added or removed. */
+  get agentsVersion(): number {
+    return this.version;
+  }
+
+  /** The DOM overlay of a character (its name, colour and what it shows), if she exists. */
+  overlayOf(id: string): AvatarOverlay | null {
+    return this.agents.get(id)?.overlay ?? null;
+  }
+
+  /** The area a character is in or heading to (by her zone), null when unknown. */
+  agentArea(id: string): string | null {
+    const a = this.agents.get(id);
+    return a ? zoneArea(this.layout, a.zone) : null;
+  }
+
+  /**
+   * The character looks at the viewer (the camera: the owner's head while
+   * immersed) for a few seconds, unless the server set her gaze or she is
+   * walking, asleep or at the computer. Returns whether she does.
+   */
+  glanceAtViewer(id: string, seconds: number): boolean {
+    const a = this.agents.get(id);
+    const av = a?.avatar;
+    if (!a || !av || a.serverLook || av.isWalking || av.currentStatus === 'sleeping' || av.currentStatus === 'working') return false;
+    av.look(this.opts.camera);
+    a.glanceUntil = this.now() + seconds;
+    return true;
   }
 
   /** Show default agents at their spawn zones (before any server snapshot). */
@@ -303,9 +337,7 @@ export class WorldView {
   private markAway(): void {
     for (const a of this.agents.values()) {
       const area = zoneArea(this.layout, a.zone);
-      const away = !!this.viewArea && area !== this.viewArea;
-      if (away) a.overlay.el.dataset.away = 'true';
-      else delete a.overlay.el.dataset.away;
+      a.overlay.setAway(!!this.viewArea && area !== this.viewArea);
       // only characters in the garden can show in the pond
       const reflect = area !== 'studio';
       if (a.avatar && a.avatar.root.userData.reflect !== reflect) {
@@ -372,6 +404,7 @@ export class WorldView {
         this.opts.overlays.overlays.delete(a.overlay);
         a.overlay.dispose();
         this.agents.delete(id);
+        this.version++;
       }
     }
     this.reportModels();
@@ -414,6 +447,7 @@ export class WorldView {
       model: 'loading',
     };
     this.agents.set(info.id, view);
+    this.version++;
     resolveModelUrls(info.id, info.model)
       .then((urls) => loadVRM(urls))
       .then((loaded) => {
@@ -531,16 +565,17 @@ export class WorldView {
       const style = this.agents.get(t.agent)?.style ?? characterStyle(t.agent);
       return { kind: 'agent', who: t.agent, name: style.name, color: style.color, text: t.text, key: talkKey(t), ts: t.ts };
     }
-    return { kind: 'user', who: 'user', name: t.from || '你', text: t.text, voice: t.type === 'heard', key: talkKey(t), ts: t.ts };
+    const e: TranscriptEntry = { kind: 'user', who: 'user', name: t.from || '你', text: t.text, voice: t.type === 'heard', key: talkKey(t), ts: t.ts };
+    if (t.type === 'heard' && t.to?.length) e.to = t.to;
+    return e;
   }
 
   private say(agentId: string, text: string, audio?: string, tone?: string): void {
     const a = this.agents.get(agentId);
     this.opts.onTranscript?.(this.historyEntry({ type: 'say', agent: agentId, text }));
     if (!a) return;
-    // the bubble's look follows the tone (styled in ui/styles.css)
-    if (tone && tone !== 'neutral') a.overlay.el.dataset.tone = tone;
-    else delete a.overlay.el.dataset.tone;
+    // the bubble's look follows the tone (styled in ui/tones.css)
+    a.overlay.setTone(tone);
     const url = audio ? (this.opts.resolveUrl?.(audio) ?? audio) : null;
     presentSay(a, text, url, this.opts.speech ?? null, (timing) => {
       // the others glance at whoever is talking

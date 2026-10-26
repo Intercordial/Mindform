@@ -372,6 +372,9 @@ export function buildArchitecture(): Architecture {
   fadeBeam.userData.fade = true;
   const fadeRidge = new THREE.MeshToonMaterial({ color: '#4b505a', gradientMap: toonRamp(), transparent: true });
   fadeRidge.userData.fade = true;
+  // lit only by the warm bounce from below: a cool (wallpaper mint) albedo and a little emission keep it off-white
+  const fadeCeiling = new THREE.MeshToonMaterial({ color: '#c8e2db', emissive: '#403e3b', gradientMap: toonRamp(), transparent: true });
+  fadeCeiling.userData.fade = true;
   {
     // engawa eave (hisashi): from under the main roof down over the posts
     const x0 = ENGAWA.x0 - 0.3;
@@ -411,11 +414,14 @@ export function buildArchitecture(): Architecture {
     }
     // the plaster frieze between the wall top and the roof
     rk.box(HOUSE.x1 - HOUSE.x0, 0.14, HOUSE.z1 - HOUSE.z0, fadeBeam, (HOUSE.x0 + HOUSE.x1) / 2, HOUSE.wallH, (HOUSE.z0 + HOUSE.z1) / 2, { cast: false });
+    // the studio's ceiling, facing down: only seen from inside (immersed); the 2D views look from above.
+    // It takes no shadows: the toon ramp lights even a face turned from the sun, so the rafters above striped it
+    rk.plane(HOUSE.x1 - HOUSE.x0, HOUSE.z1 - HOUSE.z0, fadeCeiling, (HOUSE.x0 + HOUSE.x1) / 2, HOUSE.wallH - 0.003, (HOUSE.z0 + HOUSE.z1) / 2, { rx: Math.PI / 2, receive: false });
   }
   roof.add(rk.group);
   mergeStatic(rk.group, true);
   group.add(roof);
-  const fadeMats = [fadeTiles, fadeBeam, fadeRidge];
+  const fadeMats = [fadeTiles, fadeBeam, fadeRidge, fadeCeiling];
   const setRoof = (kk: number) => {
     const v = THREE.MathUtils.clamp(kk, 0, 1);
     roof.visible = v > 0.01;

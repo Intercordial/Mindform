@@ -2,8 +2,9 @@
 
 A functor over the shared `World`: the world merges recognized speech segments
 into utterances (rx.Coalescer) and hands each utterance to the addressed mind's
-voice module (or the host's), which pushes it as a `voice.utterance`
-perception. Speech output is the world's job: `world__say` is synthesized with
+voice module (spec R-3: named, else the host; with the owner present in XR
+also the one pinched, faced or nearest, with a note saying why), which pushes
+it as a `voice.utterance` perception. Speech output is the world's job: `world__say` is synthesized with
 this mind's voice whenever a viewer has audio on.
 """
 
@@ -49,8 +50,11 @@ class VoiceEnv(Env):
     async def stop(self) -> None:
         self.world.voices.pop(self.agent_id, None)
 
-    def utterance(self, text: str, addressed: bool) -> None:
+    def utterance(self, text: str, addressed: bool, note: str | None = None) -> None:
+        """`note`: why the utterance is meant for this mind and what was pointed at (spec R-3, R-4)."""
         if self.ctx is None or not addressed:
             return
-        self.emit("utterance", "speech", {"text": text, "sender": "owner", "sender_name": self.world.owner},
-                  trust=Trust.OWNER, modality=Modality.AUDIO)  # fmt: skip
+        payload = {"text": text, "sender": "owner", "sender_name": self.world.owner}
+        if note:
+            payload["note_for_mind"] = note
+        self.emit("utterance", "speech", payload, trust=Trust.OWNER, modality=Modality.AUDIO)

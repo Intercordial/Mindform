@@ -26,6 +26,24 @@ export interface ViewSpec {
   bounds: THREE.Vector3[];
 }
 
+/** An analytic shape for ray picking (XR): rays never test the detailed meshes. */
+export type PickShape =
+  | { type: 'sphere'; centre: THREE.Vector3; r: number }
+  /** A box turned by `yaw` about y (`half` = half extents in its own frame). */
+  | { type: 'box'; centre: THREE.Vector3; half: THREE.Vector3; yaw: number }
+  /** An upright cylinder standing on `base`. */
+  | { type: 'cylinder'; base: THREE.Vector3; r: number; h: number }
+  /** A horizontal surface at `y`, where `inside` holds (the pond's water). */
+  | { type: 'surface'; y: number; inside(x: number, z: number): boolean };
+
+export interface Pickable {
+  /** Layout object id; null for occluders (walls) that only stop rays. */
+  id: string | null;
+  shape: PickShape;
+  /** Whether it takes part right now (the garden door's glass only while shut). */
+  active?: () => boolean;
+}
+
 export interface Stage {
   group: THREE.Group;
   nav: NavGrid;
@@ -39,9 +57,15 @@ export interface Stage {
   /** Area of a floor point (by geometry): 'studio' inside the house, else 'garden'. */
   areaAt(x: number, z: number): string;
   doorCentre: THREE.Vector3;
+  /** What a pointing ray can hit (XR): layout objects by id, plus the studio walls as occluders. */
+  pickables: Pickable[];
+  /** The daylight last set (0 night .. 1 day). */
+  readonly daylight: number;
   setDaylight(d: number): void;
   /** 0 = studio view .. 1 = garden view: light angle, shadow frustum, roof. */
   setViewBlend(k: number): void;
+  /** Fix the roof (0 hidden .. 1 on) whatever the view blend, e.g. a ceiling while immersed; null follows the blend again. */
+  setRoofOverride(k: number | null): void;
   setKeyboardPlaying(on: boolean): void;
   setKotoPlaying(on: boolean): void;
   setLanterns(lit: boolean, instant?: boolean): void;
@@ -49,6 +73,8 @@ export interface Stage {
   feed(at?: THREE.Vector3): void;
   /** An ambient effect for an area (only the garden has effects today; others are ignored). */
   ambient(effect: AmbientEffect, area?: string): void;
+  /** Where an ambient effect's sound comes from (XR spatial audio; the same vector each call), null if nowhere. */
+  soundAt(effect: AmbientEffect): THREE.Vector3 | null;
   setPixelScale(px: number): void;
   /** Runtime quality (shadow map size, reflection, particles). */
   setQuality(q: RuntimeQuality): void;
@@ -244,6 +270,34 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
 
   const doorCentre = new THREE.Vector3(winX, 0, -hd - T / 2);
 
+  // ---- pick shapes (XR) -----------------------------------------------------------------
+  const pickables: Pickable[] = [...room.pickables];
+  const kindShapes = garden.shapes as Record<string, typeof garden.shapes.koto | undefined>;
+  for (const obj of layout.objects) {
+    for (const shape of Object.hasOwn(kindShapes, obj.kind) ? (kindShapes[obj.kind] ?? []) : []) pickables.push({ id: obj.id, shape });
+  }
+  // the studio's back wall (around the garden door) and left wall stop rays: no pointing or teleporting through them
+  const wallBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): Pickable => ({
+    id: null,
+    shape: {
+      type: 'box',
+      centre: new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2),
+      half: new THREE.Vector3((x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2),
+      yaw: 0,
+    },
+  });
+  const dl = winX - DOOR.w / 2;
+  const dr = winX + DOOR.w / 2;
+  pickables.push(
+    wallBox(-hw - T, dl, 0, H, -hd - T, -hd),
+    wallBox(dr, hw, 0, H, -hd - T, -hd),
+    wallBox(dl, dr, DOOR.h, H, -hd - T, -hd),
+    wallBox(-hw - T, -hw, 0, H, -hd - T, hd),
+  );
+
+  let roofOverride: number | null = null;
+  const applyRoof = () => garden.setRoof(roofOverride ?? smooth(0.2, 0.8, blend));
+
   return {
     group,
     nav,
@@ -257,12 +311,20 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
       return x > -hw - T && x < hw && z > -hd - 0.02 && z < hd ? 'studio' : 'garden';
     },
     doorCentre,
+    pickables,
+    get daylight() {
+      return daylight;
+    },
     setDaylight,
     setViewBlend(k) {
       blend = THREE.MathUtils.clamp(k, 0, 1);
-      garden.setRoof(smooth(0.2, 0.8, blend));
+      applyRoof();
       garden.setReflect(smooth(0.25, 0.75, blend));
       applyLights();
+    },
+    setRoofOverride(k) {
+      roofOverride = k === null ? null : THREE.MathUtils.clamp(k, 0, 1);
+      applyRoof();
     },
     setKeyboardPlaying: (on) => room.setKeyboardPlaying(on),
     setKotoPlaying: (on) => garden.setKotoPlaying(on),
@@ -275,6 +337,7 @@ export function buildStage(layout: Layout, renderer: THREE.WebGLRenderer | null)
     ambient: (e, area) => {
       if (area === undefined || area === 'garden') garden.ambient(e);
     },
+    soundAt: (e) => garden.soundAt(e),
     setPixelScale: (px) => garden.setPixelScale(px),
     setQuality(q) {
       if (sun.shadow.mapSize.x !== q.shadowSize) {

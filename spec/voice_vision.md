@@ -3,7 +3,8 @@
 - **[V-1]** Speech from the owner's microphone is recognized outside the mind
   and merged into utterances by pauses (a quiet window with a maximum wait)
   before it becomes a perception: one wake per thing said, not per recognized
-  fragment. An utterance wakes the addressed mind (or the host) on the
+  fragment. An utterance wakes the addressed mind (or the host; while the
+  owner is present in person, the minds chosen by the order of R-3) on the
   interactive `voice.utterance` stream; without a voice module it still
   reaches the room as owner speech.
 - **[V-2]** Vision comes from two separate modules: `glance` (a frame the owner

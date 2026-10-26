@@ -9,7 +9,8 @@ import { rng } from './textures';
  * and gather when fed, and petals floating on the surface.
  */
 
-export const REFLECT_LAYER = 1;
+/** Layer of everything the pond reflects (not 1 or 2: three uses those for the XR eyes). */
+export const REFLECT_LAYER = 4;
 const MAX_RIPPLES = 10;
 
 /** Pond mask: R = distance to the shore (0 at the shore .. 1 at >= 1 m inside). */
@@ -332,7 +333,8 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
   water.renderOrder = 0;
   group.add(water);
 
-  // reflection rendering (adapted from three's Reflector, with a layer mask and no shadow refresh)
+  // reflection rendering (adapted from three's Reflector, with a layer mask and no shadow refresh).
+  // While immersed it runs once per eye: `camera` is that eye (with its viewport in the stereo framebuffer).
   const reflCam = new THREE.PerspectiveCamera();
   reflCam.layers.set(REFLECT_LAYER);
   const plane = new THREE.Plane();
@@ -348,7 +350,7 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
   const size = new THREE.Vector2();
   water.onBeforeRender = (r, scene, camera) => {
     if (!renderer || r !== renderer || uniforms.uReflect.value < 0.01 || reflectScale <= 0) return;
-    const cam = camera as THREE.PerspectiveCamera;
+    const cam = camera as THREE.PerspectiveCamera & { viewport?: THREE.Vector4 };
     mirrorPos.setFromMatrixPosition(water.matrixWorld);
     camPos.setFromMatrixPosition(cam.matrixWorld);
     view.subVectors(mirrorPos, camPos);
@@ -377,8 +379,10 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
     pm.elements[6] = clip.y;
     pm.elements[10] = clip.z + 1 - 0.003;
     pm.elements[14] = clip.w;
-    // half the drawing-buffer size is plenty for a rippled reflection
-    r.getDrawingBufferSize(size);
+    // a fraction of the view's size is plenty for a rippled reflection (in XR: one eye, not the stereo buffer)
+    const vp = cam.viewport;
+    if (vp && r.xr.isPresenting) size.set(vp.z, vp.w);
+    else r.getDrawingBufferSize(size);
     const tw = Math.max(192, Math.round(size.x * reflectScale));
     const th = Math.max(192, Math.round(size.y * reflectScale));
     if (rt.width !== tw || rt.height !== th) rt.setSize(tw, th);
@@ -386,6 +390,12 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
     const prevTarget = r.getRenderTarget();
     const prevShadow = r.shadowMap.autoUpdate;
     const prevClear = r.getClearAlpha();
+    const prevXR = r.xr.enabled;
+    // the sky is drawn by the shader where nothing was reflected (an XR background would cover it)
+    const prevBackground = scene.background;
+    // a nested render with XR on would swap in the XR camera and overwrite the eyes' poses and layers
+    r.xr.enabled = false;
+    scene.background = null;
     r.shadowMap.autoUpdate = false;
     r.setRenderTarget(rt);
     r.setClearAlpha(0);
@@ -394,7 +404,11 @@ export function buildPond(renderer: THREE.WebGLRenderer | null): Pond {
     r.render(scene, reflCam);
     r.setClearAlpha(prevClear);
     r.shadowMap.autoUpdate = prevShadow;
+    scene.background = prevBackground;
+    r.xr.enabled = prevXR;
     r.setRenderTarget(prevTarget);
+    // the eye's own part of the framebuffer (setRenderTarget reset the viewport to the whole target)
+    if (vp) r.state.viewport(vp);
     water.visible = true;
   };
 

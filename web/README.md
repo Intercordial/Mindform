@@ -59,6 +59,10 @@ then bundles; `npm run preview` serves the build.
 | `offline` | don't connect; show the default cast at their spawn points |
 | `stats` | FPS and draw calls |
 | `focus=sora&dist=2&az=36&fy=-0.2` | close-up on one character (pose checks) |
+| `quality=high\|low` | force a render profile (phones and weak GPUs get `low` automatically) |
+| `debug=1` | XR telemetry to the server (`runs/xr/`), the panel's debug page, `window.__mindformXR`; "VR 不可用" shown when WebXR is missing |
+| `hands=1` | XR: request hand tracking (drawn hands, waving) |
+| `xrscale=0.5..1` | XR framebuffer scale (default 0.85) |
 
 `pet.html?agent=yui` is the desktop pet page (transparent; the Electron app in
 `../pet/` loads it): one character from the same WebSocket, filtered by agent.
@@ -92,6 +96,21 @@ Controls under the chat box (and in the pet's toolbar):
 Camera, microphone and screen need a secure context: `http://localhost`
 (e.g. through an SSH port forward) or https.
 
+## WebXR (Vision Pro, Quest, PC VR)
+
+The "进入 VR" button in the top bar appears where the browser can do
+`immersive-vr` (https or localhost). Immersed, the owner stands in the world at
+1:1: look and pinch (or point a controller and pull the trigger) at the floor
+to teleport, at a character to point at her (hold to talk to her), at an object
+to point at it; a notebook panel shows the conversation and has the buttons.
+Design: `docs/design/XR.md`; user guide: `docs/GUIDE.md` §2c.
+
+End-to-end test (headless Chromium with IWER emulating a Vision-Pro-like
+headset, against a running world server): `node e2e/xr.mjs --base
+http://127.0.0.1:8770/ --out ../runs/xr/shots`. The Python test
+`tests/test_xr_browser.py` starts a world and runs it. IWER and playwright-core
+are devDependencies used only there (never imported from `src/`).
+
 ## Layout
 
 - `src/character/`: reusable character layer (VRM loading, idle, walk, look,
@@ -104,6 +123,8 @@ Camera, microphone and screen need a secure context: `http://localhost`
 - `src/media/`: voice input (Azure Speech SDK), speech playback with lip sync,
   camera/screen frames and the controls shared by the studio and the pet.
 - `src/ui/`: top bar, chat and transcript.
+- `src/xr/`: the WebXR mode (session, rig, input and picking, in-world labels
+  and panel, spatial audio, presence, telemetry); `e2e/xr.mjs` its browser test.
 - `src/pet.ts`: the desktop pet page.
 - `../world/studio.json`: room layout shared with the server.
 

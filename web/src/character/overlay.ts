@@ -9,6 +9,20 @@ export interface OverlayStyle {
   color: string;
 }
 
+/**
+ * Receives everything an overlay shows, so another renderer can show the same
+ * (the 3D labels while immersed). `setMirror` replays the current state first.
+ */
+export interface OverlayMirror {
+  /** A bubble starts (`text` already cut to the bubble length; `now` on the performance.now() clock). */
+  say(text: string, timing: SpeechTiming, now: number): void;
+  status(status: AgentStatus): void;
+  /** The tone of the coming line (null: neutral). */
+  tone(tone: string | null): void;
+  /** The character is in another area than the one being viewed. */
+  away(away: boolean): void;
+}
+
 const STATUS_LABEL: Record<AgentStatus, string> = {
   idle: '',
   thinking: '思考中',
@@ -38,6 +52,9 @@ export class AvatarOverlay {
   private readonly leader: HTMLDivElement;
   private avatar: Avatar | null = null;
   private status: AgentStatus = 'idle';
+  private tone: string | null = null;
+  private away = false;
+  private mirror: OverlayMirror | null = null;
   private speech: { chars: string[]; timing: SpeechTiming; start: number; shown: number } | null = null;
   private hideAt = 0;
 
@@ -52,7 +69,10 @@ export class AvatarOverlay {
   lift = 0;
   private readonly anchor = new THREE.Vector3();
 
-  constructor(parent: HTMLElement, style: OverlayStyle) {
+  constructor(
+    parent: HTMLElement,
+    readonly style: OverlayStyle,
+  ) {
     this.el = document.createElement('div');
     this.el.className = 'mf-avatar';
     this.el.style.setProperty('--accent', style.color);
@@ -80,6 +100,35 @@ export class AvatarOverlay {
     return !this.bubble.hidden;
   }
 
+  /** Mirror what this overlay shows into `m` (null detaches); the current state is replayed at once. */
+  setMirror(m: OverlayMirror | null): void {
+    this.mirror = m;
+    if (!m) return;
+    m.status(this.status);
+    m.tone(this.tone);
+    m.away(this.away);
+    if (this.speech && !this.bubble.hidden) m.say(this.speech.chars.join(''), this.speech.timing, this.speech.start);
+  }
+
+  /** The look of the next bubbles (styled in ui/tones.css); neutral or none clears it. */
+  setTone(tone: string | null | undefined): void {
+    const t = tone && tone !== 'neutral' ? tone : null;
+    if (t) this.el.dataset.tone = t;
+    else delete this.el.dataset.tone;
+    if (t === this.tone) return;
+    this.tone = t;
+    this.mirror?.tone(t);
+  }
+
+  /** Fade the tag: the character is in another area than the one being viewed. */
+  setAway(away: boolean): void {
+    if (away) this.el.dataset.away = 'true';
+    else delete this.el.dataset.away;
+    if (away === this.away) return;
+    this.away = away;
+    this.mirror?.away(away);
+  }
+
   /** Show a speech bubble that types out in step with the avatar's mouth. */
   say(text: string, timing: SpeechTiming, now = performance.now()): void {
     let chars = Array.from(text);
@@ -97,11 +146,13 @@ export class AvatarOverlay {
     this.shownEl.textContent = '';
     this.restEl.textContent = text;
     this.measure();
+    this.mirror?.say(text, timing, now);
   }
 
   setStatus(status: AgentStatus): void {
     if (status === this.status) return;
     this.status = status;
+    this.mirror?.status(status);
     this.statusEl.dataset.status = status;
     const label = STATUS_LABEL[status];
     this.statusEl.title = label;

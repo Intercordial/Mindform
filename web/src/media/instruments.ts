@@ -328,6 +328,8 @@ interface Active {
   /** echo-suppression token from the speech player */
   token: number;
   music: boolean;
+  /** Output channel of the speech player's route ('piano', 'koto', 'wind_chime', 'bird'). */
+  channel: string;
 }
 
 /**
@@ -347,6 +349,14 @@ export class InstrumentPlayer {
 
   constructor(private readonly speech: SpeechPlayer) {
     speech.onDisable(() => this.stop());
+    // immersed: sounds come from the instrument / where the chime hangs (see SpeechPlayer.setRoute)
+    speech.onRouteChange(() => {
+      for (const a of this.active) {
+        a.gain.disconnect();
+        const out = speech.destinationFor(a.channel);
+        if (out) a.gain.connect(out);
+      }
+    });
   }
 
   /** Synthesize and play a piece (only when sound is on). A newer piece replaces an older one. */
@@ -370,7 +380,7 @@ export class InstrumentPlayer {
         // superseded while rendering, or sound turned off (even if turned on again meanwhile)
         if (this.pending || epoch !== this.epoch || !this.speech.enabled) continue;
         this.stopMusic();
-        this.start(buf, 0.9, true);
+        this.start(buf, 0.9, true, next.instrument);
       }
     } finally {
       this.rendering = false;
@@ -388,7 +398,7 @@ export class InstrumentPlayer {
     for (const a of [...this.active]) if (a.music) this.end(a, true);
   }
 
-  private start(buf: AudioBuffer, volume: number, music: boolean): void {
+  private start(buf: AudioBuffer, volume: number, music: boolean, channel: string): void {
     const ctx = this.speech.context;
     if (!ctx) return;
     const src = ctx.createBufferSource();
@@ -396,8 +406,8 @@ export class InstrumentPlayer {
     const gain = ctx.createGain();
     gain.gain.value = volume;
     src.connect(gain);
-    gain.connect(ctx.destination);
-    const a: Active = { src, gain, token: this.speech.beginExternal(), music };
+    gain.connect(this.speech.destinationFor(channel) ?? ctx.destination);
+    const a: Active = { src, gain, token: this.speech.beginExternal(), music, channel };
     this.active.add(a);
     src.onended = () => this.end(a, false);
     src.start();
@@ -421,16 +431,16 @@ export class InstrumentPlayer {
   /** The wind chime under the eave. */
   async windChime(): Promise<void> {
     this.chime ??= renderChime();
-    await this.ambient(this.chime, 0.35);
+    await this.ambient(this.chime, 0.35, 'wind_chime');
   }
 
   /** A white-eye calling from the cherry. */
   async birdCall(): Promise<void> {
     this.chirp ??= renderChirp();
-    await this.ambient(this.chirp, 0.25);
+    await this.ambient(this.chirp, 0.25, 'bird');
   }
 
-  private async ambient(p: Promise<AudioBuffer>, volume: number): Promise<void> {
+  private async ambient(p: Promise<AudioBuffer>, volume: number, channel: string): Promise<void> {
     if (!this.speech.enabled || !this.speech.context) return;
     const epoch = this.epoch;
     let buf: AudioBuffer;
@@ -442,6 +452,6 @@ export class InstrumentPlayer {
     if (epoch !== this.epoch || !this.speech.enabled) return;
     // one of each ambient sound at a time is plenty
     if (this.active.size > 6) return;
-    this.start(buf, volume, false);
+    this.start(buf, volume, false, channel);
   }
 }

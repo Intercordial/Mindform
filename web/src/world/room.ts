@@ -26,6 +26,7 @@ import { PALETTE as P, toon, toonRamp } from './materials';
 import type { NavGrid } from './nav';
 import { DOOR } from './plan';
 import type { ComputerScreen } from './screen';
+import type { Pickable } from './stage';
 import { floorTexture, wallpaperTexture } from './textures';
 
 const OBJECT_BUILDERS: Record<string, () => Built> = {
@@ -53,6 +54,8 @@ export interface Room {
   setKeyboardPlaying(playing: boolean): void;
   /** World-space look targets for object ids. */
   anchors: Map<string, THREE.Vector3>;
+  /** Pick boxes of the layout's furniture (XR pointing), from each piece's own bounds. */
+  pickables: Pickable[];
   /** Point the camera orbits around. */
   focus: THREE.Vector3;
   /** Garden door: the layout state (`open`) and whether someone is passing through. */
@@ -158,11 +161,26 @@ export function buildRoom(layout: Layout, nav: NavGrid): Room {
     notes ??= built.notes ?? null;
   };
 
+  const pickables: Pickable[] = [];
+  let doorK = 0;
+  let doorTarget = 0;
   for (const obj of layout.objects) {
     const builder = OBJECT_BUILDERS[obj.kind];
     if (!builder || !obj.pos) continue;
     const built = builder();
+    // the piece's bounds in its own frame (before it is placed and turned), capped at the ceiling
+    const local = new THREE.Box3().setFromObject(built.group);
+    local.max.y = Math.min(local.max.y, H);
     place(built, obj.pos, obj.yaw ?? 0);
+    const yaw = built.group.rotation.y;
+    const centre = local.getCenter(new THREE.Vector3()).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw).add(built.group.position);
+    const half = local.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+    pickables.push({
+      id: obj.id,
+      shape: { type: 'box', centre, half, yaw },
+      // the garden door's glass stops rays only while it is shut
+      active: obj.kind === 'window' ? () => doorK < 0.5 : undefined,
+    });
     const a = OBJECT_ANCHORS[obj.kind] ?? [0, 1, 0];
     built.group.updateMatrixWorld(true);
     anchors.set(obj.id, built.group.localToWorld(new THREE.Vector3(...a)));
@@ -209,14 +227,13 @@ export function buildRoom(layout: Layout, nav: NavGrid): Room {
   mergeStatic(root);
 
   let clockAcc = 0;
-  let doorK = 0;
-  let doorTarget = 0;
   return {
     group: root,
     size,
     screen,
     keyboard,
     anchors,
+    pickables,
     focus: new THREE.Vector3(-0.35, 0.85, -0.35),
     setDaylight,
     setDoor(open, passing) {

@@ -31,10 +31,14 @@ from aiohttp import web
 from mindform import music
 from mindform.clock import Clock
 from mindform.paths import REPO_ROOT
+from mindform.presence import strongest_hint
 from mindform.rx import Coalescer
 from mindform.speech import TONES, AzureSpeech, mp3_duration_ms, voice_params
+from mindform.xr import MESSAGES as XR_MESSAGES
+from mindform.xr import XRHub
 
 if TYPE_CHECKING:
+    from mindform.env.presence import PresenceEnv
     from mindform.env.vision import GlanceEnv, WatchEnv
     from mindform.env.voice import VoiceEnv
     from mindform.env.world import WorldEnv
@@ -145,6 +149,7 @@ class World:
     voices: dict[str, VoiceEnv] = field(default_factory=dict)  # agent -> voice module (hears the microphone)
     eyes: dict[str, GlanceEnv] = field(default_factory=dict)  # agent -> glance module
     watchers: dict[str, WatchEnv] = field(default_factory=dict)  # agent -> watch module
+    presences: dict[str, PresenceEnv] = field(default_factory=dict)  # agent -> presence module (owner in XR)
     speech: AzureSpeech = field(default_factory=AzureSpeech)
     watching: bool = False
     _audio_viewers: set[web.WebSocketResponse] = field(default_factory=set)
@@ -166,6 +171,10 @@ class World:
     _next_ambient: float = 0.0
     _viewers_left_at: float | None = None  # monotonic time the last viewer left (None: never connected yet)
     _last_arrival: float | None = None
+    xr: XRHub = field(init=False)  # the owner's body in XR, pointing, gestures, telemetry (mindform.xr)
+
+    def __post_init__(self) -> None:
+        self.xr = XRHub(self)
 
     def spawn(self, coro) -> asyncio.Task:
         """Run a coroutine in the background, keeping a reference until it is done (cancelled on stop)."""
@@ -462,7 +471,8 @@ class World:
                 self._audio_viewers.discard(ws)
                 self.spawn(ws.close())
 
-    async def user_say(self, text: str, source: str = "web") -> None:
+    async def user_say(self, text: str, source: str = "web", *, notes: dict[str, str | None] | None = None) -> None:
+        """Typed owner speech (or an utterance without voice modules, with `notes` already chosen)."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
@@ -471,42 +481,45 @@ class World:
         self.transcript.append({"type": "user_said", "text": text, "from": self.owner, "ts": time.time()})
         for fn in self.on_user_say:
             fn(text)
-        to = self.addressed(text)
-        host = self.host_agent()
+        notes = self.xr.address(text, heard=False) if notes is None else notes  # spec R-3
         for env in self.envs.values():
-            addressed = env.agent_id in to if to else env.agent_id == host
-            env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed)
+            env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True,
+                     addressed=env.agent_id in notes, note=notes.get(env.agent_id))  # fmt: skip
 
-    async def voice(self, text: str) -> None:
-        """A recognized speech segment from the owner's microphone; merged into utterances by pauses."""
+    async def voice(self, text: str, to: str | None = None, by: str | None = None) -> None:
+        """A recognized speech segment from the owner's microphone; merged into utterances by pauses. `to`/`by` is
+        the segment's validated addressing hint (XR: the character pinched or faced), if any."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
         if self._ear is None:
             # browser recognition already ends a segment at a pause; this only joins segments said in one go
             self._ear = Coalescer(self._utterance, quiet_s=0.7, max_wait_s=8.0)
-        self._ear.push(text)
+        self._ear.push((text, to, by))
 
-    def _utterance(self, parts: list[str]) -> None:
-        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in parts[:40]).rstrip("，,")
-        self.spawn(self._dispatch_utterance(text[:MAX_VIEWER_TEXT]))
+    def _utterance(self, parts: list[tuple[str, str | None, str | None]]) -> None:
+        texts = [p[0] for p in parts[:40]]
+        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in texts).rstrip("，,")
+        to, by = strongest_hint((p[1], p[2]) for p in parts)
+        self.spawn(self._dispatch_utterance(text[:MAX_VIEWER_TEXT], to, by))
 
-    async def _dispatch_utterance(self, text: str) -> None:
+    async def _dispatch_utterance(self, text: str, to: str | None = None, by: str | None = None) -> None:
         self._mind_talk.clear()
-        await self.broadcast({"type": "heard", "text": text, "from": self.owner})
-        self.transcript.append({"type": "heard", "text": text, "from": self.owner, "ts": time.time()})
+        notes = self.xr.address(text, to, by)  # spec R-3: who it is for, and why (notes)
+        heard = {"type": "heard", "text": text, "from": self.owner, "to": list(notes)}
+        await self.broadcast(heard)
+        self.transcript.append({**heard, "ts": time.time()})
         if not self.voices:  # no voice module: still let the owner be heard, as speech in the room
-            await self.user_say(text)
+            await self.user_say(text, notes=notes)
             return
-        to = self.addressed(text)
-        host = self.host_agent()
         for env in self.envs.values():
-            addressed = env.agent_id in to if to else env.agent_id == host
+            addressed, note = env.agent_id in notes, notes.get(env.agent_id)
             voice = self.voices.get(env.agent_id)
             if addressed and voice is not None:
-                voice.utterance(text, addressed=True)
+                voice.utterance(text, addressed=True, note=note)
             else:  # addressed minds without a voice module hear it as speech; the others overhear it
-                env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed)
+                env.hear(speaker_id="owner", speaker_name=self.owner, text=text, owner=True, addressed=addressed,
+                         note=note)  # fmt: skip
 
     def frame(self, kind: str, source: str, image: str) -> bool:
         from mindform.env.vision import decode_data_url
@@ -563,13 +576,16 @@ class World:
             async for raw in ws:
                 if raw.type != aiohttp.WSMsgType.TEXT:
                     continue
-                with contextlib.suppress(json.JSONDecodeError, AttributeError, TypeError):
+                # a malformed message is dropped and never closes the connection (R-2)
+                with contextlib.suppress(ValueError, AttributeError, TypeError, KeyError, IndexError, RecursionError):
                     msg = json.loads(raw.data)
                     kind = msg.get("type")
                     if kind == "user_say" and isinstance(msg.get("text"), str):
                         await self.user_say(msg["text"])
                     elif kind == "voice" and isinstance(msg.get("text"), str):
-                        await self.voice(msg["text"])
+                        await self.voice(msg["text"], *self.xr.hint(ws, msg))
+                    elif kind in XR_MESSAGES:
+                        await self.xr.message(ws, kind, msg)
                     elif kind == "audio_on":
                         (self._audio_viewers.add if msg.get("enabled") else self._audio_viewers.discard)(ws)
                     elif kind in ("glance", "watch_frame") and isinstance(msg.get("image"), str):
@@ -581,6 +597,7 @@ class World:
         finally:
             self.viewers.discard(ws)
             self._audio_viewers.discard(ws)
+            self.xr.gone(ws)  # the owner's body ends with the viewer that had it
             if self.watching and (ws is self._watch_owner or not self.viewers):
                 await self.set_watching(False)  # observation never outlives the page that started it
             if not self.viewers:
@@ -661,6 +678,7 @@ class World:
     async def stop(self) -> None:
         if self._ear is not None and self._ear._timer:
             self._ear._timer.cancel()  # a half-heard utterance is dropped, not delivered after shutdown
+        self.xr.stop()
         for t in [self._ticker, *self._tasks]:
             if t:
                 t.cancel()

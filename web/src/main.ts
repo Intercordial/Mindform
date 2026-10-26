@@ -27,6 +27,8 @@ const phoneLayout = matchMedia('(max-width: 760px), (max-height: 500px) and (ori
 const phoneLandscape = matchMedia('(max-height: 500px) and (orientation: landscape)');
 
 const canvas = document.getElementById('world') as HTMLCanvasElement;
+// WebXR emulators (IWER, the Immersive Web Emulator extension) re-append the canvas after a session: put it back
+const canvasNext = canvas.nextSibling;
 const overlayRoot = document.getElementById('overlay')!;
 const app = document.getElementById('app')!;
 
@@ -350,19 +352,29 @@ xr = new XRMode({
   feed,
   params,
   viewerName,
+  // the owner steps in where the page was looking
+  startArea: () => (rig.current && Object.hasOwn(view.stage.views, rig.current) ? rig.current : startView),
   onStart: () => {
     document.body.classList.add('xr-presenting');
   },
   onEnd: () => {
     document.body.classList.remove('xr-presenting');
-    // back to the page's own camera: the area view, re-fitted to the window
+    // back to the page's own camera: the area view, re-fitted to the window (light blend and away tags follow it)
     camera.position.set(0, 0, 0);
     camera.quaternion.identity();
-    rig.go(rig.current || startView, true);
+    const id = rig.current || startView;
+    rig.go(id, true);
+    view.setViewArea(id);
     resize();
+    window.setTimeout(() => {
+      if (canvas.nextSibling !== canvasNext && canvasNext?.parentNode === canvas.parentNode) canvas.parentNode?.insertBefore(canvas, canvasNext);
+    }, 0);
   },
 });
 hud.mountXR(xr.button);
+// the browser end-to-end test reads XR frames, the head pose and the last pointer (debug pages only)
+let xrFrames = 0;
+if (params.get('debug') === '1') Object.assign(window, { __mindformXR: xr.testHooks(() => xrFrames) });
 
 client = new WorldClient({
   url: worldUrl,
@@ -372,7 +384,7 @@ client = new WorldClient({
     if (msg.type === 'watching') media.setWatching(msg.enabled);
     else if (msg.type === 'snapshot' && typeof msg.watching === 'boolean') media.setWatching(msg.watching);
     else if (msg.type === 'error') media.serverError(msg.error);
-    else if ((msg as { type: string }).type === 'reload') feed.reload(); // (typed once protocol.ts has `reload`)
+    else if (msg.type === 'reload') feed.reload();
     view.handle(msg);
   },
   onState: (s) => {
@@ -432,6 +444,7 @@ function frame(time: number, xrFrame?: XRFrame): void {
     view.update(dt);
     xr.update(dt, time, xrFrame);
     renderer.render(scene, camera);
+    if (xrFrame) xrFrames++;
     return;
   }
   budget?.frame(time);

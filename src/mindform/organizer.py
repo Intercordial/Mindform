@@ -388,6 +388,8 @@ def render_episode(ep: dict[str, Any], clock: Clock) -> str:
         if text and p["stream"] != "heartbeat":
             who = one_line(p["payload"].get("sender_name") or p["payload"].get("sender") or p["source"], 40)
             body = QUOTE_OPEN + one_line(_clip(text, 300), 300) + QUOTE_CLOSE
+            note = p["payload"].get("note_for_mind")  # e.g. what the owner pointed at while saying it (R-4)
+            body += f" — {one_line(_clip(note, 240), 240)}" if note else ""
             lines.append(f"    · {who} ({p['trust']}) via {p['source']}.{p['stream']}: {body}")
     for th in ep.get("thoughts", [])[:1]:
         if th.strip():

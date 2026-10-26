@@ -22,7 +22,12 @@ interface Job {
 interface Playing {
   job: Job;
   source: AudioBufferSourceNode;
+  /** The lip-sync analyser: the last node before the output (re-connected when the route changes). */
+  analyser: AnalyserNode;
 }
+
+/** Where a channel's sound goes instead of the speakers (e.g. a positional source while immersed); null: the speakers. */
+export type AudioRoute = (channel: string) => AudioNode | null;
 
 /** A queued line that waited longer than this is stale; skip it instead of talking over the present. */
 const STALE_MS = 45_000;
@@ -60,6 +65,8 @@ export class SpeechPlayer {
   private externalNext = 1;
   private externalLastEnd = -Infinity;
   private readonly disableListeners: (() => void)[] = [];
+  private route: AudioRoute | null = null;
+  private readonly routeListeners = new Set<() => void>();
 
   get enabled(): boolean {
     return this.on;
@@ -73,6 +80,33 @@ export class SpeechPlayer {
   /** Called whenever the viewer turns sound off. */
   onDisable(fn: () => void): void {
     this.disableListeners.push(fn);
+  }
+
+  /**
+   * Send each channel's sound somewhere else than the speakers (null: back to
+   * the speakers). Speech uses the agent id as its channel; the instruments
+   * use 'piano' / 'koto', ambient sounds 'wind_chime' / 'bird'. Sounds that
+   * are playing now move to the new output at once.
+   */
+  setRoute(route: AudioRoute | null): void {
+    this.route = route;
+    for (const [agent, p] of this.playing) {
+      p.analyser.disconnect();
+      const out = this.destinationFor(agent);
+      if (out) p.analyser.connect(out);
+    }
+    for (const fn of this.routeListeners) fn();
+  }
+
+  /** The route changed: other players re-connect what they are playing (see `destinationFor`). */
+  onRouteChange(fn: () => void): () => void {
+    this.routeListeners.add(fn);
+    return () => this.routeListeners.delete(fn);
+  }
+
+  /** The output node for a channel: the route's, else the speakers (null before `enable()`). */
+  destinationFor(channel: string): AudioNode | null {
+    return this.route?.(channel) ?? this.ctx?.destination ?? null;
   }
 
   /** Other audio starts playing now; call `endExternal` with the token when it really stops. */
@@ -220,10 +254,11 @@ export class SpeechPlayer {
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0.35;
+    // the analyser sits before the route, so the mouth follows the signal wherever it is played
     source.connect(analyser);
-    analyser.connect(ctx.destination);
+    analyser.connect(this.destinationFor(agent) ?? ctx.destination);
     const mouth = mouthFromAnalyser(analyser);
-    const playing: Playing = { job, source };
+    const playing: Playing = { job, source, analyser };
     this.playing.set(agent, playing);
     source.onended = () => {
       if (this.playing.get(agent) !== playing) return;
@@ -250,6 +285,7 @@ export class SpeechPlayer {
       /* already stopped */
     }
     p.source.disconnect();
+    p.analyser.disconnect();
     p.job.handlers.end();
   }
 }

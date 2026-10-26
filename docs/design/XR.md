@@ -124,8 +124,26 @@ xr_debug  {type:"xr_debug", event, data}                                遥测�
 ## 8. 测试
 
 - `tests/test_presence.py`：追踪器（显式时间）、流定义、无坐标的文本、WebSocket 往返（身体归属、坏数据不断开）、点名规则、指代附注进入历史、手势限速、热插拔、指令的确定性。
-- `tests/test_xr_browser.py`（标记 `browser`，缺 node、Chromium 或构建时跳过）：启动进程内 World 和三个心智体的身体，在无头 Chromium 里用 IWER 进入沉浸，断言：循环收到 XRFrame、1:1 眼高、捏地面传送到可走区域、捏灯笼产生 `point`、朝向 Sora 后说话只唤醒 Sora、遥测写入 `runs/xr/`。
-- IWER 只在测试里通过 init script 注入，不进构建产物。
+- `tests/test_xr_browser.py`（标记 `browser`）：
+  - 启动进程内 World（服务 `web/dist`，模型来自 `assets/models`），三个心智体各有 world、voice、presence 三个模块，感知收进列表。
+  - 用 node 跑 `web/e2e/xr.mjs`（`--base <url> --out <dir>`，最后输出一行 JSON）。脚本在无头 Chromium 里用 IWER 模拟一台类 Vision Pro 的设备：只有 immersive-vr、local-floor 和手部追踪，没有手柄。捏合的模拟办法是把右手的输入源临时改成 `transient-pointer`，从双眼位置沿目光方向发出射线。
+  - 断言：
+    - 点按钮进入沉浸；`setAnimationLoop` 里收到 XRFrame；眼高 1.6 m；双眼都有画面。
+    - 捏地面传送到可走的格子，按住时显示落点圈；在春庭里也传送一次。
+    - 捏灯笼发出 `point`，服务器收到。
+    - 朝向 Sora 3 秒后用免提说一句：只有 Sora 的 voice 流收到，附注写明“正对着她”；另外两位只是旁听；Sora 收到 `presence.attention`。
+    - presence 消息到达，服务器上有身体；用面板的“退出 VR”离开后发出 `xr:false`，身体消失。
+    - 遥测写入 `MINDFORM_RUNS/xr/*.jsonl`，有 hello、session、frames、session_end，不含访问令牌。
+    - 页面没有报错。预期内的噪声（CDN、模型 404）单独列出，不算失败。
+  - 截图保存到 `runs/xr/shots/`（可用 `MINDFORM_XR_SHOTS` 改位置），文件名是 `<名字>.png`（左眼）和 `<名字>-stereo.png`（双眼）：
+    - `xr-spawn`：工作室出生点、面板、名字牌；
+    - `xr-teleport-ring`：落点圈；
+    - `xr-bubble`：对话气泡；
+    - `xr-garden`：传送到春庭后的天空、樱花、池塘；
+    - `2d-before`、`2d-after`：进入前和退出后的普通页面。
+  - 缺 node、`web/dist`、`web/node_modules` 里的 playwright-core 或 IWER、playwright 缓存里对应版本的 Chromium、或者 `assets/models` 里没有 VRM 时跳过。
+  - SwiftShader 每秒只能画两三帧，一次大约两分钟。
+- IWER（2.6.0）和 playwright-core（1.64.1，对应缓存的 chromium-1248）是 `web/package.json` 里锁定版本的 devDependencies，只在测试脚本里通过 init script 注入，不进构建产物。
 
 ## 9. 决定（默认值，可改）
 
@@ -141,7 +159,7 @@ xr_debug  {type:"xr_debug", event, data}                                遥测�
 
 ## 10. 真机检查清单（需要你戴上 Vision Pro）
 
-1. Mac 上 `tailscale serve` 指向世界端口，Vision Pro 打开 `https://<机器名>.ts.net/?token=…&debug=1`（只需带一次 token）。
+1. 服务器上 `tailscale serve` 指向世界端口（GUIDE 2b、2c），Vision Pro 打开 `https://<机器名>.<tailnet>.ts.net/?token=…&debug=1`（只需带一次 token）。
 2. 点"进入 VR"，确认系统弹窗。检查：天空、1:1 尺度、出生位置、能否看清名字牌和面板。
 3. 看着地面捏合：传送；看着 Sora 捏住不放说话：她回答；看着灯笼捏一下再说"把这盏点亮"。
 4. 打开面板的调试页，读实际帧率；`runs/xr/` 里会有完整记录，告诉我文件名即可。

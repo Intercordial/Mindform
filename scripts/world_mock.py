@@ -19,6 +19,12 @@ default (free, offline; good enough for lip sync), or real Azure TTS with
 logged (optionally saved with `--save-frames DIR`); `watch` is broadcast as
 `watching` to every viewer.
 
+XR (docs/design/XR.md): `presence`, `point` and `gesture` are logged; a `voice`
+segment's `to` hint (pinch over facing) picks who answers and is echoed in
+`heard.to`; a wave makes its target wave back (at most every 20 s). `xr_debug`
+events are logged, and pages that sent `hello` get `reload` when
+web/dist/index.html changes.
+
     cd web && npm run build && cd ..
     uv run python scripts/world_mock.py            # http://127.0.0.1:8770
     uv run python scripts/world_mock.py --port 9000 --daylight 0.3 --speed 2
@@ -300,6 +306,9 @@ class World:
         }
         self.objects: dict[str, dict[str, Any]] = {o["id"]: dict(o.get("state") or {}) for o in layout["objects"]}
         self.viewers: dict[web.WebSocketResponse, str] = {}
+        self.debug_viewers: set[web.WebSocketResponse] = set()  # sent xr_debug hello: told about new builds
+        self.reload_task: asyncio.Task | None = None
+        self.last_wave: dict[str, float] = {}
         self.ids = itertools.count(1)
         # held while Sora answers a viewer; the scripted scene waits for it
         self.conversation = asyncio.Lock()
@@ -572,33 +581,62 @@ class World:
             await asyncio.sleep(30)
             await self.send({"type": "time", **self.time_msg()})
 
-    async def answer(self, text: str, name: str, echo: str = "user_said") -> None:
+    async def answer(self, text: str, name: str, echo: str = "user_said", who: str = "sora") -> None:
         IN_CONVERSATION.set(True)
-        await self.send({"type": echo, "text": text, "from": name})
+        await self.send({"type": echo, "text": text, "from": name, **({"to": [who]} if echo == "heard" else {})})
         async with self.conversation:
             await self.wait(0.6)
-            await self.look("sora", "viewer")
-            prev = self.agents["sora"]["status"]
-            await self.status("sora", "thinking")
+            await self.look(who, "viewer")
+            prev = self.agents[who]["status"]
+            await self.status(who, "thinking")
             await self.wait(1.8)
             reply = REPLIES[0] if re.search(r"你好|hello|hi|嗨", text, re.I) else random.choice(REPLIES[1:])
-            await self.say("sora", reply, "happy", "wave" if reply == REPLIES[0] else "nod")
-            await self.status("sora", prev if prev != "thinking" else "idle")
+            await self.say(who, reply, "happy", "wave" if reply == REPLIES[0] else "nod")
+            await self.status(who, prev if prev != "thinking" else "idle")
             await self.wait(1.5)
-            await self.look("sora", None)
+            await self.look(who, None)
 
-    async def react(self, line: str, expression: str = "happy", gesture: str = "nod") -> None:
-        """Sora acknowledges something the owner showed or switched on."""
+    async def react(self, line: str, expression: str = "happy", gesture: str = "nod", who: str = "sora") -> None:
+        """A character (Sora by default) acknowledges something the owner showed, switched on or did."""
         IN_CONVERSATION.set(True)
         async with self.conversation:
-            await self.look("sora", "viewer")
-            prev = self.agents["sora"]["status"]
-            await self.status("sora", "thinking")
+            await self.look(who, "viewer")
+            prev = self.agents[who]["status"]
+            await self.status(who, "thinking")
             await self.wait(1.2)
-            await self.say("sora", line, expression, gesture)
-            await self.status("sora", prev if prev != "thinking" else "idle")
+            await self.say(who, line, expression, gesture)
+            await self.status(who, prev if prev != "thinking" else "idle")
             await self.wait(1.0)
-            await self.look("sora", None)
+            await self.look(who, None)
+
+    # ---- XR -------------------------------------------------------------------------------
+
+    def wave_back(self, to: Any) -> None:
+        who = to if isinstance(to, str) and to in self.agents else "sora"
+        now = time.monotonic()
+        if now - self.last_wave.get(who, -1e9) < 20:
+            return
+        self.last_wave[who] = now
+        asyncio.create_task(self.react("嗨～看到你啦！", "happy", "wave", who))
+
+    async def watch_build(self) -> None:
+        """While a debug page is connected, send it `reload` when a new build of the viewer is on disk."""
+        index = DIST / "index.html"
+
+        def mtime() -> float | None:
+            return index.stat().st_mtime if index.exists() else None
+
+        seen = mtime()
+        while self.debug_viewers:
+            await asyncio.sleep(2.0)
+            now = mtime()
+            if now is not None and now != seen:
+                seen = now
+                await asyncio.sleep(1.0)  # let the build finish writing
+                log.info("new build: reload sent to %d debug page(s)", len(self.debug_viewers))
+                for ws in list(self.debug_viewers):
+                    with contextlib.suppress(ConnectionError, RuntimeError):
+                        await ws.send_str(json.dumps({"type": "reload"}))
 
     # ---- M5: vision ---------------------------------------------------------------------
 
@@ -667,9 +705,13 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     if world.watching:
         await ws.send_str(json.dumps({"type": "watching", "enabled": True}))
 
+    hints: dict[str, str] = {}  # by -> to, for the utterance being coalesced
+
     async def heard(text: str) -> None:
-        log.info("heard (voice) from %s: %s", name, text)
-        await world.answer(text, name, echo="heard")
+        who = hints.get("pinch") or hints.get("facing") or "sora"
+        hints.clear()
+        log.info("heard (voice) from %s for %s: %s", name, who, text)
+        await world.answer(text, name, echo="heard", who=who)
 
     voice = Coalescer(heard)
     try:
@@ -692,7 +734,30 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 text = str(data.get("text") or "").strip()[:500]
                 if text and data.get("final") is True:
                     log.info("voice segment from %s (%s): %s", name, data.get("lang", "?"), text)
+                    if (
+                        data.get("by") in ("pinch", "facing")
+                        and isinstance(data.get("to"), str)
+                        and data["to"] in world.agents
+                    ):
+                        hints[data["by"]] = data["to"]
                     voice.add(text)
+            elif kind == "presence":
+                log.debug("presence from %s: %s", name, data)
+                if data.get("xr") is False:
+                    log.info("%s left immersive mode", name)
+            elif kind == "point":
+                log.info("%s pointed at %s", name, str(data.get("target"))[:64])
+            elif kind == "gesture":
+                log.info("%s: gesture %s to %s", name, str(data.get("kind"))[:16], str(data.get("to"))[:64])
+                if data.get("kind") == "wave":
+                    world.wave_back(data.get("to"))
+            elif kind == "xr_debug":
+                event = str(data.get("event"))[:64]
+                log.info("xr_debug %s from %s: %s", event, name, json.dumps(data.get("data"), ensure_ascii=False)[:300])
+                if event == "hello":
+                    world.debug_viewers.add(ws)
+                    if world.reload_task is None or world.reload_task.done():
+                        world.reload_task = asyncio.create_task(world.watch_build())
             elif kind == "audio_on":
                 if data.get("enabled") is True:
                     world.audio_viewers.add(ws)
@@ -728,6 +793,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     finally:
         world.viewers.pop(ws, None)
         world.audio_viewers.discard(ws)
+        world.debug_viewers.discard(ws)
         if world.watch_owner is ws:
             # observation stops when the page that sent the frames goes away
             await world.set_watching(False, None)

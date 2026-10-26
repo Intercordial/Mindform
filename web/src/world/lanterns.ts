@@ -36,6 +36,8 @@ export interface Lanterns {
   group: THREE.Group;
   /** World points of the fire boxes (look-at targets, reflections). */
   fires: THREE.Vector3[];
+  /** World bounds of each lantern's stone (XR pointing). */
+  bounds: THREE.Box3[];
   setLit(lit: boolean, instant?: boolean): void;
   readonly lit: boolean;
   setDaylight(d: number): void;
@@ -110,6 +112,7 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
   paper.name = 'lantern-paper';
   const parts: LanternParts[] = [];
   const fires: THREE.Vector3[] = [];
+  const bounds: THREE.Box3[] = [];
   const pools: THREE.Mesh[] = [];
   const poolMat = new THREE.MeshBasicMaterial({ map: poolTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, toneMapped: false });
   const glowMats: THREE.SpriteMaterial[] = [];
@@ -210,6 +213,8 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
       if (m.isMesh && m.material !== paper) m.castShadow = m.receiveShadow = true;
     });
     k.group.add(g);
+    g.updateMatrixWorld(true);
+    bounds.push(new THREE.Box3().setFromObject(g));
     const fire = new THREE.Vector3(s.x, s.y + fireY * sc, s.z);
     fires.push(fire);
     // glow and light
@@ -269,6 +274,7 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
   return {
     group,
     fires,
+    bounds,
     get lit() {
       return lit;
     },

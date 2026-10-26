@@ -6,11 +6,12 @@ import { MusicNotes } from './furniture';
 import { Kit, mergeStatic } from './kit';
 import { buildLanterns } from './lanterns';
 import { toon } from './materials';
-import { CHERRY, CORRIDOR, ENGAWA, GROUND_Y, KOTO, LANTERNS, PAVILION, STEPS, paintGardenNav, pathDistance, type NavPainter } from './plan';
+import { CHERRY, CORRIDOR, ENGAWA, GROUND_Y, KOTO, LANTERNS, PAVILION, STEPS, WATER_Y, overWater, paintGardenNav, pathDistance, type NavPainter } from './plan';
 import { buildSakura } from './sakura';
 import { buildTerrain, groundHeight } from './terrain';
 import { REFLECT_LAYER, buildPond } from './water';
 import { QUALITY, type RuntimeQuality } from './quality';
+import type { PickShape } from './stage';
 import { gust, updateWind } from './wind';
 
 /**
@@ -35,6 +36,8 @@ export interface Garden {
   footprints: GardenFootprint[];
   /** Look-at points by object kind. */
   anchors: Record<'cherry' | 'pond' | 'lanterns' | 'koto' | 'bridge', THREE.Vector3>;
+  /** Analytic pick shapes (XR pointing) by layout object kind. */
+  shapes: Record<'weeping_cherry' | 'koi_pond' | 'stone_lantern' | 'koto', PickShape[]>;
   paintNav(nav: NavPainter): void;
   setRoof(k: number): void;
   /** Pond reflections on (garden view) or off (studio view). */
@@ -44,6 +47,8 @@ export interface Garden {
   setLanterns(lit: boolean, instant?: boolean): void;
   feed(at?: THREE.Vector3): void;
   ambient(effect: AmbientEffect): void;
+  /** Where an effect's sound comes from (the chime under the eave, the bird's last perch); null for silent ones. */
+  soundAt(effect: AmbientEffect): THREE.Vector3 | null;
   setKotoPlaying(on: boolean): void;
   /** Pixel scale for point sprites (half the drawing-buffer height). */
   setPixelScale(px: number): void;
@@ -186,6 +191,9 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
   const chime = buildWindChime(arch.chimeAnchor);
   group.add(chime.group);
   reflect(chime.group);
+  // sound sources (XR spatial audio): the bird sings from the perch it last flew to (the crown until then)
+  const chimeAt = arch.chimeAnchor.clone();
+  const birdAt = new THREE.Vector3(CHERRY.x, GROUND_Y + CHERRY.height * 0.7, CHERRY.z);
 
   let time = 0;
   let gustRipples = 0;
@@ -201,10 +209,24 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
     bridge: new THREE.Vector3(-1.72, GROUND_Y + 0.6, -9.1),
   };
 
+  // pick shapes: the trunk and the crown (high enough that the hanging branches do not hide the ground under them),
+  // the water inside the shore, each lantern's stone, the koto lying on the pavilion floor
+  const boxOf = (b: THREE.Box3): PickShape => ({ type: 'box', centre: b.getCenter(new THREE.Vector3()), half: b.getSize(new THREE.Vector3()).multiplyScalar(0.5), yaw: 0 });
+  const shapes: Garden['shapes'] = {
+    weeping_cherry: [
+      { type: 'cylinder', base: new THREE.Vector3(CHERRY.x, GROUND_Y - 0.05, CHERRY.z), r: tree.trunkRadius + 0.06, h: 2.4 },
+      { type: 'sphere', centre: new THREE.Vector3(CHERRY.x, GROUND_Y + CHERRY.height * 0.7, CHERRY.z), r: CHERRY.radius * 0.55 },
+    ],
+    koi_pond: [{ type: 'surface', y: WATER_Y, inside: overWater }],
+    stone_lantern: lanterns.bounds.map(boxOf),
+    koto: [{ type: 'box', centre: new THREE.Vector3(KOTO.x, 0.16, KOTO.z), half: new THREE.Vector3(0.15, 0.16, 0.92), yaw: 0 }],
+  };
+
   return {
     group,
     footprints,
     anchors,
+    shapes,
     paintNav: paintGardenNav,
     setRoof: arch.setRoof,
     setReflect: (k) => pond.setReflect(k),
@@ -234,9 +256,12 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
         case 'koi_splash':
           pond.splash();
           break;
-        case 'bird':
-          bird.visit(tree.perches[Math.floor(Math.random() * tree.perches.length)]);
+        case 'bird': {
+          const perch = tree.perches[Math.floor(Math.random() * tree.perches.length)];
+          if (perch) birdAt.copy(perch);
+          bird.visit(perch);
           break;
+        }
         case 'wind_chime':
           chime.ring();
           gust(0.35, 3);
@@ -247,6 +272,9 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
         default:
           break;
       }
+    },
+    soundAt(effect) {
+      return effect === 'wind_chime' ? chimeAt : effect === 'bird' ? birdAt : null;
     },
     setKotoPlaying(on) {
       koto.notes.playing = on;

@@ -7,7 +7,7 @@ three separable layers:
 |---|---|---|
 | Internal | How does a mind persist, evolve and stay consistent? | [ontology.md](ontology.md), [organizer.md](organizer.md), [harness.md](harness.md), [codec.md](codec.md), [mind.md](mind.md), [design.md](design.md) |
 | External | What is the mind's environment and how does it interact with it? | [environment.md](environment.md), [perception.md](perception.md), [identity.md](identity.md), [computer.md](computer.md), [board.md](board.md), [library.md](library.md), [claude_code.md](claude_code.md) |
-| Interaction | How are the mind and its environments shown to people, and how do people interact with them? | [world.md](world.md), [voice_vision.md](voice_vision.md) |
+| Interaction | How are the mind and its environments shown to people, and how do people interact with them? | [world.md](world.md), [voice_vision.md](voice_vision.md), [presence.md](presence.md) |
 
 The layers depend on each other in that order, and the interfaces between them
 are small:
@@ -15,8 +15,8 @@ are small:
 - environments push **perceptions** and expose **actions**;
 - the mind's **context organizer** turns its ontology, the perceptions and its history into **segments**;
 - the **harness** runs a tool loop over a replaceable **LLM backend**;
-- the interaction layer consists of further environments (the world, voice, vision) whose viewers are
-  thin clients.
+- the interaction layer consists of further environments (the world, voice, vision, presence) whose
+  viewers are thin clients.
 
 ## Conventions
 

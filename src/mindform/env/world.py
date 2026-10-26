@@ -13,13 +13,16 @@ import asyncio
 from typing import Any
 
 from mindform import music
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Interface, schema
 from mindform.perception import StreamSpec, Trust
 from mindform.speech import TONES
 from mindform.world import EXPRESSIONS, GESTURES, FloorBusy, World, sky_word
 
 # a line said without a tone takes it from the current facial expression
 EXPRESSION_TONE = {"happy": "cheerful", "sad": "sad", "angry": "angry", "surprised": "excited", "relaxed": "gentle"}
+
+# a body in the shared world: what modules about the world around that body (e.g. presence) require
+WORLD = Interface("world", 1)
 
 
 def speech_duration_ms(text: str) -> int:
@@ -29,6 +32,7 @@ def speech_duration_ms(text: str) -> int:
 
 class WorldEnv(Env):
     name = "world"
+    provides = (WORLD,)
 
     def __init__(
         self,
@@ -199,12 +203,19 @@ class WorldEnv(Env):
                 self.world.spawn(self.world.set_object("computer", title=name.split(".")[1], text=f"$ {shown}"))
 
     # ---- perceptions (called by the World) -------------------------------------------
-    def hear(self, *, speaker_id: str, speaker_name: str, text: str, owner: bool, addressed: bool) -> None:
+    def hear(
+        self, *, speaker_id: str, speaker_name: str, text: str, owner: bool, addressed: bool, note: str | None = None
+    ) -> None:
+        """Speech in the room; `note` (why it is meant for this mind, what was pointed at: spec R-3, R-4) is shown
+        next to it and kept in the episode history."""
         if self.ctx is None:
             return
         stream = "speech" if addressed else "overheard"
         trust = Trust.OWNER if owner else Trust.KNOWN
-        self.emit(stream, "speech", {"text": text, "sender": speaker_id, "sender_name": speaker_name}, trust=trust)
+        payload = {"text": text, "sender": speaker_id, "sender_name": speaker_name}
+        if note:
+            payload["note_for_mind"] = note
+        self.emit(stream, "speech", payload, trust=trust)
 
     def notice(self, stream: str, text: str) -> None:
         if self.ctx is None:

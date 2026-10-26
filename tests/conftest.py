@@ -46,3 +46,6 @@ def ledger(tmp_path) -> Ledger:
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "spec(id): the test covers the normative spec statement `id` (see spec/)")
+    config.addinivalue_line(
+        "markers", "browser: drives the built web page in headless Chromium (skipped without node, build or browser)"
+    )

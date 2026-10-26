@@ -10,7 +10,8 @@ clients of the world's WebSocket protocol (`docs/design/world-protocol.md`).
   say, emote, status, object state).
 - **[W-2]** The owner speaking into the world is an `owner` perception on the
   waking `world.speech` stream only for the minds addressed by name (or, if
-  nobody is named, the host mind); the others receive it on the non-waking
+  nobody is named, the host mind; while the owner is present in person, the
+  minds chosen by the order of R-3); the others receive it on the non-waking
   `world.overheard` stream. Speech between minds follows the same rule with
   trust `known`.
 - **[W-3]** A mind's activity is mirrored into the world (thinking status;

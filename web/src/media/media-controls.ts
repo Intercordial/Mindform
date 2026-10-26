@@ -1,4 +1,4 @@
-import type { ClientMsg, VisionSource } from '../protocol';
+import type { AddressedBy, ClientMsg, VisionSource, VoiceMsg } from '../protocol';
 import type { TranscriptEntry } from '../world/world-view';
 import { ICONS } from './icons';
 import { SpeechPlayer } from './speech-player';
@@ -11,6 +11,15 @@ export interface Caption {
   kind: 'listening' | 'interim' | 'sent' | 'error';
   text: string;
 }
+
+/** Who a line the owner says while immersed is for, and why (`voice.to` / `voice.by`). */
+export interface Addressee {
+  to: string;
+  by: AddressedBy;
+}
+
+/** Picks the addressee of a hands-free line from when it was spoken (performance.now() clock). */
+export type AddresseeProvider = (startedAt: number, endedAt: number) => { to: string; by: 'facing' } | null;
 
 export interface WatchingState {
   on: boolean;
@@ -43,6 +52,10 @@ const WATCH_CONFIRM_MS = 5000;
 const WATCH_DISCONNECT_GRACE_MS = 15_000;
 /** Hands-free: drop phrases that overlapped her own voice by this margin (speaker echo). */
 const ECHO_MARGIN_MS = 800;
+/** Pinch-to-talk: the addressee still applies to finals arriving this long after the release. */
+const TALK_KEEP_MS = 6000;
+/** A microphone warmed for VR is closed again if no immersive session starts within this time. */
+const WARM_UNUSED_MS = 45_000;
 
 /**
  * Microphone (push-to-talk and hands-free), speech audio toggle, "让她看看"
@@ -79,6 +92,15 @@ export class MediaControls {
   private chainLen = 0;
   /** Bumped on every connect and disconnect: queued lines only go out on the connection they were said on. */
   private connEpoch = 0;
+  /** Immersive mode (XR): prepared in the enter-VR click, entered, and the warm-microphone release timer. */
+  private prepared = false;
+  private immersive = false;
+  private warmTimer: number | undefined;
+  /** Pinch-and-hold on a character: her id, until the finals of that push-to-talk have gone out. */
+  private talk: { to: string; released: boolean; timer: number | undefined } | null = null;
+  private addressee: AddresseeProvider | null = null;
+  private voiceState: VoiceState = 'idle';
+  private readonly changeListeners = new Set<() => void>();
 
   constructor(private readonly opts: MediaControlsOptions) {
     const pet = opts.variant === 'pet';
@@ -147,9 +169,7 @@ export class MediaControls {
 
     this.bindMic();
     this.handsFreeBtn.addEventListener('click', () => {
-      const on = !this.voice.handsFreeOn;
-      this.voice.setHandsFree(on);
-      this.renderVoice(on ? 'starting' : 'idle');
+      this.handsFree = !this.voice.handsFreeOn;
     });
     this.audioBtn.addEventListener('click', () => void this.toggleAudio());
     this.glanceBtn.addEventListener('click', () =>
@@ -286,6 +306,10 @@ export class MediaControls {
   }
 
   private renderVoice(state: VoiceState): void {
+    this.voiceState = state;
+    // the push-to-talk session of a pinch ended: all its finals have been delivered
+    if (state === 'idle' && this.talk?.released && !this.voice.handsFreeOn) this.clearTalk();
+    this.emitChange();
     const hf = this.voice.handsFreeOn;
     this.micButton.dataset.state = state;
     this.micButton.dataset.handsfree = String(hf);
@@ -305,22 +329,163 @@ export class MediaControls {
       this.flash({ kind: 'error', text: '她说话时听到的声音没有发送' }, 2500);
       return;
     }
-    const msg = { type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs } as const;
+    const msg: VoiceMsg = { type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs };
+    const to = this.addresseeOf(info.startedAt);
+    if (to) {
+      msg.to = to.to;
+      msg.by = to.by;
+    }
     const unsent = () => this.flash({ kind: 'error', text: '连接断开了，这句话没有发出去' }, 3500);
     const ok = this.say(() => this.opts.send(msg), unsent);
     this.flash(ok ? { kind: 'sent', text } : { kind: 'error', text: '还没连上房间，这句话没有发出去' }, 2500);
   }
 
+  /** The addressee of a final that started at `startedAt`: the pinched character, else the faced one (hands-free). */
+  private addresseeOf(startedAt: number): Addressee | null {
+    const t = this.talk;
+    if (t) {
+      // hands-free keeps listening: the first final after the release is the last one of the pinch
+      if (t.released && this.voice.handsFreeOn) this.clearTalk();
+      return { to: t.to, by: 'pinch' };
+    }
+    if (this.voice.handsFreeOn && this.addressee) return this.addressee(startedAt, performance.now());
+    return null;
+  }
+
+  // ---- immersive mode (XR) ------------------------------------------------------
+
   /**
    * Called inside the "enter VR" click (a user gesture), before the immersive
-   * session starts: turn audio on (and tell the server), warm the microphone
-   * so no permission prompt appears while immersed. (XR UX fills this in.)
+   * session starts: turn audio on (and tell the server) and open the
+   * microphone now, so no permission prompt appears while immersed (the page
+   * is invisible then). Both start synchronously inside the gesture. Resolves
+   * at once when there is nothing to do; with voice configured it waits for
+   * the microphone (its permission prompt, the first time).
    */
-  async prepareImmersive(): Promise<void> {}
+  async prepareImmersive(): Promise<void> {
+    const audio = this.player.enabled ? Promise.resolve(true) : this.setAudio(true);
+    const mic = this.voice.enabled ? this.voice.warmUp() : Promise.resolve(false);
+    await Promise.all([audio, mic]);
+    this.prepared = true;
+    // closed again if the session never starts (consent declined); see enterImmersive
+    window.clearTimeout(this.warmTimer);
+    if (!this.immersive) this.warmTimer = window.setTimeout(() => this.releaseImmersive(), WARM_UNUSED_MS);
+  }
 
   /** Whether `prepareImmersive` already ran (or has nothing to do): the enter-VR click can request the session at once. */
   get immersiveReady(): boolean {
+    return this.prepared || (this.player.enabled && (!this.voice.enabled || this.voice.warmed));
+  }
+
+  /** The immersive session started: keep the warm microphone until `releaseImmersive`. */
+  enterImmersive(): void {
+    this.immersive = true;
+    window.clearTimeout(this.warmTimer);
+  }
+
+  /** The immersive session ended: close the warm microphone, end a pinch-to-talk still held. */
+  releaseImmersive(): void {
+    this.immersive = false;
+    this.prepared = false;
+    window.clearTimeout(this.warmTimer);
+    if (this.talk && !this.talk.released) this.endTalk();
+    this.voice.releaseWarm();
+    this.emitChange();
+  }
+
+  /** Speech audio on or off (as the toolbar button does). Resolves to whether audio is now as asked. */
+  async setAudio(on: boolean): Promise<boolean> {
+    if (on === this.player.enabled) return true;
+    if (!on) {
+      this.player.disable();
+      this.opts.send({ type: 'audio_on', enabled: false });
+      if (this.opts.rememberAudioKey) store(this.opts.rememberAudioKey, 'off');
+    } else {
+      if (!(await this.player.enable())) {
+        this.flash({ kind: 'error', text: '浏览器没有允许播放声音' }, 3000);
+        return false;
+      }
+      this.opts.send({ type: 'audio_on', enabled: true });
+      if (this.opts.rememberAudioKey) store(this.opts.rememberAudioKey, 'on');
+    }
+    this.renderAudio();
     return true;
+  }
+
+  get audioOn(): boolean {
+    return this.player.enabled;
+  }
+
+  /** Voice input is configured on the server and the browser has a microphone. */
+  get voiceEnabled(): boolean {
+    return this.voice.enabled;
+  }
+
+  /** Microphone state (idle / starting / listening / stopping). */
+  get micState(): VoiceState {
+    return this.voiceState;
+  }
+
+  /** Hands-free listening (as the toolbar button does). */
+  get handsFree(): boolean {
+    return this.voice.handsFreeOn;
+  }
+
+  set handsFree(on: boolean) {
+    if (on === this.voice.handsFreeOn) return;
+    this.voice.setHandsFree(on);
+    this.renderVoice(on ? 'starting' : 'idle');
+  }
+
+  /** The character a pinch-to-talk is addressed to, while it is held. */
+  get talkingTo(): string | null {
+    return this.talk && !this.talk.released ? this.talk.to : null;
+  }
+
+  /**
+   * Push-to-talk to one character (pinch-and-hold on her while immersed): the
+   * finals of this push-to-talk carry `to` and `by: 'pinch'`. With hands-free
+   * on, the lines said while holding (and the first one after) carry it.
+   */
+  talkTo(agentId: string): void {
+    this.clearTalk();
+    this.talk = { to: agentId, released: false, timer: undefined };
+    this.voice.press();
+    this.emitChange();
+  }
+
+  /** Push-to-talk released; the addressee stays for the finals still on their way (at most ~6 s). */
+  endTalk(): void {
+    this.voice.release();
+    const t = this.talk;
+    if (!t || t.released) return;
+    t.released = true;
+    t.timer = window.setTimeout(() => {
+      if (this.talk === t) this.clearTalk();
+    }, TALK_KEEP_MS);
+    this.emitChange();
+  }
+
+  private clearTalk(): void {
+    if (!this.talk) return;
+    window.clearTimeout(this.talk.timer);
+    this.talk = null;
+    this.emitChange();
+  }
+
+  /** Chooses the addressee of hands-free lines (the character the owner faces while immersed); null removes it. */
+  setAddresseeProvider(fn: AddresseeProvider | null): void {
+    this.addressee = fn;
+  }
+
+  /** Audio, hands-free, microphone or pinch-to-talk state changed (for the in-world panel). */
+  onChange(fn: () => void): () => void {
+    this.changeListeners.add(fn);
+    return () => this.changeListeners.delete(fn);
+  }
+
+  private emitChange(): void {
+    for (const fn of this.changeListeners) fn();
   }
 
   /**
@@ -388,22 +553,11 @@ export class MediaControls {
   // ---- speech audio -----------------------------------------------------------
 
   private async toggleAudio(): Promise<void> {
-    if (this.player.enabled) {
-      this.player.disable();
-      this.opts.send({ type: 'audio_on', enabled: false });
-      if (this.opts.rememberAudioKey) store(this.opts.rememberAudioKey, 'off');
-    } else {
-      if (!(await this.player.enable())) {
-        this.flash({ kind: 'error', text: '浏览器没有允许播放声音' }, 3000);
-        return;
-      }
-      this.opts.send({ type: 'audio_on', enabled: true });
-      if (this.opts.rememberAudioKey) store(this.opts.rememberAudioKey, 'on');
-    }
-    this.renderAudio();
+    await this.setAudio(!this.player.enabled);
   }
 
   private renderAudio(): void {
+    this.emitChange();
     const on = this.player.enabled;
     this.audioBtn.setAttribute('aria-pressed', String(on));
     this.audioBtn.querySelector('svg')!.outerHTML = on ? ICONS.speaker : ICONS.speakerOff;

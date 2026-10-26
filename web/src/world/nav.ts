@@ -56,10 +56,23 @@ export class NavGrid {
     }
   }
 
-  /** Whether a floor point is walkable (after build). */
+  /** Whether a floor point is walkable (after build). Points outside the grid read its edge cells (see `contains`). */
   isFree(x: number, z: number): boolean {
     const [c, r] = this.cellOf(x, z);
     return this.free(c, r);
+  }
+
+  /** Whether a floor point lies on the grid at all. */
+  contains(x: number, z: number): boolean {
+    return x >= this.minX && z >= this.minZ && x < this.minX + this.cols * this.cell && z < this.minZ + this.rows * this.cell;
+  }
+
+  /** The walkable point nearest to (x, z): the point itself when free, else the centre of the nearest free cell (y = 0). */
+  nearestFreePoint(x: number, z: number, out: THREE.Vector3): THREE.Vector3 | null {
+    if (this.contains(x, z) && this.isFree(x, z)) return out.set(x, 0, z);
+    const [c0, r0] = this.cellOf(x, z);
+    const f = this.nearestFree(c0, r0);
+    return f ? out.set(this.minX + (f[0] + 0.5) * this.cell, 0, this.minZ + (f[1] + 0.5) * this.cell) : null;
   }
 
   /** Block a footprint placed at (x, z) with yaw (radians). */
@@ -104,7 +117,8 @@ export class NavGrid {
     return c >= 0 && r >= 0 && c < this.cols && r < this.rows && !this.blocked[r * this.cols + c];
   }
 
-  private nearestFree(c0: number, r0: number): [number, number] | null {
+  /** The free cell nearest to cell (c0, r0) (itself when free), or null when nothing is free. */
+  nearestFree(c0: number, r0: number): [number, number] | null {
     if (this.free(c0, r0)) return [c0, r0];
     for (let d = 1; d < Math.max(this.cols, this.rows); d++) {
       let best: [number, number] | null = null;

@@ -33,6 +33,10 @@ interface Session {
 
 /** Keep listening this long after push-to-talk is released (the end of the last word). */
 const PTT_TAIL_MS = 450;
+const MIC_CONSTRAINTS: MediaStreamConstraints = {
+  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  video: false,
+};
 /** Refresh the token this long before it expires. */
 const REFRESH_EARLY_S = 60;
 
@@ -54,6 +58,9 @@ export class VoiceInput {
   private restartTimer: number | undefined;
   private failures = 0;
   private handsFree = false;
+  /** A microphone stream kept open while immersed (`warmUp`): sessions record from clones of it. */
+  private warm: MediaStream | null = null;
+  private warming: Promise<boolean> | null = null;
 
   constructor(private readonly opts: VoiceInputOptions) {}
 
@@ -135,8 +142,46 @@ export class VoiceInput {
     if (next > 0) this.refreshTimer = window.setTimeout(() => void this.refresh(), next * 1000);
   }
 
+  /**
+   * Open the microphone now and keep it open (call from a user gesture, e.g.
+   * before entering VR, where no permission prompt can be answered): later
+   * sessions record from a clone of this stream, so pressing push-to-talk
+   * neither reopens the device nor prompts again. Resolves to whether it is open.
+   */
+  warmUp(): Promise<boolean> {
+    if (this.warm?.active) return Promise.resolve(true);
+    if (!this.enabled) return Promise.resolve(false);
+    this.warming ??= navigator.mediaDevices
+      .getUserMedia(MIC_CONSTRAINTS)
+      .then((stream) => {
+        this.warm = stream;
+        return true;
+      })
+      .catch((err: unknown) => {
+        console.warn('[voice] could not open the microphone ahead of time', err);
+        this.opts.onError(describeStartError(err));
+        return false;
+      })
+      .finally(() => {
+        this.warming = null;
+      });
+    return this.warming;
+  }
+
+  /** Close the stream opened by `warmUp` (sessions in progress keep their own clone). */
+  releaseWarm(): void {
+    if (this.warm) stopTracks(this.warm);
+    this.warm = null;
+  }
+
+  /** Whether a stream opened by `warmUp` is still live. */
+  get warmed(): boolean {
+    return !!this.warm?.active;
+  }
+
   /** Voice was switched off on the server: stop listening now and leave hands-free. */
   private shutDown(): void {
+    this.releaseWarm();
     this.handsFree = false;
     window.clearTimeout(this.restartTimer);
     const s = this.session;
@@ -201,10 +246,8 @@ export class VoiceInput {
       // one step at a time, so the microphone is never left open by a failure elsewhere
       const sdk = await this.loadSdk();
       if (cancelled()) return this.endEarly(s);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-        video: false,
-      });
+      // a warm stream (immersed) is cloned: no new capture, no prompt, and stopping the clone leaves it open
+      const stream = this.warm?.active ? this.warm.clone() : await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
       if (s.finished || this.session !== s) {
         stopTracks(stream); // torn down while the permission prompt was open
         return;
