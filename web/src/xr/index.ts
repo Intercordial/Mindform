@@ -64,7 +64,7 @@ export class XRMode {
       feed: deps.feed,
       surfaces: new Set(),
       // replaced right below (the presence layer needs the context itself)
-      presence: { pointAt: () => undefined, beginTalk: () => undefined, endTalk: () => undefined, facing: null },
+      presence: { pointAt: () => undefined, beginTalk: () => undefined, endTalk: () => undefined, gesture: () => undefined, facing: null },
       params: deps.params,
       debug: deps.params.get('debug') === '1',
       viewerName: deps.viewerName,

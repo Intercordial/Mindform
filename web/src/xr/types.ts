@@ -88,6 +88,8 @@ export interface PresenceApi {
   beginTalk(agentId: string): void;
   /** Push-to-talk released. */
   endTalk(): void;
+  /** A recognised hand gesture (with `?hands=1`). */
+  gesture(kind: 'wave'): void;
   /** The character the owner's head faces now (after dwell/hysteresis), if any. */
   readonly facing: string | null;
 }

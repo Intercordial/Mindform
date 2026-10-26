@@ -16,6 +16,8 @@ export class Presence implements PresenceApi, XRModule {
 
   endTalk(): void {}
 
+  gesture(_kind: 'wave'): void {}
+
   /** (stub: replaced by the implementation) */
   update(): void {
     void this.ctx;

@@ -318,6 +318,11 @@ export class MediaControls {
    */
   async prepareImmersive(): Promise<void> {}
 
+  /** Whether `prepareImmersive` already ran (or has nothing to do): the enter-VR click can request the session at once. */
+  get immersiveReady(): boolean {
+    return true;
+  }
+
   /**
    * Send what the owner typed. While continuous observation is on, a fresh
    * frame goes out first, so the minds see what the owner is talking about.
