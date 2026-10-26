@@ -17,6 +17,7 @@ applies the result. It also keeps the per-(plot, kind) failure counts that disab
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -170,6 +171,8 @@ class _Worker:
             ready = False
         except BaseException:  # cancelled while starting: do not leave the process behind
             proc.kill()
+            with contextlib.suppress(BaseException):  # reap it (else it and its pipes outlive the loop)
+                await asyncio.shield(proc.wait())
             raise
         if not ready:
             await worker.kill()

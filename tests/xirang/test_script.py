@@ -713,6 +713,24 @@ async def test_stop_while_a_worker_starts_leaves_no_process(monkeypatch):
     assert started and started[0].proc.returncode is not None and h.pid is None
 
 
+async def test_a_worker_cancelled_while_starting_is_reaped(monkeypatch):
+    procs = []
+    real_exec = asyncio.create_subprocess_exec
+
+    async def exec_(*args, **kw):
+        procs.append(await real_exec(*args, **kw))
+        return procs[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", exec_)
+    task = asyncio.create_task(script_mod._Worker.spawn())
+    while not procs:
+        await asyncio.sleep(0.001)
+    task.cancel()  # e.g. a plot server stopping while its first transaction starts the worker
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert procs[0].returncode is not None  # waited for, not left to outlive the event loop
+
+
 async def test_transactions_are_serial(host):
     tx = one(COUNTER)
     results = await asyncio.gather(*(host.run(tx, poke()) for _ in range(10)))
