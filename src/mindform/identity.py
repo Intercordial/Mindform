@@ -40,7 +40,15 @@ KEY_FILE = "identity.key"
 MAX_AGE_S = 24 * 3600
 MAX_SKEW_S = 300
 SELF = "self"  # the mind itself (its own identity actions): always automatic
-DEFAULT_POLICY = {"social": "auto", "relay": "auto", "*": "ask"}  # operator entries override these
+# operator entries override these; xirang_land (registry records, grants) asks unless the mind initiated it [X-40]
+DEFAULT_POLICY = {
+    "social": "auto",
+    "relay": "auto",
+    "xirang": "auto",
+    "xirang_host": "auto",
+    "xirang_land": "ask",
+    "*": "ask",
+}
 
 MAX_MSG_ID = 64
 REPLAY_PER_CONTACT = 1000  # message ids remembered per contact key (older ones are covered by a floor)

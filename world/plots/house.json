@@ -1,0 +1,1290 @@
+{
+ "title": "Sora's house",
+ "utc_offset": 480,
+ "spawn": "garden_path",
+ "areas": [
+  {
+   "id": "studio",
+   "label": "Studio",
+   "kind": "room"
+  },
+  {
+   "id": "garden",
+   "label": "Spring garden",
+   "kind": "garden",
+   "note": "a Japanese garden behind the studio where the weeping cherry is always in bloom; the studio window slides open onto the engawa"
+  },
+  {
+   "id": "grounds",
+   "label": "Grounds",
+   "kind": "outdoor",
+   "note": "open land around the house; a path leads east to the meadow"
+  }
+ ],
+ "floors": [
+  {
+   "area": "studio",
+   "polygon": [
+    [
+     60.8,
+     61.4
+    ],
+    [
+     67.2,
+     61.4
+    ],
+    [
+     67.2,
+     66.6
+    ],
+    [
+     60.8,
+     66.6
+    ]
+   ],
+   "y": 0
+  },
+  {
+   "area": "garden",
+   "polygon": [
+    [
+     57.6,
+     51.4
+    ],
+    [
+     70.1,
+     51.4
+    ],
+    [
+     70.1,
+     61.4
+    ],
+    [
+     57.6,
+     61.4
+    ]
+   ],
+   "y": -0.45
+  },
+  {
+   "area": "grounds",
+   "polygon": [
+    [
+     0,
+     0
+    ],
+    [
+     128,
+     0
+    ],
+    [
+     128,
+     128
+    ],
+    [
+     0,
+     128
+    ]
+   ],
+   "y": 0
+  }
+ ],
+ "zones": [
+  {
+   "id": "desk",
+   "area": "studio",
+   "label": "Computer desk",
+   "pos": [
+    62.15,
+    0.0,
+    62.75
+   ],
+   "face": [
+    61.0,
+    1.05,
+    62.75
+   ],
+   "posture": "sit",
+   "hands": "desk",
+   "seat": [
+    61.74,
+    0.48,
+    62.75
+   ],
+   "links": [
+    "bookshelf",
+    "center",
+    "keyboard",
+    "sofa",
+    "window"
+   ]
+  },
+  {
+   "id": "window",
+   "area": "studio",
+   "label": "Garden window",
+   "pos": [
+    63.75,
+    0.0,
+    62.25
+   ],
+   "face": [
+    63.75,
+    1.5,
+    61.4
+   ],
+   "links": [
+    "bookshelf",
+    "center",
+    "desk",
+    "engawa",
+    "keyboard",
+    "sofa"
+   ]
+  },
+  {
+   "id": "bookshelf",
+   "area": "studio",
+   "label": "Bookshelf",
+   "pos": [
+    65.75,
+    0.0,
+    62.35
+   ],
+   "face": [
+    65.75,
+    1.25,
+    61.55
+   ],
+   "links": [
+    "center",
+    "desk",
+    "keyboard",
+    "sofa",
+    "window"
+   ]
+  },
+  {
+   "id": "keyboard",
+   "area": "studio",
+   "label": "Keyboard",
+   "pos": [
+    65.55,
+    0.0,
+    64.05
+   ],
+   "face": [
+    66.05,
+    0.95,
+    64.75
+   ],
+   "hands": "keys",
+   "links": [
+    "bookshelf",
+    "center",
+    "desk",
+    "sofa",
+    "window"
+   ]
+  },
+  {
+   "id": "sofa",
+   "area": "studio",
+   "label": "Sofa",
+   "pos": [
+    61.95,
+    0.0,
+    65.15
+   ],
+   "face": [
+    64.5,
+    1.1,
+    65.3
+   ],
+   "posture": "sit",
+   "hands": "lap",
+   "seat": [
+    61.48,
+    0.43,
+    65.15
+   ],
+   "slots": 3,
+   "slot_spacing": 0.6,
+   "links": [
+    "bookshelf",
+    "center",
+    "desk",
+    "keyboard",
+    "window"
+   ]
+  },
+  {
+   "id": "center",
+   "area": "studio",
+   "label": "Middle of the room",
+   "pos": [
+    64.35,
+    0.0,
+    64.55
+   ],
+   "face": [
+    67.0,
+    1.3,
+    68.0
+   ],
+   "links": [
+    "bookshelf",
+    "desk",
+    "keyboard",
+    "sofa",
+    "window"
+   ]
+  },
+  {
+   "id": "engawa",
+   "area": "garden",
+   "label": "On the engawa (veranda)",
+   "pos": [
+    62.1,
+    0.0,
+    60.7
+   ],
+   "face": [
+    62.1,
+    0.8,
+    56.0
+   ],
+   "posture": "sit",
+   "hands": "lap",
+   "seat": [
+    62.1,
+    0.45,
+    60.24
+   ],
+   "slots": 3,
+   "slot_spacing": 0.66,
+   "links": [
+    "bridge",
+    "cherry",
+    "corridor",
+    "koto",
+    "lantern",
+    "pond",
+    "window"
+   ]
+  },
+  {
+   "id": "cherry",
+   "area": "garden",
+   "label": "Under the weeping cherry",
+   "pos": [
+    64.35,
+    0.0,
+    58.25
+   ],
+   "face": [
+    63.2,
+    2.3,
+    56.4
+   ],
+   "links": [
+    "bridge",
+    "corridor",
+    "engawa",
+    "koto",
+    "lantern",
+    "pond"
+   ]
+  },
+  {
+   "id": "pond",
+   "area": "garden",
+   "label": "By the koi pond",
+   "pos": [
+    63.45,
+    0.0,
+    57.05
+   ],
+   "face": [
+    64.1,
+    -0.4,
+    55.0
+   ],
+   "links": [
+    "bridge",
+    "cherry",
+    "corridor",
+    "engawa",
+    "koto",
+    "lantern"
+   ]
+  },
+  {
+   "id": "lantern",
+   "area": "garden",
+   "label": "By the stone lanterns",
+   "pos": [
+    62.02,
+    0.0,
+    58.9
+   ],
+   "face": [
+    61.65,
+    0.58,
+    58.65
+   ],
+   "links": [
+    "bridge",
+    "cherry",
+    "corridor",
+    "engawa",
+    "koto",
+    "pond"
+   ]
+  },
+  {
+   "id": "bridge",
+   "area": "garden",
+   "label": "On the arched bridge",
+   "pos": [
+    62.28,
+    0.0,
+    54.9
+   ],
+   "face": [
+    65.2,
+    0.6,
+    55.6
+   ],
+   "slots": 2,
+   "slot_spacing": 0.5,
+   "links": [
+    "cherry",
+    "corridor",
+    "engawa",
+    "koto",
+    "lantern",
+    "pond"
+   ]
+  },
+  {
+   "id": "corridor",
+   "area": "garden",
+   "label": "In the covered corridor",
+   "pos": [
+    68.4,
+    0.0,
+    58.0
+   ],
+   "face": [
+    65.5,
+    1.2,
+    57.4
+   ],
+   "links": [
+    "bridge",
+    "cherry",
+    "engawa",
+    "garden_path",
+    "koto",
+    "lantern",
+    "pond"
+   ]
+  },
+  {
+   "id": "koto",
+   "area": "garden",
+   "label": "At the koto",
+   "pos": [
+    68.75,
+    0.0,
+    53.05
+   ],
+   "face": [
+    68.1,
+    0.25,
+    53.05
+   ],
+   "slots": 1,
+   "links": [
+    "bridge",
+    "cherry",
+    "corridor",
+    "engawa",
+    "lantern",
+    "pond"
+   ]
+  },
+  {
+   "id": "garden_path",
+   "area": "grounds",
+   "label": "On the path east of the garden",
+   "pos": [
+    72.5,
+    0,
+    58.0
+   ],
+   "face": [
+    80.0,
+    1.2,
+    58.0
+   ],
+   "links": [
+    "corridor",
+    "east_gate"
+   ]
+  },
+  {
+   "id": "east_gate",
+   "area": "grounds",
+   "label": "At the east gate (to the meadow)",
+   "pos": [
+    127.4,
+    0,
+    58.0
+   ],
+   "face": [
+    128.0,
+    1.2,
+    58.0
+   ],
+   "gate": "east",
+   "links": [
+    "garden_path"
+   ]
+  }
+ ],
+ "elements": [
+  {
+   "id": "studio_room",
+   "kind": "std/room@1",
+   "pos": [
+    64.0,
+    0,
+    64.0
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {
+    "label": "Studio",
+    "size": [
+     6.4,
+     2.8,
+     5.2
+    ]
+   }
+  },
+  {
+   "id": "garden",
+   "kind": "std/spring_garden@1",
+   "pos": [
+    64.0,
+    0,
+    64.0
+   ],
+   "yaw": 0,
+   "area": "garden",
+   "params": {
+    "label": "Spring garden"
+   }
+  },
+  {
+   "id": "computer",
+   "kind": "std/computer@1",
+   "pos": [
+    61.18,
+    0.0,
+    62.75
+   ],
+   "yaw": 90,
+   "area": "studio",
+   "zone": "desk",
+   "params": {
+    "label": "Computer"
+   }
+  },
+  {
+   "id": "window",
+   "kind": "std/window@1",
+   "pos": [
+    63.75,
+    0.0,
+    61.4
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "zone": "window",
+   "params": {
+    "label": "Garden window (sliding glass doors to the engawa)"
+   }
+  },
+  {
+   "id": "bookshelf",
+   "kind": "std/bookshelf@1",
+   "pos": [
+    65.75,
+    0.0,
+    61.58
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "zone": "bookshelf",
+   "params": {
+    "label": "Bookshelf"
+   }
+  },
+  {
+   "id": "keyboard_instrument",
+   "kind": "std/keyboard_instrument@1",
+   "pos": [
+    65.75,
+    0.0,
+    64.55
+   ],
+   "yaw": 205,
+   "area": "studio",
+   "zone": "keyboard",
+   "params": {
+    "label": "Keyboard instrument"
+   }
+  },
+  {
+   "id": "sofa",
+   "kind": "std/sofa@1",
+   "pos": [
+    61.28,
+    0.0,
+    65.15
+   ],
+   "yaw": 90,
+   "area": "studio",
+   "zone": "sofa",
+   "params": {
+    "label": "Sofa"
+   }
+  },
+  {
+   "id": "cherry_tree",
+   "kind": "std/weeping_cherry@1",
+   "pos": [
+    65.55,
+    -0.45,
+    57.45
+   ],
+   "yaw": 0,
+   "area": "garden",
+   "zone": "cherry",
+   "params": {
+    "label": "Weeping cherry tree"
+   }
+  },
+  {
+   "id": "pond",
+   "kind": "std/koi_pond@1",
+   "pos": [
+    63.6,
+    -0.58,
+    55.2
+   ],
+   "yaw": 0,
+   "area": "garden",
+   "zone": "pond",
+   "params": {
+    "label": "Koi pond"
+   }
+  },
+  {
+   "id": "lanterns",
+   "kind": "std/stone_lantern@1",
+   "pos": [
+    61.65,
+    -0.4,
+    58.65
+   ],
+   "yaw": 0,
+   "area": "garden",
+   "zone": "lantern",
+   "params": {
+    "label": "Stone lanterns",
+    "notify": [
+     "ambient_garden",
+     "ambient_studio"
+    ]
+   }
+  },
+  {
+   "id": "koto",
+   "kind": "std/koto@1",
+   "pos": [
+    68.4,
+    0.0,
+    53.05
+   ],
+   "yaw": 0,
+   "area": "garden",
+   "zone": "koto",
+   "params": {
+    "label": "Koto (Japanese zither)"
+   }
+  },
+  {
+   "id": "rug",
+   "kind": "std/rug@1",
+   "pos": [
+    63.65,
+    0.0,
+    64.75
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {}
+  },
+  {
+   "id": "coffee_table",
+   "kind": "std/coffee_table@1",
+   "pos": [
+    62.65,
+    0.0,
+    65.2
+   ],
+   "yaw": 90,
+   "area": "studio",
+   "params": {}
+  },
+  {
+   "id": "floor_lamp",
+   "kind": "std/floor_lamp@1",
+   "pos": [
+    61.15,
+    0.0,
+    63.8
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {}
+  },
+  {
+   "id": "plant_tall_1",
+   "kind": "std/plant_tall@1",
+   "pos": [
+    61.2,
+    0.0,
+    61.8
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {
+    "seed": 0
+   }
+  },
+  {
+   "id": "plant_tall_2",
+   "kind": "std/plant_tall@1",
+   "pos": [
+    66.85,
+    0.0,
+    61.75
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {
+    "seed": 1
+   }
+  },
+  {
+   "id": "wall_clock",
+   "kind": "std/wall_clock@1",
+   "pos": [
+    64.78,
+    1.95,
+    61.4
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {}
+  },
+  {
+   "id": "poster_1",
+   "kind": "std/poster@1",
+   "pos": [
+    60.8,
+    1.75,
+    62.75
+   ],
+   "yaw": 90,
+   "area": "studio",
+   "params": {
+    "variant": 0
+   }
+  },
+  {
+   "id": "poster_2",
+   "kind": "std/poster@1",
+   "pos": [
+    60.8,
+    1.72,
+    64.6
+   ],
+   "yaw": 90,
+   "area": "studio",
+   "params": {
+    "variant": 1
+   }
+  },
+  {
+   "id": "wall_shelf",
+   "kind": "std/wall_shelf@1",
+   "pos": [
+    60.8,
+    1.5,
+    65.65
+   ],
+   "yaw": 90,
+   "area": "studio",
+   "params": {}
+  },
+  {
+   "id": "fairy_lights",
+   "kind": "std/fairy_lights@1",
+   "pos": [
+    64.0,
+    2.55,
+    61.42
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {
+    "span": 6.4
+   }
+  },
+  {
+   "id": "floor_cushion",
+   "kind": "std/floor_cushion@1",
+   "pos": [
+    64.25,
+    0.0,
+    65.55
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {}
+  },
+  {
+   "id": "mic_stand",
+   "kind": "std/mic_stand@1",
+   "pos": [
+    66.6,
+    0.0,
+    65.0
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {}
+  },
+  {
+   "id": "ambient_studio",
+   "kind": "std/ambient@1",
+   "pos": [
+    64.35,
+    2.6,
+    64.55
+   ],
+   "yaw": 0,
+   "area": "studio",
+   "params": {
+    "events": [
+     {
+      "id": "rain_on_window",
+      "text": "窗外下起了小雨，雨点轻轻敲着玻璃。",
+      "times": [
+       "day",
+       "dusk",
+       "night"
+      ],
+      "weight": 2,
+      "effect": "none"
+     },
+     {
+      "id": "drops_on_glass",
+      "text": "窗玻璃上挂着几颗水珠，慢慢滑了下来。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "cat_outside",
+      "text": "窗外有只花猫从墙头走过，回头看了一眼屋里。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 2,
+      "effect": "none"
+     },
+     {
+      "id": "bird_on_sill",
+      "text": "一只小鸟落在窗台上，啄了啄玻璃，又飞走了。",
+      "times": [
+       "dawn",
+       "day"
+      ],
+      "weight": 2,
+      "effect": "bird"
+     },
+     {
+      "id": "early_birds",
+      "text": "窗外传来早起的鸟叫，天色一点点亮了。",
+      "times": [
+       "dawn"
+      ],
+      "weight": 2,
+      "effect": "bird"
+     },
+     {
+      "id": "first_light",
+      "text": "第一缕晨光照进窗户，屋里的东西一点点亮了起来。",
+      "times": [
+       "dawn"
+      ],
+      "weight": 2,
+      "effect": "none"
+     },
+     {
+      "id": "window_chime",
+      "text": "窗边的风铃被风吹得叮叮当当响。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 2,
+      "effect": "wind_chime"
+     },
+     {
+      "id": "computer_fan",
+      "text": "电脑的风扇呼呼转了一阵，又慢慢安静下来。",
+      "times": [
+       "day",
+       "night"
+      ],
+      "weight": 2,
+      "effect": "none"
+     },
+     {
+      "id": "screensaver",
+      "text": "电脑屏幕暗了下去，换成了慢慢漂浮的屏保。",
+      "times": [
+       "night"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "evening_light_on_keys",
+      "text": "傍晚的阳光斜斜地照进来，落在键盘的黑白键上。",
+      "times": [
+       "dusk"
+      ],
+      "weight": 3,
+      "effect": "none"
+     },
+     {
+      "id": "dusty_keys",
+      "text": "键盘上落了一层薄灰，好像好久没人弹了。",
+      "times": [
+       "day"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "book_tips_over",
+      "text": "书架上一本没放稳的书啪地倒在旁边的书上。",
+      "times": [
+       "day"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "cushion_slides",
+      "text": "沙发上的靠垫慢慢滑到了地上。",
+      "times": [
+       "day"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "orange_scent",
+      "text": "茶几上的橘子散着淡淡的甜香。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "petal_through_door",
+      "text": "通往回廊的拉门开着一条缝，一片樱花瓣被风送了进来。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 2,
+      "effect": "petal_gust"
+     },
+     {
+      "id": "garden_breeze",
+      "text": "风从回廊那边吹进来，带着一点樱花和湿青苔的味道。",
+      "times": [
+       "day"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "garden_dark_seen",
+      "text": "从拉门的缝里望出去，庭院暗了下来，石灯笼还黑着。",
+      "times": [
+       "dusk"
+      ],
+      "weight": 2,
+      "effect": "none",
+      "requires": {
+       "lanterns.lit": false
+      }
+     },
+     {
+      "id": "lanterns_seen_lit",
+      "text": "拉门的纸上映着庭院里石灯笼暖黄的光。",
+      "times": [
+       "night"
+      ],
+      "weight": 1,
+      "effect": "lantern_flicker",
+      "requires": {
+       "lanterns.lit": true
+      }
+     },
+     {
+      "id": "clock_at_night",
+      "text": "夜深了，屋里很静，只听得见时钟的嘀嗒声。",
+      "times": [
+       "night"
+      ],
+      "weight": 2,
+      "effect": "none"
+     },
+     {
+      "id": "headlights",
+      "text": "远处有车开过，车灯的光在天花板上一晃而过。",
+      "times": [
+       "night"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "moonlight_floor",
+      "text": "月光从窗户照进来，在地板上铺了一块浅浅的白。",
+      "times": [
+       "night"
+      ],
+      "weight": 2,
+      "effect": "none"
+     }
+    ]
+   }
+  },
+  {
+   "id": "ambient_garden",
+   "kind": "std/ambient@1",
+   "pos": [
+    64.35,
+    3.0,
+    58.25
+   ],
+   "yaw": 0,
+   "area": "garden",
+   "params": {
+    "events": [
+     {
+      "id": "petals_on_pond",
+      "text": "一阵风吹过，枝垂樱的花瓣落在池面上，锦鲤游过来啄了啄。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 3,
+      "effect": "petal_gust"
+     },
+     {
+      "id": "petals_on_corridor",
+      "text": "樱花瓣被风吹上回廊，在木板上薄薄地铺了一层粉色。",
+      "times": [
+       "day"
+      ],
+      "weight": 2,
+      "effect": "petal_gust"
+     },
+     {
+      "id": "dusk_cherry_glow",
+      "text": "夕阳把枝垂樱染成了橘红色，花瓣落下时像一点点火星。",
+      "times": [
+       "dusk"
+      ],
+      "weight": 2,
+      "effect": "petal_gust"
+     },
+     {
+      "id": "petals_in_the_dark",
+      "text": "夜里起了一阵风，看不清花瓣，只听见垂下的枝条沙沙地响。",
+      "times": [
+       "night"
+      ],
+      "weight": 1,
+      "effect": "petal_gust"
+     },
+     {
+      "id": "koi_jump",
+      "text": "池塘里一尾锦鲤跃出水面，啪地落回去，涟漪一圈圈荡开。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 2,
+      "effect": "koi_splash"
+     },
+     {
+      "id": "koi_waiting",
+      "text": "几尾锦鲤聚在池边，一张一合地张着嘴，好像在等谁来喂。",
+      "times": [
+       "dawn",
+       "day"
+      ],
+      "weight": 2,
+      "effect": "koi_splash"
+     },
+     {
+      "id": "black_koi_peeks",
+      "text": "那尾墨黑色的锦鲤从睡莲叶下探出头，看了一眼，又缩了回去。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 1,
+      "effect": "koi_splash"
+     },
+     {
+      "id": "still_pond",
+      "text": "风停了，池面平得像一面镜子，倒映着整棵垂樱。",
+      "times": [
+       "day"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "drizzle_on_pond",
+      "text": "下了一阵细雨，雨点在池面上打出无数小圈，锦鲤沉到了水底。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "bird_on_branch",
+      "text": "一只小鸟落在枝垂樱的枝头，啾啾叫了两声，又飞走了。",
+      "times": [
+       "dawn",
+       "day"
+      ],
+      "weight": 2,
+      "effect": "bird"
+     },
+     {
+      "id": "dawn_chorus",
+      "text": "天刚亮，竹篱那边传来一阵鸟叫，一声接一声。",
+      "times": [
+       "dawn"
+      ],
+      "weight": 2,
+      "effect": "bird"
+     },
+     {
+      "id": "sparrow_on_corridor",
+      "text": "一只麻雀跳上回廊，歪着头看了看工作室的拉门。",
+      "times": [
+       "day"
+      ],
+      "weight": 1,
+      "effect": "bird"
+     },
+     {
+      "id": "corridor_chime",
+      "text": "回廊檐下的风铃叮当响了一阵，又静了。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 2,
+      "effect": "wind_chime"
+     },
+     {
+      "id": "bamboo_whisper",
+      "text": "竹篱外的竹子被风吹得沙沙响，像有人在远处轻声说话。",
+      "times": [
+       "day",
+       "dusk"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "butterfly",
+      "text": "一只白蝴蝶绕着垂下的樱枝飞了两圈，停在回廊的栏杆上。",
+      "times": [
+       "day"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "dawn_mist",
+      "text": "清晨的薄雾浮在池面上，回廊的木板还带着夜里的凉气。",
+      "times": [
+       "dawn"
+      ],
+      "weight": 2,
+      "effect": "none"
+     },
+     {
+      "id": "moss_dew",
+      "text": "青苔上挂满了露珠，飞石湿漉漉的，映着天光。",
+      "times": [
+       "dawn"
+      ],
+      "weight": 1,
+      "effect": "none"
+     },
+     {
+      "id": "moon_on_pond",
+      "text": "月亮升起来了，池面上浮着一个碎碎的月影。",
+      "times": [
+       "night"
+      ],
+      "weight": 2,
+      "effect": "none"
+     },
+     {
+      "id": "dusk_lanterns_unlit",
+      "text": "暮色降临，石灯笼还没有点亮。",
+      "times": [
+       "dusk"
+      ],
+      "weight": 3,
+      "effect": "none",
+      "requires": {
+       "lanterns.lit": false
+      }
+     },
+     {
+      "id": "dark_garden",
+      "text": "庭院里黑沉沉的，只有月光照着樱花；石灯笼没有点。",
+      "times": [
+       "night"
+      ],
+      "weight": 1,
+      "effect": "none",
+      "requires": {
+       "lanterns.lit": false
+      }
+     },
+     {
+      "id": "lantern_light_on_pond",
+      "text": "石灯笼的火光映在池面上，锦鲤游过，把光搅成了碎金。",
+      "times": [
+       "dusk",
+       "night"
+      ],
+      "weight": 2,
+      "effect": "lantern_flicker",
+      "requires": {
+       "lanterns.lit": true
+      }
+     },
+     {
+      "id": "lantern_in_the_wind",
+      "text": "夜风吹过，石灯笼里的火苗晃了晃，又稳住了。",
+      "times": [
+       "night"
+      ],
+      "weight": 2,
+      "effect": "lantern_flicker",
+      "requires": {
+       "lanterns.lit": true
+      }
+     },
+     {
+      "id": "moth_at_lantern",
+      "text": "一只小飞蛾绕着石灯笼的光打转，影子在苔藓上忽大忽小。",
+      "times": [
+       "night"
+      ],
+      "weight": 1,
+      "effect": "lantern_flicker",
+      "requires": {
+       "lanterns.lit": true
+      }
+     },
+     {
+      "id": "lanterns_at_daybreak",
+      "text": "天已经亮了，石灯笼的火还在白白地燃着。",
+      "times": [
+       "dawn",
+       "day"
+      ],
+      "weight": 2,
+      "effect": "lantern_flicker",
+      "requires": {
+       "lanterns.lit": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "garden_path",
+   "kind": "std/path@1",
+   "pos": [
+    98.8,
+    0,
+    58.0
+   ],
+   "yaw": 0,
+   "area": "grounds",
+   "params": {
+    "points": [
+     [
+      -28.2,
+      0.0
+     ],
+     [
+      28.2,
+      0.0
+     ]
+    ],
+    "width": 1.6
+   }
+  }
+ ],
+ "kinds": [],
+ "assets": [],
+ "grants": []
+}

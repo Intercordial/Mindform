@@ -11,24 +11,37 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Interface, schema
 from mindform.identity import SELF, SealedCodec, SignatureDenied, Signer, SignerHandle, b64, fingerprint
 from mindform.perception import StreamSpec, new_id
+from mindform.xirang.canon import ScopedSigner
 
 APPROVAL_TIMEOUT_S = 600
 PREVIEW_CHARS = 2000
+STATEMENT_DOMAIN = b"mindform/statement/v1\n"  # [I-18]: a statement can never be a signature for another protocol
+
+
+@dataclass(frozen=True)
+class XirangSigners:
+    """The key capabilities of the Xirang environment [X-40], each bound to one caller and scoped to purposes."""
+
+    world: ScopedSigner  # caller "xirang" (auto): actions, sessions, element and kind definitions
+    land: ScopedSigner  # caller "xirang_land" (ask): registry records and grants
+    host: ScopedSigner  # caller "xirang_host" (auto): snapshots of the plots the mind holds, signed by its host
 
 
 @runtime_checkable
 class KeyProvider(Protocol):
-    """What dependents need from an identity: the sealed codec, the relay login and a contact directory."""
+    """What dependents need from an identity: the sealed codec, the relay login, Xirang signers and a directory."""
 
     @property
     def public_key(self) -> str: ...
     def codec(self) -> SealedCodec: ...
     def relay_handle(self) -> SignerHandle: ...
+    def xirang_signers(self) -> XirangSigners: ...
     def introduce(self, keys: dict[str, str]) -> None: ...
 
 
@@ -58,6 +71,13 @@ class IdentityEnv(Env):
 
     def relay_handle(self) -> SignerHandle:
         return self._signer.handle("relay")
+
+    def xirang_signers(self) -> XirangSigners:
+        return XirangSigners(
+            world=ScopedSigner(self._signer.handle("xirang"), {"action", "session", "element", "kind"}),
+            land=ScopedSigner(self._signer.handle("xirang_land"), {"record", "grant"}),
+            host=ScopedSigner(self._signer.handle("xirang_host"), {"snapshot"}),
+        )
 
     def introduce(self, keys: dict[str, str]) -> None:
         """Learn whose keys these are (name -> key), to name counterparts in approval requests."""
@@ -187,10 +207,10 @@ class IdentityEnv(Env):
         if not text:
             raise ActionError("text is empty")
         try:
-            sig = await self._self.sign(text.encode(), "statement")
+            sig = await self._self.sign(STATEMENT_DOMAIN + text.encode(), "statement")
         except SignatureDenied as exc:
             raise ActionError(str(exc)) from None
-        return f"signature (base64): {b64(sig)}"
+        return f"signature (base64) of 'mindform/statement/v1\\n' followed by the text: {b64(sig)}"
 
     async def start(self, ctx: EnvContext) -> None:
         await super().start(ctx)

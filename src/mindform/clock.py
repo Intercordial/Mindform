@@ -73,3 +73,31 @@ class ScaledClock(Clock):
 
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(max(0.0, seconds) / self.factor)
+
+
+class ManualClock(Clock):
+    """A clock that only moves when told to (for tests of days-long rules: offers, lapses, grace periods).
+
+    `sleep` returns once `advance` has moved the time past the sleeper's deadline.
+    """
+
+    def __init__(self, start: float = 1_800_000_000.0, tz: str | None = "UTC") -> None:
+        super().__init__(tz)
+        self.t = float(start)
+        self._moved = asyncio.Event()
+
+    def now(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        deadline = self.t + max(0.0, seconds)
+        while self.t < deadline:
+            await self._moved.wait()
+
+    async def advance(self, seconds: float) -> None:
+        """Move the time forward and let every sleeper whose deadline passed run."""
+        self.t += max(0.0, seconds)
+        moved, self._moved = self._moved, asyncio.Event()  # sleepers wake on the old event, then wait on the new
+        moved.set()
+        for _ in range(5):
+            await asyncio.sleep(0)

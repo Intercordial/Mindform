@@ -19,7 +19,7 @@ from mindform.env.vision import GlanceEnv, WatchEnv
 from mindform.env.voice import VoiceEnv
 from mindform.env.world import WorldEnv
 from mindform.genome import Genome, GenomeError, GenomeStore
-from mindform.identity import Signer, directory_from_minds, ensure_identity
+from mindform.identity import DEFAULT_POLICY, Signer, directory_from_minds, ensure_identity
 from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
 from mindform.llm.fake import FakeBackend, FakeReply
@@ -94,7 +94,7 @@ class AssemblyEnvFactory(EnvFactory):
         if self._identity is None:
             home, config = self.home, self.config
             ensure_identity(home.keystore_dir, home.ontology.root / "self" / "identity.toml")
-            policy = config.get("identity.policy", {"social": "auto", "relay": "auto", "*": "ask"})
+            policy = config.get("identity.policy", DEFAULT_POLICY)
             self._identity = IdentityEnv(
                 Signer.load(home.keystore_dir, policy), config.name, directory_from_minds(home.path.parent)
             )
