@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass, field
+from typing import Any
+
+from aiohttp import web
 
 from mindform.assembly import build_mind
 from mindform.clock import Clock
@@ -15,10 +19,14 @@ from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
 from mindform.mind import Mind
 from mindform.ontology import MindHome
+from mindform.paths import REPO_ROOT
 from mindform.relay import RelayServer
+from mindform.report import report_mind
 from mindform.world import World
 
 log = logging.getLogger("mindform.house")
+
+MODULES_PAGE = REPO_ROOT / "web" / "modules.html"
 
 MAX_RESIDENT_MINDS = 3
 
@@ -68,6 +76,7 @@ class House:
             self.world = World.load(clock=self.clock or Clock(), host=self.world_host, port=self.world_port,
                                     owner=owner, access_token=self.world_token,
                                     allowed_hosts=self.world_allowed_hosts)  # fmt: skip
+            self.world.routes += [web.get("/modules.json", self._modules_json), web.get("/modules", self._modules_page)]
             await self.world.start()
         for home in self.homes:
             mind = build_mind(
@@ -99,6 +108,28 @@ class House:
         if self.world:
             await self.world.stop()
             self.world = None
+
+    # ---- the composition report ([S-8]), live, behind the world's guard --------------------------------
+    def modules(self) -> dict[str, Any]:
+        """{"minds": {name: report}} of the resident minds as they are composed right now. A mind whose report
+        fails (e.g. its plan does not evaluate under a config edit) yields {"mind": name, "error": why}."""
+        out: dict[str, Any] = {}
+        for name, mind in sorted(self.minds.items()):
+            try:
+                out[name] = report_mind(mind)
+            except Exception as exc:  # noqa: BLE001 - one mind's trouble must not hide the others
+                log.exception("%s: the composition report failed", name)
+                out[name] = {"mind": name, "error": f"{type(exc).__name__}: {exc}"}
+        return {"minds": out}
+
+    async def _modules_json(self, request: web.Request) -> web.Response:
+        body = json.dumps(self.modules(), sort_keys=True, ensure_ascii=False)
+        return web.json_response(text=body, headers={"Cache-Control": "no-store"})
+
+    async def _modules_page(self, request: web.Request) -> web.StreamResponse:
+        if MODULES_PAGE.exists():
+            return web.FileResponse(MODULES_PAGE, headers={"Cache-Control": "no-store"})
+        raise web.HTTPNotFound(text="web/modules.html is missing")
 
     async def run_forever(self) -> None:
         await self.start()

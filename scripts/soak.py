@@ -37,8 +37,12 @@ async def main(a) -> int:
     if a.timezone:  # e.g. to see daytime behaviour while it is night here
         for h in homes:
             text = h.config_path.read_text(encoding="utf-8")
-            h.config_path.write_text(f'timezone = "{a.timezone}"\n' + "\n".join(
-                line for line in text.splitlines() if not line.startswith("timezone =")) + "\n", encoding="utf-8")
+            h.config_path.write_text(
+                f'timezone = "{a.timezone}"\n'
+                + "\n".join(line for line in text.splitlines() if not line.startswith("timezone ="))
+                + "\n",
+                encoding="utf-8",
+            )
     ledger = Ledger()
     spend0 = ledger.total()
     fe = QueueFrontend()

@@ -41,6 +41,7 @@ import httpx
 from mindform.journal import register_secret
 from mindform.llm import pricing
 from mindform.llm.base import (
+    LLM,
     AssistantTurn,
     LLMError,
     LLMRequest,
@@ -52,6 +53,7 @@ from mindform.llm.base import (
     ordered,
 )
 from mindform.llm.pricing import price_for
+from mindform.module import Module
 
 log = logging.getLogger("mindform.llm.deepseek")
 
@@ -249,7 +251,10 @@ def _retry_after(resp: httpx.Response) -> float | None:
         return None
 
 
-class DeepSeekBackend:
+class DeepSeekBackend(Module):
+    kind = "llm"
+    name = "deepseek"
+    provides = (LLM,)
     is_real = True
 
     def __init__(
@@ -264,8 +269,9 @@ class DeepSeekBackend:
         thinking: bool = True,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        super().__init__()
         self.model = model
-        self.name = f"deepseek:{model}"
+        self.label = f"deepseek:{model}"
         self.api_key_env = api_key_env
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -280,7 +286,7 @@ class DeepSeekBackend:
         if self._client is None:
             key = os.environ.get(self.api_key_env, "")
             if not key:
-                raise LLMError(f"{self.api_key_env} is not set; cannot call {self.name}")
+                raise LLMError(f"{self.api_key_env} is not set; cannot call {self.label}")
             register_secret(key)
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
@@ -309,14 +315,14 @@ class DeepSeekBackend:
                     last = f"HTTP {resp.status_code}: {_error_detail(resp)}"
                     wait = _retry_after(resp)
                 else:
-                    raise LLMError(f"{self.name}: HTTP {resp.status_code}: {_error_detail(resp)}")
+                    raise LLMError(f"{self.label}: HTTP {resp.status_code}: {_error_detail(resp)}")
             if attempt < self.max_tries:
                 delay = wait if wait is not None else self.backoff_s * 2 ** (attempt - 1) * (1 + random.random() * 0.25)
                 log.warning(
-                    "%s: attempt %d/%d failed (%s); retrying in %.1fs", self.name, attempt, self.max_tries, last, delay
+                    "%s: attempt %d/%d failed (%s); retrying in %.1fs", self.label, attempt, self.max_tries, last, delay
                 )
                 await asyncio.sleep(delay)
-        raise LLMError(f"{self.name}: failed after {self.max_tries} attempts: {last}")
+        raise LLMError(f"{self.label}: failed after {self.max_tries} attempts: {last}")
 
     async def complete(self, req: LLMRequest) -> LLMResponse:
         body = build_request(self.model, req, thinking=self.thinking)

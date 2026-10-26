@@ -1,35 +1,54 @@
 """Environment modules.
 
 An environment module is everything outside the mind that it can perceive or
-act on. A module declares a name (its namespace), the modules it depends on
-(functor parameters: injected at construction, or required by interface and
-bound when a composition is formed), actions (tools), perception streams
-(pushed, with an overflow policy), stable usage instructions and a dynamic
-state snapshot.
+act on. It is a module (`mindform.module`) with one port shape: actions
+(tools) in, perception streams (pushed, with an overflow policy) out, stable
+usage instructions and a dynamic state snapshot. Every environment provides the
+interface `env v1`; the modules it depends on are functor parameters, declared
+as required interfaces and bound when a composition is formed.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
-import logging
-import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
-from mindform.clock import Clock
-from mindform.genome import Tunable
+from mindform.module import (
+    NAME_RE,
+    WIRE_SEP,
+    ActionSig,
+    EnvContext,
+    Interface,
+    Module,
+    ModuleContext,
+    Requirement,
+    Signature,
+    check_name,
+)
 from mindform.perception import Modality, Perception, StreamSpec, Trust
 
-NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-WIRE_SEP = "__"
-
-
-def check_name(kind: str, name: str) -> str:
-    if not NAME_RE.match(name) or WIRE_SEP in name:
-        raise ValueError(f"invalid {kind} name {name!r}: use lowercase letters, digits and single underscores")
-    return name
+__all__ = [
+    "NAME_RE",
+    "WIRE_SEP",
+    "ENV",
+    "ActionError",
+    "ActionResult",
+    "ActionSpec",
+    "Env",
+    "EnvContext",
+    "Handler",
+    "Interface",
+    "Module",
+    "ModuleContext",
+    "Requirement",
+    "check_name",
+    "from_wire",
+    "schema",
+    "to_wire",
+]
 
 
 def to_wire(qualified: str) -> str:
@@ -76,75 +95,32 @@ def schema(properties: dict[str, Any] | None = None, required: list[str] | None 
     }
 
 
-@dataclass(frozen=True)
-class Interface:
-    """A named, versioned capability a module provides: the signature type its dependents ask for."""
-
-    name: str
-    version: int = 1  # major version: a requirement of version v is met only by a provider of version v
-    protocol: type | None = None  # a runtime_checkable Protocol the provider must satisfy (structural check)
+ENV = Interface("env", 1)  # what every environment provides
 
 
-@dataclass(frozen=True)
-class Requirement:
-    """A capability a module needs from another member of its composition."""
-
-    name: str
-    version: int = 1
-    optional: bool = False
-
-
-@dataclass
-class EnvContext:
-    """What a running module gets from the mind: a push channel and services."""
-
-    mind: str
-    emit: Callable[[Perception], None]
-    clock: Clock
-    state_dir: Path
-    log: logging.Logger = field(default_factory=lambda: logging.getLogger("mindform.env"))
-    # the wake in progress (its perceptions = the provenance of any action), or None between wakes
-    current_wake: Callable[[], Any] = field(default=lambda: None)
-
-
-class Env:
+class Env(Module):
     """Base class for environment modules. Subclasses override what they need."""
 
-    name: str = ""
-    version: int = 1
-    provides: tuple[Interface, ...] = ()
-    requires: tuple[Requirement, ...] = ()
+    kind = "env"
+    provides = (ENV,)
 
-    def __init__(self, name: str | None = None) -> None:
-        if name is not None:
-            self.name = name
-        check_name("environment", self.name)
-        self.ctx: EnvContext | None = None
-        self.bound: dict[str, Env | None] = {}
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        own = cls.__dict__.get("provides")
+        if own is not None and ENV not in own:  # a subclass's own interfaces come after `env`
+            cls.provides = (ENV, *own)
 
     # ---- signature -------------------------------------------------------
-    def deps(self) -> list[Env]:
-        """Modules this one depends on (functor parameters): by default the providers bound to its requirements."""
-        return [p for p in getattr(self, "bound", {}).values() if p is not None]
-
-    def tunables(self) -> list[Tunable]:
-        """Parameters the mind may tune within bounds through its genome (design environment)."""
-        return []
-
-    def tune(self, name: str, value: Any) -> None:
-        """Apply a tunable value (already checked against its bounds)."""
-        raise KeyError(name)
-
-    def bind(self, name: str, provider: Env | None) -> None:
-        """Receive the provider of required interface `name` (None: an absent optional one). Called when a
-        composition is formed; override to use the provider, or raise CompositionError to refuse it."""
-        self.bound[name] = provider
-
     def actions(self) -> list[ActionSpec]:
         return []
 
     def streams(self) -> list[StreamSpec]:
         return []
+
+    def signature(self) -> Signature:
+        base = super().signature()
+        actions = tuple(ActionSig(a.name, a.description, a.params, a.confirm) for a in self.actions())
+        return dataclasses.replace(base, actions=actions, streams=tuple(self.streams()))
 
     # ---- context contributions -----------------------------------------
     def instructions(self) -> str | None:
@@ -154,13 +130,6 @@ class Env:
     def observe(self) -> str | None:
         """Dynamic state snapshot for the current wake."""
         return None
-
-    # ---- lifecycle -------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
-        self.ctx = ctx
-
-    async def stop(self) -> None:
-        pass
 
     # ---- helpers -----------------------------------------------------------
     def emit(

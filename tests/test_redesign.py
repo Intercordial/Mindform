@@ -9,6 +9,7 @@ import pytest
 import tomli_w
 
 from mindform.assembly import build_mind
+from mindform.catalog import Catalog, Functor
 from mindform.clock import ScaledClock
 from mindform.env.base import ActionSpec, Env, Interface, Requirement, schema
 from mindform.env.compose import Composite, CompositionError
@@ -268,13 +269,12 @@ async def test_a_design_that_cannot_be_applied_rolls_back(home, journal, ledger)
             async def start(self, ctx):
                 raise RuntimeError("cannot open the board file")
 
-        real = mind.env_factory.__call__
-        mind.env_factory.__class__ = type("F", (type(mind.env_factory),), {"__call__": lambda self, n: Broken()})
+        others = [mind.catalog.get(i) for i in mind.catalog.ids() if i != "board"]
+        mind.catalog = Catalog([*others, Functor("board", Broken, lambda a: Broken())])
         notes = await mind.replan()
         assert any("could not be applied" in n and "back on the previous design (v2)" in n for n in notes)
         assert mind.genome.version == 2 and "board" not in [m.name for m in mind.env.modules]
         assert mind.genome.reason.startswith("automatic rollback")
-        assert real is not None
     finally:
         await mind.stop()
 

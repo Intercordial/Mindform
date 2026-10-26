@@ -47,6 +47,7 @@ import anthropic as sdk
 from mindform.journal import register_secret
 from mindform.llm import pricing
 from mindform.llm.base import (
+    LLM,
     AssistantTurn,
     LLMError,
     LLMRequest,
@@ -60,6 +61,7 @@ from mindform.llm.base import (
     ordered,
 )
 from mindform.llm.pricing import price_for
+from mindform.module import Module
 
 log = logging.getLogger("mindform.llm.anthropic")
 
@@ -338,14 +340,18 @@ def parse_response(model: str, raw: dict[str, Any], *, at: datetime | None = Non
 # backend
 
 
-class AnthropicBackend:
+class AnthropicBackend(Module):
+    kind = "llm"
+    name = "anthropic"
+    provides = (LLM,)
     is_real = True
 
     def __init__(self, model: str, api_key_env: str = "ANTHROPIC_API_KEY_MAIN", **opts: Any) -> None:
         """Options: max_retries (3), timeout (SDK default), fallback (None = per model),
         strict_tools (True), http_client (an anthropic.DefaultAsyncHttpxClient, for tests)."""
+        super().__init__()
         self.model = model
-        self.name = f"anthropic:{model}"
+        self.label = f"anthropic:{model}"
         self.api_key_env = api_key_env
         self.max_retries: int = opts.pop("max_retries", 3)
         self.timeout: float | None = opts.pop("timeout", None)
@@ -361,7 +367,7 @@ class AnthropicBackend:
         if self._client is None:
             key = os.environ.get(self.api_key_env, "")
             if not key:
-                raise LLMError(f"{self.api_key_env} is not set; cannot call {self.name}")
+                raise LLMError(f"{self.api_key_env} is not set; cannot call {self.label}")
             register_secret(key)
             kw: dict[str, Any] = {"api_key": key, "max_retries": self.max_retries}
             if self.timeout is not None:
@@ -394,11 +400,11 @@ class AnthropicBackend:
                 kwargs = {k: v for k, v in kwargs.items() if k != "betas"} | ({"betas": betas} if betas else {})
                 resp = await self._send(kwargs)
         except sdk.APIStatusError as e:
-            raise LLMError(f"{self.name}: HTTP {e.status_code}: {e.message}") from e
+            raise LLMError(f"{self.label}: HTTP {e.status_code}: {e.message}") from e
         except sdk.APITimeoutError as e:
-            raise LLMError(f"{self.name}: request timed out after retries") from e
+            raise LLMError(f"{self.label}: request timed out after retries") from e
         except sdk.APIConnectionError as e:
-            raise LLMError(f"{self.name}: connection error after retries: {e}") from e
+            raise LLMError(f"{self.label}: connection error after retries: {e}") from e
         raw = resp.to_dict(mode="json")
         out = parse_response(self.model, raw, at=at)
         out.wire_request = kwargs

@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mindform modules</title>
+<!--
+  The module visualization ([S-8]): one file, no build, no network beyond the JSON it reads.
+  Source: ?src=<same-origin url> (default /modules.json, served by `mindform up` next to the studio), a file, or
+  pasted text. Every value of the report, numbers included, goes through esc() before it reaches innerHTML.
+  Views: the type layer (interfaces as nodes, functors as arrows requires -> provides), the instance layer
+  (instances grouped kernel / env / interaction, bindings as edges, services outside the composition) and the
+  signature panel of the selected instance or functor.
+-->
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1c1c1a; --muted: #6b6a63; --line: #d9d7cf; --accent: #2457c5;
+    --box: #ecebe4; --ghost: #a3a199;
+    --k-kernel: #b4432f; --k-organizer: #a05a1c; --k-codec: #7f6a00; --k-llm: #2a7a4b; --k-router: #0f7a8a;
+    --k-harness: #5b3fb0; --k-env: #2457c5; --k-interaction: #b0388a; --k-other: #6b6a63; --k-service: #8a7f00;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #15161a; --panel: #1e2026; --ink: #e8e6df; --muted: #9b9a92; --line: #33363e; --accent: #7aa2ff;
+    --box: #23262e; --ghost: #5d606a;
+    --k-kernel: #ff8a6c; --k-organizer: #f0a35c; --k-codec: #e0cd4a; --k-llm: #5fd38c; --k-router: #4fd0e3;
+    --k-harness: #b39bff; --k-env: #7aa2ff; --k-interaction: #ff85d0; --k-other: #9b9a92; --k-service: #d6c94a;
+  } }
+  :root[data-theme="dark"] {
+    --bg: #15161a; --panel: #1e2026; --ink: #e8e6df; --muted: #9b9a92; --line: #33363e; --accent: #7aa2ff;
+    --box: #23262e; --ghost: #5d606a;
+    --k-kernel: #ff8a6c; --k-organizer: #f0a35c; --k-codec: #e0cd4a; --k-llm: #5fd38c; --k-router: #4fd0e3;
+    --k-harness: #b39bff; --k-env: #7aa2ff; --k-interaction: #ff85d0; --k-other: #9b9a92; --k-service: #d6c94a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; font-weight: 600; }
+  header .meta { color: var(--muted); font-size: 12.5px; }
+  .tabs button, header button, header label.btn { font: inherit; padding: 4px 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 6px; cursor: pointer; }
+  .tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  header input[type=text], header select { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); max-width: 100%; }
+  header input[type=file] { display: none; }
+  #paste { display: none; width: 100%; height: 90px; font: 12px/1.4 ui-monospace, Menlo, monospace; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+  #paste.open { display: block; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 0; min-height: calc(100vh - 56px); }
+  #canvas { padding: 12px 16px; overflow: auto; }
+  #canvas svg { display: block; }
+  #panel { border-left: 1px solid var(--line); background: var(--panel); padding: 12px 16px; overflow: auto; font-size: 13px; }
+  #panel h2 { font-size: 15px; margin: 0 0 4px; }
+  #panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 4px; }
+  #panel .kind { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11.5px; color: #fff; }
+  #panel table { border-collapse: collapse; width: 100%; }
+  #panel td, #panel th { text-align: left; vertical-align: top; padding: 2px 6px 2px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+  #panel th { color: var(--muted); font-weight: 500; }
+  #panel code { font: 12px ui-monospace, Menlo, monospace; }
+  #panel details { margin: 2px 0; }
+  #panel summary { cursor: pointer; }
+  #panel pre { margin: 2px 0 6px; padding: 6px; background: var(--box); border-radius: 6px; font-size: 11.5px; overflow: auto; white-space: pre-wrap; }
+  .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; background: var(--c); vertical-align: -1px; }
+  .legend i { font-style: normal; }
+  .err { color: var(--k-kernel); padding: 8px 0; }
+  svg text { font: 12px system-ui, sans-serif; fill: var(--ink); pointer-events: none; }
+  svg .node { cursor: pointer; }
+  svg .node rect, svg .node ellipse { fill: var(--panel); stroke-width: 1.6; }
+  svg .node.selected rect, svg .node.selected ellipse { stroke-width: 3; }
+  svg .node.ghost rect { stroke-dasharray: 4 3; fill: var(--box); }
+  svg .node.ghost text { fill: var(--ghost); }
+  svg .edge { fill: none; stroke: var(--muted); stroke-width: 1.3; }
+  svg .edge.many { stroke-dasharray: 6 4; }
+  svg .edge.optional { stroke-dasharray: 2 3; }
+  svg .edge.hi { stroke: var(--accent); stroke-width: 2.2; }
+  svg .group { fill: var(--box); stroke: var(--line); }
+  svg .group-title { fill: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  svg .box { fill: none; stroke: var(--line); stroke-dasharray: 5 4; }
+  svg .box-title { fill: var(--muted); font-size: 11.5px; }
+  svg .elabel { fill: var(--muted); font-size: 10.5px; }
+  @media (max-width: 820px) {
+    main { grid-template-columns: 1fr; }
+    #panel { border-left: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mindform modules</h1>
+  <div class="tabs" role="tablist">
+    <button role="tab" data-view="types" aria-selected="false">Types</button>
+    <button role="tab" data-view="instances" aria-selected="true">Instances</button>
+  </div>
+  <select id="mind" title="mind" style="display:none"></select>
+  <span class="meta" id="meta"></span>
+  <span style="flex:1"></span>
+  <input type="text" id="src" placeholder="/modules.json" size="22" title="JSON url (?src=)">
+  <button id="load">Load</button>
+  <label class="btn">File <input type="file" id="file" accept=".json,application/json"></label>
+  <button id="pasteBtn">Paste</button>
+  <textarea id="paste" placeholder='paste the JSON of `mindform modules <mind> --json` here'></textarea>
+</header>
+<main>
+  <div id="canvas"><div class="err" id="err"></div><div class="legend" id="legend"></div><div id="svg"></div></div>
+  <aside id="panel"><p style="color:var(--muted)">Load a report, then click an instance, a functor or an interface.</p></aside>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const INTERACTION = new Set(["world", "voice", "glance", "watch", "xirang"]);
+const KINDS = ["kernel", "organizer", "codec", "llm", "router", "harness", "env", "interaction", "service", "other"];
+const state = { data: null, minds: {}, mind: null, view: "instances", selected: null };
+
+// ---- loading ------------------------------------------------------------------------------------------
+function setData(json, label) {
+  const minds = json && json.minds ? json.minds : { [(json && json.mind) || "mind"]: json };
+  for (const [n, r] of Object.entries(minds)) if (!r || !r.composition || !r.catalog) return fail(`${label}: not a modules report (mind ${n})`);
+  if (state.mind) state.selected = null; // a reload drops the selection; the first load keeps ?select=
+  state.minds = minds; state.mind = Object.keys(minds).sort()[0];
+  const sel = $("mind"); sel.innerHTML = ""; sel.style.display = Object.keys(minds).length > 1 ? "" : "none";
+  for (const n of Object.keys(minds).sort()) { const o = document.createElement("option"); o.value = o.textContent = n; sel.appendChild(o); }
+  $("err").textContent = ""; render();
+}
+function fail(msg) { $("err").textContent = msg; }
+function sameOrigin(url) { // a report runs in this origin (with its token): only this origin may supply one
+  try { const u = new URL(url, location.href); return u.origin === location.origin && u.protocol === location.protocol; } catch (e) { return false; }
+}
+async function loadUrl(url) {
+  if (!sameOrigin(url)) return fail(`not loading ${url}: only same-origin URLs (a path, or ${location.origin}) are fetched. Use the file picker or paste the JSON.`);
+  const token = new URLSearchParams(location.search).get("token");
+  if (token) url += (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token);
+  try { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); setData(await r.json(), url); }
+  catch (e) { fail(`could not load ${url}: ${e.message}. Use the file picker or paste the JSON.`); }
+}
+$("load").onclick = () => loadUrl($("src").value || "/modules.json");
+$("src").onkeydown = (e) => { if (e.key === "Enter") $("load").click(); };
+$("file").onchange = (e) => { const f = e.target.files[0]; if (!f) return; f.text().then((t) => { try { setData(JSON.parse(t), f.name); } catch (x) { fail(`${f.name}: ${x.message}`); } }); };
+$("pasteBtn").onclick = () => $("paste").classList.toggle("open");
+$("paste").oninput = (e) => { try { setData(JSON.parse(e.target.value), "pasted text"); $("paste").classList.remove("open"); e.target.value = ""; } catch (x) { /* keep typing */ } };
+$("mind").onchange = (e) => { state.mind = e.target.value; state.selected = null; render(); };
+for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => { state.view = b.dataset.view; state.selected = null; render(); };
+window.addEventListener("resize", () => { if (state.minds[state.mind]) drawView(); });
+
+// ---- helpers ------------------------------------------------------------------------------------------
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const color = (kind) => `var(--k-${KINDS.includes(kind) ? kind : "other"})`;
+const textW = (s) => 7 * String(s).length + 22;
+function groupOf(inst) {
+  if (inst.kind !== "env") return "kernel";
+  return INTERACTION.has(inst.functor) || INTERACTION.has(inst.name) ? "interaction" : "env";
+}
+function reqOf(inst, iface) { return (inst.requires || []).find((r) => r.name === iface) || {}; }
+function edgeClass(req) { return req.many ? "many" : req.optional ? "optional" : ""; }
+function current() { return state.minds[state.mind]; }
+
+// ---- layered layout: layers as columns (longest path layering, barycenter ordering) --------------------
+function layered(nodes, edges) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const preds = new Map(nodes.map((n) => [n.id, []])), succs = new Map(nodes.map((n) => [n.id, []]));
+  for (const e of edges) if (byId.has(e.from) && byId.has(e.to)) { succs.get(e.from).push(e.to); preds.get(e.to).push(e.from); }
+  const layer = new Map(); const indeg = new Map(nodes.map((n) => [n.id, preds.get(n.id).length]));
+  let queue = nodes.filter((n) => indeg.get(n.id) === 0).map((n) => n.id).sort();
+  while (queue.length) { // Kahn: layer = longest path from a source
+    const id = queue.shift(); const l = Math.max(0, ...preds.get(id).filter((p) => layer.has(p)).map((p) => layer.get(p) + 1)); layer.set(id, l);
+    for (const s of succs.get(id)) { indeg.set(s, indeg.get(s) - 1); if (indeg.get(s) === 0) queue.push(s); }
+  }
+  const deepest = Math.max(-1, ...layer.values()) + 1;
+  for (const n of nodes) if (!layer.has(n.id)) layer.set(n.id, deepest); // a cycle: dropped after the rest
+  const layers = []; for (const n of nodes) (layers[layer.get(n.id)] ||= []).push(n.id);
+  const pos = new Map(); layers.forEach((ids) => ids.sort().forEach((id, i) => pos.set(id, i)));
+  for (let sweep = 0; sweep < 3; sweep++) for (let li = 1; li < layers.length; li++) {
+    layers[li].sort((a, b) => (bary(a) - bary(b)) || a.localeCompare(b)); layers[li].forEach((id, i) => pos.set(id, i));
+  }
+  function bary(id) { const p = preds.get(id); return p.length ? p.reduce((s, x) => s + pos.get(x), 0) / p.length : pos.get(id); }
+  const gapL = 70, gapN = 14, nodeH = 30;
+  const widths = layers.map((ids) => Math.max(...ids.map((id) => byId.get(id).w)));
+  const heights = layers.map((ids) => ids.length * nodeH + gapN * (ids.length - 1));
+  const total = Math.max(...heights, 0);
+  let x = 0; const place = new Map();
+  layers.forEach((ids, li) => {
+    let y = (total - heights[li]) / 2;
+    for (const id of ids) { const n = byId.get(id); place.set(id, { x: x + (widths[li] - n.w) / 2, y, w: n.w, h: nodeH }); y += nodeH + gapN; }
+    x += widths[li] + gapL;
+  });
+  return { place, size: { w: x - gapL, h: total } };
+}
+
+// ---- svg primitives -------------------------------------------------------------------------------------
+function nodeSvg(id, p, label, kind, shape, cls = "") {
+  const sel = state.selected === id ? " selected" : "";
+  const body = shape === "ellipse"
+    ? `<ellipse cx="${p.x + p.w / 2}" cy="${p.y + p.h / 2}" rx="${p.w / 2}" ry="${p.h / 2}" stroke="${color(kind)}"/>`
+    : `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="${shape === "pill" ? p.h / 2 : 6}" stroke="${color(kind)}"/>`;
+  return `<g class="node ${cls}${sel}" data-id="${esc(id)}">${body}<text x="${p.x + p.w / 2}" y="${p.y + p.h / 2 + 4}" text-anchor="middle">${esc(label)}</text></g>`;
+}
+function edgeSvg(a, b, cls) { // between layers: from a's right side to b's left side (or back)
+  let x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2;
+  if (x2 < x1) { x1 = a.x; x2 = b.x + b.w; }
+  return `<path class="edge ${cls}" d="M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}" marker-end="url(#arrow)"/>`;
+}
+function bindEdge(a, b, cls, label) { // a binding: an arc over the row when both sit in one row, else top to bottom
+  const ax = a.x + a.w / 2, bx = b.x + b.w / 2; let d, lx, ly;
+  if (Math.abs(a.y - b.y) < 1) { const top = a.y - 24; d = `M${ax},${a.y} C${ax},${top} ${bx},${top} ${bx},${b.y}`; lx = (ax + bx) / 2; ly = top + 4; }
+  else if (b.y < a.y) { const y2 = b.y + b.h; d = `M${ax},${a.y} C${ax},${(a.y + y2) / 2} ${bx},${(a.y + y2) / 2} ${bx},${y2}`; lx = (ax + bx) / 2; ly = (a.y + y2) / 2 - 3; }
+  else { const y1 = a.y + a.h; d = `M${ax},${y1} C${ax},${(y1 + b.y) / 2} ${bx},${(y1 + b.y) / 2} ${bx},${b.y}`; lx = (ax + bx) / 2; ly = (y1 + b.y) / 2 - 3; }
+  return `<path class="edge ${cls}" d="${d}" marker-end="url(#arrow)"/><text class="elabel" x="${lx}" y="${ly}" text-anchor="middle">${esc(label)}</text>`;
+}
+function svgOpen(w, h) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"><defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>`;
+}
+function legend(items) { $("legend").innerHTML = items.map(([k, t]) => `<span style="--c:${color(k)}"><i>${esc(t)}</i></span>`).join(""); }
+
+// ---- the type layer: interfaces as nodes, functors as the arrows between them ---------------------------
+function drawTypes(report) {
+  const ifaces = new Map(); const nodes = [], edges = [];
+  const addIface = (i) => { if (!ifaces.has(i.name)) { ifaces.set(i.name, { ...i, providers: [], requirers: [] }); nodes.push({ id: "i:" + i.name, w: textW(i.name + " v" + i.version), kind: "iface" }); } return ifaces.get(i.name); };
+  for (const f of report.catalog) {
+    nodes.push({ id: "f:" + f.id, w: textW(f.id), kind: f.kind });
+    for (const r of f.requires) { addIface(r).requirers.push(f.id); edges.push({ from: "i:" + r.name, to: "f:" + f.id, cls: edgeClass(r), req: r }); }
+    for (const p of f.provides) { addIface(p).providers.push(f.id); edges.push({ from: "f:" + f.id, to: "i:" + p.name, cls: "" }); }
+  }
+  const { place, size } = layered(nodes, edges);
+  const pad = 12; let s = svgOpen(size.w + 2 * pad, size.h + 2 * pad) + `<g transform="translate(${pad},${pad})">`;
+  for (const e of edges) s += edgeSvg(place.get(e.from), place.get(e.to), e.cls + (state.selected && (state.selected === e.from || state.selected === e.to) ? " hi" : ""));
+  for (const n of nodes) {
+    const p = place.get(n.id);
+    if (n.kind === "iface") { const i = ifaces.get(n.id.slice(2)); s += nodeSvg(n.id, p, `${i.name} v${i.version}`, "other", "ellipse"); }
+    else s += nodeSvg(n.id, p, n.id.slice(2), n.kind, "pill");
+  }
+  $("svg").innerHTML = s + "</g></svg>";
+  legend([...new Set(report.catalog.map((f) => f.kind))].sort().map((k) => [k, k + " functor"]).concat([["other", "interface"]]));
+  state.ifaces = ifaces;
+}
+
+// ---- the instance layer: instances grouped, bindings as edges, services outside ------------------------
+function drawInstances(report) {
+  const comp = report.composition; const byName = new Map(comp.instances.map((i) => [i.name, i]));
+  const groups = { kernel: [], env: [], interaction: [] };
+  for (const i of comp.instances) groups[groupOf(i)].push({ id: i.name, label: i.name, kind: i.kind === "env" ? groupOf(i) : i.kind, w: textW(i.name) });
+  for (const n of comp.absent || []) groups[INTERACTION.has(n) ? "interaction" : "env"].push({ id: n, label: n, kind: INTERACTION.has(n) ? "interaction" : "env", w: textW(n), ghost: true });
+  const services = (comp.services || []).map((n) => ({ id: "s:" + n, label: n, kind: "service", w: textW(n) }));
+  // every group is a band: its members flow in a grid, provider-first (start order already is dependency order)
+  const avail = Math.max(320, ($("canvas").clientWidth || 900) - 40);
+  const nodeH = 30, gap = 14, padG = 14, titleH = 34, bandGap = 18; // the title row leaves room for the arcs
+  const place = new Map(); const bands = [];
+  let y = 36; const boxW = avail - 30;
+  for (const name of ["kernel", "env", "interaction"]) {
+    const members = groups[name]; if (!members.length) continue;
+    let x = padG + 15, row = 0, rowH = 0, maxX = 0;
+    const y0 = y + titleH;
+    members.forEach((n, idx) => {
+      if (idx && x + n.w > boxW - padG + 15) { x = padG + 15; row++; }
+      place.set(n.id, { x, y: y0 + row * (nodeH + gap), w: n.w, h: nodeH }); x += n.w + gap; maxX = Math.max(maxX, x);
+    });
+    rowH = (row + 1) * (nodeH + gap) - gap;
+    bands.push({ name, x: 15, y, w: boxW, h: titleH + rowH + padG });
+    y += titleH + rowH + padG + bandGap;
+  }
+  const compBox = { x: 4, y: 4, w: boxW + 22, h: y - bandGap + 8 };
+  let sy = compBox.y + compBox.h + 26, sx = 15 + padG;
+  for (const n of services) { place.set(n.id, { x: sx, y: sy, w: n.w, h: nodeH }); sx += n.w + gap; }
+  const total = { w: compBox.w + 8, h: services.length ? sy + nodeH + 12 : compBox.y + compBox.h + 8 };
+  let s = svgOpen(total.w, total.h);
+  s += `<rect class="box" x="${compBox.x}" y="${compBox.y}" width="${compBox.w}" height="${compBox.h}" rx="10"/>`;
+  s += `<text class="box-title" x="${compBox.x + 10}" y="${compBox.y + 15}">composition of ${esc(report.mind || state.mind)} · genome v${esc(report.genome.version)} · codec ${esc(report.genome.codec)} · ${esc(comp.instances.length)} instances in start order</text>`;
+  for (const b of bands) s += `<rect class="group" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="8"/><text class="group-title" x="${b.x + 10}" y="${b.y + 14}">${b.name}</text>`;
+  if (services.length) s += `<text class="box-title" x="14" y="${sy - 8}">services outside the composition (constants in the functors' arguments)</text>`;
+  for (const b of comp.bindings) {
+    const targets = Array.isArray(b.to) ? b.to : b.to ? [b.to] : [];
+    const req = reqOf(byName.get(b.instance) || {}, b.interface);
+    for (const t of targets) if (place.has(b.instance) && place.has(t)) {
+      const hi = state.selected === b.instance || state.selected === t;
+      if (req.many && !hi) continue; // a fan-out (organizer, harness -> every env) is shown when one end is selected
+      s += bindEdge(place.get(b.instance), place.get(t), edgeClass(req) + (hi ? " hi" : ""), req.many ? "" : b.interface);
+    }
+  }
+  for (const list of [...Object.values(groups), services]) for (const n of list) s += nodeSvg(n.id, place.get(n.id), n.label, n.kind, "rect", n.ghost ? "ghost" : "");
+  $("svg").innerHTML = s + "</svg>";
+  const kinds = [...new Set(comp.instances.map((i) => (i.kind === "env" ? groupOf(i) : i.kind)))].sort();
+  legend(kinds.map((k) => [k, k]).concat(services.length ? [["service", "service"]] : [], [["other", "dashed: many (shown for the selected instance) · dotted: optional · ghost: planned but absent"]]));
+}
+
+// ---- the signature panel ------------------------------------------------------------------------------
+function kv(rows) { return `<table>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join("")}</table>`; }
+const reqText = (r) => `${esc(r.name)} v${esc(r.version)}${r.many ? '<span class="badge">many</span>' : ""}${r.optional ? '<span class="badge">optional</span>' : ""}`;
+function panelInstance(report, inst) {
+  const bound = new Map(report.composition.bindings.filter((b) => b.instance === inst.name).map((b) => [b.interface, b.to]));
+  const show = (t) => (t == null ? "<i>none</i>" : Array.isArray(t) ? (t.length ? t.map(esc).join(", ") : "<i>[]</i>") : esc(t));
+  let h = `<h2>${esc(inst.name)} <span class="kind" style="background:${color(inst.kind === "env" ? groupOf(inst) : inst.kind)}">${esc(inst.kind)}</span></h2>`;
+  h += kv([["functor", esc(inst.functor || "—")], ["class", `<code>${esc(inst.cls || "")}</code>`], ["version", esc(inst.version)], ["start order", esc(report.composition.order.indexOf(inst.name) + 1 + " / " + report.composition.order.length)]]);
+  h += `<h3>provides</h3>${inst.provides.map((p) => `<div>${esc(p.name)} v${esc(p.version)}${p.protocol ? ` <code>${esc(p.protocol)}</code>` : ""}</div>`).join("") || "<i>nothing</i>"}`;
+  h += `<h3>requires</h3>${inst.requires.map((r) => `<div>${reqText(r)} → ${show(bound.get(r.name))}</div>`).join("") || "<i>nothing</i>"}`;
+  const dependents = report.composition.bindings.filter((b) => (Array.isArray(b.to) ? b.to.includes(inst.name) : b.to === inst.name));
+  if (dependents.length) h += `<h3>bound into</h3>${dependents.map((b) => `<div>${esc(b.instance)}.${esc(b.interface)}</div>`).join("")}`;
+  if (inst.tunables && inst.tunables.length) h += `<h3>tunables</h3><table><tr><th>name</th><th>default</th><th>range</th><th>now</th></tr>${inst.tunables.map((t) => `<tr><td>${esc(t.name)}<br><small>${esc(t.description || "")}</small></td><td>${esc(t.default)}</td><td>${esc(t.minimum)}–${esc(t.maximum)}</td><td>${esc(report.genome.tunables[`${t.env}.${t.name}`] ?? "—")}</td></tr>`).join("")}</table>`;
+  if (inst.actions && inst.actions.length) h += `<h3>actions (${esc(inst.actions.length)})</h3>` + inst.actions.map((a) => {
+    const props = a.params && a.params.properties ? Object.keys(a.params.properties) : [];
+    const req = new Set((a.params && a.params.required) || []);
+    return `<details><summary><code>${esc(inst.name)}.${esc(a.name)}</code>(${props.map((p) => (req.has(p) ? esc(p) : `<i>${esc(p)}?</i>`)).join(", ")})${a.confirm ? '<span class="badge">confirm</span>' : ""}</summary><div>${esc(a.description)}</div><pre>${esc(JSON.stringify(a.params, null, 1))}</pre></details>`;
+  }).join("");
+  if (inst.streams && inst.streams.length) h += `<h3>streams (${esc(inst.streams.length)})</h3><table><tr><th>name</th><th>modality</th><th>overflow</th><th>wake</th></tr>${inst.streams.map((s) => `<tr><td>${esc(s.name)}${s.interactive ? '<span class="badge">interactive</span>' : ""}<br><small>${esc(s.description || "")}</small></td><td>${esc(s.modality)}</td><td>${esc(s.overflow)}</td><td>${s.wake ? "yes" : "no"}</td></tr>`).join("")}</table>`;
+  return h;
+}
+function panelFunctor(report, f) {
+  const instances = report.composition.instances.filter((i) => i.functor === f.id).map((i) => i.name);
+  let h = `<h2>${esc(f.id)} <span class="kind" style="background:${color(f.kind)}">${esc(f.kind)} functor</span></h2>`;
+  h += kv([["type", `(${f.requires.map(reqText).join(", ")}) → (${f.provides.map((p) => esc(p.name) + " v" + esc(p.version)).join(", ")})`], ["class", `<code>${esc(f.cls)}</code>`], ["config keys", f.config.length ? f.config.map((c) => `<code>${esc(c)}</code>`).join(" ") : "<i>none</i>"], ["instances", instances.length ? instances.map(esc).join(", ") : "<i>none in this composition</i>"]]);
+  return h;
+}
+function panelInterface(report, i) {
+  return `<h2>${esc(i.name)} v${esc(i.version)} <span class="kind" style="background:${color("other")}">interface</span></h2>` + kv([["protocol", i.protocol ? `<code>${esc(i.protocol)}</code>` : "<i>none (nominal)</i>"], ["provided by", i.providers.map(esc).join(", ") || "<i>no functor</i>"], ["required by", i.requirers.map(esc).join(", ") || "<i>no functor</i>"]]);
+}
+function panelAbsent(name) { return `<h2>${esc(name)} <span class="kind" style="background:${color("other")}">absent</span></h2><p>Planned by the configuration, but its functor yielded nothing in this run (for example the world environments without a shared studio, or <code>claude_code</code> without the CLI).</p>`; }
+function panelService(name) { return `<h2>${esc(name)} <span class="kind" style="background:${color("service")}">service</span></h2><p>A service of the house outside any mind's composition: a constant in the functors' arguments, not a module (the shared world, the message relay, the owner's chat frontends, the heartbeat override).</p>`; }
+function panelOverview(report) {
+  const c = report.composition, g = report.genome;
+  let h = `<h2>${esc(report.mind || state.mind)}</h2>` + kv([["instances", esc(c.instances.length)], ["bindings", esc(c.bindings.length)], ["absent", c.absent && c.absent.length ? c.absent.map(esc).join(", ") : "<i>none</i>"], ["services", c.services.length ? c.services.map(esc).join(", ") : "<i>none</i>"], ["functors", esc(report.catalog.length)]]);
+  h += `<h3>genome</h3>` + kv([["version", esc(g.version)], ["codec", esc(g.codec)], ["envs added", g.envs_added.map(esc).join(", ") || "<i>none</i>"], ["envs removed", g.envs_removed.map(esc).join(", ") || "<i>none</i>"], ["tunables", Object.keys(g.tunables).length ? Object.entries(g.tunables).map(([k, v]) => `<code>${esc(k)}</code>=${esc(v)}`).join(" ") : "<i>defaults</i>"], ["reason", esc(g.reason || "—")]]);
+  if (report.genomes) h += `<h3>versions</h3><p>${esc(report.genomes.length)} earlier versions in the report (diff not shown).</p>`;
+  return h + `<p style="color:var(--muted)">Click a node for its signature.</p>`;
+}
+function renderPanel() {
+  const report = current(); const id = state.selected; let h;
+  if (!id) h = panelOverview(report);
+  else if (id.startsWith("f:")) h = panelFunctor(report, report.catalog.find((f) => f.id === id.slice(2)));
+  else if (id.startsWith("i:")) h = panelInterface(report, state.ifaces.get(id.slice(2)));
+  else if (id.startsWith("s:")) h = panelService(id.slice(2));
+  else { const inst = report.composition.instances.find((i) => i.name === id); h = inst ? panelInstance(report, inst) : panelAbsent(id); }
+  $("panel").innerHTML = h;
+}
+
+// ---- rendering ----------------------------------------------------------------------------------------
+function drawView() { if (state.view === "types") drawTypes(current()); else drawInstances(current()); }
+function render() {
+  const report = current(); if (!report) return;
+  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.view === state.view));
+  $("meta").textContent = `${report.composition.instances.length} instances · ${report.catalog.length} functors · genome v${report.genome.version}`;
+  drawView(); renderPanel();
+}
+$("svg").addEventListener("click", (e) => {
+  const g = e.target.closest(".node"); state.selected = g ? (state.selected === g.dataset.id ? null : g.dataset.id) : null; drawView(); renderPanel();
+});
+const params = new URLSearchParams(location.search), src = params.get("src");
+if (["types", "instances"].includes(params.get("view"))) state.view = params.get("view");
+if (["light", "dark"].includes(params.get("theme"))) document.documentElement.dataset.theme = params.get("theme");
+if (params.get("select")) state.selected = params.get("select"); // an instance name, f:<functor> or i:<interface>
+$("src").value = src || "";
+if (location.protocol === "file:" && !src) fail("Opened from a file: pick a report with File, paste one, or give ?src=<url>.");
+else loadUrl(src || "/modules.json");
+</script>
+</body>
+</html>

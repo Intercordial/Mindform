@@ -155,6 +155,7 @@ class World:
     # host names viewers may use besides localhost when a local proxy (e.g. `tailscale serve`) forwards to us;
     # requests under these names need the access token
     allowed_hosts: tuple[str, ...] = ()
+    routes: list[web.RouteDef] = field(default_factory=list)  # extra routes of the house, behind the same guard
     _tasks: set[asyncio.Task] = field(default_factory=set)
     transcript: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=40))  # recent talk, for snapshots
     _last_frame: dict[str, float] = field(default_factory=dict)
@@ -647,6 +648,7 @@ class World:
         app.router.add_get("/models/{name}", self._model)
         app.router.add_get("/world/studio.json", self._layout)
         app.router.add_get("/", self._index)
+        app.add_routes(self.routes)
         if (self.static_dir / "index.html").exists():
             app.router.add_static("/", self.static_dir, show_index=False)
         self._runner = web.AppRunner(app)

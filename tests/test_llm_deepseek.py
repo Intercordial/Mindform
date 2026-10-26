@@ -227,7 +227,7 @@ async def test_complete_end_to_end_with_retry(monkeypatch):
     assert r.tool_calls == [ToolCall("call_1", "user__say", {"text": "hi"})]
     assert r.wire_request == body and r.wire_response["id"] == "abc"
     assert r.cost_usd > 0
-    assert backend.name == NAME and backend.is_real
+    assert backend.label == NAME and backend.name == "deepseek" and backend.is_real
 
 
 @pytest.mark.asyncio

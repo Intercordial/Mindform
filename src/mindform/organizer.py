@@ -18,15 +18,18 @@ from pathlib import Path
 from typing import Any
 
 from mindform.clock import Clock
-from mindform.env.compose import Composite
+from mindform.env.compose import EMPTY, Composite
 from mindform.history import History
 from mindform.journal import redact
 from mindform.llm.base import Segment, Tier, ordered
+from mindform.module import Interface, Module, Requirement
 from mindform.ontology import ORGANIZER_PATH, Ontology
 from mindform.paths import assets_dir
 from mindform.perception import Modality, Perception
 
 log = logging.getLogger("mindform.organizer")
+
+ORGANIZER = Interface("organizer", 1)
 
 SOURCE_KINDS = ("asset", "file", "glob", "env", "diary", "history", "recall", "wake")
 SOURCES = {
@@ -172,14 +175,36 @@ class WakeInput:
         return self.perceptions if self.triggers is None else self.triggers
 
 
-class Organizer:
-    def __init__(self, ontology: Ontology, env: Composite, history: History, clock: Clock) -> None:
-        self.ontology = ontology
-        self.env = env
-        self.history = history
-        self.clock = clock
+class Organizer(Module):
+    """A module of kind "organizer" over the kernel's services (ontology, history, clock) and all environments
+    (`env*`). Built directly, `Organizer(ontology, env, history, clock)` takes what the bindings would give it."""
+
+    kind = "organizer"
+    name = "organizer"
+    provides = (ORGANIZER,)
+    requires = (Requirement("kernel.services", 1), Requirement("env", 1, many=True))
+
+    def __init__(
+        self,
+        ontology: Ontology | None = None,
+        env: Composite | None = None,
+        history: History | None = None,
+        clock: Clock | None = None,
+    ) -> None:
+        super().__init__()
+        self.ontology: Ontology = ontology  # type: ignore[assignment]  # None until bound to a kernel
+        self.env: Composite = env if env is not None else EMPTY
+        self.history: History = history  # type: ignore[assignment]
+        self.clock: Clock = clock  # type: ignore[assignment]
         self._last_good: Policy | None = None
         self.policy_problem: str | None = None
+
+    def bind(self, name: str, provider: Module | list[Module] | None) -> None:
+        super().bind(name, provider)
+        if name == "kernel.services" and provider is not None:
+            self.ontology, self.history, self.clock = provider.ontology, provider.history, provider.clock  # type: ignore[attr-defined]
+        elif name == "env":
+            self.env = Composite.view(provider if isinstance(provider, list) else [])
 
     # ---- policy ------------------------------------------------------------
     def policy(self) -> Policy:

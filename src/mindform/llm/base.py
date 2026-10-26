@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
+
+from mindform.module import Interface
 
 
 class Tier(StrEnum):
@@ -137,12 +139,19 @@ class LLMResponse:
     wire_response: dict[str, Any] | None = None  # raw provider response (for the journal)
 
 
+@runtime_checkable
 class LLMBackend(Protocol):
-    name: str  # e.g. "anthropic:claude-opus-5-5"
+    """A backend is a module of kind "llm" (the `llm v1` interface); the router picks one per wake."""
+
+    name: str  # the instance name in a composition, e.g. "llm" or "llm_background"
+    label: str  # provider and model, e.g. "anthropic:claude-opus-5-5" (journals, episodes, replay of raw turns)
     model: str
     is_real: bool  # real backends cost money and go through the budget ledger
 
     async def complete(self, req: LLMRequest) -> LLMResponse: ...
+
+
+LLM = Interface("llm", 1, LLMBackend)
 
 
 class LLMError(Exception):

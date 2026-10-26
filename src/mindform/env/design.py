@@ -1,8 +1,9 @@
 """Design environment: the Redesign functor, MIND -> MIND (docs/design/M6.md §4.4).
 
 A mind is its kernel applied to its genome. This module is parameterized by the
-mind it belongs to and lets the mind change its own genome: which environments
-it has (from what the operator made available), bounded tunables, the action
+mind's kernel (`requires = kernel.design`: the `KernelDesign` interface is its
+whole power, [S-5]) and lets the mind change its own genome: which environments it
+has (from what the operator made available), bounded tunables, the action
 encoding (codec) and its context organizer policy.
 
     show      the current genome, what can change, and the version history
@@ -23,19 +24,16 @@ partner's message cannot talk the mind into dismantling itself.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from mindform.env.base import ActionError, ActionSpec, Env, schema
-from mindform.env.compose import Composite, CompositionError
+from mindform.env.base import ActionError, ActionSpec, Env, Requirement, schema
+from mindform.env.compose import CompositionError
 from mindform.genome import CODECS, PINNED, Genome, GenomeError
-from mindform.llm.base import Tier
-from mindform.organizer import Organizer, PolicyError, WakeInput, parse_policy
+from mindform.kernel import KernelDesign
+from mindform.module import Module
+from mindform.organizer import PolicyError
 from mindform.perception import Trust
-
-if TYPE_CHECKING:
-    from mindform.mind import Mind
 
 MAX_COMMITS_PER_DAY = 12
 NATIVE_STRICT_TOOLS = 20  # beyond this, native tools are sent non-strict (see llm/anthropic.py)
@@ -53,20 +51,25 @@ class Proposal:
 
 class DesignEnv(Env):
     name = "design"
+    requires = (Requirement("kernel.design", 1),)
 
-    def __init__(self, mind: Callable[[], Mind | None]) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._mind = mind
+        self._kernel: KernelDesign | None = None
         self.proposals: dict[str, Proposal] = {}
         self._n = 0
         self._commits: list[float] = []
 
+    def bind(self, name: str, provider: Module | list[Module] | None) -> None:
+        super().bind(name, provider)
+        if name == "kernel.design":
+            self._kernel = provider  # type: ignore[assignment]
+
     @property
-    def mind(self) -> Mind:
-        m = self._mind()
-        if m is None:
-            raise ActionError("the design environment is not connected to a mind")
-        return m
+    def kernel(self) -> KernelDesign:
+        if self._kernel is None:
+            raise ActionError("the design environment is not bound to a mind's kernel")
+        return self._kernel
 
     # ---- signature -----------------------------------------------------------------
     def actions(self) -> list[ActionSpec]:
@@ -123,7 +126,7 @@ class DesignEnv(Env):
         )
 
     def observe(self) -> str | None:
-        g = self.mind.genome
+        g = self.kernel.genome
         if not g.version and not self.proposals:
             return None
         open_ = f"; open proposals: {', '.join(self.proposals)}" if self.proposals else ""
@@ -131,9 +134,11 @@ class DesignEnv(Env):
 
     # ---- helpers -----------------------------------------------------------------------
     def _kernel_lists(self) -> tuple[list[str], list[str]]:
-        mind = self.mind
-        available = [e for e in mind.config.get("envs.available", []) if e not in mind.without]
-        return mind.config.envs, available
+        enabled, available = self.kernel.env_lists()
+        return list(enabled), list(available)
+
+    def _envs_now(self) -> list[str]:
+        return [s.name for s in self.kernel.members() if s.kind == "env"]
 
     def _wake_allows_change(self) -> None:
         wake = self.ctx.current_wake() if self.ctx else None
@@ -145,56 +150,24 @@ class DesignEnv(Env):
 
     def _dry_run(self, genome: Genome, organizer: str | None) -> str:
         """Compose (without starting) and render the proposed design; raises ActionError if it cannot work."""
-        mind = self.mind
-        enabled, available = self._kernel_lists()
+        k = self.kernel
         try:
-            genome = genome.checked(enabled, available, mind.tunables())
+            dr = k.dry_run(genome, organizer)
         except GenomeError as exc:
             raise ActionError(f"type check failed: {exc}") from None
-        policy = None
-        if organizer is not None:
-            try:
-                policy = parse_policy(organizer)
-            except PolicyError as exc:
-                raise ActionError(f"organizer rejected: {exc}") from None
-        target = mind.planned_envs(genome)
-        current = {m.name: m for m in mind.env.modules}
-        factory = mind.env_factory
-        modules: list[Env] = []
-        unavailable = []
-        for name in target:
-            if name in current:
-                modules.append(current[name])
-            elif factory is not None and name in factory.names:
-                try:
-                    built = factory(name)
-                except (ValueError, OSError) as exc:
-                    raise ActionError(f"environment {name} cannot be built: {exc}") from None
-                if built is None:
-                    unavailable.append(name)
-                else:
-                    modules.append(built)
-        keep_extra = [m for n, m in current.items() if factory is None or n not in factory.names]
-        try:
-            candidate = Composite([*modules, *keep_extra], bind=False)
+        except PolicyError as exc:
+            raise ActionError(f"organizer rejected: {exc}") from None
         except CompositionError as exc:
             raise ActionError(f"the environments do not compose: {exc}") from None
-        probe = WakeInput("dry-run", [])
-        segments = Organizer(mind.home.ontology, candidate, mind.history, mind.clock).organize(probe, policy)
-        now_segments = Organizer(mind.home.ontology, mind.env, mind.history, mind.clock).organize(probe)
-
-        def size(segs) -> tuple[int, int]:
-            stable = sum(len(s.content) for s in segs if s.tier == Tier.STABLE)
-            return stable, sum(len(s.content) for s in segs)
-
-        (s0, t0), (s1, t1) = size(now_segments), size(segments)
-        tools_now, tools_new = len(mind.env.actions()), len(candidate.actions())
-        added = [n for n in target if n not in current]
-        removed = [n for n in current if n not in target and (factory is None or n in factory.names)]
+        except (ValueError, OSError, KeyError) as exc:  # a member cannot be built, or has no functor
+            raise ActionError(f"the design cannot be built: {exc}") from None
+        genome = dr.genome
+        (s0, s1), (t0, t1) = dr.stable_chars, dr.chars
+        tools_now, tools_new = dr.actions
         lines = [
-            f"environments: {', '.join(target)}"
-            + (f" (adding {', '.join(added)})" if added else "")
-            + (f" (removing {', '.join(removed)})" if removed else ""),
+            f"environments: {', '.join(dr.envs)}"
+            + (f" (adding {', '.join(dr.added)})" if dr.added else "")
+            + (f" (removing {', '.join(dr.removed)})" if dr.removed else ""),
             f"actions: {tools_now} -> {tools_new}"
             + (
                 " (above 20 native tools lose strict type-checking by the provider; the meta codec avoids that)"
@@ -205,25 +178,25 @@ class DesignEnv(Env):
             f"(stable part ~{s0 / CHARS_PER_TOKEN:.0f} -> ~{s1 / CHARS_PER_TOKEN:.0f})",
         ]
         if genome.tunables:
-            lines.append("tunables: " + ", ".join(f"{k} = {v}" for k, v in sorted(genome.tunables.items())))
-        if genome.codec != mind.genome.codec:
-            lines.append(f"codec: {mind.genome.codec} -> {genome.codec}")
-        if added or removed or genome.codec != mind.genome.codec:
+            lines.append("tunables: " + ", ".join(f"{key} = {v}" for key, v in sorted(genome.tunables.items())))
+        if genome.codec != k.genome.codec:
+            lines.append(f"codec: {k.genome.codec} -> {genome.codec}")
+        if dr.added or dr.removed or genome.codec != k.genome.codec:
             lines.append("cache: your cached context is rebuilt once after this change")
-        if unavailable:
-            lines.append(f"not available in this run (will be skipped): {', '.join(unavailable)}")
-        if policy is not None and policy.warnings:
-            lines.append("organizer warnings: " + "; ".join(policy.warnings))
+        if dr.unavailable:
+            lines.append(f"not available in this run (will be skipped): {', '.join(dr.unavailable)}")
+        if dr.policy is not None and dr.policy.warnings:
+            lines.append("organizer warnings: " + "; ".join(dr.policy.warnings))
         return "\n".join(lines)
 
     # ---- actions ------------------------------------------------------------------------
     async def _show(self, args: dict[str, Any]) -> str:
-        mind = self.mind
-        g = mind.genome
+        k = self.kernel
+        g = k.genome
         enabled, available = self._kernel_lists()
-        have = [m.name for m in mind.env.modules]
+        have = self._envs_now()
         addable = [e for e in [*enabled, *available] if e not in have]
-        tunables = mind.tunables()
+        tunables = k.bounds()
         lines = [
             f"version: {g.version or 'initial (the operator design)'}; codec: {g.codec}",
             f"environments now: {', '.join(have)}",
@@ -232,24 +205,23 @@ class DesignEnv(Env):
             "tunables: "
             + (
                 "; ".join(
-                    f"{k} = {g.tunables.get(k, t.default)} (range {t.minimum}..{t.maximum}; {t.description})"
-                    for k, t in sorted(tunables.items())
+                    f"{key} = {g.tunables.get(key, t.default)} (range {t.minimum}..{t.maximum}; {t.description})"
+                    for key, t in sorted(tunables.items())
                 )
                 or "none"
             ),
             "organizer: ontology file organizer.toml (read it with self__read)",
         ]
         history = []
-        for v in mind.genomes.versions()[-8:]:
-            old, _ = mind.genomes.load(v)
+        for v in k.genome_versions()[-8:]:
+            old, _ = k.genome_version(v)
             history.append(f"v{v}: {old.reason or '-'}")
         if history:
             lines.append("history: " + " | ".join(history))
         return "\n".join(lines)
 
     async def _propose(self, args: dict[str, Any]) -> str:
-        mind = self.mind
-        g = mind.genome
+        g = self.kernel.genome
         added = [*g.envs_added]
         removed = [*g.envs_removed]
         for e in args.get("add_envs") or []:
@@ -292,7 +264,7 @@ class DesignEnv(Env):
             raise ActionError(f"no open proposal {args.get('proposal')!r}; propose first")
         self._rate_limit()
         self._dry_run(prop.genome, prop.organizer)  # the world may have changed since the proposal
-        saved = self.mind.adopt_genome(prop.genome, prop.organizer)
+        saved = self.kernel.adopt_genome(prop.genome, prop.organizer)
         self._commits.append(time.time())
         self.proposals.clear()
         return f"committed as design version {saved.version}; it takes effect when you next wake"
@@ -306,14 +278,14 @@ class DesignEnv(Env):
     async def _rollback(self, args: dict[str, Any]) -> str:
         self._wake_allows_change()
         self._rate_limit()
-        mind = self.mind
+        k = self.kernel
         try:
-            old, organizer = mind.genomes.load(int(args.get("version", 0)))
+            old, organizer = k.genome_version(int(args.get("version", 0)))
         except GenomeError as exc:
             raise ActionError(str(exc)) from None
         reason = str(args.get("reason") or "").strip()[:300] or f"rollback to v{old.version}"
         self._dry_run(old, organizer)
-        saved = mind.adopt_genome(replace(old, reason=reason), organizer)
+        saved = k.adopt_genome(replace(old, reason=reason), organizer)
         self._commits.append(time.time())
         self.proposals.clear()
         return f"design version {saved.version} = version {old.version}; it takes effect when you next wake"
