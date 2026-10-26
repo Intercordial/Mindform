@@ -12,7 +12,7 @@ from nacl.signing import SigningKey
 
 import mindform.identity as identity_mod
 from mindform.clock import Clock
-from mindform.env.base import EnvContext
+from mindform.env.base import ModuleContext
 from mindform.env.compose import CompositionError, compose
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import Contact, SocialEnv
@@ -70,7 +70,7 @@ async def until(cond, timeout=5.0):
 def ctx_for(name, got, tmp_path):
     d = tmp_path / name / "state" / "social"
     d.mkdir(parents=True, exist_ok=True)
-    return EnvContext(mind=name, emit=got.append, clock=Clock(), state_dir=d)
+    return ModuleContext(mind=name, emit=got.append, clock=Clock(), state_dir=d)
 
 
 @pytest.mark.spec("I-1")
@@ -156,7 +156,7 @@ async def test_ask_policy_routes_through_the_mind(tmp_path):
     s.policy = {"social": "auto", "web": "ask", "*": "deny"}
     got = []
     env = IdentityEnv(s, "me")
-    await env.start(EnvContext(mind="me", emit=got.append, clock=Clock(), state_dir=tmp_path))
+    await env.start(ModuleContext(mind="me", emit=got.append, clock=Clock(), state_dir=tmp_path))
     web = s.handle("web")
     task = asyncio.create_task(web.sign(b"login challenge 42", "login"))
     await until(lambda: got)
@@ -307,7 +307,7 @@ async def test_sign_requests_show_enough_to_decide(tmp_path):
     got = []
     env = IdentityEnv(s, "me")
     env.introduce({"yui": yui.public_key})
-    await env.start(EnvContext(mind="me", emit=got.append, clock=Clock(), state_dir=tmp_path))
+    await env.start(ModuleContext(mind="me", emit=got.append, clock=Clock(), state_dir=tmp_path))
     web = s.handle("web")
     data = ("x" * 1999 + "Y" + "Z" * 3000).encode()
     task = asyncio.create_task(web.sign(data, "login"))

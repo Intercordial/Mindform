@@ -3,7 +3,7 @@ import json
 import pytest
 
 from mindform.clock import Clock
-from mindform.env.base import EnvContext
+from mindform.env.base import ModuleContext
 from mindform.env.board import MAX_ITEMS, BoardEnv
 
 
@@ -12,7 +12,7 @@ async def board(path, agent, tmp_path):
     env = BoardEnv(path, agent, agent.capitalize())
     d = tmp_path / agent
     d.mkdir(exist_ok=True)
-    await env.start(EnvContext(mind=agent, emit=got.append, clock=Clock(), state_dir=d))
+    await env.start(ModuleContext(mind=agent, emit=got.append, clock=Clock(), state_dir=d))
     return env, got
 
 

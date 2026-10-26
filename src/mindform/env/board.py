@@ -1,4 +1,4 @@
-"""Board environment: a project board shared by the minds of one house.
+"""Board module: a project board shared by the minds of one house.
 
 Minds put ideas and projects on the board, take them up and note progress, so
 long-running work (a song written together, a garden habit) outlives a single
@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
-from mindform.env.base import ActionError, ActionSpec, Env, schema
+from mindform.env.base import ActionError, ActionSpec, Module, schema
 from mindform.perception import StreamSpec, Trust
 
 STATUSES = ("idea", "doing", "done", "dropped")
@@ -43,7 +43,7 @@ def _clip(text: str, n: int) -> str:
     return " ".join(str(text).split())[:n]
 
 
-class BoardEnv(Env):
+class BoardEnv(Module):
     name = "board"
     _peers: ClassVar[dict[Path, set[BoardEnv]]] = {}
 

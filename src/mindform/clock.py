@@ -1,4 +1,4 @@
-"""Clocks. Environments and the mind never call time.time()/asyncio.sleep directly."""
+"""Clocks. Modules and the mind never call time.time()/asyncio.sleep directly."""
 
 from __future__ import annotations
 

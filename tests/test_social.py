@@ -7,7 +7,7 @@ import pytest
 from nacl.signing import SigningKey
 
 from mindform.clock import Clock, ScaledClock
-from mindform.env.base import EnvContext
+from mindform.env.base import ModuleContext
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import MAX_INFLIGHT, MAX_TEXT_CHARS, PENDING_PAGE, Contact, PlainCodec, SocialEnv
 from mindform.house import House
@@ -88,7 +88,7 @@ async def test_relay_routes_and_queues_for_offline(relay):
 def _social(me, url, contacts, tmp_path, **kw):
     env = SocialEnv(me, url, contacts, **kw)
     got = []
-    ctx = EnvContext(mind=me, emit=got.append, clock=Clock(), state_dir=tmp_path / me / "social")
+    ctx = ModuleContext(mind=me, emit=got.append, clock=Clock(), state_dir=tmp_path / me / "social")
     ctx.state_dir.mkdir(parents=True)
     return env, ctx, got
 

@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from mindform.clock import Clock
-from mindform.env.base import ActionError, EnvContext
+from mindform.env.base import ActionError, ModuleContext
 from mindform.env.computer import IMAGE, ComputerEnv, destructive_reason, sandbox_path, truncate_output
 from mindform.organizer import WakeInput
 from mindform.perception import Perception, Trust
@@ -32,7 +32,7 @@ def partner_wake():
 
 def env_for(tmp_path, wake=owner_wake, name="ctest"):
     env = ComputerEnv(f"{name}-{tmp_path.name[-8:]}".lower().replace("_", "-"), tmp_path / "sandbox" / "workspace")
-    ctx = EnvContext(mind="t", emit=lambda p: None, clock=Clock(), state_dir=tmp_path / "state", current_wake=wake)
+    ctx = ModuleContext(mind="t", emit=lambda p: None, clock=Clock(), state_dir=tmp_path / "state", current_wake=wake)
     ctx.state_dir.mkdir(parents=True)
     return env, ctx
 

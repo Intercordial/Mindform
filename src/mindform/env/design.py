@@ -1,19 +1,19 @@
-"""Design environment: the Redesign functor, MIND -> MIND (docs/design/M6.md §4.4).
+"""Design module: the Redesign functor, MIND -> MIND (docs/design/M6.md §4.4).
 
 A mind is its kernel applied to its genome. This module is parameterized by the
-mind it belongs to and lets the mind change its own genome: which environments
-it has (from what the operator made available), bounded tunables, the action
+mind it belongs to and lets the mind change its own genome: which modules it
+has (from what the operator made available), bounded tunables, the action
 encoding (codec) and its context organizer policy.
 
     show      the current genome, what can change, and the version history
-    propose   type-check a change and dry-run it: compose the new environment
-              set (without starting it), render a context with the new
+    propose   type-check a change and dry-run it: compose the new module set
+              (without starting it), render a context with the new
               organizer, and report sizes, tools and cache effects
     commit    store the proposal as the next genome version; it applies at the
               next wake boundary (a failed application rolls back by itself)
     rollback  return to an earlier version (as a new version)
 
-Because `design` is itself one of the genome's environments, the mind's power
+Because `design` is itself one of the genome's modules, the mind's power
 to redesign itself is part of what it redesigns: Mind = Kernel(Genome(Mind)).
 The kernel pins `design` (with time, user, self), so redesign stays reachable.
 Commits are refused in wakes caused only by others (as for the computer), so a
@@ -27,7 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from mindform.env.base import ActionError, ActionSpec, Env, schema
+from mindform.env.base import ActionError, ActionSpec, Module, schema
 from mindform.env.compose import Composite, CompositionError
 from mindform.genome import CODECS, PINNED, Genome, GenomeError
 from mindform.llm.base import Tier
@@ -51,7 +51,7 @@ class Proposal:
     created: float
 
 
-class DesignEnv(Env):
+class DesignEnv(Module):
     name = "design"
 
     def __init__(self, mind: Callable[[], Mind | None]) -> None:
@@ -65,7 +65,7 @@ class DesignEnv(Env):
     def mind(self) -> Mind:
         m = self._mind()
         if m is None:
-            raise ActionError("the design environment is not connected to a mind")
+            raise ActionError("the design module is not connected to a mind")
         return m
 
     # ---- signature -----------------------------------------------------------------
@@ -81,6 +81,7 @@ class DesignEnv(Env):
             ActionSpec(
                 "propose",
                 "Propose a change to your design and dry-run it (nothing changes yet). Leave out what you keep. "
+                "add_envs / remove_envs: module names. "
                 "organizer: the complete new organizer.toml text, or empty to keep yours.",
                 schema(
                     {
@@ -114,7 +115,7 @@ class DesignEnv(Env):
 
     def instructions(self) -> str:
         return (
-            "You can redesign yourself. Your design (genome) is which environments you have (from those your "
+            "You can redesign yourself. Your design (genome) is which modules you have (from those your "
             "owner made available), a few bounded tunables, how your actions are encoded (codec: 'native' tools "
             "or one 'meta' call tool), and your organizer policy. design__propose checks a change and dry-runs "
             "it; design__commit adopts it from your next wake; design__rollback returns to an earlier version. "
@@ -160,7 +161,7 @@ class DesignEnv(Env):
         target = mind.planned_envs(genome)
         current = {m.name: m for m in mind.env.modules}
         factory = mind.env_factory
-        modules: list[Env] = []
+        modules: list[Module] = []
         unavailable = []
         for name in target:
             if name in current:
@@ -169,7 +170,7 @@ class DesignEnv(Env):
                 try:
                     built = factory(name)
                 except (ValueError, OSError) as exc:
-                    raise ActionError(f"environment {name} cannot be built: {exc}") from None
+                    raise ActionError(f"module {name} cannot be built: {exc}") from None
                 if built is None:
                     unavailable.append(name)
                 else:
@@ -178,7 +179,7 @@ class DesignEnv(Env):
         try:
             candidate = Composite([*modules, *keep_extra], bind=False)
         except CompositionError as exc:
-            raise ActionError(f"the environments do not compose: {exc}") from None
+            raise ActionError(f"the modules do not compose: {exc}") from None
         probe = WakeInput("dry-run", [])
         segments = Organizer(mind.home.ontology, candidate, mind.history, mind.clock).organize(probe, policy)
         now_segments = Organizer(mind.home.ontology, mind.env, mind.history, mind.clock).organize(probe)
@@ -192,7 +193,7 @@ class DesignEnv(Env):
         added = [n for n in target if n not in current]
         removed = [n for n in current if n not in target and (factory is None or n in factory.names)]
         lines = [
-            f"environments: {', '.join(target)}"
+            f"modules: {', '.join(target)}"
             + (f" (adding {', '.join(added)})" if added else "")
             + (f" (removing {', '.join(removed)})" if removed else ""),
             f"actions: {tools_now} -> {tools_new}"
@@ -226,7 +227,7 @@ class DesignEnv(Env):
         tunables = mind.tunables()
         lines = [
             f"version: {g.version or 'initial (the operator design)'}; codec: {g.codec}",
-            f"environments now: {', '.join(have)}",
+            f"modules now: {', '.join(have)}",
             f"you may add: {', '.join(dict.fromkeys(addable)) or 'nothing'}; "
             f"you may remove: {', '.join(n for n in have if n not in PINNED) or 'nothing'}",
             "tunables: "

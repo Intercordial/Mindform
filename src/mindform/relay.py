@@ -3,7 +3,7 @@
 The relay only routes opaque envelopes by recipient name and queues them for
 offline recipients. It never interprets envelope contents: confidentiality and
 authenticity of messages are end-to-end concerns of the communication
-environment's codec. The relay does authenticate *names*: a client that has an
+module's codec. The relay does authenticate *names*: a client that has an
 identity key proves it on connect, and the relay binds the name to that key on
 first use, so nobody else can register under that name afterwards.
 

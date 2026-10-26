@@ -1,4 +1,4 @@
-"""Self environment: the mind's access to its own ontology files.
+"""Self module: the mind's access to its own ontology files.
 
 All paths are relative to the ontology root and confined to it. Some files are
 read-only (identity). Writing `organizer.toml` validates the new policy first;
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mindform.env.base import ActionError, ActionSpec, Env, schema
+from mindform.env.base import ActionError, ActionSpec, Module, schema
 from mindform.ontology import ORGANIZER_PATH, Ontology, OntologyError
 from mindform.organizer import PolicyError, diary_path, parse_policy
 from mindform.perception import StreamSpec
@@ -19,7 +19,7 @@ from mindform.perception import StreamSpec
 MAX_READ = 20000
 
 
-class SelfEnv(Env):
+class SelfEnv(Module):
     name = "self"
 
     def __init__(self, ontology: Ontology) -> None:
@@ -29,7 +29,7 @@ class SelfEnv(Env):
     def streams(self) -> list[StreamSpec]:
         return [
             StreamSpec("changed", overflow="keep_all:20", wake=False,
-                       description="your environments or your design changed (applied at this wake)")
+                       description="your modules or your design changed (applied at this wake)")
         ]  # fmt: skip
 
     def actions(self) -> list[ActionSpec]:

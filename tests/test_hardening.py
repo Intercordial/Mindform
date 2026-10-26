@@ -6,7 +6,7 @@ import pytest
 
 from mindform.assembly import build_mind
 from mindform.clock import Clock, ScaledClock, resolve_zone
-from mindform.env.base import ActionSpec, Env, schema
+from mindform.env.base import ActionSpec, Module, schema
 from mindform.env.compose import compose
 from mindform.env.user import QueueFrontend
 from mindform.harness import run_wake
@@ -96,7 +96,7 @@ async def test_interrupted_wake_hands_its_perceptions_to_the_next_run(home, jour
 async def test_truncated_or_invalid_tool_calls_are_not_executed(journal):
     ran = []
 
-    class T(Env):
+    class T(Module):
         name = "t"
 
         def actions(self):
@@ -139,7 +139,7 @@ async def test_truncated_or_invalid_tool_calls_are_not_executed(journal):
 
 @pytest.mark.spec("E-6")
 async def test_malformed_arguments_become_error_results():
-    class T(Env):
+    class T(Module):
         name = "t"
 
         def actions(self):

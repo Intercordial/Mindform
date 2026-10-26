@@ -2,7 +2,7 @@
 
 <home>/mind.toml        operator config (not visible to the mind's file actions)
 <home>/ontology/        the mind's files; file actions are confined here
-<home>/state/           environment runtime state
+<home>/state/           module runtime state
 <home>/history/         per-wake episode records
 """
 
@@ -22,7 +22,7 @@ import tomli_w
 from mindform.paths import assets_dir, minds_dir, prefab_dir
 
 READONLY_PATHS = frozenset({"self/identity.toml"})
-READONLY_DIRS = ("genome",)  # versioned design of the mind: changed only through the design environment
+READONLY_DIRS = ("genome",)  # versioned design of the mind: changed only through the design module
 MIND_NAME_RE = re.compile(r"^[a-z][a-z0-9_\-]{0,31}$")
 ORGANIZER_PATH = "organizer.toml"
 
@@ -197,7 +197,7 @@ def birth(
     if meta.get("voice"):
         cfg["voice"] = {k: v for k, v in meta["voice"].items() if isinstance(v, (str, int, float))}
     extra = src / "mind.extra.toml"
-    if extra.exists():  # prefab-specific operator config (e.g. environments, contacts)
+    if extra.exists():  # prefab-specific operator config (e.g. modules, contacts)
         _deep_merge(cfg, tomllib.loads(extra.read_text(encoding="utf-8")))
     cfg = "# Operator configuration of this mind. The mind cannot read or change this file.\n" + tomli_w.dumps(cfg)
     home.config_path.write_text(cfg, encoding="utf-8")

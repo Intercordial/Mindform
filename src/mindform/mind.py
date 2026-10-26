@@ -17,7 +17,7 @@ from mindform.budget import Ledger
 from mindform.clock import Clock
 from mindform.codec import apply_codec, make_codec
 from mindform.config import MindConfig
-from mindform.env.base import Env, EnvContext
+from mindform.env.base import Module, ModuleContext
 from mindform.env.compose import Composite, CompositionError
 from mindform.genome import Genome, GenomeError, GenomeStore
 from mindform.harness import WakeOutcome, run_wake
@@ -194,11 +194,11 @@ class Router:
 
 
 class EnvFactory:
-    """Builds environment modules by name for hot-plugging (provided by the assembly)."""
+    """Builds modules by name for hot-plugging (provided by the assembly)."""
 
     names: frozenset[str] = frozenset()
 
-    def __call__(self, name: str) -> Env | None:  # None: not available in this run (e.g. no shared world)
+    def __call__(self, name: str) -> Module | None:  # None: not available in this run (e.g. no shared world)
         raise NotImplementedError
 
 
@@ -252,7 +252,7 @@ class Mind:
         self._park_limiter = RateLimiter(PARK_PER_SENDER_PER_HOUR, PARK_GLOBAL_PER_HOUR, self.clock)
         self._stopping = False
         self.wake_listeners: list[Callable[[Episode], None]] = []
-        # hot-plug and the genome (M6): environments change only at wake boundaries
+        # hot-plug and the genome (M6): modules change only at wake boundaries
         self.env_factory = env_factory
         self.without = list(without or [])
         self.genomes = GenomeStore(home.ontology.root)
@@ -268,10 +268,10 @@ class Mind:
         self._applied_genome = self.genome
 
     # ---- lifecycle -------------------------------------------------------------
-    def _make_ctx(self, module: Any) -> EnvContext:
+    def _make_ctx(self, module: Any) -> ModuleContext:
         state = self.home.state_dir / module.name
         state.mkdir(parents=True, exist_ok=True)
-        return EnvContext(
+        return ModuleContext(
             mind=self.name,
             emit=self.perceive,
             clock=self.clock,
@@ -280,7 +280,7 @@ class Mind:
             current_wake=lambda: self.current_batch,
         )
 
-    def _attach(self, module: Env) -> None:
+    def _attach(self, module: Module) -> None:
         attach = getattr(module, "attach", None)
         if callable(attach):
             attach(self.events)  # e.g. the world mirrors thinking and computer use
@@ -308,7 +308,7 @@ class Mind:
             return 0.0
 
     def _reload_config(self) -> None:
-        """The operator may edit mind.toml while the mind runs: environments and parameters follow at the next
+        """The operator may edit mind.toml while the mind runs: modules and parameters follow at the next
         wake (backends need a restart)."""
         mtime = self._mtime()
         if mtime == self._config_mtime:
@@ -327,7 +327,7 @@ class Mind:
         self.journal.event("config_reloaded")
 
     def planned_envs(self, genome: Genome | None = None) -> list[str]:
-        """The environment names a genome yields under the operator's current config."""
+        """The module names a genome yields under the operator's current config."""
         available = [e for e in self.config.get("envs.available", []) if e not in self.without]
         return (genome or self.genome).effective_envs(self.config.envs, available)
 
@@ -343,7 +343,7 @@ class Mind:
     def _apply_tunables(self) -> list[str]:
         """Apply the genome's tunables, each checked against the bounds the modules declare now (the operator may
         have tightened them since the genome was written). Returns problems; on a failure nothing is changed."""
-        plan: list[tuple[Env, Any, Any]] = []
+        plan: list[tuple[Module, Any, Any]] = []
         problems: list[str] = []
         for key, t in self.tunables().items():
             value = self.genome.tunables.get(key, t.default)
@@ -355,7 +355,7 @@ class Mind:
             module = self.env.get(t.env)
             if module is not None and self._tuned.get(key) != value:
                 plan.append((module, t, value))
-        done: list[tuple[Env, Any, Any]] = []
+        done: list[tuple[Module, Any, Any]] = []
         try:
             for module, t, value in plan:
                 old = self._tuned.get(t.key, t.default)
@@ -443,24 +443,24 @@ class Mind:
         if plan == self._failed_plan:
             return [], True  # already tried and refused; wait for the next change
         notes: list[str] = []
-        added: list[Env] = []
+        added: list[Module] = []
         try:
             for name in add:
                 module = self.env_factory(name)
                 if module is None:
                     self._unavailable.add(name)
-                    notes.append(f"environment {name} is not available in this run")
+                    notes.append(f"module {name} is not available in this run")
                     continue
                 added.append(module)
             keep = [m for m in self.env.modules if m.name not in remove]
             new = Composite([*keep, *added])
         except (CompositionError, ValueError, KeyError) as exc:
             self._failed_plan = plan
-            log.error("%s: environment change refused: %s", self.name, exc)
+            log.error("%s: module change refused: %s", self.name, exc)
             self.journal.event("replan_failed", add=add, remove=remove, error=str(exc))
             change = f"add {add or '-'}, remove {remove or '-'}"
-            return [*notes, f"the environment change ({change}) was refused: {exc}"], False
-        started: list[Env] = []  # every module whose start was attempted (a failing start may have half-started)
+            return [*notes, f"the module change ({change}) was refused: {exc}"], False
+        started: list[Module] = []  # every module whose start was attempted (a failing start may have half-started)
         try:
             for m in new.modules:  # dependency order
                 if m in added:
@@ -475,7 +475,7 @@ class Mind:
             if not isinstance(exc, Exception):
                 raise  # cancelled (the mind is stopping): cleaned up, now let it through
             self._failed_plan = plan
-            log.exception("%s: an added environment failed to start", self.name)
+            log.exception("%s: an added module failed to start", self.name)
             self.journal.event("replan_failed", add=add, remove=remove, error=str(exc))
             return [*notes, f"attaching {', '.join(m.name for m in added)} failed: {exc}"], False
         for m in reversed(self.env.modules):
@@ -492,9 +492,9 @@ class Mind:
         done_add = [m.name for m in started]
         self.journal.event("replan", added=done_add, removed=remove, lost=lost)
         for m in started:
-            notes.append(f"environment {m.name} attached" + (f": {m.instructions()}" if m.instructions() else ""))
+            notes.append(f"module {m.name} attached" + (f": {m.instructions()}" if m.instructions() else ""))
         for name in remove:
-            notes.append(f"environment {name} detached" + (f" ({lost} buffered perceptions dropped)" if lost else ""))
+            notes.append(f"module {name} detached" + (f" ({lost} buffered perceptions dropped)" if lost else ""))
         return notes, True
 
     async def stop(self) -> None:
@@ -626,7 +626,7 @@ class Mind:
                 await self.clock.sleep(60)
                 continue
             try:
-                await self.replan()  # a wake boundary: environment and genome changes apply here
+                await self.replan()  # a wake boundary: module and genome changes apply here
             except Exception:  # noqa: BLE001
                 log.exception("%s: replan failed", self.name)
             batch = self.inbox.drain(new_id("w"))

@@ -1,4 +1,4 @@
-"""Computer environment: a Docker sandbox the mind operates as its real-world computer.
+"""Computer module: a Docker sandbox the mind operates as its real-world computer.
 
 The container has no network, no capabilities, limited memory/CPU/processes, a
 read-only root filesystem, runs as an unprivileged user and sees only the mind's
@@ -32,7 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Module, ModuleContext, schema
 from mindform.perception import Trust
 
 log = logging.getLogger("mindform.env.computer")
@@ -115,7 +115,7 @@ def sandbox_path(path: str) -> str:
     return norm
 
 
-class ComputerEnv(Env):
+class ComputerEnv(Module):
     name = "computer"
 
     def __init__(
@@ -201,7 +201,7 @@ class ComputerEnv(Env):
         return line
 
     # ---- lifecycle -------------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         await super().start(ctx)
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.snapshots.mkdir(parents=True, exist_ok=True)

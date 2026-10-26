@@ -5,7 +5,7 @@ import pytest
 
 from mindform import music
 from mindform.clock import Clock
-from mindform.env.base import EnvContext
+from mindform.env.base import ModuleContext
 from mindform.env.library import MAX_RESULT, PAGE_SIZE, LibraryEnv, split_parts
 from mindform.paths import REPO_ROOT
 
@@ -19,7 +19,7 @@ def catalog() -> list[dict]:
 
 
 async def started(env: LibraryEnv, state_dir) -> LibraryEnv:
-    await env.start(EnvContext(mind=state_dir.name, emit=lambda p: None, clock=Clock(), state_dir=state_dir))
+    await env.start(ModuleContext(mind=state_dir.name, emit=lambda p: None, clock=Clock(), state_dir=state_dir))
     return env
 
 

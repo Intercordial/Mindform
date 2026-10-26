@@ -3,17 +3,17 @@
     Mind = Kernel(Genome)
 
 The kernel (constitution, harness, trust gate, budget, model routes, keys,
-sandbox policy, the operator's `available` environments) is fixed by the
+sandbox policy, the operator's `available` modules) is fixed by the
 operator. The genome holds what the mind may redesign itself:
 
 - `organizer`: its context organizer policy (ontology/organizer.toml);
-- environment changes relative to the operator's list (`envs_added` from the
+- module changes relative to the operator's list (`envs_added` from the
   operator's `available`, `envs_removed` except pinned ones);
-- `tunables`: bounded parameters that environments declare;
+- `tunables`: bounded parameters that modules declare;
 - `codec`: how actions are encoded on the wire ("native" or "meta").
 
 Versions are kept in ontology/genome/ (v<n>.toml plus a copy of the organizer
-policy), read-only to the mind's file access: the design environment is the
+policy), read-only to the mind's file access: the design module is the
 only way to change them.
 """
 
@@ -37,9 +37,9 @@ class GenomeError(ValueError):
 
 @dataclass(frozen=True)
 class Tunable:
-    """A parameter an environment lets the mind tune within bounds."""
+    """A parameter a module lets the mind tune within bounds."""
 
-    env: str
+    env: str  # the module that declares it
     name: str
     default: int | float
     minimum: int | float
@@ -94,7 +94,7 @@ class Genome:
         )
 
     def effective_envs(self, enabled: list[str], available: list[str]) -> list[str]:
-        """The environments this genome yields from the operator's `enabled` and `available` lists."""
+        """The modules this genome yields from the operator's `enabled` and `available` lists."""
         allowed = [*enabled, *(a for a in available if a not in enabled)]
         out = [e for e in enabled if e not in self.envs_removed or e in PINNED]
         out += [e for e in self.envs_added if e in allowed and e not in out]
@@ -111,12 +111,12 @@ class Genome:
         for e in self.envs_added:
             if e not in allowed:
                 have = ", ".join(sorted(allowed))
-                raise GenomeError(f"environment {e!r} is not available to you (available: {have})")
+                raise GenomeError(f"module {e!r} is not available to you (available: {have})")
         for e in self.envs_removed:
             if e in PINNED:
-                raise GenomeError(f"environment {e!r} is part of your kernel and cannot be removed")
+                raise GenomeError(f"module {e!r} is part of your kernel and cannot be removed")
         if set(self.envs_added) & set(self.envs_removed):
-            raise GenomeError("an environment cannot be both added and removed")
+            raise GenomeError("a module cannot be both added and removed")
         if self.codec not in CODECS:
             raise GenomeError(f"codec must be one of {', '.join(CODECS)}")
         values = {}

@@ -10,7 +10,7 @@ import tomli_w
 
 from mindform.assembly import build_mind
 from mindform.clock import ScaledClock
-from mindform.env.base import ActionSpec, Env, Interface, Requirement, schema
+from mindform.env.base import ActionSpec, Interface, Module, Requirement, schema
 from mindform.env.compose import Composite, CompositionError
 from mindform.genome import Genome, GenomeError, GenomeStore, Tunable
 from mindform.llm.fake import FakeBackend, FakeReply
@@ -25,7 +25,7 @@ class Clockish(Protocol):
     def now(self) -> float: ...
 
 
-class Provider(Env):
+class Provider(Module):
     name = "provider"
     provides = (Interface("clockish", 2, Clockish),)
 
@@ -33,22 +33,22 @@ class Provider(Env):
         return 1.0
 
 
-class OldProvider(Env):
+class OldProvider(Module):
     name = "oldprovider"
     provides = (Interface("clockish", 1),)
 
 
-class Pretender(Env):
+class Pretender(Module):
     name = "pretender"
     provides = (Interface("clockish", 2, Clockish),)  # claims it, but has no now()
 
 
-class Consumer(Env):
+class Consumer(Module):
     name = "consumer"
     requires = (Requirement("clockish", 2),)
 
 
-class Optional_(Env):
+class Optional_(Module):
     name = "optional"
     requires = (Requirement("clockish", 2, optional=True),)
 
@@ -120,7 +120,7 @@ async def test_environments_are_hot_plugged_at_wake_boundaries(home, journal, le
         notes = await mind.replan()
         assert [m.name for m in mind.env.modules if m.name == "board"] == ["board"]
         assert "board.list" in mind.env.actions() and "board.changes" in mind.inbox.buffers
-        assert notes and notes[0].startswith("environment board attached")
+        assert notes and notes[0].startswith("module board attached")
         changed = [p for p in mind.inbox.drain("w").perceptions if p.stream == "changed"]
         assert changed and "board attached" in changed[0].text and changed[0].trust == Trust.SYSTEM
         set_envs(home, BASE)
@@ -259,7 +259,7 @@ async def test_a_design_that_cannot_be_applied_rolls_back(home, journal, ledger)
         await design.act("propose", {"add_envs": ["board"], "reason": "board"})
         await design.act("commit", {"proposal": "p1"})
 
-        class Broken(Env):
+        class Broken(Module):
             name = "board"
 
             def actions(self):

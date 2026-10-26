@@ -1,4 +1,4 @@
-"""Composition of environment modules.
+"""Composition of modules.
 
 - Independent modules compose in parallel: namespaces must not collide; the
   empty composition is the unit.
@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from mindform.env.base import ActionResult, ActionSpec, Env, EnvContext, Requirement
+from mindform.env.base import ActionResult, ActionSpec, Module, ModuleContext, Requirement
 from mindform.perception import StreamSpec
 
 
@@ -23,13 +23,13 @@ class CompositionError(ValueError):
     pass
 
 
-def resolve(modules: list[Env]) -> dict[tuple[str, str], Env | None]:
+def resolve(modules: list[Module]) -> dict[tuple[str, str], Module | None]:
     """Match every member's required interfaces to providers among the members (pure: binds nothing).
 
     Returns {(module name, interface name): provider or None for an absent optional requirement}. Raises
     CompositionError for a missing, ambiguous, wrong-version or structurally incompatible provider.
     """
-    out: dict[tuple[str, str], Env | None] = {}
+    out: dict[tuple[str, str], Module | None] = {}
     for m in modules:
         for req in m.requires:
             offers = [(p, i) for p in modules if p is not m for i in p.provides if i.name == req.name]
@@ -58,21 +58,21 @@ def _req(req: Requirement) -> str:
 
 
 class Composite:
-    """A set of environment modules seen by one mind."""
+    """A set of modules seen by one mind."""
 
-    def __init__(self, modules: Iterable[Env | Composite] = (), *, bind: bool = True) -> None:
+    def __init__(self, modules: Iterable[Module | Composite] = (), *, bind: bool = True) -> None:
         """Form a composition. With bind=False it is only checked (a dry run): members are not bound."""
-        flat: list[Env] = []
+        flat: list[Module] = []
         for m in modules:
             flat.extend(m.modules if isinstance(m, Composite) else [m])
-        names: dict[str, Env] = {}
+        names: dict[str, Module] = {}
         for m in flat:
             if m.name in names:
                 if names[m.name] is m:
                     continue  # the same module listed twice is idempotent
                 raise CompositionError(f"namespace conflict: two modules are named {m.name!r}")
             names[m.name] = m
-        self.modules: list[Env] = list(names.values())
+        self.modules: list[Module] = list(names.values())
         bindings = resolve(self.modules)
         self._check_deps(bindings)
         self.modules = self._topo_order(bindings)
@@ -81,7 +81,7 @@ class Composite:
             for (module, iface), provider in sorted(bindings.items()):
                 by_name[module].bind(iface, provider)
 
-    def _deps(self, m: Env, bindings: dict[tuple[str, str], Env | None]) -> list[Env]:
+    def _deps(self, m: Module, bindings: dict[tuple[str, str], Module | None]) -> list[Module]:
         """Constructor dependencies plus the providers this composition resolves (not bindings left over from an
         earlier composition)."""
         old = [p for p in getattr(m, "bound", {}).values() if p is not None]
@@ -89,18 +89,18 @@ class Composite:
         resolved = [p for (name, _), p in bindings.items() if name == m.name and p is not None]
         return [*static, *(p for p in resolved if not any(p is d for d in static))]
 
-    def _check_deps(self, bindings: dict[tuple[str, str], Env | None]) -> None:
+    def _check_deps(self, bindings: dict[tuple[str, str], Module | None]) -> None:
         members = {id(m) for m in self.modules}
         for m in self.modules:
             for d in self._deps(m, bindings):
                 if id(d) not in members:
                     raise CompositionError(f"module {m.name!r} depends on {d.name!r}, which is not in the composition")
 
-    def _topo_order(self, bindings: dict[tuple[str, str], Env | None]) -> list[Env]:
-        order: list[Env] = []
+    def _topo_order(self, bindings: dict[tuple[str, str], Module | None]) -> list[Module]:
+        order: list[Module] = []
         state: dict[int, int] = {}  # 1 = visiting, 2 = done
 
-        def visit(m: Env) -> None:
+        def visit(m: Module) -> None:
             s = state.get(id(m))
             if s == 2:
                 return
@@ -117,12 +117,12 @@ class Composite:
         return order
 
     # ---- signature -------------------------------------------------------
-    def get(self, name: str) -> Env | None:
+    def get(self, name: str) -> Module | None:
         return next((m for m in self.modules if m.name == name), None)
 
-    def actions(self) -> dict[str, tuple[Env, ActionSpec]]:
-        """Qualified action name ("env.action") -> (module, spec), sorted by name."""
-        out: dict[str, tuple[Env, ActionSpec]] = {}
+    def actions(self) -> dict[str, tuple[Module, ActionSpec]]:
+        """Qualified action name ("module.action") -> (module, spec), sorted by name."""
+        out: dict[str, tuple[Module, ActionSpec]] = {}
         for m in self.modules:
             for a in m.actions():
                 q = f"{m.name}.{a.name}"
@@ -153,9 +153,9 @@ class Composite:
 
     # ---- lifecycle -------------------------------------------------------------
     async def start(self, make_ctx: Any) -> None:
-        """Start modules in dependency order. `make_ctx(module) -> EnvContext`."""
+        """Start modules in dependency order. `make_ctx(module) -> ModuleContext`."""
         for m in self.modules:
-            ctx: EnvContext = make_ctx(m)
+            ctx: ModuleContext = make_ctx(m)
             await m.start(ctx)
 
     async def stop(self) -> None:
@@ -173,5 +173,5 @@ class Composite:
 EMPTY = Composite()
 
 
-def compose(*modules: Env | Composite) -> Composite:
+def compose(*modules: Module | Composite) -> Composite:
     return Composite(modules)

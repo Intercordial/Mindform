@@ -1,7 +1,7 @@
 """The tool-calling loop of one wake.
 
 Each step sends the organizer's segments plus the append-only transcript of this
-wake to the backend, executes requested environment actions, and feeds results
+wake to the backend, executes requested module actions, and feeds results
 back, until the model stops calling tools or the step limit is hit. Every call
 is journaled; real calls are checked against and recorded in the budget ledger.
 
@@ -180,7 +180,7 @@ async def run_wake(
 
 
 def _label(call: ToolCall) -> str:
-    """The record name of a provider tool call that could not be decoded ("env.action" for native tools)."""
+    """The record name of a provider tool call that could not be decoded ("module.action" for native tools)."""
     return from_wire(call.name) if WIRE_SEP in call.name else call.name
 
 

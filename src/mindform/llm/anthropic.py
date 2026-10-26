@@ -177,7 +177,7 @@ def _enforce_breakpoint_rules(system: list[dict[str, Any]], messages: list[dict[
 
 
 # The API accepts at most this many strict tools per request; beyond it every tool is sent non-strict and the
-# environment handlers' own argument checks (error results) take over.
+# module handlers' own argument checks (error results) take over.
 MAX_STRICT_TOOLS = 20
 
 

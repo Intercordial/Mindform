@@ -1,9 +1,9 @@
-"""Communication environment: messages between minds through a relay.
+"""Communication module: messages between minds through a relay.
 
 `SocialEnv` is a functor over a codec, which seals outgoing and opens incoming
 envelopes. Without an identity it uses `PlainCodec` (plaintext, unauthenticated
 sender names: such senders are at most strangers unless `allow_unverified` is
-set); with the identity environment of M2 it uses the codec that signs and
+set); with the identity module of M2 it uses the codec that signs and
 encrypts, and logs in to the relay with the mind's key.
 """
 
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Requirement, schema
+from mindform.env.base import ActionError, ActionSpec, Module, ModuleContext, Requirement, schema
 from mindform.env.compose import CompositionError
 from mindform.identity import SignatureDenied, b64, mind_initiated
 from mindform.perception import StreamSpec, Trust, new_id
@@ -84,7 +84,7 @@ class PlainCodec:
         return Opened(sender, body, str(envelope.get("id", "")), False)
 
 
-class SocialEnv(Env):
+class SocialEnv(Module):
     name = "social"
 
     def __init__(
@@ -116,7 +116,7 @@ class SocialEnv(Env):
         self.received = 0
         self.dropped = 0
 
-    def bind(self, name: str, provider: Env | None) -> None:
+    def bind(self, name: str, provider: Module | None) -> None:
         # the identity is applied at construction (codec, relay login); a composition may not swap it
         if provider is not None and provider is not self.identity:
             raise CompositionError("social was built without this identity module; re-create it to use it")
@@ -169,7 +169,7 @@ class SocialEnv(Env):
         return " ".join(parts)
 
     # ---- lifecycle ---------------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         await super().start(ctx)
         self.codec.attach(ctx.state_dir)
         auth = self._authenticate if self._relay_handle is not None else None

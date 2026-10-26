@@ -1,4 +1,4 @@
-"""Claude Code environment: the owner's Claude Code subscription as a contractor for heavy work.
+"""Claude Code module: the owner's Claude Code subscription as a contractor for heavy work.
 
 The mind's own thinking runs on its configured backend; for bigger jobs (write a
 program, research a topic, draft a long text) it can hand a task to the official
@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, ClassVar
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Module, ModuleContext, schema
 from mindform.perception import StreamSpec, Trust
 
 BASE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
@@ -47,7 +47,7 @@ SYSTEM_NOTE = (
 )
 
 
-class ClaudeCodeEnv(Env):
+class ClaudeCodeEnv(Module):
     name = "claude_code"
     _slots: ClassVar[asyncio.Semaphore | None] = None  # jobs running at once across all minds of the process
 
@@ -122,7 +122,7 @@ class ClaudeCodeEnv(Env):
         return None
 
     # ---- lifecycle --------------------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         await super().start(ctx)
         if ClaudeCodeEnv._slots is None:
             ClaudeCodeEnv._slots = asyncio.Semaphore(self.max_parallel)

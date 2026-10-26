@@ -28,20 +28,22 @@ from mindform.perception import Modality, Perception
 
 log = logging.getLogger("mindform.organizer")
 
-SOURCE_KINDS = ("asset", "file", "glob", "env", "diary", "history", "recall", "wake")
+SOURCE_KINDS = ("asset", "file", "glob", "module", "diary", "history", "recall", "wake")
 SOURCES = {
     "asset:constitution",
-    "env:instructions",
-    "env:observe",
+    "module:instructions",
+    "module:observe",
     "diary:recent",
     "diary:today",
     "history:recent",
     "recall:notes",
     "wake:perceptions",
 }
+# Legacy source names (from when modules were called environments), normalized when a policy is parsed.
+SOURCE_ALIASES = {"env:instructions": "module:instructions", "env:observe": "module:observe"}
 TTLS = (None, "5m", "1h")
 # Sources whose content changes every wake or comes from outside: never in the system prompt.
-DYNAMIC_ONLY = {"wake:perceptions", "env:observe", "recall:notes", "diary:today"}
+DYNAMIC_ONLY = {"wake:perceptions", "module:observe", "recall:notes", "diary:today"}
 NOT_STABLE = {"history:recent"}
 INT_PARAMS = {"min", "max", "days", "limit"}
 MAX_BREAKPOINTS = 3
@@ -97,6 +99,7 @@ def parse_policy(text: str) -> Policy:
         if not isinstance(s, dict):
             raise PolicyError(f"segment #{i} is not a table")
         key, tier, source = s.get("key"), s.get("tier"), s.get("source")
+        source = SOURCE_ALIASES.get(source, source) if isinstance(source, str) else source
         if not key or not isinstance(key, str):
             raise PolicyError(f"segment #{i} has no key")
         if key in keys:
@@ -272,9 +275,9 @@ class Organizer:
             for p in self.ontology.files(arg)[:limit]:
                 parts.append(f"## {self.ontology.relpath(p)}\n\n{p.read_text(encoding='utf-8').rstrip()}")
             return "\n\n".join(parts)
-        if src == "env:instructions":
+        if src == "module:instructions":
             return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.instructions())
-        if src == "env:observe":
+        if src == "module:observe":
             return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.observe())
         if src == "diary:recent":
             return self._diary_recent(int(spec.params.get("days", 3)))

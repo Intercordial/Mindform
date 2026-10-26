@@ -1,4 +1,4 @@
-"""User environment: the owner talking to the mind through pluggable frontends.
+"""User module: the owner talking to the mind through pluggable frontends.
 
 Frontends (terminal, test queue, later web) push the owner's messages as
 `user.message` perceptions and receive what the mind says with `user.say`.
@@ -11,7 +11,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Module, ModuleContext, schema
 from mindform.perception import StreamSpec, Trust
 
 
@@ -74,7 +74,7 @@ class QueueFrontend(Frontend):
         return await asyncio.wait_for(self.replies.get(), timeout)
 
 
-class UserEnv(Env):
+class UserEnv(Module):
     name = "user"
 
     def __init__(
@@ -115,7 +115,7 @@ class UserEnv(Env):
         names = ", ".join(f.name for f in self.frontends) or "none"
         return f"Chat frontends connected: {names}."
 
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         await super().start(ctx)
         for fe in self.frontends:
             self._tasks.append(asyncio.create_task(fe.run(self._incoming), name=f"user:{fe.name}"))

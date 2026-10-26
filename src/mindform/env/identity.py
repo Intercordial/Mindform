@@ -1,9 +1,9 @@
-"""Identity environment: the mind's view of its own key, parameterized by a Signer.
+"""Identity module: the mind's view of its own key, parameterized by a Signer.
 
-The environment exposes the public identity, lets the mind sign its own
+The module exposes the public identity, lets the mind sign its own
 statements, and turns key uses by callers whose policy is "ask" into perceptions
 the mind approves or denies. It mints the caller-bound signer handles of the
-communication environment: the sealed codec (`codec()`, caller "social") and the
+communication module: the sealed codec (`codec()`, caller "social") and the
 relay login (`relay_handle()`, caller "relay").
 """
 
@@ -14,7 +14,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Interface, schema
+from mindform.env.base import ActionError, ActionSpec, Interface, Module, ModuleContext, schema
 from mindform.identity import SELF, SealedCodec, SignatureDenied, Signer, SignerHandle, b64, fingerprint
 from mindform.perception import StreamSpec, new_id
 from mindform.xirang.canon import ScopedSigner
@@ -26,7 +26,7 @@ STATEMENT_DOMAIN = b"mindform/statement/v1\n"  # [I-18]: a statement can never b
 
 @dataclass(frozen=True)
 class XirangSigners:
-    """The key capabilities of the Xirang environment [X-40], each bound to one caller and scoped to purposes."""
+    """The key capabilities of the Xirang module [X-40], each bound to one caller and scoped to purposes."""
 
     world: ScopedSigner  # caller "xirang" (auto): actions, sessions, element and kind definitions
     land: ScopedSigner  # caller "xirang_land" (ask): registry records and grants
@@ -48,7 +48,7 @@ class KeyProvider(Protocol):
 IDENTITY = Interface("identity", 1, KeyProvider)
 
 
-class IdentityEnv(Env):
+class IdentityEnv(Module):
     name = "identity"
     provides = (IDENTITY,)
 
@@ -212,5 +212,5 @@ class IdentityEnv(Env):
             raise ActionError(str(exc)) from None
         return f"signature (base64) of 'mindform/statement/v1\\n' followed by the text: {b64(sig)}"
 
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         await super().start(ctx)

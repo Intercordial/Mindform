@@ -12,13 +12,14 @@
 #   asset:constitution          the framework constitution (always first, fixed)
 #   file:<path>                 a file in your ontology
 #   glob:<pattern>              several files, sorted by path
-#   env:instructions            usage notes of every environment
-#   env:observe                 current state of every environment
+#   module:instructions         usage notes of every module
+#   module:observe              current state of every module
 #   diary:recent                the last `days` diary files before today
 #   diary:today                 today's diary file
 #   history:recent              past wakes, one segment each (window of `min`..`max` wakes)
 #   recall:notes                memory notes matching the perceptions (keyword search)
 #   wake:perceptions            the perceptions of this wake (required)
+# (env:instructions and env:observe are accepted as older names of the module sources.)
 version = 1
 
 [cache]
@@ -51,8 +52,8 @@ title = "My charter (self/charter.md)"
 [[segments]]
 key = "environments"
 tier = "stable"
-source = "env:instructions"
-title = "My environments"
+source = "module:instructions"
+title = "My modules"
 
 [[segments]]
 key = "memory_index"
@@ -105,8 +106,8 @@ max_chars = 4000
 [[segments]]
 key = "state"
 tier = "dynamic"
-source = "env:observe"
-title = "Current state of my environments"
+source = "module:observe"
+title = "Current state of my modules"
 
 [[segments]]
 key = "perceptions"

@@ -1,6 +1,6 @@
-"""Time environment: heartbeats and self-set alarms.
+"""Time module: heartbeats and self-set alarms.
 
-Waking up is part of the environment: the heartbeat is a perception stream,
+Waking up is part of the module: the heartbeat is a perception stream,
 and alarms the mind sets with `time.set_alarm` come back as perceptions.
 State (last heartbeat, pending alarms) persists across restarts.
 """
@@ -13,7 +13,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionSpec, Module, ModuleContext, schema
 from mindform.genome import Tunable
 from mindform.perception import Modality, StreamSpec, new_id
 
@@ -46,7 +46,7 @@ def heartbeat_note(hour: int, n: int = 1, active_every: int = 0) -> str:
     return ACTIVE_NOTE if active_every and n % active_every == 0 else DAY_NOTE
 
 
-class TimeEnv(Env):
+class TimeEnv(Module):
     name = "time"
 
     def __init__(
@@ -145,7 +145,7 @@ class TimeEnv(Env):
         return "\n".join(lines)
 
     # ---- lifecycle ---------------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         await super().start(ctx)
         self._started_at = ctx.clock.now()
         self._load()

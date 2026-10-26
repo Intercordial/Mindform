@@ -54,7 +54,7 @@ def test_policy_parameters_are_type_checked():
 @pytest.mark.spec("O-6")
 @pytest.mark.spec("O-8")
 def test_external_sources_cannot_enter_the_system_prompt():
-    for src in ("wake:perceptions", "env:observe", "recall:notes", "diary:today"):
+    for src in ("wake:perceptions", "module:observe", "env:observe", "recall:notes", "diary:today"):
         with pytest.raises(PolicyError):
             parse_policy(P_OK + f'[[segments]]\nkey="x"\ntier="stable"\nsource="{src}"\n')
     with pytest.raises(PolicyError):

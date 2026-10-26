@@ -11,7 +11,7 @@ from typing import Any
 
 
 class Trust(StrEnum):
-    SYSTEM = "system"  # the mind's own environments (time, self)
+    SYSTEM = "system"  # the mind's own modules (time, self)
     OWNER = "owner"  # the human the mind belongs to
     KNOWN = "known"  # known peers (partner minds)
     STRANGER = "stranger"  # unknown senders
@@ -36,8 +36,8 @@ def new_id(prefix: str = "p") -> str:
 
 @dataclass(frozen=True)
 class Perception:
-    source: str  # environment name, e.g. "time"
-    stream: str  # stream name within the environment, e.g. "heartbeat"
+    source: str  # module name, e.g. "time"
+    stream: str  # stream name within the module, e.g. "heartbeat"
     kind: str  # semantic type, e.g. "tick", "message", "alarm"
     payload: dict[str, Any]
     trust: Trust = Trust.SYSTEM
@@ -81,7 +81,7 @@ class Perception:
 
 @dataclass(frozen=True)
 class StreamSpec:
-    """Declares a perception stream of an environment.
+    """Declares a perception stream of a module.
 
     overflow: buffer policy applied while the mind is busy ("latest", "keep_all:200", ...).
     wake: whether a perception on this stream may trigger a wake (else it waits for the next one).

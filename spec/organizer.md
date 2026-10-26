@@ -4,7 +4,7 @@ The context organizer is a mind's DNA: it decides, for every wake, what the
 mind is made of at that moment.
 
 ```
-organize(ontology, environments, history, wake) -> [Segment]
+organize(ontology, modules, history, wake) -> [Segment]
 Segment = { tier: stable | semi | dynamic, key, content, cache_ttl? }
 ```
 
@@ -13,16 +13,24 @@ allows retrieval and memory organization. The incremental organization of a
 growing transcript is the special case in which earlier segments stay
 byte-identical between wakes.
 
+A policy draws segments from sources: the constitution (`asset:constitution`),
+ontology files (`file:<path>`, `glob:<pattern>`), the diary, the history,
+recalled notes, the wake's perceptions, and the modules' own contributions:
+`module:instructions` (the stable usage notes of every module, sorted by name)
+and `module:observe` (their current state). The older names `env:instructions`
+and `env:observe` are accepted as aliases and read as the `module:` sources, so
+the same rules apply to them.
+
 - **[O-1]** The organizer's policy is data in the ontology (`organizer.toml`),
   so the mind can change how its own context is assembled (recursive
-  self-modification through the self environment).
+  self-modification through the self module).
 - **[O-2]** Segments are emitted in tier order: all `stable`, then all `semi`,
   then all `dynamic`. Only stable segments (framework- and mind-authored text)
   form the system prompt; semi and dynamic segments, in that order, open the
   first user message of the wake. Cache breakpoints work the same in both.
 - **[O-3]** The constitution segment is always first, whatever the policy says.
 - **[O-4]** A policy must contain the `wake:perceptions` source. A policy that
-  fails validation is rejected when written through the self environment
+  fails validation is rejected when written through the self module
   (the file stays unchanged); if an invalid policy is found on disk, the last
   valid policy is used and the mind is told so in a dynamic segment.
 - **[O-5]** Cache control is explicit: a breakpoint with a TTL (`5m` or `1h`)
@@ -30,11 +38,11 @@ byte-identical between wakes.
   segment that requests one. A `1h` breakpoint never follows a `5m` one, and
   at most three breakpoints are placed (one is left for the tool loop).
 - **[O-6]** Stable segments must be byte-identical across wakes unless the
-  underlying files or environment configuration changed: no timestamps,
+  underlying files or module configuration changed: no timestamps,
   random ids or unordered collections in them.
 - **[O-8]** External text never becomes part of the system prompt: sources
   whose content changes every wake or comes from outside the mind (the
-  perceptions, environment state, recalled notes, today's diary) are only
+  perceptions, module state, recalled notes, today's diary) are only
   allowed in the dynamic tier, the history source may not be stable, and text
   from others is rendered as quoted, single-line, length-capped data.
 - **[O-7]** The recent-history source is incremental: one segment per past

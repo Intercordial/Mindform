@@ -363,7 +363,7 @@ class SealedCodec:
         self.replay = ReplayGuard(now)
 
     def attach(self, state_dir: Path) -> None:
-        """Persist replay protection in the communication environment's state directory."""
+        """Persist replay protection in the communication module's state directory."""
         self.replay.load(state_dir / "replay.json")
 
     def key_of(self, contact) -> str | None:

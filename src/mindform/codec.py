@@ -1,16 +1,16 @@
-"""Wire encodings of environment actions ("codecs").
+"""Wire encodings of module actions ("codecs").
 
-Inside Mindform an action call is always deep: a qualified name "env.action"
+Inside Mindform an action call is always deep: a qualified name "module.action"
 plus a JSON object of arguments, checked against the action's JSON schema. A
 codec decides how calls travel over the provider's tool-use interface:
 
 - `native` (the shallow embedding): one provider tool per action, named
-  `env__action`, whose input schema is the action's schema.
+  `module__action`, whose input schema is the action's schema.
 - `meta` (the deep embedding): one constant tool `call(code: str)`. The code is
   Python call syntax, `world.say(text="hi", tone="cheerful")`, one call per
   line; it is parsed with `ast` and only literal arguments are accepted. The
   signatures of all actions are rendered as Python-like stubs into one stable
-  context segment, so plugging environments in or out changes that segment but
+  context segment, so plugging modules in or out changes that segment but
   never the tool array.
 
 Both codecs decode a provider tool call into a list of `Call`s; the harness
@@ -61,7 +61,7 @@ _NESTED_MAP = ("properties", "$defs", "definitions")
 class Call:
     """One action call in the internal (deep) representation."""
 
-    name: str  # qualified, "env.action"
+    name: str  # qualified, "module.action"
     args: dict[str, Any]
 
 
@@ -190,7 +190,7 @@ def _unpy(name: str) -> str:
 
 def signature(qualified: str, spec: ActionSpec) -> str:
     """The stub of one action: the signature line, then its description and parameter notes indented."""
-    env, _, action = qualified.partition(".")
+    module, _, action = qualified.partition(".")
     props = spec.params.get("properties") or {}
     required = set(spec.params.get("required") or [])
     params = []
@@ -201,7 +201,7 @@ def signature(qualified: str, spec: ActionSpec) -> str:
         note = " ".join(x for x in (p.get("description", "").strip(), _paren(constraint_notes(p))) if x)
         if note:
             docs.append(f"{n}: {note}")
-    lines = [f"{_py(env)}.{_py(action)}({', '.join(params)}) -> str"]
+    lines = [f"{_py(module)}.{_py(action)}({', '.join(params)}) -> str"]
     lines += [f"    {line}".rstrip() for line in spec.description.strip().splitlines()]
     lines += [f"    {d}" for d in docs]
     return "\n".join(lines)
@@ -215,7 +215,7 @@ def _paren(notes: list[str]) -> str:
 
 
 class NativeCodec:
-    """One provider tool per action (`env__action`); the shallow embedding."""
+    """One provider tool per action (`module__action`); the shallow embedding."""
 
     name = "native"
 
@@ -242,7 +242,7 @@ class NativeCodec:
 # ---- meta ------------------------------------------------------------------------------------------------
 
 META_DESCRIPTION = f"""\
-Run actions in your environments. `code` holds one or more calls in Python call syntax, one per line:
+Run actions in your modules. `code` holds one or more calls in Python call syntax, one per line:
     world.say(text="Hello!", tone="cheerful")
     world.move_to("desk")
 The actions and their signatures are listed under "Actions" in your instructions.
@@ -267,7 +267,7 @@ SEGMENT_HEADER = """\
 # Actions
 
 These are your actions. Use them through the `call` tool, e.g. `call(code='user.say(text="hi")')`. Where other \
-notes name an action as a tool `env__action` (like `user__say`), write it as `env.action(...)` (like \
+notes name an action as a tool `module__action` (like `user__say`), write it as `module.action(...)` (like \
 `user.say(...)`) inside `call`."""
 
 
@@ -287,13 +287,13 @@ class MetaCodec:
         return [ToolSpec(name=META_TOOL, description=META_DESCRIPTION, input_schema=META_SCHEMA)]
 
     def segments(self, env: Composite) -> list[Segment]:
-        by_env: dict[str, list[str]] = {}
+        by_module: dict[str, list[str]] = {}
         for q, (_, spec) in env.actions().items():  # sorted by qualified name
-            by_env.setdefault(q.partition(".")[0], []).append(signature(q, spec))
+            by_module.setdefault(q.partition(".")[0], []).append(signature(q, spec))
         parts = [SEGMENT_HEADER]
-        for name, stubs in by_env.items():
+        for name, stubs in by_module.items():
             parts.append(f"## {name}\n\n" + "\n".join(stubs))
-        if not by_env:
+        if not by_module:
             parts.append("(no actions are available right now)")
         return [Segment(Tier.STABLE, SEGMENT_KEY, "\n\n".join(parts))]
 
@@ -314,9 +314,9 @@ class MetaCodec:
         """Code for `calls` (keyword arguments, JSON literals); the inverse of decoding."""
         lines = []
         for c in calls:
-            env, _, action = c.name.partition(".")
+            module, _, action = c.name.partition(".")
             args = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in c.args.items())
-            lines.append(f"{_py(env)}.{_py(action)}({args})")
+            lines.append(f"{_py(module)}.{_py(action)}({args})")
         return "\n".join(lines)
 
     # ---- results -----------------------------------------------------------------------------------------
@@ -412,15 +412,15 @@ def _call(stmt: ast.stmt, actions: dict[str, ActionSpec] | None) -> Call:
         what = "assignments" if isinstance(stmt, ast.Assign | ast.AnnAssign | ast.AugAssign) else f"`{kind}`"
         raise _Reject(
             stmt,
-            f"{what} are not allowed; write only calls like `env.action(...)`. A result is available after the tool "
+            f"{what} are not allowed; write only calls like `module.action(...)`. A result is available after the tool "
             "returns, so use it in your next turn.",
         )
     node = stmt.value
     if not isinstance(node, ast.Call):
-        raise _Reject(stmt, "only calls of the form `env.action(...)` are allowed here")
+        raise _Reject(stmt, "only calls of the form `module.action(...)` are allowed here")
     func = node.func
     if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
-        raise _Reject(stmt, 'call an action as `env.action(...)`, e.g. `world.say(text="hi")`')
+        raise _Reject(stmt, 'call an action as `module.action(...)`, e.g. `world.say(text="hi")`')
     name = f"{_unpy(func.value.id)}.{_unpy(func.attr)}"
     spec = _lookup(name, actions, stmt) if actions is not None else None
     args: dict[str, Any] = {}
@@ -456,16 +456,16 @@ def _lookup(name: str, actions: dict[str, ActionSpec], stmt: ast.stmt) -> Action
     spec = actions.get(name)
     if spec is not None:
         return spec
-    env, _, action = name.partition(".")
-    envs = sorted({q.partition(".")[0] for q in actions})
-    if env not in envs:
+    module, _, action = name.partition(".")
+    modules = sorted({q.partition(".")[0] for q in actions})
+    if module not in modules:
         close = difflib.get_close_matches(name, list(actions), n=1, cutoff=0.6)
         hint = f"did you mean {close[0]}? " if close else ""
-        raise _Reject(stmt, f"there is no environment {env!r}; {hint}environments: {', '.join(envs) or 'none'}")
-    mine = sorted(q.partition(".")[2] for q in actions if q.startswith(f"{env}."))
+        raise _Reject(stmt, f"there is no module {module!r}; {hint}modules: {', '.join(modules) or 'none'}")
+    mine = sorted(q.partition(".")[2] for q in actions if q.startswith(f"{module}."))
     close = difflib.get_close_matches(action, mine, n=1, cutoff=0.6)
-    hint = f"did you mean {env}.{close[0]}? " if close else ""
-    raise _Reject(stmt, f"{env!r} has no action {action!r}; {hint}{env} actions: {', '.join(mine)}")
+    hint = f"did you mean {module}.{close[0]}? " if close else ""
+    raise _Reject(stmt, f"{module!r} has no action {action!r}; {hint}{module} actions: {', '.join(mine)}")
 
 
 JSON_NAMES = {"true": True, "false": False, "null": None}

@@ -20,7 +20,7 @@ from mindform.codec import (
     parse_calls,
     wire_schema,
 )
-from mindform.env.base import ActionError, ActionSpec, Env, schema
+from mindform.env.base import ActionError, ActionSpec, Module, schema
 from mindform.env.compose import compose
 from mindform.harness import MAX_RESULT_CHARS, run_wake
 from mindform.llm.base import LLMParams, Segment, Tier, ToolCall
@@ -29,7 +29,7 @@ from mindform.llm.fake import FakeBackend, FakeReply, ScriptedBackend
 TONES = ["neutral", "cheerful"]
 
 
-class World(Env):
+class World(Module):
     name = "world"
 
     def __init__(self) -> None:
@@ -65,7 +65,7 @@ class World(Env):
         ]
 
 
-class Notes(Env):
+class Notes(Module):
     name = "notes"
 
     def __init__(self) -> None:
@@ -306,8 +306,8 @@ def test_parser_rejects_anything_but_literal_calls_and_points_at_the_line():
     assert "f-strings are not allowed" in _err('world.say(text=f"hi {1}")')
     assert "expressions are not allowed" in _err('world.say(text="a" + "b")')
     assert "`import` are not allowed" in _err("import os")
-    assert "only calls of the form `env.action(...)`" in _err('"just a string"')
-    assert "call an action as `env.action(...)`" in _err('say(text="hi")')
+    assert "only calls of the form `module.action(...)`" in _err('"just a string"')
+    assert "call an action as `module.action(...)`" in _err('say(text="hi")')
     assert "`...` only marks optional parameters" in _err('world.say(text="hi", tone=...)')
     assert "dict keys must be strings" in _err('notes.add(title="t", tags=["a"], meta={1: 2})')
     assert "takes at most 2 positional arguments (text, tone), got 3" in _err('world.say("a", "neutral", "x")')
@@ -320,8 +320,8 @@ def test_parser_reports_syntax_errors_unknown_names_and_limits():
     msg = _err('world.say(text="hi")\nworld.say(text="unclosed)')
     assert msg.startswith("syntax error at line 2") and '  2 | world.say(text="unclosed)' in msg
     assert "'world' has no action 'sya'; did you mean world.say?" in _err('world.sya(text="hi")')
-    assert "there is no environment 'wrld'; did you mean world.say?" in _err('wrld.say(text="hi")')
-    assert "environments: notes, world" in _err("garden.water()")
+    assert "there is no module 'wrld'; did you mean world.say?" in _err('wrld.say(text="hi")')
+    assert "modules: notes, world" in _err("garden.water()")
     assert f"at most {MAX_CALLS} calls" in _err("world.open()\n" * (MAX_CALLS + 1))
     assert f"at most {MAX_CODE_CHARS} are allowed" in _err('world.say(text="' + "x" * MAX_CODE_CHARS + '")')
     two = _err('world.sya(text="a")\nworld.say(text=b)')
@@ -339,7 +339,7 @@ def test_meta_decode_checks_the_tool_and_its_input():
 
 
 def test_python_keyword_names_get_a_trailing_underscore():
-    class Odd(Env):
+    class Odd(Module):
         name = "lib"
 
         def actions(self):

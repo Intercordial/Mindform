@@ -8,7 +8,7 @@ import pytest
 from mindform.assembly import build_mind
 from mindform.budget import BudgetExceeded, Ledger
 from mindform.clock import Clock, ScaledClock
-from mindform.env.base import ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionSpec, Module, ModuleContext, schema
 from mindform.env.compose import compose
 from mindform.env.time import TimeEnv
 from mindform.env.user import QueueFrontend, UserEnv
@@ -24,7 +24,7 @@ from ..conftest import TESTDATA
 
 
 def _ctx(tmp_path, emit=lambda p: None, clock=None):
-    return EnvContext(mind="t", emit=emit, clock=clock or Clock(), state_dir=tmp_path)
+    return ModuleContext(mind="t", emit=emit, clock=clock or Clock(), state_dir=tmp_path)
 
 
 async def _wait(cond, timeout=5.0):
@@ -81,7 +81,7 @@ async def test_trust_comes_from_the_environment_not_the_payload(tmp_path):
     assert got[0].source == "user"
 
 
-class Quiet(Env):
+class Quiet(Module):
     name = "quiet"
 
     def streams(self):
@@ -168,7 +168,7 @@ async def test_instructions_are_deterministic_over_time(tmp_path):
 
 @pytest.mark.spec("E-6")
 async def test_handler_crash_becomes_error_result(journal):
-    class Boom(Env):
+    class Boom(Module):
         name = "boom"
 
         def actions(self):
@@ -292,7 +292,7 @@ async def test_transcript_is_append_only_within_a_wake(journal):
     calls = iter([[("t__a", {})], [("t__a", {})], []])
     be = FakeBackend(lambda req: FakeReply(calls=next(calls)))
 
-    class T(Env):
+    class T(Module):
         name = "t"
 
         def actions(self):
@@ -335,7 +335,7 @@ async def test_plain_text_is_monologue_not_speech(home, journal, ledger):
 
 @pytest.mark.spec("H-5")
 async def test_step_limit_ends_the_wake(journal):
-    class T(Env):
+    class T(Module):
         name = "t"
 
         def actions(self):

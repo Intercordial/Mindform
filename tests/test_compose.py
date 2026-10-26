@@ -1,6 +1,6 @@
 import pytest
 
-from mindform.env.base import ActionSpec, Env, from_wire, schema, to_wire
+from mindform.env.base import ActionSpec, Module, from_wire, schema, to_wire
 from mindform.env.compose import EMPTY, CompositionError, compose
 from mindform.perception import StreamSpec
 
@@ -9,7 +9,7 @@ async def _ok(args):
     return "ok"
 
 
-class A(Env):
+class A(Module):
     name = "alpha"
 
     def actions(self):
@@ -19,17 +19,17 @@ class A(Env):
         return [StreamSpec("events")]
 
 
-class B(Env):
+class B(Module):
     name = "beta"
 
     def actions(self):
         return [ActionSpec("ping", "ping", schema({}), _ok)]
 
 
-class NeedsA(Env):
+class NeedsA(Module):
     name = "gamma"
 
-    def __init__(self, a: Env):
+    def __init__(self, a: Module):
         super().__init__()
         self.a = a
 
@@ -82,7 +82,7 @@ def test_wire_names_roundtrip():
 @pytest.mark.spec("E-1")
 def test_invalid_names_rejected():
     with pytest.raises(ValueError):
-        Env("Bad.Name")
+        Module("Bad.Name")
     with pytest.raises(ValueError):
         ActionSpec("a__b", "x", schema({}), _ok)
 
@@ -93,3 +93,11 @@ async def test_composite_act_dispatch_and_unknown():
     assert (await c.act("beta.ping", {})).content == "ok"
     res = await c.act("beta.nope", {})
     assert res.is_error
+
+
+def test_legacy_env_names_are_aliases_until_m7():
+    from mindform.env import base
+
+    assert base.Env is base.Module and base.EnvContext is base.ModuleContext
+    with pytest.raises(ValueError, match="invalid module name"):
+        base.Env("Bad.Name")

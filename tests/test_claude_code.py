@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from mindform.clock import Clock
-from mindform.env.base import EnvContext
+from mindform.env.base import ModuleContext
 from mindform.env.claude_code import ClaudeCodeEnv
 from mindform.organizer import WakeInput
 from mindform.perception import Perception, Trust
@@ -49,7 +49,7 @@ async def contractor(tmp_path, binary, wake=None, **kw):
     env = ClaudeCodeEnv(tmp_path / "ws", "天野空", binary=str(binary), **kw)
     d = tmp_path / "state"
     d.mkdir(exist_ok=True)
-    await env.start(EnvContext(mind="sora", emit=got.append, clock=Clock(), state_dir=d,
+    await env.start(ModuleContext(mind="sora", emit=got.append, clock=Clock(), state_dir=d,
                                current_wake=lambda: wake))  # fmt: skip
     return env, got
 

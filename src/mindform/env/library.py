@@ -1,4 +1,4 @@
-"""Library environment: shelves of public-domain books (and a few house handbooks) to read.
+"""Library module: shelves of public-domain books (and a few house handbooks) to read.
 
 The corpus lives in `library/`: `catalog.json` lists the works, each a markdown
 file whose `## ` sections are its parts (see library/README.md). The mind can
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mindform.env.base import ActionError, ActionResult, ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionError, ActionResult, ActionSpec, Module, ModuleContext, schema
 from mindform.paths import REPO_ROOT
 
 MAX_RESULT = 4000  # characters, for every action result
@@ -69,7 +69,7 @@ def squash(text: str) -> str:
     return "".join(text.split()).casefold()
 
 
-class LibraryEnv(Env):
+class LibraryEnv(Module):
     name = "library"
 
     def __init__(self, root: Path = REPO_ROOT / "library") -> None:
@@ -148,7 +148,7 @@ class LibraryEnv(Env):
         return f"Last read: {work.label()}, part {self.bookmark.get('part', 1)}/{work.parts}."
 
     # ---- lifecycle -------------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         await super().start(ctx)
         self.bookmark = self._load_bookmark()
 

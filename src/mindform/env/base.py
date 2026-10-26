@@ -1,11 +1,10 @@
-"""Environment modules.
+"""Modules.
 
-An environment module is everything outside the mind that it can perceive or
-act on. A module declares a name (its namespace), the modules it depends on
-(functor parameters: injected at construction, or required by interface and
-bound when a composition is formed), actions (tools), perception streams
-(pushed, with an overflow policy), stable usage instructions and a dynamic
-state snapshot.
+A module is anything outside the mind that it can perceive or act on. It
+declares a name (its namespace), the modules it depends on (functor
+parameters: injected at construction, or required by interface and bound when
+a composition is formed), actions (tools), perception streams (pushed, with an
+overflow policy), stable usage instructions and a dynamic state snapshot.
 """
 
 from __future__ import annotations
@@ -34,13 +33,13 @@ def check_name(kind: str, name: str) -> str:
 
 def to_wire(qualified: str) -> str:
     """ "time.set_alarm" -> "time__set_alarm" (tool names may not contain dots)."""
-    env, _, action = qualified.partition(".")
-    return f"{env}{WIRE_SEP}{action}"
+    module, _, action = qualified.partition(".")
+    return f"{module}{WIRE_SEP}{action}"
 
 
 def from_wire(wire: str) -> str:
-    env, _, action = wire.partition(WIRE_SEP)
-    return f"{env}.{action}"
+    module, _, action = wire.partition(WIRE_SEP)
+    return f"{module}.{action}"
 
 
 @dataclass
@@ -95,7 +94,7 @@ class Requirement:
 
 
 @dataclass
-class EnvContext:
+class ModuleContext:
     """What a running module gets from the mind: a push channel and services."""
 
     mind: str
@@ -107,8 +106,8 @@ class EnvContext:
     current_wake: Callable[[], Any] = field(default=lambda: None)
 
 
-class Env:
-    """Base class for environment modules. Subclasses override what they need."""
+class Module:
+    """Base class for modules. Subclasses override what they need."""
 
     name: str = ""
     version: int = 1
@@ -118,24 +117,24 @@ class Env:
     def __init__(self, name: str | None = None) -> None:
         if name is not None:
             self.name = name
-        check_name("environment", self.name)
-        self.ctx: EnvContext | None = None
-        self.bound: dict[str, Env | None] = {}
+        check_name("module", self.name)
+        self.ctx: ModuleContext | None = None
+        self.bound: dict[str, Module | None] = {}
 
     # ---- signature -------------------------------------------------------
-    def deps(self) -> list[Env]:
+    def deps(self) -> list[Module]:
         """Modules this one depends on (functor parameters): by default the providers bound to its requirements."""
         return [p for p in getattr(self, "bound", {}).values() if p is not None]
 
     def tunables(self) -> list[Tunable]:
-        """Parameters the mind may tune within bounds through its genome (design environment)."""
+        """Parameters the mind may tune within bounds through its genome (design module)."""
         return []
 
     def tune(self, name: str, value: Any) -> None:
         """Apply a tunable value (already checked against its bounds)."""
         raise KeyError(name)
 
-    def bind(self, name: str, provider: Env | None) -> None:
+    def bind(self, name: str, provider: Module | None) -> None:
         """Receive the provider of required interface `name` (None: an absent optional one). Called when a
         composition is formed; override to use the provider, or raise CompositionError to refuse it."""
         self.bound[name] = provider
@@ -156,7 +155,7 @@ class Env:
         return None
 
     # ---- lifecycle -------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
+    async def start(self, ctx: ModuleContext) -> None:
         self.ctx = ctx
 
     async def stop(self) -> None:
@@ -172,7 +171,7 @@ class Env:
         modality: Modality = Modality.TEXT,
     ) -> Perception:
         if self.ctx is None:
-            raise RuntimeError(f"environment {self.name!r} emitted before start()")
+            raise RuntimeError(f"module {self.name!r} emitted before start()")
         p = Perception(
             source=self.name,
             stream=stream,
@@ -204,3 +203,8 @@ class Env:
 
 class ActionError(Exception):
     """Raised by handlers for expected failures; becomes an error tool result."""
+
+
+# Legacy names ("environment modules"), kept until M7 (Xirang) lands.
+Env = Module
+EnvContext = ModuleContext
