@@ -27,6 +27,7 @@ from mindform.llm.base import Segment, Tier, ordered
 from mindform.ontology import ORGANIZER_PATH, Ontology
 from mindform.paths import assets_dir
 from mindform.perception import Modality, Perception
+from mindform.session import SessionPolicy, segment_digest
 
 log = logging.getLogger("mindform.organizer")
 
@@ -53,6 +54,12 @@ MAX_IMAGES = 3
 STALE_FRAME_S = 180
 CONSTITUTION = "asset:constitution"
 PERCEPTIONS = "wake:perceptions"
+SESSION_FLAGS = ("enabled", "new_day", "flush")
+SESSION_BOUNDS = {"idle_minutes": (1, 1440), "max_tokens": (8000, 400000)}
+INTERRUPT_TITLE = "New while I was acting"
+MEANWHILE_KEY = "meanwhile"
+MEANWHILE_TITLE = "While I was away from this conversation (my other wakes)"
+MEANWHILE_MAX = 20  # at most this many other wakes are told
 
 
 class PolicyError(ValueError):
@@ -94,6 +101,32 @@ class Policy:
     semi_ttl: str | None
     segments: tuple[SegmentSpec, ...]
     warnings: tuple[str, ...] = ()
+    session: SessionPolicy = SessionPolicy()
+
+    @property
+    def perceptions_key(self) -> str:
+        """The key of the segment that carries the perceptions (every policy has one)."""
+        return next(sp.key for sp in self.segments if sp.source == PERCEPTIONS)
+
+
+def parse_session(raw: Any) -> SessionPolicy:
+    """The `[session]` table: absent means the defaults (sessions on). Raises PolicyError."""
+    if raw is None:
+        return SessionPolicy()
+    if not isinstance(raw, dict):
+        raise PolicyError("[session] must be a table")
+    for k, v in raw.items():
+        if k in SESSION_FLAGS:
+            if not isinstance(v, bool):
+                raise PolicyError(f"session.{k} must be true or false")
+        elif k in SESSION_BOUNDS:
+            lo, hi = SESSION_BOUNDS[k]
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                raise PolicyError(f"session.{k} must be an integer from {lo} to {hi}")
+        else:
+            known = ", ".join((*SESSION_FLAGS, *SESSION_BOUNDS))
+            raise PolicyError(f"session.{k} is not a setting (known: {known})")
+    return SessionPolicy(**raw)
 
 
 def parse_policy(text: str) -> Policy:
@@ -166,7 +199,8 @@ def parse_policy(text: str) -> Policy:
     elif specs[0].source != CONSTITUTION or const[0].tier != Tier.STABLE or len(const) > 1:
         warnings.append("asset:constitution must be the first stable segment; it was moved there")
     first = SegmentSpec(const[0].key, Tier.STABLE, CONSTITUTION)
-    return Policy(int(data.get("version", 1)), stable_ttl, semi_ttl, (first, *rest), tuple(warnings))
+    session = parse_session(data.get("session"))
+    return Policy(int(data.get("version", 1)), stable_ttl, semi_ttl, (first, *rest), tuple(warnings), session)
 
 
 def _valid_source(source: str) -> bool:
@@ -221,9 +255,11 @@ class Organizer:
         return pol
 
     # ---- synthesis -----------------------------------------------------------
-    def organize(self, wake: WakeInput, policy: Policy | None = None) -> list[Segment]:
-        """The context of a wake (`policy` overrides organizer.toml, e.g. for a dry run of a new design)."""
+    def organize(self, wake: WakeInput, policy: Policy | None = None, *, count: bool | None = None) -> list[Segment]:
+        """The context of a wake (`policy` overrides organizer.toml, e.g. for a dry run of a new design). Churn is
+        counted for the mind's own wakes: by default only when no policy is passed (a dry run passes one)."""
         pol = policy or self.policy()
+        count = policy is None if count is None else count
         built: list[tuple[SegmentSpec, str]] = []
         problems: list[str] = []
         for spec in pol.segments:
@@ -246,7 +282,7 @@ class Organizer:
                 body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
                 content = f"# {spec.title}\n\n{body}" if spec.title else body
                 built.append((spec, content))
-            if policy is None and spec.tier != Tier.DYNAMIC:
+            if count and spec.tier != Tier.DYNAMIC:
                 self._count(spec.key, [content for _, content in built[start:]])
         if self.policy_problem or problems:
             text = "; ".join(([self.policy_problem] if self.policy_problem else []) + problems)
@@ -297,6 +333,24 @@ class Organizer:
         if out is not None and not isinstance(out, str):
             raise TypeError(f"{module}/{name} rendered {type(out).__name__}, not text")
         return out
+
+    def interruption(self, wake: WakeInput, policy: Policy | None = None) -> Segment:
+        """Perceptions delivered in the middle of an activation: one dynamic segment with the key (and length cap)
+        of the policy's perceptions segment, so `LLMRequest.latest` finds the newest perceptions."""
+        pol = policy or self._last_good or default_policy()
+        spec = next(sp for sp in pol.segments if sp.source == PERCEPTIONS)
+        body = _truncate(self._perceptions(wake, since="while I was acting"), spec.max_chars, spec.truncate)
+        return Segment(Tier.DYNAMIC, spec.key, redact(f"# {INTERRUPT_TITLE}\n\n{body}"), None, self._images(wake))
+
+    def meanwhile(self, since: float) -> Segment | None:
+        """My other (non-conversation) wakes that started at or after `since`, for a session's next activation."""
+        eps = [ep for ep in self.history.all() if ep["started"] >= since and ep.get("route") != "interactive"]
+        if not eps:
+            return None
+        shown = eps[-MEANWHILE_MAX:]
+        lines = [f"({len(eps) - len(shown)} earlier wakes not shown)"] if len(eps) > len(shown) else []
+        lines += [render_episode(ep, self.clock) for ep in shown]
+        return Segment(Tier.DYNAMIC, MEANWHILE_KEY, redact(f"# {MEANWHILE_TITLE}\n\n" + "\n".join(lines)))
 
     def _images(self, wake: WakeInput) -> tuple[dict[str, str], ...]:
         """Pictures carried by this wake's perceptions (newest last, at most MAX_IMAGES), as image blocks."""
@@ -379,9 +433,9 @@ class Organizer:
         scored.sort()
         return "\n\n".join(f"## {rel}\n\n{_truncate(text.rstrip(), 1500, 'head')}" for _, rel, text in scored[:limit])
 
-    def _perceptions(self, wake: WakeInput) -> str:
+    def _perceptions(self, wake: WakeInput, since: str = "since my last wake") -> str:
         n = len(wake.perceptions)
-        out = [f"{n} perception{'s' if n != 1 else ''} since my last wake:"]
+        out = [f"{n} perception{'s' if n != 1 else ''} {since}:"]
         for p in sorted(wake.perceptions, key=lambda p: p.ts):
             out.append("- " + render_perception(p, self.clock))
         for stream, k in sorted(wake.coalesced.items()):
@@ -391,6 +445,28 @@ class Organizer:
             if k:
                 out.append(f"(warning: {k} {stream} perceptions were dropped because the buffer was full)")
         return "\n".join(out)
+
+
+def session_delta(
+    fresh: list[Segment], policy: Policy, shown: dict[str, str], meanwhile: Segment | None = None
+) -> list[Segment]:
+    """What a session's next activation is told (the content of its UserTurn), in policy order: the dynamic segments
+    of `fresh` whose content changed since they were last shown (`shown` is updated), the perceptions always, and
+    `meanwhile` (my other wakes) right before them. Stable and semi segments are never re-sent."""
+    key = policy.perceptions_key
+    out: list[Segment] = []
+    for seg in fresh:
+        if seg.tier != Tier.DYNAMIC:
+            continue
+        if seg.key == key:
+            out += [meanwhile, seg] if meanwhile else [seg]
+            meanwhile = None
+            continue
+        d = segment_digest(seg)
+        if shown.get(seg.key) != d:
+            shown[seg.key] = d
+            out.append(seg)
+    return out + ([meanwhile] if meanwhile else [])
 
 
 # ---- rendering helpers ---------------------------------------------------------

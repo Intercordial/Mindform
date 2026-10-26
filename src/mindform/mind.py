@@ -1,4 +1,9 @@
-"""The mind runtime: trust gate, inbox, wake scheduling, and episodes."""
+"""The mind runtime: trust gate, inbox, wake scheduling, sessions, interruptions, and episodes.
+
+A wake is one activation: a tool loop started by perceptions. Conversation (the interactive route) runs in a
+session whose transcript continues across activations until the organizer's policy reorganizes it; the owner's new
+words reach a running conversation between steps, and make a background activation yield.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,7 @@ import itertools
 import json
 import logging
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
@@ -24,12 +29,13 @@ from mindform.genome import Genome, GenomeError, GenomeStore
 from mindform.harness import WakeOutcome, run_wake
 from mindform.history import Episode, History
 from mindform.journal import Journal, dumps
-from mindform.llm.base import LLMBackend
+from mindform.llm.base import EffortTurn, LLMBackend, LLMParams, Segment, ToolSpec, Turn, UserTurn
 from mindform.modules_view import write_snapshot
-from mindform.ontology import MindHome
-from mindform.organizer import Organizer, WakeInput
+from mindform.ontology import ORGANIZER_PATH, MindHome
+from mindform.organizer import Organizer, Policy, WakeInput, session_delta
 from mindform.perception import Modality, Perception, StreamSpec, Trust, new_id
 from mindform.rx import Buffer, Stream, make_buffer
+from mindform.session import Session, reorganize_reason
 
 log = logging.getLogger("mindform.mind")
 
@@ -87,6 +93,13 @@ PARK_GLOBAL_PER_HOUR = 200
 
 
 OWNER_WAKES_PER_HOUR = 600  # a safety bound only (e.g. a broken client); the budget cap bounds the owner's cost
+# cost cap of one activation per (parameter) route, unless llm.activation_budget_usd.<route> says otherwise
+ACTIVATION_BUDGET_USD = {"interactive": 1.0, "voice": 0.5, "background": 0.1}
+EPISODE_TEXT_CHARS = 2000  # per thought / text kept in an episode
+FLUSH_TEXT = (
+    "My context will be reorganized before my next wake; anything that lives only in this conversation should go "
+    "into my files now (notes, diary, goals). No need to speak."
+)
 
 
 def rate_key(p: Perception) -> str | None:
@@ -157,6 +170,10 @@ class Inbox:
 
     def pending_count(self) -> int:
         return sum(len(b) for b in self.buffers.values())
+
+    def has_trigger(self, pred: Callable[[Perception], bool]) -> bool:
+        """Whether a buffered perception that will cause a wake satisfies `pred`."""
+        return any(seq in self._triggers and pred(p) for buf in self.buffers.values() for seq, p in buf)
 
     def drain(self, wake_id: str) -> WakeInput:
         items: list[tuple[int, Perception]] = []
@@ -242,7 +259,9 @@ class Mind:
             ),
         )
         self.coalesce_seconds = float(config.get("gate.coalesce_seconds", 0.5))
-        self.max_steps = int(config.get("llm.max_steps", 12))
+        max_steps = config.get("llm.max_steps")  # optional: by default activations end on their own or by guards
+        self.max_steps: int | None = int(max_steps) if max_steps else None
+        self.session: Session | None = None  # the conversation session (interactive route), in memory only
         self.events: Stream[dict[str, Any]] = Stream()  # status/thought/action events for presentation layers
         self.status = "idle"
         self.busy = False
@@ -669,36 +688,147 @@ class Mind:
                 return "voice"
         return route
 
+    def _is_owner_conversation(self, p: Perception) -> bool:
+        spec = self.streams.get(f"{p.source}.{p.stream}")
+        return spec is not None and spec.interactive and p.trust == Trust.OWNER
+
     def _route(self, batch: WakeInput) -> str:
-        for p in batch.perceptions:
-            spec = self.streams.get(f"{p.source}.{p.stream}")
-            if spec is not None and spec.interactive and p.trust == Trust.OWNER:
-                return "interactive"
-        return "background"
+        return "interactive" if any(self._is_owner_conversation(p) for p in batch.perceptions) else "background"
+
+    def _owner_waiting(self) -> bool:
+        """The owner said something on a conversation stream that has not reached an activation yet."""
+        return self.inbox.has_trigger(self._is_owner_conversation)
+
+    def activation_budget(self, route: str) -> float | None:
+        """The cost cap of one activation on this (parameter) route."""
+        value = self.config.get(f"llm.activation_budget_usd.{route}", ACTIVATION_BUDGET_USD.get(route))
+        return None if value is None else float(value)
+
+    def _interrupter(self, batch: WakeInput, policy: Policy) -> Callable[[], Awaitable[UserTurn | None]]:
+        """Between the steps of a conversation activation: when the owner said something meanwhile, everything
+        waiting in the inbox joins this activation (as a user turn after the step's tool results) instead of
+        waiting for the next one."""
+
+        async def interrupt() -> UserTurn | None:
+            if not self._owner_waiting():
+                return None
+            more = self.inbox.drain(batch.wake_id)
+            causes = list(batch.causes)  # before extending: `causes` may be `perceptions` itself
+            batch.perceptions.extend(more.perceptions)  # the running wake's provenance includes the new causes
+            batch.triggers = causes + more.causes
+            for total, extra in ((batch.coalesced, more.coalesced), (batch.dropped, more.dropped)):
+                for q, k in extra.items():
+                    total[q] = total.get(q, 0) + k
+            self.gate.owner_limiter.consume({"owner"})
+            self.journal.event("interrupt", wake_id=batch.wake_id, perceptions=[p.id for p in more.perceptions])
+            return UserTurn([self.organizer.interruption(more, policy)])
+
+        return interrupt
+
+    def _session_turns(
+        self,
+        fresh: list[Segment],
+        policy: Policy,
+        backend: LLMBackend,
+        codec_name: str,
+        tools: list[ToolSpec],
+        params: LLMParams,
+        now: float,
+        flush: bool,
+    ) -> tuple[Session, str | None, dict[str, Any]]:
+        """The session this conversation activation runs in, why it is new (None: continued), and the run_wake
+        arguments for it. A flush continues the current session whatever its size."""
+        fresh_session = Session.begin(
+            backend=backend.name,
+            codec=codec_name,
+            params=params,
+            segments=fresh,
+            tools=tools,
+            policy_text=self.home.ontology.read_or(ORGANIZER_PATH),
+            day=self.clock.local(now).date().isoformat(),
+            now=now,
+        )
+        current = self.session
+        reason = None
+        if not (flush and current is not None):
+            reason = reorganize_reason(current, fresh_session, policy.session, self.reorganize_requested)
+        if reason is not None or current is None:
+            self.session = fresh_session
+            self.reorganize_requested = None
+            return fresh_session, reason, {"anchor": True}
+        first: list[Turn] = []
+        if not flush and params.effort and params.effort != current.current_effort:
+            first.append(EffortTurn(params.effort))  # e.g. typed after spoken: the cached prefix stays valid
+            current.current_effort = params.effort
+        meanwhile = self.organizer.meanwhile(current.last_active)
+        first.append(UserTurn(session_delta(fresh, policy, current.shown, meanwhile)))
+        return (
+            current,
+            None,
+            {
+                "segments": current.segments,
+                "params": current.pin(params),
+                "prefix": current.turns,
+                "first": first,
+                "anchor": True,
+            },
+        )
 
     async def wake(self, batch: WakeInput) -> Episode:
+        """One activation for a drained batch; when it left the conversation too long, a flush activation follows
+        on the same session (its own episode) before the context is reorganized."""
+        ep, flush = await self._activate(batch, self._route(batch))
+        if flush:
+            note = Perception(
+                "context", "reorganize", "reorganize", {"text": FLUSH_TEXT}, trust=Trust.SYSTEM, ts=self.clock.now()
+            )
+            await self._activate(WakeInput(new_id("w"), [note]), "interactive", flush=True)
+        return ep
+
+    async def _activate(self, batch: WakeInput, route: str, *, flush: bool = False) -> tuple[Episode, bool]:
+        """Run one activation. Returns its episode and whether a flush activation should follow."""
         self.busy = True
         self.current_batch = batch
         self._set_status("thinking")
         started = self.clock.now()
-        route = self._route(batch)
         backend = self.router.pick(route)
-        if any(p.trust == Trust.OWNER for p in batch.perceptions):
-            self.gate.owner_limiter.consume({"owner"})  # owner conversations don't use up the shared bounds
-        else:
-            self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
+        if not flush:  # (a flush is the mind's own housekeeping: no rate limit applies)
+            if any(p.trust == Trust.OWNER for p in batch.perceptions):
+                self.gate.owner_limiter.consume({"owner"})  # owner conversations don't use up the shared bounds
+            else:
+                self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
         outcome = WakeOutcome(model=backend.name)
         error: str | None = None
         requeue = False
+        session: Session | None = None
+        reorganized: str | None = None
+        policy: Policy | None = None
         try:
             codec = make_codec(self.codec_name())
-            segments = apply_codec(self.organizer.organize(batch), self.env, codec)
+            policy = self.organizer.policy()
+            segments = apply_codec(self.organizer.organize(batch, policy, count=True), self.env, codec)
+            tools = codec.tools(self.env)
+            params_route = self._params_route(batch, route)
+            run: dict[str, Any] = {"segments": segments, "params": self.config.params(params_route)}
+            if route == "interactive":
+                run["interrupt"] = self._interrupter(batch, policy)
+                if policy.session.enabled:
+                    session, reorganized, more = self._session_turns(
+                        segments, policy, backend, codec.name, tools, run["params"], started, flush
+                    )
+                    run.update(more)
+                else:
+                    self.session = None
+            else:
+                run["should_yield"] = self._owner_waiting
             self.journal.event(
                 "wake_start",
                 wake_id=batch.wake_id,
                 route=route,
                 backend=backend.name,
                 perceptions=[p.id for p in batch.perceptions],
+                session=session.id if session else None,
+                reorganized=reorganized,
             )
 
             def on_step(kind: str, data: Any) -> None:
@@ -706,17 +836,19 @@ class Mind:
 
             outcome = await run_wake(
                 backend=backend,
-                segments=segments,
+                tools=tools,
                 codec=codec,
                 env=self.env,
-                params=self.config.params(self._params_route(batch, route)),
                 journal=self.journal,
                 ledger=self.ledger,
                 wake_id=batch.wake_id,
                 mind=self.name,
                 max_steps=self.max_steps,
+                budget_usd=self.activation_budget(params_route),
+                session=session.id if session else None,
                 on_step=on_step,
                 out=outcome,
+                **run,
             )
             if outcome.budget_exceeded:
                 self.paused_reason = outcome.error
@@ -735,21 +867,38 @@ class Mind:
         finally:
             if requeue:
                 self._requeue(batch)
+            ended = self.clock.now()
+            if session is not None:
+                if error or outcome.error:
+                    session.ended_early = error or outcome.error  # the next conversation starts a new session
+                else:
+                    session.turns.extend(outcome.turns)
+                    if session.activations == 0 and outcome.first_usage is not None:
+                        session.base_tokens = outcome.first_usage.total_input
+                    session.activations += 1
+                    session.last_active = ended
+                    if outcome.last_usage is not None:
+                        session.last_input_tokens = outcome.last_usage.total_input
             ep = Episode(
                 wake_id=batch.wake_id,
                 started=started,
-                ended=self.clock.now(),
+                ended=ended,
                 route=route,
                 model=backend.name,
                 perceptions=[p.to_json() for p in batch.perceptions],
                 actions=outcome.actions,
-                thoughts=outcome.thoughts,
+                thoughts=[t[:EPISODE_TEXT_CHARS] for t in outcome.thoughts],
                 usage=outcome.usage.to_json(),
                 cost_usd=outcome.cost_usd,
                 steps=outcome.steps,
                 error=_describe_error(error or outcome.error, requeue),
                 coalesced=batch.coalesced,
                 dropped=batch.dropped,
+                texts=[t[:EPISODE_TEXT_CHARS] for t in outcome.texts],
+                session=session.id if session else None,
+                reorganized=reorganized,
+                yielded=outcome.yielded,
+                interrupts=outcome.interrupts,
             )
             if not requeue:
                 self._failures = 0
@@ -761,6 +910,8 @@ class Mind:
                 steps=ep.steps,
                 cost_usd=ep.cost_usd,
                 error=ep.error,
+                yielded=ep.yielded,
+                interrupts=ep.interrupts,
                 duration_s=round(ep.ended - ep.started, 3),
             )
             self.busy = False
@@ -771,4 +922,14 @@ class Mind:
                 fn(ep)
             except Exception:  # noqa: BLE001
                 log.exception("wake listener failed")
-        return ep
+        flush_next = (
+            not flush
+            and session is not None
+            and policy is not None
+            and session.ended_early is None
+            and policy.session.flush
+            and session.oversized(policy.session)
+            and not self._stopping
+            and not self.paused_reason
+        )
+        return ep, flush_next

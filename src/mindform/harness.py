@@ -1,9 +1,22 @@
-"""The tool-calling loop of one wake.
+"""The tool-calling loop of one activation (a wake).
 
-Each step sends the organizer's segments plus the append-only transcript of this
-wake to the backend, executes requested module actions, and feeds results
-back, until the model stops calling tools or the step limit is hit. Every call
-is journaled; real calls are checked against and recorded in the budget ledger.
+Each step sends the organizer's segments plus the append-only transcript to the
+backend, executes requested module actions, and feeds results back, until the
+model stops calling tools or a guard stops the activation (its own cost cap,
+repetition, consecutive failures, the global budget, yielding to a more urgent
+activation, or an operator's step limit). Every call is journaled; real calls
+are checked against and recorded in the budget ledger.
+
+In a session (the interactive route), the transcript continues across
+activations: `prefix` holds the session's earlier turns, `first` this
+activation's opening turns ([EffortTurn,] UserTurn), and `anchor` asks for
+session caching (a 1h anchor before this activation and a 1h moving breakpoint).
+Between steps, `interrupt` may deliver new perceptions as a UserTurn that
+follows the step's tool results.
+
+The model's thinking (a provider summary where the raw chain of thought is not
+available) is its inner monologue; plain text without a tool call is only
+logged.
 
 A codec (see codec.py) decodes each provider tool call into one or more action
 calls. All calls of a tool use are type-checked against their action schemas
@@ -13,6 +26,7 @@ the rest. Each provider tool use gets exactly one tool result.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -38,13 +52,17 @@ from mindform.llm.base import (
     ToolSpec,
     Turn,
     Usage,
+    UserTurn,
 )
 from mindform.schema_check import validate
 
 log = logging.getLogger("mindform.harness")
 
 Act = Callable[[str, dict[str, Any]], Awaitable[ActionResult]]
+Interrupt = Callable[[], Awaitable[UserTurn | None]]
 MAX_RESULT_CHARS = 8000
+REPEAT_STEPS = 3  # the same calls with the same results this many steps in a row end the activation
+FAILED_STEPS = 6  # this many steps in a row in which every tool result is an error end it too
 
 
 def tool_specs(env: Composite) -> list[ToolSpec]:
@@ -54,17 +72,20 @@ def tool_specs(env: Composite) -> list[ToolSpec]:
 
 @dataclass
 class WakeOutcome:
-    turns: list[Turn] = field(default_factory=list)
+    turns: list[Turn] = field(default_factory=list)  # this activation's turns (`first` included)
     actions: list[ActionRecord] = field(default_factory=list)
-    thoughts: list[str] = field(default_factory=list)
-    thinking: list[str] = field(default_factory=list)
+    thoughts: list[str] = field(default_factory=list)  # the model's thinking, one entry per step that had any
+    texts: list[str] = field(default_factory=list)  # plain text (logged only; delivered to no one)
     usage: Usage = field(default_factory=Usage)
     first_usage: Usage | None = None
+    last_usage: Usage | None = None
     cost_usd: float = 0.0
     steps: int = 0
     model: str = ""
     error: str | None = None
     budget_exceeded: bool = False
+    yielded: bool = False  # stopped after a step to let a more urgent activation run
+    interrupts: int = 0  # how many times new perceptions were delivered between steps
 
 
 async def run_wake(
@@ -78,18 +99,33 @@ async def run_wake(
     ledger: Ledger | None,
     wake_id: str,
     mind: str,
-    max_steps: int = 12,
+    max_steps: int | None = None,
+    budget_usd: float | None = None,
+    interrupt: Interrupt | None = None,
+    should_yield: Callable[[], bool] | None = None,
+    prefix: list[Turn] | None = None,
+    first: list[Turn] | None = None,
+    anchor: bool = False,
+    session: str | None = None,
     on_step: Callable[[str, Any], None] | None = None,
     out: WakeOutcome | None = None,
     codec: Codec | None = None,
     env: Composite | None = None,
 ) -> WakeOutcome:
-    """Run one wake. Pass `out` to keep partial progress if this coroutine is cancelled or raises.
+    """Run one activation. Pass `out` to keep partial progress if this coroutine is cancelled or raises.
 
     With `env`, `tools` default to `codec.tools(env)`, `act` to `env.act`, and calls are type-checked against the
-    env's action schemas. Without it (native only), the schemas come from `tools`. `codec` defaults to native."""
+    env's action schemas. Without it (native only), the schemas come from `tools`. `codec` defaults to native.
+
+    Ends when the model stops calling tools, or (checked in this order) on the global budget, this activation's
+    `budget_usd` (before every call after the first), the repetition and consecutive-failure guards, when
+    `should_yield()` is true after a step, or after `max_steps` steps (no limit when None). `interrupt` is awaited
+    after each step's tools, before the next call; a UserTurn it returns follows the step's tool results.
+    `prefix`, `first` and `anchor` continue a session (`session` is its id, for the journal)."""
     out = out if out is not None else WakeOutcome()
     out.model = backend.name
+    prefix = list(prefix or [])
+    out.turns.extend(first or [])
     codec = codec if codec is not None else NativeCodec()
     if env is not None:
         tools = tools if tools is not None else codec.tools(env)
@@ -101,27 +137,55 @@ async def run_wake(
         raise ValueError(f"the {codec.name} codec needs `env` (the action signatures)")
     if tools is None:
         raise ValueError("run_wake needs `tools` or `env`")
-    for step in range(max_steps):
-        req = LLMRequest(segments=segments, turns=list(out.turns), tools=tools, params=params)
+
+    def over_budget(step: int) -> bool:
+        """The global budget, then this activation's cap (before every call after the first)."""
         if backend.is_real and ledger is not None:
             try:
                 ledger.check()
             except BudgetExceeded as exc:
-                out.error = f"budget: {exc}"
-                out.budget_exceeded = True
-                break
+                out.error, out.budget_exceeded = f"budget: {exc}", True
+                return True
+        if step > 0 and budget_usd is not None and out.cost_usd >= budget_usd:
+            out.error = f"activation budget (${budget_usd:g}) reached"
+            return True
+        return False
+
+    def over_steps(step: int) -> bool:
+        if max_steps is not None and step >= max_steps:
+            out.error = f"step limit ({max_steps}) reached"
+            return True
+        return False
+
+    signatures: list[tuple[Any, ...]] = []
+    failed_steps = 0
+    step = 0
+    if over_budget(step) or over_steps(step):
+        return out
+    while True:
+        req = LLMRequest(
+            segments=segments,
+            turns=prefix + out.turns,
+            tools=tools,
+            params=params,
+            anchor=len(prefix) if anchor else None,
+            moving_ttl="1h" if anchor else "5m",
+        )
         t0 = time.monotonic()
         try:
             resp = await backend.complete(req)
         except Exception as exc:  # noqa: BLE001 - provider failures end the wake, never the mind
             kind = "LLM error" if isinstance(exc, LLMError) else f"backend failure ({type(exc).__name__})"
             out.error = f"{kind}: {exc}"
-            journal.llm_call({"wake_id": wake_id, "step": step, "backend": backend.name, "error": out.error})
+            journal.llm_call(
+                {"wake_id": wake_id, "step": step, "backend": backend.name, "session": session, "error": out.error}
+            )
             break
         latency = time.monotonic() - t0
         out.steps = step + 1
         out.usage = out.usage + resp.usage
         out.first_usage = out.first_usage or resp.usage
+        out.last_usage = resp.usage
         out.cost_usd += resp.cost_usd
         if backend.is_real and ledger is not None:
             ledger.record(mind=mind, backend=backend.name, model=resp.model, cost_usd=resp.cost_usd, tag=wake_id)
@@ -130,6 +194,8 @@ async def run_wake(
                 "wake_id": wake_id,
                 "step": step,
                 "backend": backend.name,
+                "session": session,
+                "anchor": req.anchor,
                 "model": resp.model,
                 "segments": [
                     {"tier": str(s.tier), "key": s.key, "cache_ttl": s.cache_ttl, "content": s.content}
@@ -145,12 +211,14 @@ async def run_wake(
                 "latency_s": round(latency, 3),
             }
         )
-        if resp.thinking:
-            out.thinking.append(resp.thinking)
-        if resp.text.strip():
-            out.thoughts.append(resp.text.strip())
+        if thought := resp.thinking.strip():
+            out.thoughts.append(thought)
             if on_step:
-                on_step("thought", resp.text.strip())
+                on_step("thought", thought)
+        if text := resp.text.strip():
+            out.texts.append(text)
+            if on_step:
+                on_step("text", text)
         out.turns.append(AssistantTurn(resp.text, resp.tool_calls, resp.raw_assistant, backend.name))
         if not resp.tool_calls:
             break
@@ -174,9 +242,40 @@ async def run_wake(
             content, is_error = await _run_calls(decoded, codec, schemas, act, on_step, out)
             results.append(ToolResult(call.id, call.name, content, is_error))
         out.turns.append(ToolResultsTurn(results))
-    else:
-        out.error = f"step limit ({max_steps}) reached"
+        step += 1
+
+        # the guards, in the order of [H-5]; each one ends the activation before the next model call
+        if over_budget(step):
+            break
+        signatures.append(_signature(resp.tool_calls, results))
+        if len(signatures) >= REPEAT_STEPS and len(set(signatures[-REPEAT_STEPS:])) == 1:
+            out.error = "stopped: the same actions with the same results three times in a row"
+            break
+        failed_steps = failed_steps + 1 if all(r.is_error for r in results) else 0
+        if failed_steps >= FAILED_STEPS:
+            out.error = "stopped: six steps in a row failed"
+            break
+        if should_yield is not None and should_yield():
+            out.yielded = True
+            break
+        if over_steps(step):
+            break
+        # the model will be called again: new perceptions join now (never taken from the inbox for nothing)
+        if interrupt is not None and (turn := await interrupt()) is not None:
+            out.turns.append(turn)
+            out.interrupts += 1
     return out
+
+
+def _signature(calls: list[ToolCall], results: list[ToolResult]) -> tuple[Any, ...]:
+    """What a step did: its calls (name, canonical arguments) with their results, in a stable order."""
+    by_id = {r.call_id: (r.content, r.is_error) for r in results}
+    return tuple(
+        sorted(
+            (c.name, json.dumps(c.args, sort_keys=True, ensure_ascii=False), *by_id.get(c.id, ("", False)))
+            for c in calls
+        )
+    )
 
 
 def _label(call: ToolCall) -> str:

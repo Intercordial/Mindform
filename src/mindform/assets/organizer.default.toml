@@ -28,6 +28,20 @@ version = 1
 stable_ttl = "1h"
 semi_ttl = "1h"
 
+# Conversation sessions (the interactive route only): consecutive conversation
+# wakes continue one transcript, and each later wake is told only what is new
+# (the perceptions, dynamic segments that changed, and my other wakes since).
+# The context is reorganized from these files when one of these applies (or
+# when the model, my tools, this file or my stable files change); the
+# background route always organizes from scratch. Without this table the
+# values below apply.
+[session]
+enabled = true      # false: every conversation wake starts from scratch
+idle_minutes = 55   # minutes since the last conversation wake (1..1440)
+max_tokens = 60000  # input tokens of the last request (8000..400000)
+new_day = true      # the first conversation wake of a new day starts over
+flush = true        # before a size-triggered restart, one wake to save what matters
+
 [[segments]]
 key = "constitution"
 tier = "stable"
