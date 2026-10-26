@@ -35,7 +35,7 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "suspend": ("target", "reason"),
     "unsuspend": ("target", "reason"),
     "publish": ("doc", "version", "hash"),
-    "certify": ("agent", "issued", "expires"),  # signed by the operator
+    "certify": ("agent", "issued", "expires", "consent"),  # signed by the operator; consent signed by the agent
 }
 TYPES = tuple(FIELDS)
 COMMON = ("type", "world", "signer", "seq", "sig")
@@ -305,6 +305,8 @@ def _field_problem(name: str, value: Any, record: dict[str, Any], local: bool) -
         ok = valid_hash(value)
     elif name == "snapshot":
         ok = value is None or valid_hash(value)
+    elif name == "consent":
+        ok = valid_sig(value)
     elif name == "issued":
         ok = valid_time(value)
     elif name == "expires":

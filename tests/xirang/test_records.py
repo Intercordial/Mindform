@@ -22,7 +22,7 @@ from mindform.xirang.registry import Genesis, make_genesis
 T0 = 1_800_000_000
 ENDPOINT = "ws://127.0.0.1:8773/xirang"
 OTHER_ENDPOINT = "ws://127.0.0.1:8774/xirang"
-PURPOSES = {"record", "snapshot", "vocab", "denylist", "session"}
+PURPOSES = {"record", "snapshot", "vocab", "denylist", "session", "cert"}
 
 
 def key(name: str) -> ScopedSigner:
@@ -89,6 +89,7 @@ SAMPLE_FIELDS: dict[str, Any] = {
     "agent": BOB.public_key,
     "issued": T0,
     "expires": T0 + 30 * 86400,
+    "consent": FAKE_SIG,
 }
 
 
@@ -152,6 +153,7 @@ SPECIFIC_BAD: dict[str, list[Any]] = {
     "expires": [T0, T0 + 366 * 86400 + 1, T0 - 1],
 }
 SPECIFIC_BAD["to"] = SPECIFIC_BAD["agent"] = SPECIFIC_BAD["signer"]
+SPECIFIC_BAD["consent"] = SPECIFIC_BAD["sig"]
 
 
 def _non_canonical(key_b64: str) -> str:

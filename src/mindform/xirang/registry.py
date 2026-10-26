@@ -147,6 +147,7 @@ class PlotEntry:
     snapshot: str | None  # the snapshot the plot keeps (ruin: lapse evidence or release record; live: inherited)
     tenure_since: int  # when the plot became live from free or ruin (claim, restore)
     tenure_reset: int  # max(tenure_since, last unsuspend of the plot or of its holder)
+    lapsed: bool = False  # a ruin made by the lapse rule (not released): suspension freezes and extends its grace
 
     def dump(self) -> dict[str, Any]:
         return {
@@ -158,6 +159,7 @@ class PlotEntry:
             "snapshot": self.snapshot,
             "tenure_since": self.tenure_since,
             "tenure_reset": self.tenure_reset,
+            "lapsed": self.lapsed,
         }
 
 
@@ -337,6 +339,7 @@ class RegistryState:
         def effect() -> None:
             entry.status, entry.endpoint, entry.offer = "ruin", None, None
             entry.grace_until, entry.snapshot = now, record["snapshot"]  # an open ruin at once
+            entry.lapsed = False
 
         return effect
 
@@ -352,6 +355,7 @@ class RegistryState:
 
         def effect() -> None:
             entry.status, entry.endpoint, entry.offer, entry.grace_until = "live", record["endpoint"], None, None
+            entry.lapsed = False
             entry.tenure_since = entry.tenure_reset = now
 
         return effect
@@ -372,7 +376,7 @@ class RegistryState:
 
         def effect() -> None:
             entry.status, entry.endpoint, entry.offer = "ruin", None, None
-            entry.grace_until, entry.snapshot = now + self.params["grace_s"], kept
+            entry.grace_until, entry.snapshot, entry.lapsed = now + self.params["grace_s"], kept, True
 
         return effect
 
@@ -415,7 +419,7 @@ class RegistryState:
                     continue
                 if entry.status == "live":
                     entry.tenure_reset = now
-                else:
+                elif entry.lapsed:  # a released ruin was given up: it gets no new grace
                     entry.grace_until = max(entry.grace_until or now, now + self.params["grace_s"])
 
         return effect
@@ -430,12 +434,15 @@ class RegistryState:
         return lambda: self.docs.__setitem__(doc, (version, record["hash"]))
 
     def _rule_certify(self, record: dict[str, Any], signer: str, now: int) -> Effect:
-        """While a certificate holds, only its operator renews it. Once it has expired the agent is bound to nobody
-        (operator sanctions no longer reach it either) and any operator may certify it: a key that certified
-        someone else's key without asking does not hold it hostage for good (see the design's open question)."""
+        """The agent consents (its signature over the certificate), so no key can make another its agent unasked.
+        While a certificate holds, only its operator renews it; once it has expired the agent is bound to nobody
+        (operator sanctions no longer reach it either) and another operator may certify it."""
         agent, expires = record["agent"], record["expires"]
         if agent in (signer, self.steward, self.prober):
             raise Rejected("invalid", "an operator cannot certify itself, the steward or the prober")
+        cert = {"agent": agent, "operator": signer, "issued": record["issued"], "expires": expires}
+        if not canon.check(agent, "cert", cert, record["consent"]):
+            raise Rejected("not_entitled", "the agent did not consent (its signature over the certificate)")
         operator = self.agent_operator(agent, now)
         if operator is not None and operator != signer:
             raise Rejected("not_entitled", "the agent is certified by another operator")
@@ -451,7 +458,9 @@ class RegistryState:
             return "free"
         if entry.status == "live":
             return "live"
-        if self.is_suspended_key(entry.holder, now) or (entry.grace_until is not None and now < entry.grace_until):
+        if entry.lapsed and self.is_suspended_key(entry.holder, now):
+            return "ruin_grace"  # a lapsed plot's grace is frozen while its former holder is suspended
+        if entry.grace_until is not None and now < entry.grace_until:
             return "ruin_grace"
         return "ruin_open"
 

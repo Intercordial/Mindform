@@ -33,6 +33,14 @@ SNAP = "cd" * 32
 SNAP2 = "ef" * 32
 
 
+async def consent(agent: ScopedSigner, operator: ScopedSigner, issued: int, expires: int) -> str:
+    """The agent's signature over the certificate an operator registers for it."""
+    cert = {"agent": agent.public_key, "operator": operator.public_key, "issued": issued, "expires": expires}
+    if "cert" not in agent.purposes:  # e.g. the steward's test signer: a well-formed signature that never verifies
+        return canon.b64(bytes(64))
+    return await canon.sign(agent, "cert", cert)
+
+
 class Ledger:
     """Drives a RegistryState directly, assigning heights and times like the node does."""
 
@@ -429,13 +437,52 @@ async def test_suspend_and_unsuspend():  # X-37
 
 async def test_operator_suspension_extends_to_certified_agents():  # X-7 X-37
     led = Ledger()
-    await led.refuse(ALICE, "certify", "invalid", agent=ALICE.public_key, issued=led.now, expires=led.now + DAY)
-    await led.refuse(ALICE, "certify", "invalid", agent=STEWARD.public_key, issued=led.now, expires=led.now + DAY)
-    await led.refuse(ALICE, "certify", "invalid", agent=BOB.public_key, issued=led.now - DAY, expires=led.now)
-    await led.ok(ALICE, "certify", agent=BOB.public_key, issued=led.now, expires=led.now + 30 * DAY)
+    await led.refuse(
+        ALICE,
+        "certify",
+        "invalid",
+        agent=ALICE.public_key,
+        issued=led.now,
+        expires=led.now + DAY,
+        consent=await consent(ALICE, ALICE, led.now, led.now + DAY),
+    )
+    await led.refuse(
+        ALICE,
+        "certify",
+        "invalid",
+        agent=STEWARD.public_key,
+        issued=led.now,
+        expires=led.now + DAY,
+        consent=await consent(STEWARD, ALICE, led.now, led.now + DAY),
+    )
+    await led.refuse(
+        ALICE,
+        "certify",
+        "invalid",
+        agent=BOB.public_key,
+        issued=led.now - DAY,
+        expires=led.now,
+        consent=await consent(BOB, ALICE, led.now - DAY, led.now),
+    )
+    await led.ok(
+        ALICE,
+        "certify",
+        agent=BOB.public_key,
+        issued=led.now,
+        expires=led.now + 30 * DAY,
+        consent=await consent(BOB, ALICE, led.now, led.now + 30 * DAY),
+    )
     assert led.state.agents[BOB.public_key] == (ALICE.public_key, led.now + 30 * DAY)
     assert led.state.agent_operator(BOB.public_key, led.now) == ALICE.public_key
-    await led.refuse(CAROL, "certify", "not_entitled", agent=BOB.public_key, issued=led.now, expires=led.now + DAY)
+    await led.refuse(
+        CAROL,
+        "certify",
+        "not_entitled",
+        agent=BOB.public_key,
+        issued=led.now,
+        expires=led.now + DAY,
+        consent=await consent(BOB, CAROL, led.now, led.now + DAY),
+    )
     await held(led, BOB)
     await led.ok(STEWARD, "suspend", target={"key": ALICE.public_key}, reason="abuse")
     assert led.state.is_suspended_key(BOB.public_key, led.now)
@@ -448,14 +495,36 @@ async def test_operator_suspension_extends_to_certified_agents():  # X-7 X-37
     assert led.entry((1, 0)).tenure_reset == led.now  # the agent's clock starts again too
     await led.ok(BOB, "update", plot=[1, 0], endpoint=OTHER_ENDPOINT)
     # while the certificate holds only its operator renews it; an expired one ties the agent to nobody
-    await led.ok(ALICE, "certify", agent=BOB.public_key, issued=led.now, expires=led.now + DAY)
+    await led.ok(
+        ALICE,
+        "certify",
+        agent=BOB.public_key,
+        issued=led.now,
+        expires=led.now + DAY,
+        consent=await consent(BOB, ALICE, led.now, led.now + DAY),
+    )
     await led.ok(STEWARD, "suspend", target={"key": ALICE.public_key}, reason="abuse")
-    await led.refuse(CAROL, "certify", "not_entitled", agent=BOB.public_key, issued=led.now, expires=led.now + DAY)
+    await led.refuse(
+        CAROL,
+        "certify",
+        "not_entitled",
+        agent=BOB.public_key,
+        issued=led.now,
+        expires=led.now + DAY,
+        consent=await consent(BOB, CAROL, led.now, led.now + DAY),
+    )
     led.now += DAY
     assert not led.state.is_suspended_key(BOB.public_key, led.now)
     assert led.state.agent_operator(BOB.public_key, led.now) is None
     # so a key that certified someone else's key unasked cannot hold it hostage past the certificate's expiry
-    await led.ok(CAROL, "certify", agent=BOB.public_key, issued=led.now, expires=led.now + DAY)
+    await led.ok(
+        CAROL,
+        "certify",
+        agent=BOB.public_key,
+        issued=led.now,
+        expires=led.now + DAY,
+        consent=await consent(BOB, CAROL, led.now, led.now + DAY),
+    )
     assert led.state.agent_operator(BOB.public_key, led.now) == CAROL.public_key
 
 
@@ -574,12 +643,10 @@ async def random_record(rng: random.Random, state: RegistryState, now: int, seqs
             "reason": "mistake",
         },
         "publish": {"doc": rng.choice(["vocab", "denylist"]), "version": rng.randint(1, 6), "hash": SNAP},
-        "certify": {
-            "agent": rng.choice(KEYS).public_key,
-            "issued": now,
-            "expires": now + rng.choice([-1, DAY, 9 * DAY]),
-        },
+        "certify": {},
     }[type]
+    if type == "certify":
+        fields = await certify_fields(rng, signer, now)
     seq = seqs.get(signer.public_key, 0) + (1 if rng.random() < 0.9 else 0)
     record = await sign_record(signer, make(type, world=state.world, **fields), seq)
     if rng.random() < 0.03:
@@ -587,12 +654,26 @@ async def random_record(rng: random.Random, state: RegistryState, now: int, seqs
     return record
 
 
+async def certify_fields(rng: random.Random, operator: ScopedSigner, now: int) -> dict[str, Any]:
+    agent = rng.choice(KEYS)
+    expires = now + rng.choice([-1, DAY, 9 * DAY])
+    signer = agent if rng.random() < 0.8 else rng.choice(KEYS)  # sometimes the consent is not the agent's
+    issued = now
+    if expires <= issued:
+        return {"agent": agent.public_key, "issued": issued, "expires": expires, "consent": "A" * 86 + "=="}
+    return {"agent": agent.public_key, "issued": issued, "expires": expires,
+            "consent": await consent(signer, operator, issued, expires)}  # fmt: skip
+
+
 @pytest.mark.parametrize("seed", [1, 2, 3])
 async def test_replay_reproduces_the_state(seed):  # X-9
     rng = random.Random(seed)
     state = RegistryState.initial(genesis_doc(lapse_s=6 * H, grace_s=12 * H, offer_s=12 * H, records_per_hour=6))
     now, seqs, entries, accepted = T0, {}, [], set()
-    for _ in range(400):
+    required = {"claim", "transfer", "accept", "release", "lapse", "suspend"}
+    for i in range(3000):  # until every kind of transition happened (the seed fixes the run)
+        if i >= 400 and required <= accepted:
+            break
         now += rng.choice([0, 0, 60, 600, 1800, 3 * H, 8 * H])
         record = await random_record(rng, state, now, seqs)
         try:
@@ -602,7 +683,7 @@ async def test_replay_reproduces_the_state(seed):  # X-9
         seqs[record["signer"]] = record["seq"]
         entries.append({"height": state.height, "time": now, "record": record})
         accepted.add(record["type"])
-    assert len(entries) > 60 and {"claim", "transfer", "accept", "release", "lapse", "suspend"} <= accepted
+    assert len(entries) > 60 and required <= accepted
     assert RegistryState.replay(state.genesis.raw, entries).dump() == state.dump()
     # a log that breaks a rule does not replay
     with pytest.raises((Rejected, ValueError)):
@@ -611,3 +692,39 @@ async def test_replay_reproduces_the_state(seed):  # X-9
         swapped = [*entries[:2], {**entries[2], "time": entries[1]["time"] - 1}]
         with pytest.raises(ValueError):
             RegistryState.replay(state.genesis.raw, swapped)
+
+
+async def test_certify_needs_the_agents_consent():  # X-7
+    led = Ledger()
+    issued, expires = led.now, led.now + DAY
+    stolen = await consent(BOB, CAROL, issued, expires)  # Bob consented to Carol, not to Alice
+    await led.refuse(
+        ALICE, "certify", "not_entitled", agent=BOB.public_key, issued=issued, expires=expires, consent=stolen
+    )
+    forged = await consent(ALICE, ALICE, issued, expires)  # signed by the operator itself
+    await led.refuse(
+        ALICE, "certify", "not_entitled", agent=BOB.public_key, issued=issued, expires=expires, consent=forged
+    )
+    assert led.state.agent_operator(BOB.public_key, led.now) is None
+    await led.ok(CAROL, "certify", agent=BOB.public_key, issued=issued, expires=expires, consent=stolen)
+
+
+async def test_only_lapsed_ruins_are_frozen_and_extended_by_suspension():  # X-13 X-14 X-38
+    led = Ledger()
+    await held(led, ALICE, (1, 0))
+    await held(led, ALICE, (2, 0))
+    await led.ok(ALICE, "release", plot=[2, 0], snapshot=None)
+    led.now += led.p["lapse_s"] + H
+    p, now = led.p, led.now
+    good = evidence(now - p["lapse_s"], now, p["lapse_s"] // p["probe_s"] + 1)
+    await led.ok(PROBER, "lapse", plot=[1, 0], evidence=good)
+    assert led.entry((1, 0)).lapsed and not led.entry((2, 0)).lapsed
+    await led.ok(STEWARD, "suspend", target={"key": ALICE.public_key}, reason="abuse")
+    led.now += led.p["grace_s"] + DAY
+    assert led.state.status((1, 0), led.now) == "ruin_grace"  # frozen while its former holder is suspended
+    assert led.state.status((2, 0), led.now) == "ruin_open"  # a released plot was given up: it stays open
+    await led.ok(STEWARD, "unsuspend", target={"key": ALICE.public_key}, reason="mistake")
+    assert led.entry((1, 0)).grace_until == led.now + led.p["grace_s"]
+    assert led.state.status((2, 0), led.now) == "ruin_open"
+    await led.ok(BOB, "claim", plot=[2, 0], endpoint=ENDPOINT)
+    await led.ok(ALICE, "restore", plot=[1, 0], endpoint=ENDPOINT)
