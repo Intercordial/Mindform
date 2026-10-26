@@ -1,11 +1,11 @@
 # 进度
 
-## 当前：M8 模块系统，实现中（2026-10-26，分支 `worktree-m8-modules`）
+## 当前：M8 模块系统，实现完成，待真实验收与合并（2026-10-26，分支 `worktree-m8-modules`）
 
-- 种子：`docs/SPEC-SEED/Module.md`。设计：`docs/design/M8.md`。决策：`docs/DECISIONS.md` 2026-10-26 "M8 模块系统" 两条。
-- 内容：Module 基类与 Signature；Functor 目录替换装配 if 链；Kernel / Organizer / Codec / LLM / Router / Harness 成为模块，Mind 成为求值器；热插拔推广；genome 静态检查；`spec/module.md` [S-1..8]；`mindform modules` 与 `web/modules.html` 可视化。
-- 顺序：T1 核心 → T2 内核 ∥ T3 规范 ∥ T4 可视化 → T5 验收、审查、报告（设计第 12 节）。
-- 与 M7 并行：XirangEnv 按现有 Env 子类表面写（设计第 11 节）；合并时 `assembly.py` 由 M8 一方解决冲突。
+- 种子：`docs/SPEC-SEED/Module.md`。设计：`docs/design/M8.md`。报告：`docs/reports/M8.md`。决策：`docs/DECISIONS.md` 2026-10-26 "M8 模块系统" 三条。
+- 已交付：Module / Signature / Functor / Catalog；Composite 推广（原子绑定、many、显式绑定、静态检查）；Kernel（三接口）/ Organizer / Codec / LLM / Router / Harness 成为模块，Mind 成为求值器；热插拔按（函子，参数）推广；`spec/module.md` [S-1..8]（112 条规范，均有一致性测试）；`mindform modules`、`/modules`、`web/modules.html`。
+- 测试 324；fake 验收 `scripts/accept_m8.py` 全过；独立审查的全部问题已修复。
+- 待办：`--real` 验收一次（需要用户在 worktree 里跑）；合回 main（`assembly.py` 与 M7 的 `world`→`xirang` 改名手工合并，删 XirangEnv 的 `attach()` 垫片）。
 
 ## 并行：M7 Xirang，实现中（2026-10-26）
 
