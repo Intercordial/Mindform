@@ -520,3 +520,27 @@ def test_the_operator_design_is_a_program_of_the_configuration():
     shared = operator_source(["time", "user", "self"], str, {"interactive": "fake", "background": "fake"})
     q = evaluate(check(parse(shared), G), G)
     assert q.routes == {"interactive": "llm", "background": "llm"} and q.members["llm"].functor == "fake"
+
+
+# ---- the short form of propose ------------------------------------------------------------------------------
+from mindform.definition.edit import Edit, apply_edit  # noqa: E402
+
+
+def test_short_proposals_merge_into_one_extend_of_the_operator_design():
+    v1 = apply_edit(INITIAL, Edit(add=[("library", "library")], tune={"time.active_every": 2}))
+    assert (
+        v1
+        == parse(
+            "def mind(me: Self) -> Mind:\n"
+            "    return extend(operator(me), add=[library()], tune={'time.active_every': 2})"
+        ).source
+    )
+    v2 = apply_edit(v1, Edit(remove=["library", "social"], bind={"social.identity": "identity"}, organizer=H))
+    assert "add=" not in v2 and "remove=['social']" in v2 and f"organizer=organizer(policy=blob('{H}'))" in v2
+    v3 = apply_edit(v2, Edit(add=[("social", "social")], tune={"time.active_every": 3}))
+    assert "remove=" not in v3 and "'time.active_every': 3" in v3
+    for src in (v1, v2, v3):
+        plan(src)  # each is a valid definition
+    custom = apply_edit(HIGHER_ORDER, Edit(remove=["library"]))
+    assert "def with_id(" in custom and "return extend(compose(" in custom and "remove=['library']" in custom
+    assert "library" not in plan(custom).envs()
