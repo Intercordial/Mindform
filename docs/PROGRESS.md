@@ -1,6 +1,16 @@
 # 进度
 
-## 当前：M11 模块工具与模块管理，已合入 main（2026-10-27，分支 `worktree-m11-modtool`）
+## 当前：XR（Vision Pro）移植到 main，等待快进（2026-10-27，分支 `xr-into-main`）
+
+- XR-1 在分支 `xr`（基于 M7 之前的 a98c1d6）上完成：WebXR 沉浸模式、目光加捏合、3D 标签和面板、空间音频、主人在场、遥测、IWER 测试。报告 `docs/reports/XR-1.md`。
+- XR-2 把它移植到 Xirang 之后的 main（合并提交 a4ef162，做法同 R1 合入 main）。报告 `docs/reports/XR-2.md`；设计 `docs/design/XR.md` 第 11 节；决定 `docs/DECISIONS.md` 2026-10-27 "XR 合入 main" 和 "XR-1 的自主决策"。
+  - 服务器：`xr.py`（Gateway 里的 `XRHub`：主人的 XR 身体、`xr_pose` / `point` / `gesture`、遥测 `runs/xr/`、`reload`），`presence.py`（纯逻辑：追踪、点名 [R-3]、附注），`env/presence.py`（M8 函子 `presence`）；规范 `spec/presence.md` [R-1..R-7]。
+  - 网页：`web/src/xr/` 接到 `PlotView` / `WorldView` 上；`web/e2e/xr.mjs`；`tests/test_xr_browser.py`（要主动打开：`MINDFORM_BROWSER=1`）。
+  - 独立审查（服务器、网页各一位）：14 条成立，全部修复（ab98f33）。
+- 测试：pytest 1439 个通过（浏览器测试默认跳过），node 70 个；浏览器测试单独跑通过（约 3 分 20 秒）。
+- 需要主人做的：戴上 Vision Pro 试一次（`docs/GUIDE.md` 4b 节，XR-1 报告第 10 节的清单）；已经出生的心智体要在 `mind.toml` 的 `[envs] enabled` 里加上 `"presence"`。要决定的事见 XR-2 报告第 4 节。
+
+## M11 模块工具与模块管理，已合入 main（2026-10-27，分支 `worktree-m11-modtool`）
 
 - 报告：`docs/reports/M11.md`（末尾一段记录合入 main 时的适配）。验收 `scripts/accept_m11.py` 全过；独立审查的全部问题已修复。
 - 工具已发布：https://claude.ai/artifact/Me7LoaE8WiNepnSTK4KSHs

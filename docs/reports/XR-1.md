@@ -3,6 +3,8 @@
 日期：2026-10-27。分支：`xr`（worktree `.claude/worktrees/xr`，基于 main 的 a98c1d6）。设计：`docs/design/XR.md`。
 这是一轮探索，不属于 main 的 M7（Xirang）。所有改动都在这个分支上，没有推送。
 
+> 2026-10-27：XR 已移植到 Xirang 之后的 main（分支 `xr-into-main`），见 `docs/reports/XR-2.md`。下文的 `World`、"工作室和春庭"，现在分别对应主人窗口（Gateway）和 Sora's house 地块。
+
 ## 1. 能做什么
 
 在 Vision Pro 的 Safari 里打开世界页面，点"进入 VR"就能走进工作室和春庭。角色和你一样高，眼睛在地面上方 1.6 m。同一个页面在 Quest、PC VR 上也能用。

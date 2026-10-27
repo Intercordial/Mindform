@@ -581,6 +581,10 @@ try {
   if (!offline) await ev(installFakeSpeech);
   await page.waitForSelector('button.hud-xr:not([hidden])', { timeout: T.short });
   await sleep(2000);
+  // the area flight after the server's world replaces the placeholder takes many frames at SwiftShader rates:
+  // the 2D camera to compare with after the session is the settled one, not a point on the arc
+  await until(() => !window.__mindform.rig.transitioning, null, T.long);
+  await ev(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
   await shot2d('2d-before');
   const cam2dBefore = await ev(() => {
     const c = window.__mindform.camera;
