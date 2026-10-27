@@ -314,7 +314,6 @@ def test_public_addresses_follow_a_fixed_rule():  # the same answer on every Pyt
         "ws://240.0.0.1",
         "ws://255.255.255.255",
         "ws://[::7f00:1]",  # IPv4-compatible: embeds 127.0.0.1
-        "ws://[::ffff:a00:1]",  # IPv4-mapped 10.0.0.1
         "ws://[64:ff9b::a00:1]",  # NAT64 of 10.0.0.1
         "ws://[2002:7f00:1::]",  # 6to4 of 127.0.0.1
         "ws://[2001::1]",  # Teredo
@@ -325,6 +324,12 @@ def test_public_addresses_follow_a_fixed_rule():  # the same answer on every Pyt
     ):
         assert not valid_endpoint(hidden), hidden
         assert valid_endpoint(hidden, local=True), hidden
+    # IPv4-mapped addresses are no endpoint hosts in any genesis: Python 3.13 spells their compressed form
+    # "::ffff:1.2.3.4", 3.12 "::ffff:102:304", and a log must replay the same everywhere
+    for mapped in ("ws://[::ffff:a00:1]", "ws://[::ffff:102:304]:9000/x", "ws://[::ffff:1.2.3.4]", "ws://[::ffff:0:0]"):
+        assert not valid_endpoint(mapped) and not valid_endpoint(mapped, local=True), mapped
+        with pytest.raises(ValueError):
+            normalize_endpoint(mapped)
 
 
 def test_local_genesis_accepts_loopback_endpoints():

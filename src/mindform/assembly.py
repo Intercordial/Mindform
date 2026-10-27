@@ -13,6 +13,7 @@ the router's route table. The mind itself plans and applies them (`mind.py`).
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from typing import Any
 
@@ -83,16 +84,22 @@ def make_backend(spec: str) -> LLMBackend:
 
 
 def _echo_policy(req) -> FakeReply:
-    """Offline stand-in: echo the owner's last message once per wake."""
+    """Offline stand-in: echo the owner's last words once per wake: the terminal's (`user.message`, answered there)
+    or the owner's window's (owner speech on `xirang.speech` or `voice.utterance`, answered in the plot)."""
     if not req.first_step:
         return FakeReply()
     seg = req.latest("perceptions")
     text = seg.content if seg is not None else ""
-    last = [line for line in text.splitlines() if "user.message" in line]
+    last = [line for line in text.splitlines() if "user.message" in line or _OWNER_SPEECH.search(line)]
     if last:
         msg = last[-1].split("«", 1)[-1].rsplit("»", 1)[0]
-        return FakeReply(calls=[("user__say", {"text": f"(fake backend) 我听到了：{msg}"})])
+        tool = "user__say" if "user.message" in last[-1] else "xirang__say"
+        return FakeReply(calls=[(tool, {"text": f"(fake backend) 我听到了：{msg}"})])
     return FakeReply()
+
+
+# the owner's speech only (another mind's is not echoed: two fake minds would echo each other without end)
+_OWNER_SPEECH = re.compile(r"\] (xirang\.speech|voice\.utterance) from .* \(owner\): «")
 
 
 log = logging.getLogger("mindform.assembly")

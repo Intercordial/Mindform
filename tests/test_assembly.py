@@ -115,3 +115,24 @@ def test_a_definitions_static_check_refuses_social_without_identity(home):
     assert ok.run.members["social_b"].functor == "social"
     with pytest.raises(DefinitionError, match="there is no instance 'identity_b'"):
         check(program('add=[identity(), social(name="social_b")], bind={"social_b.identity": "identity_b"}'))
+
+
+def test_the_offline_profile_answers_the_terminal_and_the_owners_window():
+    """`--profile test` (the fake backend) echoes the owner: typed in the terminal (answered there) or said in the
+    owner's window (answered in the plot); other minds' speech is not echoed (two fake minds would never stop)."""
+    from types import SimpleNamespace
+
+    from mindform.assembly import _echo_policy
+
+    def reply(*lines: str):
+        seg = SimpleNamespace(content="\n".join(lines))
+        return _echo_policy(SimpleNamespace(first_step=True, latest=lambda key: seg))
+
+    terminal = "[10:00:00] user.message from Yingte (owner): «你好»"
+    window = "[10:00:01] xirang.speech from Yingte (owner): «天野，你好呀»"
+    voice = "[10:00:02] voice.utterance from Yingte (owner): «听得到吗»"
+    yui = "[10:00:03] xirang.speech from 白石结衣 (known): «Sora, look»"
+    assert reply(terminal).calls == [("user__say", {"text": "(fake backend) 我听到了：你好"})]
+    assert reply(terminal, window).calls == [("xirang__say", {"text": "(fake backend) 我听到了：天野，你好呀"})]
+    assert reply(voice).calls == [("xirang__say", {"text": "(fake backend) 我听到了：听得到吗"})]
+    assert reply(yui).calls == [] and reply(window, yui).calls[0][0] == "xirang__say"

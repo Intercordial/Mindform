@@ -11,6 +11,25 @@ export function daylightAt(d: Date): number {
   return 0.5 + 0.5 * Math.cos((Math.PI * (h - 16)) / 3);
 }
 
+/**
+ * A Date whose local fields (getHours, getDay, …) read the time in a plot `offsetMin` minutes east of UTC, so the
+ * clocks drawn in a plot (and the HUD) say its time, as its light does, wherever the viewer is. Without an offset:
+ * the viewer's own time.
+ */
+export function plotDate(offsetMin: number | null | undefined, ms = Date.now()): Date {
+  if (offsetMin === null || offsetMin === undefined || !Number.isFinite(offsetMin)) return new Date(ms);
+  const t = new Date(ms + offsetMin * 60_000); // its UTC fields are the plot's
+  return new Date(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate(), t.getUTCHours(), t.getUTCMinutes(), t.getUTCSeconds());
+}
+
+/** The UTC offset in minutes an ISO time carries ("…+08:00", "…Z"), or null. */
+export function isoOffset(iso: string): number | null {
+  if (/Z$/i.test(iso)) return 0;
+  const m = /([+-])(\d{2}):?(\d{2})$/.exec(iso);
+  if (!m) return null;
+  return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3]));
+}
+
 /** Backdrop colours around the diorama for a daylight value. */
 export function backdropFor(d: number): { top: string; bottom: string; ink: string } {
   const stops = [

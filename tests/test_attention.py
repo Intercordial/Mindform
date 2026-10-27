@@ -108,6 +108,8 @@ YUI = ("白石结衣", ("yui", "结衣", "小衣", "Yui", "ユイ"))
         ("bring it", [], []),
         ("Yui, come here", ["yui"], ["yui"]),
         ("hey SORA!", ["sora"], ["sora"]),
+        ("I bought a Sora figure yesterday", ["sora"], ["sora"]),  # anywhere: a Latin name is a deliberate word
+        ("我昨天买了一个Sora手办", ["sora"], ["sora"]),
         # a name used to call someone
         ("小铃，你在干嘛", ["yui"], ["yui"]),
         ("你在干嘛，小铃？", ["yui"], ["yui"]),
@@ -117,6 +119,8 @@ YUI = ("白石结衣", ("yui", "结衣", "小衣", "Yui", "ユイ"))
         ("未来你好", ["sora"], ["sora"]),
         ("未来！", ["sora"], ["sora"]),
         ("嘿未来，听我说", ["sora"], ["sora"]),
+        ("啊铃，好吵", ["yui"], ["yui"]),  # after an interjection
+        ("铃~过来", ["yui"], ["yui"]),  # "~" is a pause
         ("小铃 你好", ["yui"], ["yui"]),
         # the full display name counts anywhere
         ("天野空的新歌真好听", ["sora"], ["sora"]),

@@ -91,19 +91,6 @@ def in_column(x: float, z: float) -> bool:
     return 0 <= x < PLOT_EDGE and 0 <= z < PLOT_EDGE
 
 
-def on_edge(x: float, z: float, tolerance: float = 1.0) -> str | None:
-    """The side of the plot a local position lies on (within `tolerance` metres of the edge), if any."""
-    if x >= PLOT_EDGE - tolerance:
-        return "east"
-    if x < tolerance:
-        return "west"
-    if z >= PLOT_EDGE - tolerance:
-        return "south"
-    if z < tolerance:
-        return "north"
-    return None
-
-
 def point_in_polygon(x: float, z: float, polygon: Sequence[Sequence[float]]) -> bool:
     """Even-odd rule; points on an edge count as inside."""
     n = len(polygon)
@@ -138,11 +125,6 @@ def footprint(pos: Sequence[float], yaw_deg: float, size: Sequence[float]) -> li
         # three.js: x' = x cos + z sin, z' = -x sin + z cos
         out.append((pos[0] + dx * c + dz * s, pos[2] - dx * s + dz * c))
     return out
-
-
-def box_in_column(pos: Sequence[float], yaw_deg: float, size: Sequence[float], eps: float = 1e-6) -> bool:
-    """Does the turned box lie inside the plot's column (on the edge counts as inside)?"""
-    return all(-eps <= x <= PLOT_EDGE + eps and -eps <= z <= PLOT_EDGE + eps for x, z in footprint(pos, yaw_deg, size))
 
 
 def bounds(points: Iterable[Sequence[float]]) -> tuple[float, float, float, float]:

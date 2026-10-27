@@ -67,9 +67,10 @@ MAX_OPS = 256
 MAX_BUILD_BYTES = 512 * 1024  # canonical size of a build's ops
 MAX_ACTION_BYTES = 16 * 1024  # canonical size of any other action
 MIN_DURATION_MS = 500
+FLOOR_GAP_S = 0.4  # the pause a plot server keeps after a line or performance: its floor is its length plus this
+MAX_VISITOR_LINE_MS = 60_000  # a visitor's line holds its area's floor at most this long (others: max_duration_ms)
 MAX_NAME = 40
 MAX_CERT_DAYS = 366
-MAX_TARGET = 64  # look target (an id or a key)
 NONCE_RE = re.compile(r"^[0-9a-f]{16}\Z")
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 AVATAR_RE = re.compile(r"^[a-z0-9]+/[a-z0-9_]{1,40}\Z")
@@ -105,7 +106,6 @@ OPS = (
 # relayed message type -> the action type it carries
 RELAYED = {"joined": "enter", "left": "leave", "said": "say", "used": "use", "played": "play", "built": "build"}
 
-REFUSALS = ("suspended", "denylisted", "bad_auth", "capacity", "wrong_world")
 ERRORS = (
     "bad_request",
     "not_served",
@@ -149,10 +149,6 @@ def clean_name(value: Any) -> str | None:
         return None
     name = value.strip()
     return name if 0 < len(name) <= MAX_NAME and name.isprintable() else None
-
-
-def valid_name(value: Any) -> bool:
-    return clean_name(value) is not None
 
 
 def valid_avatar(value: Any) -> bool:

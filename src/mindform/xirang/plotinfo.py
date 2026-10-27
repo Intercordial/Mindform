@@ -16,8 +16,10 @@ holder is ignored (`valid_grants`); neither makes the plot invalid.
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import math
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -26,6 +28,7 @@ from mindform.xirang import assets, canon, geometry
 from mindform.xirang.assets import AssetError, check_manifest, package_id, total_bytes
 from mindform.xirang.canon import CanonError, ScopedSigner
 from mindform.xirang.geometry import PLOT_EDGE, SIDES, in_column, in_rect, is_plot
+from mindform.xirang.registry import DEFAULT_PARAMS as GENESIS_PARAMS
 from mindform.xirang.vocab import (
     KIND_ID_RE,
     PATH_KIND,
@@ -47,14 +50,8 @@ from mindform.xirang.vocab import (
 log = logging.getLogger(__name__)
 
 PlotInfo = dict[str, Any]
-DEFAULT_PARAMS: dict[str, int] = {  # the genesis values (spec §12; M7 design §3.2)
-    "elements": 4096,
-    "info_bytes": 1048576,
-    "state_bytes": 4096,
-    "states_bytes": 1048576,
-    "asset_file_bytes": 16777216,
-    "asset_plot_bytes": 134217728,
-}
+PLOT_PARAMS = ("elements", "info_bytes", "state_bytes", "states_bytes", "asset_file_bytes", "asset_plot_bytes")
+DEFAULT_PARAMS: dict[str, int] = {k: GENESIS_PARAMS[k] for k in PLOT_PARAMS}  # the genesis values (spec §11)
 MAX_AREAS, MAX_FLOORS, MAX_ZONES = 64, 256, 512
 MAX_FLOOR_VERTICES = 2048  # all floors of a plot together: bounds the zone-on-floor work of every validation
 MAX_KINDS, MAX_ASSETS, MAX_GRANTS = 64, 64, 64
@@ -69,13 +66,13 @@ MAX_SAFE = 2**53
 
 INFO_FIELDS = (
     ("plot", "holder", "version", "utc_offset", "areas", "floors", "zones", "elements", "kinds", "assets", "grants"),
-    ("title", "spawn"),
+    ("title", "spawn", "title_by"),  # title_by: who named the plot, when not the holder (a former one) [X-42]
 )
-AREA_FIELDS = (("id", "label"), ("kind", "note"))
+AREA_FIELDS = (("id", "label"), ("kind", "note", "by"))  # by: who wrote it, when not the holder [X-42]
 FLOOR_FIELDS = (("area", "polygon", "y"), ())
 ZONE_FIELDS = (
     ("id", "area", "label", "pos", "links"),
-    ("face", "posture", "gate", "seat", "hands", "slots", "slot_spacing"),
+    ("face", "posture", "gate", "seat", "hands", "slots", "slot_spacing", "by"),
 )
 ELEMENT_FIELDS = (("id", "kind", "pos", "yaw", "params", "author", "sig", "area"), ("asset", "zone", "by"))
 GRANT_FIELDS = (("to", "region", "rights", "plot", "sig"), ())
@@ -163,6 +160,7 @@ def validate(info: Any, kinds: KindResolver | None = None, params: Mapping[str, 
     _need(_int(info["version"], 0, MAX_SAFE - 1), "version must be a non-negative integer")
     _need(_int(info["utc_offset"], *UTC_OFFSETS), "utc_offset must be minutes in -720..840")
     _need(text_ok(info.get("title", ""), MAX_TITLE), f"title must be at most {MAX_TITLE} characters")
+    _need("title_by" not in info or valid_key(info["title_by"]), "title_by must be a public key")
     elements = info["elements"]
     _need(isinstance(elements, list), "elements must be a list")
     if len(elements) > lim["elements"]:
@@ -189,6 +187,7 @@ def _check_areas(areas: Any) -> set[str]:
         _need(text_ok(a["label"], MAX_LABEL, 1), f"area {a['id']}: label must be 1..{MAX_LABEL} characters")
         _need(text_ok(a.get("kind", "x"), MAX_AREA_KIND, 1), f"area {a['id']}: kind must be 1..{MAX_AREA_KIND} chars")
         _need(text_ok(a.get("note", ""), MAX_NOTE), f"area {a['id']}: note must be at most {MAX_NOTE} characters")
+        _need("by" not in a or valid_key(a["by"]), f"area {a['id']}: by must be a public key")
     ids = [a["id"] for a in areas]
     _unique(ids, "area")
     return set(ids)
@@ -263,6 +262,7 @@ def _check_zones(zones: Any, areas: set[str], floors: dict[str, list[list[list[f
         _need(valid_id(zid), f"bad zone id {zid!r}")
         _need(_member(z["area"], areas), f"zone {zid}: unknown area {z['area']!r}")
         _need(text_ok(z["label"], MAX_LABEL, 1), f"zone {zid}: label must be 1..{MAX_LABEL} characters")
+        _need("by" not in z or valid_key(z["by"]), f"zone {zid}: by must be a public key")
         _need(_local(z["pos"]), f"zone {zid}: pos must be [x, y, z] inside the plot's column [X-6]")
         for hint in ("face", "seat"):  # presentation hints may point outside the column
             _need(hint not in z or _vec(z[hint], 3), f"zone {zid}: {hint} must be [x, y, z]")
@@ -437,7 +437,8 @@ def rebase(
 ) -> PlotInfo:
     """The information for a new holder (accept, or a claimed ruin [X-13]): version + 1, no grants; elements
     keep their authors, except those of kinds that no longer resolve or by denylisted authors, which are dropped.
-    (The server clears the bans.)"""
+    The words of the former holder stay theirs: areas and zones it wrote are marked `by` it and its title
+    `title_by` it, so they never pass for the new holder's [X-42]. (The server clears the bans.)"""
     resolver = (kinds if kinds is not None else KindResolver.std()).with_plot(info.get("kinds", []))
     deny = Denied.of(denied)
     out = copy.deepcopy(info)
@@ -450,6 +451,12 @@ def rebase(
             log.warning("rebase %s: dropped element %s by a denylisted author", info.get("plot"), el.get("id"))
         else:
             keep.append(el)
+    former = info.get("holder")
+    if isinstance(former, str) and former != new_holder:
+        for item in [*out.get("areas", []), *out.get("zones", [])]:
+            item.setdefault("by", former)
+        if "title" in out:
+            out.setdefault("title_by", former)
     out.update(holder=new_holder, version=int(info.get("version", 0)) + 1, grants=[], elements=keep)
     return out
 
@@ -518,12 +525,32 @@ async def sign_element(author: ScopedSigner, element: Mapping[str, Any]) -> dict
     return out
 
 
+_ATTRIBUTED: OrderedDict[bytes, bool] = OrderedDict()  # sha256 of (author, sig, signed definition) -> verified
+ATTRIBUTED_CACHE = 16384  # a plot holds at most 4096 elements: the window's nine plots, and then some
+
+
 def attributed(element: Mapping[str, Any]) -> bool:
-    """Does the element's definition verify against its author? If not, it is shown as unattributed [X-27]."""
+    """Does the element's definition verify against its author? If not, it is shown as unattributed [X-27].
+    Answers are remembered by a digest of the exact signed bytes (a new snapshot of a big plot repeats most of its
+    elements, and checking thousands of signatures again each time would hold up everything else on the event
+    loop); a digest, not the bytes, so that what is remembered stays small whatever the plots hold."""
     try:
-        return canon.check(element["author"], "element", definition(element), element["sig"])
-    except (KeyError, TypeError):
+        author, sig = element["author"], element["sig"]
+        if not isinstance(author, str) or not isinstance(sig, str):
+            return False
+        signed = canon.canonical([author, sig]) + canon.signing_bytes("element", definition(element))
+    except (KeyError, TypeError, ValueError, CanonError):
         return False
+    key = hashlib.sha256(signed).digest()
+    known = _ATTRIBUTED.get(key)
+    if known is not None:
+        _ATTRIBUTED.move_to_end(key)
+        return known
+    ok = canon.check(author, "element", definition(element), sig)
+    _ATTRIBUTED[key] = ok
+    while len(_ATTRIBUTED) > ATTRIBUTED_CACHE:
+        _ATTRIBUTED.popitem(last=False)
+    return ok
 
 
 # ---- grants [X-28] -------------------------------------------------------------------------------------------

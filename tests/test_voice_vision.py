@@ -302,6 +302,7 @@ async def test_hands_free_names_count_only_as_calls(tmp_path):
 
 
 @pytest.mark.spec("V-5")
+@pytest.mark.spec("W-2")
 async def test_push_to_talk_goes_to_the_primary_mind_and_typed_speech_engages(tmp_path):
     async with two_minds(tmp_path) as t:
         clock = t.x.w.clock
@@ -352,6 +353,7 @@ async def test_a_flood_of_segments_is_bounded(tmp_path):
         assert len(mv) == 1 and mv[0].text.split("，") == [f"段{i}" for i in range(40)]
 
 
+@pytest.mark.spec("W-2")
 async def test_hands_free_without_voice_modules_is_overheard_plot_speech(tmp_path):
     async with two_minds(tmp_path, voices=False) as t:
         assert await said(t, "自言自语", "handsfree") == {"sora": "overheard", "yui": "overheard"}

@@ -18,7 +18,6 @@ and keep the old file: the vocabulary only grows.
 
 from __future__ import annotations
 
-import binascii
 import functools
 import hashlib
 import json
@@ -29,13 +28,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nacl.bindings import crypto_core_ed25519_is_valid_point
-
 from mindform import schema_check
 from mindform.paths import REPO_ROOT
 from mindform.xirang import canon
 from mindform.xirang.canon import ScopedSigner
 from mindform.xirang.geometry import is_plot
+from mindform.xirang.records import valid_hash, valid_key, valid_sig  # (one definition: the registry's)
 
 KindDef = dict[str, Any]
 STD_DIR = REPO_ROOT / "world" / "vocab" / "std"
@@ -43,7 +41,6 @@ STD_DIR = REPO_ROOT / "world" / "vocab" / "std"
 # `\Z`, not `$`: `$` also matches before a final newline, so "sofa\n" would pass as an id
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 KIND_ID_RE = re.compile(r"^(std/[a-z0-9_]{1,40}@[0-9]{1,4}|plot/[a-z0-9_]{1,40})\Z")
-HASH_RE = re.compile(r"^[0-9a-f]{64}\Z")
 INSTRUMENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}\Z")  # piano, koto, ...: a renderer falls back for unknown ones
 
 PATH_KIND = "std/path@1"  # its extent comes from its points and width, not from a box
@@ -80,7 +77,15 @@ SCHEMA_TYPES = frozenset({"object", "array", "string", "integer", "number", "boo
 KIND_REQUIRED = ("id", "label", "params", "state", "initial", "bbox", "uses")
 KIND_OPTIONAL = ("instrument", "script")
 VOCAB_FIELDS = frozenset({"version", "author", "kinds", "sig"})
-DENYLIST_LISTS = ("plots", "keys", "authors", "assets", "scripts")
+# what each list of a denylist holds (the registry node checks the same before the signature)
+DENYLIST_CHECKS = {
+    "plots": is_plot,
+    "keys": valid_key,
+    "authors": valid_key,
+    "assets": valid_hash,
+    "scripts": valid_hash,
+}
+DENYLIST_LISTS = tuple(DENYLIST_CHECKS)
 DENYLIST_FIELDS = frozenset({"version", "author", *DENYLIST_LISTS, "sig"})
 
 
@@ -89,31 +94,6 @@ class VocabError(ValueError):
 
 
 # ---- field syntax shared by the plot model -------------------------------------------------------------------
-def _canonical_b64(value: Any, length: int) -> bytes | None:
-    if not isinstance(value, str) or len(value) != (length + 2) // 3 * 4:
-        return None
-    try:
-        raw = binascii.a2b_base64(value.encode("ascii"), strict_mode=True)
-    except (binascii.Error, UnicodeEncodeError, ValueError):
-        return None
-    return raw if len(raw) == length and binascii.b2a_base64(raw, newline=False).decode() == value else None
-
-
-def valid_key(value: Any) -> bool:
-    """A canonical base64 Ed25519 public key (44 characters) that is a valid point of the main subgroup."""
-    raw = _canonical_b64(value, 32)
-    return raw is not None and bool(crypto_core_ed25519_is_valid_point(raw))
-
-
-def valid_sig(value: Any) -> bool:
-    """A canonical base64 64-byte signature (88 characters)."""
-    return _canonical_b64(value, 64) is not None
-
-
-def valid_hash(value: Any) -> bool:
-    return isinstance(value, str) and bool(HASH_RE.match(value))
-
-
 def valid_id(value: Any) -> bool:
     return isinstance(value, str) and bool(ID_RE.match(value))
 
@@ -454,6 +434,16 @@ class KindResolver:
         return sorted(self._vocab)
 
 
+def published_kinds(doc: Mapping[str, Any] | None, *, published: bool) -> KindResolver:
+    """The kinds plots are judged by, by one rule for every part of Xirang (the plot server, the Xirang
+    environment, the owner's window, the registry node): the steward's published vocabulary once it is loaded
+    (`doc`, fetched and verified); before anything is published, the bundled standard kinds; published but not
+    loaded (yet): no kinds at all, so no plot validates and nothing is served, verified or shown on a guess."""
+    if doc is not None:
+        return KindResolver.from_vocabs([doc])
+    return KindResolver() if published else KindResolver.std()
+
+
 # ---- the denylist --------------------------------------------------------------------------------------------
 async def make_denylist(
     version: int,
@@ -491,8 +481,7 @@ def check_denylist(doc: Any, steward: str | None = None) -> None:
         raise VocabError("denylist version must be an integer 1..2^31-1")
     if steward is not None and doc["author"] != steward:
         raise VocabError("the denylist is not by the steward")
-    checks = {"plots": is_plot, "keys": valid_key, "authors": valid_key, "assets": valid_hash, "scripts": valid_hash}
-    for name, ok in checks.items():
+    for name, ok in DENYLIST_CHECKS.items():
         items = doc[name]
         if not isinstance(items, list) or len(items) > MAX_DENYLIST or not all(ok(x) for x in items):
             raise VocabError(f"denylist {name}: a list of at most {MAX_DENYLIST} well-formed entries")

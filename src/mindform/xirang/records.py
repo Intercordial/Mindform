@@ -170,6 +170,9 @@ def _dns_name(host: str) -> bool:
     return all(LABEL_RE.match(label) for label in labels) and not labels[-1].isdigit()
 
 
+IPV4_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
+
+
 def _host_problem(host: str, local: bool) -> str | None:
     """Why `host` (already in canonical form) is not acceptable, or None."""
     if host.startswith("["):
@@ -177,6 +180,8 @@ def _host_problem(host: str, local: bool) -> str | None:
             ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.IPv6Address(host[1:-1])
         except ValueError:
             return "bad IPv6 address"
+        if ip in IPV4_MAPPED:  # (whose compressed form differs between Python versions: no replay could rely on it)
+            return "an IPv4-mapped IPv6 address is not an endpoint host (write the IPv4 address)"
         if f"[{ip.compressed}]" != host:
             return "IPv6 address not in its compressed lower-case form"
     elif IPV4_RE.match(host):

@@ -31,20 +31,16 @@ from typing import Any
 from mindform import schema_check
 from mindform.xirang import canon
 from mindform.xirang.geometry import Plot
+from mindform.xirang.registry import DEFAULT_PARAMS as GENESIS_PARAMS
+from mindform.xirang.vocab import script_hash  # (one definition: what the denylist's `scripts` lists)
 
 log = logging.getLogger(__name__)
 
 HANDLERS = ("onUse", "onMessage", "onTimer", "onPresence")
 ERROR_KINDS = ("throw", "limit", "memory", "invalid", "timeout", "disabled")
-DEFAULT_PARAMS: dict[str, int] = {  # the genesis values (design §3.2)
-    "script_ms": 50,
-    "script_bytes": 16 << 20,
-    "script_events": 8,
-    "script_messages": 8,
-    "script_depth": 4,
-    "state_bytes": 4096,
-    "states_bytes": 1 << 20,
-}
+SCRIPT_PARAMS = ("script_ms", "script_bytes", "script_events", "script_messages", "script_depth", "state_bytes",
+                 "states_bytes")  # fmt: skip
+DEFAULT_PARAMS: dict[str, int] = {k: GENESIS_PARAMS[k] for k in SCRIPT_PARAMS}  # the genesis values (design §3.2)
 MAX_CALLS = 32  # handler calls in one transaction
 MAX_TIMERS_PER_CALL = 4
 MAX_TIMERS_PER_ELEMENT = 8  # pending, after the transaction
@@ -59,11 +55,6 @@ RECYCLE_CPU_S = 30.0  # restart the worker before its RLIMIT_CPU (60 s) could en
 LINE_LIMIT = 8 << 20
 MAX_ERROR = 300
 SRC_ROOT = Path(__file__).resolve().parents[2]  # the directory that holds the `mindform` package
-
-
-def script_hash(script: str) -> str:
-    """The hash denylists use for scripts: sha256 of the UTF-8 source."""
-    return hashlib.sha256(script.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _never_disabled(kind: str) -> bool:

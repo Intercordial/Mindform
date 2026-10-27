@@ -179,12 +179,11 @@ class House:
             registry=self.registry,
         )
         self.gateway.order = [h.name for h in self.homes]
-        self.gateway.voice_settings = {n: dict(c.get("voice", {}) or {}) for n, c in configs.items()}
         self.gateway.routes += [web.get("/modules.json", self._modules_json), web.get("/modules", self._modules_page)]
         await self.gateway.start()
         for home in self.homes:  # the mind's key (created now if it has none yet, as its identity would)
             key = ensure_identity(home.keystore_dir, home.ontology.root / "self" / "identity.toml")
-            self.certs[home.name] = await seed.issue_cert(owner.operator, key, clock.now())
+            self.certs[home.name] = await seed.house_cert(owner.operator, key, clock.now())
         log.info("Xirang world %s: registry %s, plots %s", genesis.world, self.node.url, self.plot_server.endpoint)
         return XirangDeps(
             registry_url=self.node.url,

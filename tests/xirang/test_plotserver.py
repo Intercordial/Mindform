@@ -466,6 +466,23 @@ async def test_a_long_queue_is_refused(w):
     assert e.value.code == "floor_busy"
 
 
+@pytest.mark.spec("X-21")
+@pytest.mark.spec("W-5")
+async def test_a_visitor_holds_the_floor_for_a_bounded_time(w):  # design 19.4
+    gardener = await entered(w, participant("gardener"), at="east_gate")
+    with pytest.raises(PlotError) as e:
+        await say(gardener, text="x" * 2000, duration_ms=protocol.MAX_VISITOR_LINE_MS + 1)
+    assert e.value.code == "bad_action" and "at most 60 s" in e.value.message
+    assert w.server.served[HOUSE].floors.get("garden", 0.0) < w.clock.now() + 1  # the floor stays free
+    await say(gardener, text="x" * 2000, duration_ms=protocol.MAX_VISITOR_LINE_MS)
+    # the holder's side keeps the bound of the text: the holder, and its agents
+    owner = await entered(w, w.owner, at="pond")
+    await w.clock.advance(61)
+    await say(owner, text="x" * 2000, duration_ms=protocol.max_duration_ms("x" * 2000))
+    sora = await entered(w, w.minds["sora"], at="desk")
+    await say(sora, text="x" * 2000, duration_ms=protocol.max_duration_ms("x" * 2000))
+
+
 async def test_a_cancelled_line_gives_its_time_back(w):
     sora = await entered(w, w.minds["sora"], at="desk")
     yui = await entered(w, w.minds["yui"], at="sofa")
@@ -653,6 +670,26 @@ async def test_a_failing_kind_is_disabled_until_enabled_or_redeployed(w):
     assert await poke(w, owner) == "script_disabled"
     await build(owner, MEADOW, {"op": "kind", "kind": await vocab.sign_kind(w.owner.scoped("kind"), FIXED)})
     assert await poke(w, owner) == "ok"  # redeploying clears the flag
+
+
+@pytest.mark.spec("X-25")
+async def test_a_disabled_kind_stays_disabled_after_a_restart(w):
+    owner = await entered(w, w.owner, MEADOW, at="center")
+    await deploy(w, owner)
+    assert [await poke(w, owner) for _ in range(6)][-1] == "script_disabled"
+    await owner.client.close()
+    await w.server.stop()
+    server = PlotServer(w.root / "plots", clock=w.clock, port=w.server.port)
+    await server.listen()
+    w.server = server
+    await server.attach(w.registry, w.scripts)
+    server.host(w.owner.holder)
+    await server.sync()
+    assert server.served[MEADOW].disabled == {"plot/bomb"}  # not quietly re-enabled by the restart
+    owner = await entered(w, w.owner, MEADOW, at="center")
+    assert await poke(w, owner) == "script_disabled"
+    await build(owner, MEADOW, {"op": "enable", "kind": "plot/bomb"})  # the holder re-enables it
+    assert await poke(w, owner) == "script_error"
 
 
 @pytest.mark.spec("X-25")
@@ -1004,7 +1041,8 @@ async def test_a_restart_keeps_the_plots(w):
         await c.client.enter(HOUSE)
     assert e.value.code == "banned"
     files = sorted(p.name for p in (w.root / "plots" / "0,0").iterdir())
-    assert files == ["bans.json", "basis.json", "info.json", "snapshot.json", "states.json", "timers.json"]
+    assert files == ["bans.json", "basis.json", "disabled.json", "info.json", "snapshot.json", "states.json",
+                     "timers.json"]  # fmt: skip
     assert json.loads((w.root / "plots" / "0,0" / "bans.json").read_text()) == [pest.key]
 
 
@@ -1463,7 +1501,7 @@ async def drained(server: PlotServer) -> None:
     assert not server._kicked.is_set() and not server._sync_lock.locked()
 
 
-@pytest.mark.spec("X-17")
+@pytest.mark.spec("X-16")  # validated (against the published vocabulary) before it is served
 async def test_a_vocabulary_that_cannot_be_fetched_is_fetched_again(w, monkeypatch):
     from mindform.xirang import plotserver
 
@@ -1472,8 +1510,11 @@ async def test_a_vocabulary_that_cannot_be_fetched_is_fetched_again(w, monkeypat
     real, down = w.registry.doc, [True]
 
     async def doc(name_or_hash):
-        if down[0]:
-            raise ConnectionError("the registry is busy")
+        if down[0]:  # first the registry is busy, then it does not have the document yet
+            down.append(None)
+            if len(down) == 2:
+                raise ConnectionError("the registry is busy")
+            return None
         return await real(name_or_hash)
 
     monkeypatch.setattr(w.registry, "doc", doc)
@@ -1484,6 +1525,12 @@ async def test_a_vocabulary_that_cannot_be_fetched_is_fetched_again(w, monkeypat
     server.host(w.owner.holder)
     await drained(server)
     assert server.served == {}  # the stored plots need the published vocabulary: nothing is served from a guess
+    await w.clock.advance(plotserver.RETRY_S[1])
+    for _ in range(100):  # tried again, also after an answer without the document
+        if len(down) >= 3:
+            break
+        await asyncio.sleep(0.02)
+    assert len(down) >= 3 and server.served == {}
     down[0] = False
     await w.clock.advance(plotserver.RETRY_S[1])
     for _ in range(100):

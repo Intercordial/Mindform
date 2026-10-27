@@ -83,7 +83,7 @@ MAX_INFLIGHT = 16  # concurrent requests per session
 MAX_SUBSCRIBE = 16  # plots per subscribe request
 MAX_PRESENCES = 64  # per plot, besides the holder, its agents and the prober
 REACH_M = 3.0  # how close a person (or an agent at an element without zone) must stand to use or play it
-FLOOR_GAP_S = 0.4  # pause between two speakers of one area
+FLOOR_GAP_S = protocol.FLOOR_GAP_S  # pause between two speakers of one area
 MAX_FLOOR_WAIT_S = 45.0
 MAX_ON_PRESENCE = 16  # elements told of one arrival or departure
 MAX_PRESENCE_JOBS = 64  # arrivals and departures waiting for their handlers, per plot; beyond, scripts miss them
@@ -101,7 +101,7 @@ MAX_PENDING_PACKAGES = 64  # uploaded packages not (yet) added to the plot, per 
 MAX_UNSUBSCRIBE = 256  # plots per unsubscribe request
 HANDED = "handed"  # marker file: the stored content predates a change of hands (accept, claim)
 BASIS = "basis.json"  # {"snapshot": the registry's snapshot hash of the plot when the stored content was taken up}
-STORED = (*(f"{n}.json" for n in ("info", "states", "timers", "bans")), HANDED, BASIS)
+STORED = (*(f"{n}.json" for n in ("info", "states", "timers", "bans", "disabled")), HANDED, BASIS)
 RETRY_S = (2.0, 60.0)  # backoff of a sync that could not reach the registry (a document or a hand-over snapshot)
 _NO_BASIS = object()
 MAX_EXTRA_AUDIO = 200
@@ -122,7 +122,7 @@ REQUEST_CLASS = {
     "act": "act",
     "upload": "upload",
 }
-FILES = ("info", "states", "timers", "bans")
+FILES = ("info", "states", "timers", "bans", "disabled")  # disabled: kinds that kept failing stay so [X-25]
 HOLDER_ONLY_OPS = frozenset({"grant", "revoke", "ban", "unban", "enable"})
 ELEMENT_FIELDS = frozenset({"id", "kind", "pos", "yaw", "params", "author", "sig", "asset", "area", "zone", "by"})
 DEFINITION_FIELDS = frozenset({"kind", "params", "author", "sig", "asset"})
@@ -303,7 +303,7 @@ class PlotServer:
         self.rates = dict(RATES)
         self._own_scripts = False
         self._hosts: dict[str, ScopedSigner] = {}
-        self._vocab = KindResolver()  # the published vocabulary (nothing until one is published)
+        self._vocab = vocab.published_kinds(None, published=False)  # the published vocabulary, once loaded
         self._vocab_hash: str | None = None
         self._denied = Denied()
         self._denylist_hash: str | None = None
@@ -507,6 +507,8 @@ class PlotServer:
             have = self._vocab_hash if name == "vocab" else self._denylist_hash
             if published is None or published[1] == have:
                 continue
+            if name == "vocab" and have is None:  # published, not loaded yet: nothing validates meanwhile
+                self._vocab = vocab.published_kinds(None, published=True)
             try:
                 doc = await self.registry.doc(published[1])
             except Exception as e:
@@ -515,10 +517,11 @@ class PlotServer:
                 continue
             ok = vocab.verify_vocab if name == "vocab" else vocab.verify_denylist
             if not isinstance(doc, dict) or vocab.doc_hash(doc) != published[1] or not ok(doc, st.steward):
-                log.warning("the published %s does not verify; keeping the previous one", name)
+                log.warning("the published %s cannot be had or does not verify; keeping the previous one", name)
+                self._unavailable = True  # (tried again later, with backoff)
                 continue
             if name == "vocab":
-                self._vocab, self._vocab_hash = KindResolver.from_vocabs([doc]), published[1]
+                self._vocab, self._vocab_hash = vocab.published_kinds(doc, published=True), published[1]
             else:
                 self._denied, self._denylist_hash = Denied.of(doc), published[1]
             changed = True
@@ -549,6 +552,7 @@ class PlotServer:
         states = read("states", {})
         timers = read("timers", [])
         bans = read("bans", [])
+        disabled = read("disabled", [])
         snap = read("snapshot", None)
         basis = read("basis", None)
         if isinstance(basis, dict) and (basis.get("snapshot") is None or vocab.valid_hash(basis.get("snapshot"))):
@@ -570,6 +574,9 @@ class PlotServer:
                 and isinstance(t[2], int)
             },  # fmt: skip
             "bans": {k for k in bans if records.valid_key(k)} if isinstance(bans, list) else set(),
+            "disabled": {k for k in disabled if isinstance(k, str) and vocab.KIND_ID_RE.match(k)}
+            if isinstance(disabled, list)
+            else set(),
             "snapshot": snap if isinstance(snap, dict) else None,
         }
 
@@ -650,7 +657,7 @@ class PlotServer:
         try:
             if loaded is not None and await self._resumes(plot, entry, loaded):
                 rt = PlotRuntime(plot, loaded["info"], loaded["states"], loaded["writers"], loaded["timers"],
-                                 loaded["bans"], snapshot=loaded["snapshot"])  # fmt: skip
+                                 loaded["bans"], snapshot=loaded["snapshot"], disabled=loaded["disabled"])  # fmt: skip
                 persist = False
             else:
                 info, states, writers, blank = await self._handoff_content(plot, entry)
@@ -665,7 +672,12 @@ class PlotServer:
         if loaded is not None and isinstance(loaded["snapshot"], dict):
             rt.snap_version = int(loaded["snapshot"].get("version", 0) or 0)  # versions keep growing
         if not plotinfo.is_valid(rt.info, self._vocab, self.params) or rt.info.get("plot") != list(plot):
-            log.error("plot %s: its information is not valid (under the published vocabulary); not serving it", plot)
+            if self._vocab_hash is None and "vocab" in self.state.docs:
+                log.warning("plot %s: not served until the published vocabulary is loaded; trying again later", plot)
+                self._unavailable = True
+            else:
+                log.error("plot %s: its information is not valid (under the published vocabulary); not serving it",
+                          plot)  # fmt: skip
             return None
         self._refresh(rt)
         self.served[plot] = rt
@@ -953,6 +965,7 @@ class PlotServer:
             "states": lambda: {"states": rt.states, "writers": rt.writers},
             "timers": lambda: sorted([e, n, at] for (e, n), at in rt.timers.items()),
             "bans": lambda: sorted(rt.bans),
+            "disabled": lambda: sorted(rt.disabled),
         }
         for name in sorted(names):
             try:
@@ -1021,6 +1034,7 @@ class PlotServer:
                 rt.failures[res.blamed] += 1
                 if rt.failures[res.blamed] >= DISABLE_AFTER and res.blamed not in rt.disabled:
                     rt.disabled.add(res.blamed)
+                    self._dirty(rt, "disabled")  # until it is deployed again or re-enabled, restarts included
                     log.warning("plot %s: kind %s disabled after %d failures", rt.plot, res.blamed, DISABLE_AFTER)
             log.info("plot %s: %s of %s failed: %s", rt.plot, trigger.handler, trigger.element, res.error)
             return res
@@ -1053,10 +1067,12 @@ class PlotServer:
         return [{"element": eid, "area": rt.area_of(eid), **ev} for eid, ev in res.events]
 
     def _push_event(self, rt: PlotRuntime, eid: str, res: TxResult, writer: str | None) -> None:
-        """Changes without a signed action behind them (timers, presence handlers)."""
+        """Changes without a signed action behind them (timers, presence handlers). `writer` is whoever triggered
+        it (the presence that came or went), sent as `actor`: receivers count it in the trust of the events'
+        text even when no state changed [X-42]."""
         if not res.ok or (not res.states and not res.events):
             return
-        self._push(rt, {
+        msg = {
             "t": "event",
             "plot": list(rt.plot),
             "element": eid,
@@ -1065,7 +1081,10 @@ class PlotServer:
             "writers": {e: writer for e in res.states} if writer else {},
             "events": self._events(rt, res),
             "chain": res.chain,
-        })  # fmt: skip
+        }
+        if writer:
+            msg["actor"] = writer
+        self._push(rt, msg)
 
     async def _has_handler(self, rt: PlotRuntime, el: dict[str, Any], handler: str) -> bool:
         assert self.scripts is not None
@@ -1551,10 +1570,10 @@ class PlotServer:
         p = Presence(key=key, name=s.name, avatar=s.avatar, cert=s.cert, window=window)
         if zone is not None:
             p.zone, p.pos, p.area = zone["id"], list(zone["pos"]), zone["area"]
-        # one presence per server [X-18]: entering another plot of the estate leaves the old one at once
+        # one presence per server [X-18]: entering another plot of the estate leaves the old one at once, after
+        # the entry, as a move between servers goes (watchers hear `joined` first, then the old plot's `left`) [X-19]
         old_plot = self._where.get(key)
-        if old_plot is not None and old_plot != rt.plot and old_plot in self.served:
-            self._remove_presence(self.served[old_plot], key, "moved")
+        moved_from = self.served.get(old_plot) if old_plot is not None and old_plot != rt.plot else None
         old = rt.presences.get(key)
         if old is not None:
             p.expression, p.status = old.expression, old.status
@@ -1565,6 +1584,8 @@ class PlotServer:
             s.subs.add(rt.plot)
             s.send(self._snapshot_msg(rt))
         self._push(rt, {"t": "joined", "plot": list(rt.plot), "presence": p.view(), "action": action})
+        if moved_from is not None:
+            self._remove_presence(moved_from, key, "moved")
         if old is None or old.area != p.area:
             if old is not None:
                 self._presence_event(rt, old, "leave", old.area)
@@ -1679,6 +1700,12 @@ class PlotServer:
 
     async def _act_say(self, s: Session, rt: PlotRuntime, action: dict[str, Any], extra: Any) -> dict[str, Any]:
         p = self._present(rt, s)
+        long = action["duration_ms"] > protocol.MAX_VISITOR_LINE_MS
+        if long and not self._holder_side(rt, s) and self._role(rt, s.key, s.cert) == "visitor":
+            # one visitor cannot keep an area quiet for minutes with one long line (the holder's side may)
+            raise ServeError("bad_action", f"a visitor's line holds the floor for at most "
+                             f"{protocol.MAX_VISITOR_LINE_MS // 1000} s: duration_ms must be at most "
+                             f"{protocol.MAX_VISITOR_LINE_MS}")  # fmt: skip
         asked = self.clock.now()
         out: dict[str, Any] = {}
         if isinstance(extra, dict):
@@ -1736,7 +1763,7 @@ class PlotServer:
             "events": events,
             "chain": res.chain,
         })  # fmt: skip
-        return {"events": events, "states": res.states}
+        return {"events": events, "states": res.states, "chain": res.chain}
 
     def _use_checks(self, s: Session, rt: PlotRuntime, action: dict[str, Any]) -> tuple[dict, dict, str]:
         """Whether this use may run now [X-26]: -> (element, use, role of the user)."""
@@ -2120,6 +2147,14 @@ class _Build:
             if other in zones and zone_id not in zones[other]["links"]:
                 zones[other]["links"] = sorted([*zones[other]["links"], zone_id])
 
+    def _signed_by(self, item: dict[str, Any]) -> dict[str, Any]:
+        """An area or zone as this build writes it: marked `by` the builder unless that is the holder (its labels
+        and notes are the builder's words, judged by their trust [X-42])."""
+        item.pop("by", None)
+        if self.key != self.rt.holder:
+            item["by"] = self.key
+        return item
+
     def _zone_ok(self, zone: dict[str, Any]) -> bool:
         return self._granted([(zone["pos"][0], zone["pos"][2])])
 
@@ -2159,7 +2194,7 @@ class _Build:
         }
         for a in op.get("areas", []):
             self._need(isinstance(a, dict) and a.get("id") not in taken["area"], f"area id {a.get('id')!r} is taken")
-            self.info["areas"].append(copy.deepcopy(a))
+            self.info["areas"].append(self._signed_by(copy.deepcopy(a)))
             taken["area"].add(a["id"])
         for f in op.get("floors", []):
             self._need(isinstance(f, dict) and isinstance(f.get("polygon"), list), "a floor is {area, polygon, y}")
@@ -2178,7 +2213,7 @@ class _Build:
             for hint in ("pos", "face", "seat"):
                 if hint in zone:
                     zone[hint] = xyz(zone[hint])
-            zone = canon.normalize(zone)
+            zone = self._signed_by(canon.normalize(zone))
             self._need("pos" in zone, "a zone needs a pos")
             if not self._zone_ok(zone):
                 self._deny(f"zone {zone['id']} lies outside your region")
@@ -2268,9 +2303,9 @@ class _Build:
             if existing is not None:
                 if not self.member:
                     self._deny("grantees add areas but do not change existing ones")
-                self.info["areas"][self.info["areas"].index(existing)] = copy.deepcopy(a)
+                self.info["areas"][self.info["areas"].index(existing)] = self._signed_by(copy.deepcopy(a))
             else:
-                self.info["areas"].append(copy.deepcopy(a))
+                self.info["areas"].append(self._signed_by(copy.deepcopy(a)))
         else:
             if not self.member:
                 self._deny("grantees do not remove areas")
@@ -2302,7 +2337,7 @@ class _Build:
             self._need(isinstance(z, dict) and isinstance(z.get("id"), str) and _vec(z.get("pos"), 3),
                        "a zone is {id, area, label, pos, links, ...}")  # fmt: skip
             self._need(isinstance(z.get("links", []), list), "links must be a list of zone ids")
-            zone = canon.normalize(copy.deepcopy(z))
+            zone = self._signed_by(canon.normalize(copy.deepcopy(z)))
             existing = next((x for x in zones if x["id"] == zone["id"]), None)
             if not self._zone_ok(zone) or (existing is not None and not self._zone_ok(existing)):
                 self._deny(f"zone {zone['id']} lies outside your region")
