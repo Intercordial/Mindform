@@ -105,11 +105,14 @@ def _time_params(a: Args) -> dict[str, ParamSpec]:
     """time's tunables (M6), as parameters of its functor: the heartbeat and how often a daytime one is active."""
     hb = a.services.heartbeat_seconds
     hb = hb if hb is not None else float(a.get("heartbeat_seconds", 600))
-    low = int(min(float(a.get("heartbeat_min", 300)), hb)) if hb > 0 else int(a.get("heartbeat_min", 300))
+    if hb <= 0:
+        return {}  # heartbeats switched off by the operator: nothing to tune (a definition cannot switch them on)
+    low = int(min(float(a.get("heartbeat_min", 300)), hb))
+    active = int(a.get("active_every", 3))
     return {
         "heartbeat_seconds": ParamSpec("heartbeat_seconds", "int", int(hb), low, 3600,
                                        description="seconds between your heartbeats (free time)", tunable=True),
-        "active_every": ParamSpec("active_every", "int", int(a.get("active_every", 3)), 0, 12,
+        "active_every": ParamSpec("active_every", "int", active, 0, 12 if active else 0,
                                   description="every n-th daytime heartbeat is an active one (0: never)",
                                   tunable=True),
     }  # fmt: skip
@@ -122,7 +125,7 @@ def _model_params(a: Args) -> dict[str, ParamSpec]:
 
 def _organizer_params(a: Args) -> dict[str, ParamSpec]:
     return {"policy": ParamSpec("policy", "str", description="the organizer policy, as blob(\"sha256:...\")",
-                                tunable=True)}  # fmt: skip
+                                tunable=True, pattern=r"sha256:[0-9a-f]{64}")}  # fmt: skip
 
 
 def _harness_params(a: Args) -> dict[str, ParamSpec]:
@@ -443,10 +446,12 @@ def build_mind(
     without: list[str] | None = None,
     xirang: XirangDeps | None = None,
     catalog: Catalog | None = None,
+    read_only: bool = False,
 ) -> Mind:
-    """A mind over its home: the configuration and current genome planned and applied from the catalog, with
+    """A mind over its home: the configuration and current definition planned and applied from the catalog, with
     pre-built `backends` (route -> backend) and `extra_envs` as members that stay. `xirang` is the house's
-    deployment (without one, the xirang, voice, glance and watch environments are left out)."""
+    deployment (without one, the xirang, voice, glance and watch environments are left out). `read_only`: for
+    reports (nothing is written to the stored design)."""
     config = MindConfig.load(home.config_path)
     without = env_names(list(without or []))  # legacy names, as in mind.toml
     apply_without(config, without)
@@ -465,4 +470,5 @@ def build_mind(
         extra=extra_envs,
         profile=profile,
         without=without,
+        read_only=read_only,
     )

@@ -41,6 +41,8 @@ class Bounds:
     kernel_kinds: frozenset[str] = frozenset({"organizer", "harness", "llm"})
     unavailable: frozenset[str] = frozenset()  # functors that yield nothing in this run (e.g. no world)
     pinned: tuple[str, ...] = PINNED  # of these, the ones the operator's design has (design may be absent)
+    restricted: dict[str, frozenset[str]] = field(default_factory=dict)  # functor -> the only instance names allowed
+    fixed: dict[str, frozenset[str]] = field(default_factory=dict)  # operator instance -> settings it fixed
 
     def limit(self, functor: str) -> int:
         if functor in self.limits:
@@ -98,6 +100,11 @@ def check_bounds(plan: Plan, b: Bounds, *, strict: bool) -> tuple[Plan, list[str
             violation(f"{name}: the functor {m.functor!r} is not available to you (available: {_list(b.functors)})")
             drop.add(name)
             continue
+        if m.functor in b.restricted and name not in b.restricted[m.functor]:
+            allowed = ", ".join(sorted(b.restricted[m.functor]))
+            violation(f"{name}: {m.functor} is available to you only as your operator's instance(s) {allowed}")
+            drop.add(name)
+            continue
         if name in b.instances and (name not in b.listed or b.instances[name] != m.functor):
             violation(
                 f"{name}: this name is one of your operator's instances; it may only be {b.instances[name]}(...) "
@@ -115,6 +122,10 @@ def check_bounds(plan: Plan, b: Bounds, *, strict: bool) -> tuple[Plan, list[str
         args = dict(m.args)
         for key, value in m.args.items():
             spec = specs.get(key)
+            if key in b.fixed.get(name, ()):
+                violation(f"{name}: {key} is fixed by your operator for this instance")
+                args.pop(key)
+                continue
             if spec is None:
                 violation(f"{name}: {key} is not a parameter you can set here")
                 args.pop(key)

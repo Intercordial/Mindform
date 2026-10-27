@@ -337,6 +337,9 @@ def _apply_functor(ft: FunctorType, e: Call, s: _Scope) -> Type:
         raise fail(f"`{ft.id}` takes {takes}; got {len(e.args)} argument(s)", e.pos)
     for i, (arg, req) in enumerate(zip(e.args, ft.positional, strict=False)):
         _arg(f"`{ft.id}`", i, _type(arg, s), param_type(req), arg.pos, g)
+    for i, req in enumerate(ft.positional):  # the mind itself is never resolved implicitly: it must be passed
+        if req.name == SELF_INTERFACE and i >= len(e.args) and req.name not in dict(e.kwargs):
+            raise fail(f"`{ft.id}` needs argument {i + 1}, `me` (Self): write `{ft.id}(me)`", e.pos)
     allowed = {k: Kw(p.scalar()) for k, p in ft.params.items()}
     for i, req in enumerate(ft.positional):  # a binding may also be written by its interface name
         if req.name.isidentifier():

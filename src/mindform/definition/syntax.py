@@ -179,6 +179,8 @@ def parse(source: str) -> Program:
         tree = ast.parse(source, mode="exec")
     except SyntaxError as exc:
         raise DefinitionError(f"not valid syntax: {exc.msg}", exc.lineno, (exc.offset or 1) - 1) from None
+    except (RecursionError, MemoryError, ValueError) as exc:  # the parser's own limits (deep nesting, NUL bytes)
+        raise DefinitionError(f"the definition cannot be parsed ({type(exc).__name__}): nest less deeply") from None
     defs: list[Def] = []
     seen: dict[str, Pos] = {}
     for stmt in tree.body:

@@ -32,7 +32,24 @@ ORDER = ("remove", "add", "tune", "bind", "organizer", "harness", "llm", "params
 
 
 def apply_edit(source: str, e: Edit) -> str:
-    """The canonical program of `source` with the edit applied."""
+    """The canonical program of `source` with the edit applied. Raises DefinitionError."""
+    from mindform.module import check_name
+
+    for functor, name in e.add:
+        for what, value in (("functor", functor), ("instance", name)):
+            try:
+                check_name(what, value)
+            except ValueError as exc:
+                raise DefinitionError(str(exc)) from None
+    try:
+        return _apply(source, e)
+    except (SyntaxError, RecursionError, ValueError) as exc:
+        if isinstance(exc, DefinitionError):
+            raise
+        raise DefinitionError(f"the change cannot be written into your definition: {exc}") from None
+
+
+def _apply(source: str, e: Edit) -> str:
     tree = ast.parse(parse(source).source)
     entry = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == ENTRY)
     ret = entry.body[-1]

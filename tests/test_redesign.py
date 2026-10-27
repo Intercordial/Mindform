@@ -178,7 +178,8 @@ def envs(checked) -> list[str]:
 @pytest.mark.spec("G-1")
 def test_a_design_is_a_stored_definition_within_the_operators_bounds(home, journal, ledger):
     set_envs(home, [*BASE, "design", "computer"], ["board", "library"])
-    mind, _ = make(home, journal, ledger)
+    be = FakeBackend(rest)  # heartbeats on (not started): their parameters are settable
+    mind = build_mind(home, backends={"interactive": be, "background": be}, journal=journal, ledger=ledger)
     d = mind.designer
     assert mind.definition.version == 0 and mind.definition.source == INITIAL  # version 0: `return operator(me)`
     change = 'extend(operator(me), add=[board()], remove=["computer"], tune={"time.heartbeat_seconds": 900.0})'

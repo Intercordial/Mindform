@@ -46,7 +46,8 @@ organizer policy).
   was given.
 - **[D-3]** There is no recursion: a def may refer only to defs above it, and
   not to itself; there are no loops or conditionals; the size of a program is
-  bounded (20 000 characters, 32 defs, nesting depth 32, 64 members).
+  bounded (12 000 characters, 32 defs, nesting depth 32, 64 members, 128
+  items in a list, 256 functor applications, 50 000 evaluation steps).
   Evaluation therefore terminates. The only fixed point is the one the kernel
   takes of `mind`.
 - **[D-4]** Evaluating `mind(me)` yields a plan: the members by instance name

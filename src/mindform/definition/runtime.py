@@ -22,7 +22,7 @@ from mindform.definition.bounds import PINNED, Bounds, check_bounds, route_param
 from mindform.definition.check import Globals, check
 from mindform.definition.eval import Evaluator, MindV, Plan, operator_from
 from mindform.definition.operator import ROUTES, operator_source
-from mindform.definition.syntax import parse
+from mindform.definition.syntax import DefinitionError, parse
 from mindform.definition.types import SELF_INTERFACE, ParamSpec
 
 if TYPE_CHECKING:
@@ -111,6 +111,13 @@ class DesignSpace:
             table = c.get("envs.instances") or {}
             instances = {n: str(spec.get("functor", n)) for n, spec in table.items() if isinstance(spec, dict)}
             functors = frozenset(self.functor_of(n) for n in listed)
+            # a functor the operator lists only through instances with fixed settings may be applied only as those
+            # instances (a new name would run it with the functor's defaults, outside the operator's settings)
+            plain = {self.functor_of(n) for n in listed if not (n in instances and len(table[n]) > 1)}
+            restricted = {
+                f: frozenset(n for n in listed if self.functor_of(n) == f) for f in functors if f not in plain
+            }
+            fixed = {n: frozenset(k for k in table[n] if k != "functor") for n in instances if n in listed}
             limits = {str(k): int(v) for k, v in (c.get("definition.instances") or {}).items()}
             routes = self.routes()
             allowed = c.get("llm.allowed") or {}
@@ -135,6 +142,8 @@ class DesignSpace:
                 route_params=route_params,
                 unavailable=self.unavailable,
                 pinned=pinned,
+                restricted=restricted,
+                fixed=fixed,
             )
         return self._cache["bounds"]
 
@@ -142,14 +151,17 @@ class DesignSpace:
     def check(self, source: str, *, strict: bool) -> Checked:
         """Parse, type-check, evaluate and bound a definition. Raises DefinitionError (strict: on any violation of
         the bounds; lenient: only on errors of the definition itself)."""
-        program = parse(source)
-        g = self.globals()
-        checked = check(program, g)
-        ev = Evaluator(checked, g, self.operator())
-        m: MindV = ev.mind()
         from mindform.definition.eval import build_plan
 
-        plan = build_plan(m, ev.warnings)
+        program = parse(source)
+        g = self.globals()
+        try:
+            checked = check(program, g)
+            ev = Evaluator(checked, g, self.operator())
+            m: MindV = ev.mind()
+            plan = build_plan(m, ev.warnings)
+        except (RecursionError, MemoryError) as exc:  # the evaluator's budget should come first; this is the floor
+            raise DefinitionError(f"the definition is too large to evaluate ({type(exc).__name__})") from None
         run, notes = check_bounds(plan, self.bounds(), strict=strict)
         return Checked(program.source, plan, run, (*plan.warnings, *notes))
 
@@ -161,13 +173,9 @@ class DesignSpace:
         for name, m in run.members.items():
             if m.kind == "llm":
                 continue  # named below, from the routes
-            overrides: dict[str, Any] = {}
+            overrides: dict[str, Any] = dict(m.args)
             if m.kind == "env":
-                from mindform.catalog import functor_of
-
-                fixed = functor_of(self.config, name)[1] if name in self.bounds().instances else {}
-                overrides.update(fixed)  # what the operator fixed for this instance
-            overrides.update(m.args)
+                overrides.update(self.fixed(name))  # what the operator fixed for this instance always wins
             out[name] = (m.functor, overrides)
             for iface, provider in m.binds.items():
                 if provider != "kernel":
@@ -188,6 +196,12 @@ class DesignSpace:
                 out.setdefault(name, (kind, {"model": model} if model else {}))
         out["router"] = ("router", {"routes": dict(routes)})
         return dict(sorted(out.items())), binds
+
+    def fixed(self, name: str) -> dict[str, Any]:
+        """The settings the operator fixed for an instance of theirs (`[envs.instances.<name>]`, functor excepted)."""
+        from mindform.catalog import functor_of
+
+        return dict(functor_of(self.config, name)[1]) if name in self.bounds().instances else {}
 
     def tunable(self, functor: str) -> frozenset[str]:
         """The parameters of a functor applied in place (Module.tune) rather than by replacing the member."""

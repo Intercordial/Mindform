@@ -49,6 +49,7 @@ class Proposal:
     reason: str
     checked: Checked
     blobs: dict[str, str] = field(default_factory=dict)  # new organizer policies, written at commit
+    by_others: bool = False  # proposed in a wake caused only by others: never committed or tried ([G-3])
 
 
 class DesignEnv(Env):
@@ -173,9 +174,17 @@ class DesignEnv(Env):
         return "; ".join(parts) + "."
 
     # ---- helpers -----------------------------------------------------------------------------
-    def _wake_allows_change(self) -> None:
+    def _by_others(self) -> bool:
         wake = self.ctx.current_wake() if self.ctx else None
-        if wake is not None and not any(p.trust in (Trust.OWNER, Trust.SYSTEM) for p in wake.causes):
+        return wake is not None and not any(p.trust in (Trust.OWNER, Trust.SYSTEM) for p in wake.causes)
+
+    def _wake_allows_change(self, prop: Proposal | None = None) -> None:
+        if prop is not None and prop.by_others:
+            raise ActionError(
+                f"refused: {prop.id} was proposed in a wake caused only by messages from others; propose it again "
+                "on your own initiative or with your owner"
+            )
+        if self._by_others():
             raise ActionError(
                 "refused: this wake was caused only by messages from others; you change your design only on your "
                 "own initiative or with your owner"
@@ -271,13 +280,16 @@ class DesignEnv(Env):
             ref = blob_ref(policy)
             blobs[ref] = policy
         source = args.get("definition") or None
-        short = Edit(
-            add=[(self._functor_of(n), n) for n in args.get("add") or []],
-            remove=[str(n) for n in args.get("remove") or []],
-            tune={str(t["key"]): t.get("value") for t in args.get("tune") or []},
-            bind={str(x["key"]): str(x["provider"]) for x in args.get("bind") or []},
-            organizer=ref,
-        )
+        try:
+            short = Edit(
+                add=[(self._functor_of(str(n)), str(n)) for n in args.get("add") or []],
+                remove=[str(n) for n in args.get("remove") or []],
+                tune={str(t["key"]): t.get("value") for t in args.get("tune") or []},
+                bind={str(x["key"]): str(x["provider"]) for x in args.get("bind") or []},
+                organizer=ref,
+            )
+        except ValueError as exc:  # a name reserved for a kernel member, a malformed instance table entry
+            raise ActionError(f"refused: {exc}") from None
         try:
             if source is not None:
                 if not (short.empty() or (ref and Edit(organizer=ref).__dict__ == short.__dict__)):
@@ -295,7 +307,7 @@ class DesignEnv(Env):
             raise ActionError("this proposal changes nothing")
         report = self._report(checked, blobs)
         pid = f"p{next(self._ids)}"
-        self.proposals = {pid: Proposal(pid, checked.source, reason, checked, blobs)}  # only the latest is kept
+        self.proposals = {pid: Proposal(pid, checked.source, reason, checked, blobs, self._by_others())}  # the latest
         return (
             f"proposal {pid} passes the checks (nothing has changed yet):\ndefinition:\n{_indent(checked.source)}\n"
             f'{report}\ntry it with design.trial(proposal="{pid}"), or commit with design.commit(proposal="{pid}")'
@@ -305,14 +317,17 @@ class DesignEnv(Env):
         return self.me.bounds().instances.get(name, name)
 
     async def _trial(self, args: dict[str, Any]) -> str:
-        self._wake_allows_change()
         prop = self._proposal(args)
+        self._wake_allows_change(prop)
         situations = []
         for s in (args.get("situations") or [])[:MAX_SITUATIONS]:
             situations.append(Situation(str(s.get("source")), str(s.get("text") or "")[:MAX_SITUATION_CHARS]))
         if why := self.me.allow("trial"):
             raise ActionError(why)
-        report = await self.me.trial(prop.checked, prop.blobs, situations)
+        try:
+            report = await self.me.trial(prop.checked, prop.blobs, situations)
+        except (CompositionError, DefinitionError, PolicyError, ValueError, KeyError, OSError) as exc:
+            raise ActionError(f"the trial could not be run: {exc}") from None
         lines = [f"trial of {prop.id} (nothing was said or done; cost ${report.cost_usd:.4f}):"]
         for row in report.rows:
             lines.append(f"- {row['situation']}")
@@ -327,11 +342,11 @@ class DesignEnv(Env):
         return "\n".join(lines)
 
     async def _commit(self, args: dict[str, Any]) -> str:
-        self._wake_allows_change()
         prop = self._proposal(args)
-        if why := self.me.allow("commit"):
-            raise ActionError(why)
+        self._wake_allows_change(prop)
         self._checked(prop.source, prop.blobs)  # the world may have changed since the proposal
+        if why := self.me.allow("commit"):  # counted only once the commit can go through
+            raise ActionError(why)
         n = self.me.adopt(prop.source, prop.reason, prop.blobs)
         ask_reorganize(self, f"design version {n}")
         self.proposals.clear()
@@ -344,10 +359,10 @@ class DesignEnv(Env):
             old = me.design_version(int(args.get("version", 0)))
         except DefinitionError as exc:
             raise ActionError(str(exc)) from None
-        if why := me.allow("commit"):
-            raise ActionError(why)
         reason = str(args.get("reason") or "").strip()[:300] or f"rollback to v{old.version}"
         self._checked(old.source, {})
+        if why := me.allow("commit"):
+            raise ActionError(why)
         n = me.adopt(old.source, reason, {})
         ask_reorganize(self, f"design version {n}")
         self.proposals.clear()

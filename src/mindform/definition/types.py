@@ -20,6 +20,7 @@ interface (`mind`) is always explicit, so the fixed point shows in the program
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -211,6 +212,7 @@ class ParamSpec:
     choices: tuple[Any, ...] = ()  # allowed values (e.g. the model white list), when not empty
     description: str = ""
     tunable: bool = False  # applied in place (Module.tune) rather than by replacing the member
+    pattern: str | None = None  # a string value must match it whole (e.g. a blob reference)
 
     def scalar(self) -> Scalar:
         return SCALARS[self.type]
@@ -232,6 +234,8 @@ class ParamSpec:
                 raise ValueError(f"{self.name} must be True or False")
         elif not isinstance(value, str):
             raise ValueError(f"{self.name} must be a string")
+        elif self.pattern is not None and not re.fullmatch(self.pattern, value):
+            raise ValueError(f"{self.name} must look like {self.pattern}")
         if self.choices and value not in self.choices:
             raise ValueError(f"{self.name} must be one of {', '.join(map(repr, self.choices))}")
         return value

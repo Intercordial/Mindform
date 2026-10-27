@@ -297,7 +297,11 @@ def cmd_design(a: argparse.Namespace) -> int:
     if not home.exists():
         print(f"no mind named {a.name!r}; run `mindform birth {a.name}` first", file=sys.stderr)
         return 1
-    store = DefinitionStore(home.ontology.root)
+    from mindform.catalog import functor_of
+    from mindform.config import MindConfig
+
+    config = MindConfig.load(home.config_path)
+    store = DefinitionStore(home.ontology.root, functor_of=lambda n: functor_of(config, n)[0], read_only=True)
     n = a.version if a.version is not None else store.current()
     try:
         source = store.source(n)

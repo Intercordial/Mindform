@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -26,6 +28,9 @@ from typing import Any
 from mindform.definition.syntax import DefinitionError, parse
 
 GENOME_DIR = "genome"
+VERSION_RE = re.compile(r"v([0-9]{1,9})\.(?:mf|toml)")
+BLOB_RE = re.compile(r"sha256:[0-9a-f]{64}")
+log = logging.getLogger("mindform.design")
 INITIAL = parse("def mind(me: Self) -> Mind:\n    return operator(me)\n").source
 INITIAL_REASON = "the initial design (the operator's)"
 
@@ -46,12 +51,22 @@ def _atomic(path: Path, text: str) -> None:
 class DefinitionStore:
     """The versions of one mind's definition, under its ontology."""
 
-    def __init__(self, ontology_root: Path, functor_of: Callable[[str], str] | None = None) -> None:
+    def __init__(
+        self,
+        ontology_root: Path,
+        functor_of: Callable[[str], str] | None = None,
+        *,
+        takes_self: frozenset[str] = frozenset({"design"}),
+        read_only: bool = False,
+    ) -> None:
         """`functor_of` maps an instance name of an old genome to its functor id (the operator's
-        `[envs.instances]`; by default the name is the functor id)."""
+        `[envs.instances]`; by default the name is the functor id); `takes_self`: the functors applied to `me`;
+        `read_only`: nothing is written (reports), not even the blobs an old genome's migration would store."""
         self.dir = ontology_root / GENOME_DIR
         self.blobs = self.dir / "blobs"
         self.functor_of = functor_of or (lambda name: name)
+        self.takes_self = takes_self
+        self.read_only = read_only
 
     # ---- versions -------------------------------------------------------------------------------------
     def versions(self) -> list[int]:
@@ -60,9 +75,9 @@ class DefinitionStore:
             return []
         found = set()
         for p in self.dir.iterdir():
-            stem, suffix = p.stem, p.suffix
-            if suffix in (".mf", ".toml") and stem.startswith("v") and stem[1:].isdigit():
-                found.add(int(stem[1:]))
+            m = VERSION_RE.fullmatch(p.name)
+            if m:
+                found.add(int(m.group(1)))
         return sorted(n for n in found if n > 0)
 
     def current(self) -> int:
@@ -70,8 +85,11 @@ class DefinitionStore:
         if not pointer.exists():
             return 0
         text = pointer.read_text(encoding="utf-8").strip()
-        n = int(text) if text.isdigit() else 0
-        return n if n in self.versions() else 0
+        n = int(text) if re.fullmatch(r"[0-9]{1,9}", text) else 0
+        if n and n not in self.versions():
+            log.error("genome/current names version %s, which is not stored: using the initial design", text)
+            return 0
+        return n
 
     def source(self, n: int) -> str:
         """The canonical program of version n (0: the initial design). Raises DefinitionError."""
@@ -100,6 +118,8 @@ class DefinitionStore:
 
     def save(self, source: str, reason: str, parent: int | None = None) -> int:
         """Store a (checked) program as the next version and make it current."""
+        if self.read_only:
+            raise DefinitionError("this design store is read-only (a report)")
         program = parse(source)
         self.dir.mkdir(parents=True, exist_ok=True)
         n = max(self.versions(), default=0) + 1
@@ -113,15 +133,17 @@ class DefinitionStore:
     def put_blob(self, text: str) -> str:
         ref = blob_ref(text)
         path = self.blobs / ref.removeprefix("sha256:")
-        if not path.exists():
+        if not path.exists() and not self.read_only:
             self.blobs.mkdir(parents=True, exist_ok=True)
             _atomic(path, text)
         return ref
 
     def has_blob(self, ref: str) -> bool:
-        return (self.blobs / ref.removeprefix("sha256:")).is_file()
+        return bool(BLOB_RE.fullmatch(ref)) and (self.blobs / ref.removeprefix("sha256:")).is_file()
 
     def blob(self, ref: str) -> str:
+        if not isinstance(ref, str) or not BLOB_RE.fullmatch(ref):
+            raise DefinitionError(f"{ref!r} is not a blob reference (sha256:<64 hexadecimal digits>)")
         path = self.blobs / ref.removeprefix("sha256:")
         if not path.is_file():
             raise DefinitionError(f"there is no blob {ref} in your design store")
@@ -160,4 +182,7 @@ class DefinitionStore:
 
     def _application(self, instance: str) -> str:
         functor = self.functor_of(instance)
-        return f"{functor}()" if functor == instance else f"{functor}(name={instance!r})"
+        args = ["me"] if functor in self.takes_self else []
+        if functor != instance:
+            args.append(f"name={instance!r}")
+        return f"{functor}({', '.join(args)})"

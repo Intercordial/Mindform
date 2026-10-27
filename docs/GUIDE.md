@@ -223,7 +223,7 @@ scp ~/Downloads/<天野>.vrm example-host:/data/Mindform/assets/models/sora.vrm 
   - 新的一天；
   - 对话太长：重组前，她有一次机会把只存在于对话里的东西写进笔记和日记；
   - 她的人格、纲领或模块说明变了，或者模块被插拔。
-- 这些参数在 `organizer.toml` 的 `[session]` 里。写 `enabled = false` 就回到每次醒来都从头整理的旧方式。
+- 这些参数在组织器策略的 `[session]` 表里：你的策略是 `ontology/genome/operator.organizer.toml`（`organizer.toml` 只是正在生效的策略的镜像，下次醒来时会被覆盖）。写 `enabled = false` 就回到每次醒来都从头整理的旧方式。她自己的策略经 design 改（第 14 节）。
 - 她“想了什么”现在记录的是她的思维（模型的思考摘要），所以 `mindform episodes` 里看到的“想法”可能是英文的分析口吻。
 - 一次醒来不再有固定的步数上限。挡住失控的是每次醒来的花费上限（对话 $1、语音 $0.5、后台 $0.1，在 `mind.toml` 的 `[llm.activation_budget_usd]` 里改）、重复检测，以及总预算。
 

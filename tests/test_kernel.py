@@ -546,39 +546,34 @@ async def test_a_malformed_bind_or_instance_table_is_refused_as_a_whole(home, jo
 
 
 @pytest.mark.spec("S-7")
-async def test_a_stored_design_that_no_longer_composes_falls_back_when_the_mind_is_built(home, journal, ledger):
-    set_envs(home, [*BASE, "design"], ["identity", "social"])
+async def test_a_stored_design_that_no_longer_composes_is_skipped_where_it_must_be(home, journal, ledger):
+    set_envs(home, [*BASE, "design"], ["identity", "social", "board"])
     mind, _ = make(home, journal, ledger)
     await mind.start()
     try:
         design = mind.env.get("design")
-        await design.act("propose", {"add": ["identity", "social"], "reason": "friends"})
+        await design.act("propose", {"add": ["identity", "social", "board"], "reason": "friends"})
         await design.act("commit", {"proposal": "p1"})
         await mind.replan()
         assert mind.composition.get("social") is not None and mind.definition.version == 1
     finally:
         await mind.stop()
-    set_envs(home, [*BASE, "design"], ["social"])  # the operator takes identity away: v1 no longer composes
-    mind, _ = make(home, journal, ledger)  # builds all the same
+    set_envs(home, [*BASE, "design"], ["social", "board"])  # the operator takes identity away
+    mind, _ = make(home, journal, ledger)  # builds all the same ([D-10]): social has no identity, so it waits
     names = sorted(m.name for m in mind.composition.modules)
-    assert "social" not in names and "identity" not in names and "design" in names
-    d = mind.definition
-    assert d.version == 2 and d.source == INITIAL and d.reason.startswith("automatic rollback: v1 ")
-    assert mind.designer.store.current() == 2 and mind.designer.pending is None
+    assert "social" not in names and "identity" not in names and "board" in names and "design" in names
+    assert mind.definition.version == 1 and mind.designer.store.current() == 1  # the stored design is kept
     await mind.start()
     try:
         notes = await mind.replan()  # the mind is told at its first wake boundary
-        assert len(notes) == 1 and "design v1 could not be applied at start" in notes[0]
-        assert "requires identity" in notes[0] and "back on design v" in notes[0]
-        told = [p.text for p in mind.inbox.drain("w").perceptions if p.stream == "changed"]
-        assert told[-1] == notes[0]  # (earlier entries: the first run's inbox, handed over at its stop)
-        assert await mind.replan() == []
+        assert any("identity" in n and "not available" in n for n in notes)
+        assert any("social is skipped in this run: nothing provides identity" in n for n in notes)
+        assert await mind.replan() == []  # told once
     finally:
         await mind.stop()
-    # a design that is the operator's own and does not compose is the operator's error, not a fallback
-    set_envs(home, [*BASE, "design", "social"], [])
-    with pytest.raises(CompositionError, match="requires identity"):
-        make(home, journal, ledger)
+    set_envs(home, [*BASE, "design"], ["identity", "social", "board"])  # given back: v1 composes in full again
+    mind, _ = make(home, journal, ledger)
+    assert mind.composition.get("social") is not None and mind.definition.version == 1
 
 
 @pytest.mark.spec("S-7")

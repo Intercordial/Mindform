@@ -393,9 +393,9 @@ def test_extend_bind_reaches_the_operators_instances():
     assert any("no instance 'gone'" in x for x in w.warnings)
 
 
-def test_adding_an_identical_member_twice_is_a_warning():
+def test_adding_a_member_the_operator_also_has_is_merged():
     p = plan("def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[user()])")
-    assert p.envs().count("user") == 1 and any("twice, identically" in x for x in p.warnings)
+    assert p.envs().count("user") == 1 and not p.warnings  # the operator also has it: one member, silently
     assert "two instances are named 'time'" in refused(
         "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[time(heartbeat_seconds=900)])"
     )

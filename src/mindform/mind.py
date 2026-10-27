@@ -258,10 +258,12 @@ class Mind:
         extra: list[Module] | None = None,
         profile: str | None = None,
         without: list[str] | None = None,
+        read_only: bool = False,
     ) -> None:
         """`backends` (route -> pre-built backend, e.g. a fake one in tests) replaces the backends the config's
         routes would yield; `extra` are pre-built members that stay through every replan; `profile` picks the
-        config's LLM profile; `without` excludes environments the operator named (e.g. `world` without one)."""
+        config's LLM profile; `without` excludes environments the operator named (e.g. `world` without one);
+        `read_only`: a mind built for a report, which writes nothing to its stored design."""
         self.home = home
         self.config = config
         self.name = config.name
@@ -310,9 +312,8 @@ class Mind:
                 if not any(b is m for m in self._extra):
                     self._extra.append(b)
         # the design (R2): the definition of the stage in effect; members change only at wake boundaries
-        self.designer = Designer(self)
+        self.designer = Designer(self, read_only=read_only)
         self.designer.migrate_policy()
-        self._pending_notes += self.designer.notes
         # the composition
         self._applied: dict[str, Applied] = {}  # instance name -> what was applied, for the members the catalog built
         built, missing, self._applied = self._instantiate(self._checked_plan())
@@ -466,12 +467,13 @@ class Mind:
         self._restore_inbox()
         try:
             await self.composition.start(self._make_ctx)
+            for problem in self._apply_tunables():
+                log.warning("%s: %s", self.name, problem)
+            if problem := self.designer.mirror_policy():
+                self._pending_notes.append(problem)
         except BaseException:
             await self.composition.stop()  # stop the modules that did start
             raise
-        for problem in self._apply_tunables():
-            log.warning("%s: %s", self.name, problem)
-        self.designer.mirror_policy()
         self.kernel.ready = True  # from now on `me` may be used ([D-6])
         self.journal.event(
             "start",
@@ -569,6 +571,8 @@ class Mind:
         if refused := self._reload_config():
             notes.append(refused)
         d = self.designer
+        notes += d.notes  # a fallback while reloading the operator's configuration, ...
+        d.notes.clear()
         if d.pending is not None:
             self._retry_unavailable()  # a new design may bring a member's partner (xirang its identity)
         more, ok = await self._replug()
@@ -579,14 +583,17 @@ class Mind:
             notes += more
         problems = self._apply_tunables()
         if problems and (back := d.revert(problems[0])):
-            problems += [back, *self._apply_tunables()]
+            problems.append(back)
+            more, _ = await self._replug()  # the members the failed stage attached go too
+            problems += [*more, *self._apply_tunables()]
         notes += problems
         if d.pending is not None:
             target = d.target.definition
             notes.append(f"design version {target.version} is in effect: {target.reason}")
-            notes += [f"in this run: {n}" for n in target.checked.notes]
-            d.applied = d.target
-        d.mirror_policy()
+        d.applied = d.target  # what runs now (also the same version restaged under a new configuration)
+        notes += [f"in this run: {n}" for n in d.stage_notes()]
+        if problem := d.mirror_policy():
+            notes.append(problem)
         for n in notes:
             self._tell_self(n)
         return notes

@@ -166,7 +166,7 @@ def plan_mind(home: MindHome, *, profile: str | None = None, xirang: XirangDeps 
     under `mindform run`."""
     from mindform.assembly import build_mind
 
-    return report_mind(build_mind(home, profile=profile, xirang=xirang))
+    return report_mind(build_mind(home, profile=profile, xirang=xirang, read_only=True))
 
 
 class _StandinWindow:

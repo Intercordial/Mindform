@@ -25,6 +25,7 @@ file writes outside the genome store, no other member.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from mindform.budget import Ledger
@@ -126,7 +127,11 @@ class Kernel(Module):
         return self._mind.config.get(key, default)
 
     def params(self, route: str) -> LLMParams:
-        return self._mind.config.params(route)
+        """The operator's parameters of a route, lowered where the stage in effect says so (route parameters of the
+        definition, within the bounds: [D-8])."""
+        base = self._mind.config.params(route)
+        over = self._mind.designer.applied.definition.checked.run.params.get(route) or {}
+        return replace(base, **{k: v for k, v in over.items() if k in ("effort", "max_tokens", "thinking_display")})
 
     def current_wake(self) -> WakeInput | None:
         return self._mind.current_batch

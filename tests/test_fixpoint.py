@@ -169,7 +169,7 @@ async def test_a_stored_design_under_a_stricter_operator_is_skipped_not_lost(hom
     mind, _ = make(home, journal, ledger)
     await mind.start()
     try:
-        await act(mind, "propose", add=["library"], tune=[{"key": "time.active_every", "value": 2}], reason="r")
+        await act(mind, "propose", add=["library"], reason="r")
         await act(mind, "commit", proposal="p1")
         await mind.replan()
     finally:
@@ -181,3 +181,29 @@ async def test_a_stored_design_under_a_stricter_operator_is_skipped_not_lost(hom
     configure(home)  # and gives it back: the stored version applies again
     mind3, _ = make(home, journal, ledger)
     assert mind3.env.get("library") is not None and mind3.definition.version == 1
+
+
+@pytest.mark.spec("G-4")
+async def test_an_operator_change_that_breaks_a_pinned_member_falls_back_at_the_boundary(home, journal, ledger):
+    configure(home, enabled=["time", "user", "design"], available=("library",))  # no self environment yet
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        whole = "def mind(me: Self) -> Mind:\n    m = operator(me)\n    return extend(m, add=[library()])"
+        assert not (await act(mind, "propose", definition=whole, reason="books")).is_error
+        await act(mind, "commit", proposal="p1")
+        await mind.replan()
+        src = (
+            "def mind(me: Self) -> Mind:\n    return compose(envs=[time(), user(), library(), design(me)], "
+            "organizer=organizer(), harness=harness(), llm={'interactive': fake(), 'background': fake()})"
+        )
+        mind.designer.adopt(src, "my own, written out")  # a whole design without self (as the operator allowed)
+        await mind.replan()
+        assert mind.definition.version == 2 and mind.env.get("self") is None
+        configure(home, enabled=["time", "user", "self", "design"], available=("library",))  # self is pinned now
+        notes = await mind.replan()
+        assert mind.env.get("self") is not None  # the stage falls back to one that has it
+        assert mind.definition.version == 3 and mind.definition.reason.startswith("automatic rollback: v2 ")
+        assert any("could not be applied after your operator's change" in n for n in notes)
+    finally:
+        await mind.stop()

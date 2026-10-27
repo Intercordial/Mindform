@@ -29,6 +29,9 @@ from mindform.module import check_name, reserved_kind
 ROUTES = ("interactive", "background")  # required LLM routes, in this order (then any others, sorted)
 BLOB_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 MAX_MEMBERS = 64
+MAX_STEPS = 50_000  # expressions evaluated, all defs included: defs applying defs cannot blow up
+MAX_LIST = 128  # items in one list
+MAX_NODES = 256  # functor applications
 KERNEL_PROVIDER = "kernel"  # the member a `me` argument binds to: the kernel serves the mind's own interface
 
 
@@ -120,6 +123,8 @@ class Evaluator:
     ) -> None:
         self.checked, self.g, self._operator, self.origin = checked, g, operator, origin
         self.warnings: list[str] = []
+        self.steps = 0
+        self.nodes = 0
 
     # ---- entry --------------------------------------------------------------------------------------
     def mind(self) -> MindV:
@@ -141,6 +146,9 @@ class Evaluator:
         return self._eval(d.ret, env)
 
     def _eval(self, e: Expr | Splat, env: dict[str, Any]) -> Any:
+        self.steps += 1
+        if self.steps > MAX_STEPS:
+            raise fail(f"the definition takes too long to evaluate (more than {MAX_STEPS} steps)", e.pos)
         if isinstance(e, Lit):
             return e.value
         if isinstance(e, Var):
@@ -158,6 +166,8 @@ class Evaluator:
                 if v is ME:
                     raise fail("`me` is the mind itself and cannot be listed", item.pos)
                 out.extend(v if isinstance(item, Splat) else [v])
+                if len(out) > MAX_LIST:
+                    raise fail(f"a list may hold at most {MAX_LIST} items", item.pos)
             return out
         if isinstance(e, DictE):
             out_d = {}
@@ -215,6 +225,9 @@ class Evaluator:
                 raise fail(str(exc), e.pos) from None
             if ft.kind == "env" and reserved_kind(name) is not None:
                 raise fail(f"the instance name {name!r} is reserved for the mind's {reserved_kind(name)}", e.pos)
+        self.nodes += 1
+        if self.nodes > MAX_NODES:
+            raise fail(f"too many functor applications (at most {MAX_NODES})", e.pos)
         return Node(ft.id, ft.kind, dict(sorted(kwargs.items())), deps, name, e.pos, self.origin)
 
     def _operator_of(self, arg: Any, e: Call) -> MindV:
@@ -349,8 +362,6 @@ def build_plan(m: MindV, warnings: list[str] | None = None) -> Plan:
                 [(i, names.get(id(d), d)) for i, d in n.deps],
             )
             if same and other.origin != n.origin:  # added by the mind, later enabled by the operator too: one member
-                where = f"{other.where()} and {n.where()}"
-                warnings.append(f"{name!r} is in the mind twice, identically ({where}); kept once")
                 continue
             raise fail(
                 f"two instances are named {name!r} ({other.where()} and {n.where()}); "
@@ -365,7 +376,7 @@ def build_plan(m: MindV, warnings: list[str] | None = None) -> Plan:
             users = [names[id(n)] for n in order if any(d is by_name[name] for _, d in n.deps)]
             why = f": {', '.join(users)} depends on it" if users else " (it is added again)"
             raise fail(f"cannot remove {name!r}{why}", at)
-    selfs = [names[id(n)] for n in order if any(d is ME for _, d in n.deps)]
+    selfs = [name for name, n in by_name.items() if any(d is ME for _, d in n.deps)]
     if len(selfs) > 1:  # none: a mind its operator gave no design environment (the fixed point is trivial)
         raise fail(f"a mind has at most one design(me), the fixed point (found: {', '.join(selfs)})", m.pos)
     members: dict[str, Member] = {}
