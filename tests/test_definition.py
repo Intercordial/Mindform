@@ -1,0 +1,357 @@
+"""R2: the definition language — syntax, types, evaluation to a plan, the store (docs/design/R2.md §2–4, §9)."""
+
+import json
+
+import pytest
+
+from mindform.definition.check import Globals, check
+from mindform.definition.eval import evaluate, operator_from
+from mindform.definition.store import INITIAL, DefinitionStore, blob_ref
+from mindform.definition.syntax import DefinitionError, parse
+from mindform.definition.types import FnParam, FnT, ListT, ModT, ParamSpec, sub
+from mindform.module import Requirement
+
+ENV = [("env", 1)]
+# (id, kind, requires, provides): a small catalog shaped like the real one
+ROWS = [
+    ("time", "env", (), ENV),
+    ("user", "env", (), ENV),
+    ("self", "env", (), ENV),
+    ("library", "env", (), ENV),
+    ("board", "env", (), ENV),
+    ("identity", "env", (), [("env", 1), ("identity", 1)]),
+    ("social", "env", (Requirement("identity", 1),), ENV),
+    ("xirang", "env", (Requirement("identity", 1), Requirement("kernel.events", 1, optional=True)), ENV),
+    ("design", "env", (Requirement("mind", 1), Requirement("context", 1)), ENV),
+    (
+        "organizer",
+        "organizer",
+        (Requirement("kernel.services", 1), Requirement("env", 1, many=True)),
+        [("organizer", 1)],
+    ),
+    ("meta", "codec", (), [("codec", 1)]),
+    ("anthropic", "llm", (), [("llm", 1)]),
+    ("router", "router", (Requirement("llm", 1, many=True),), [("router", 1)]),
+    (
+        "harness",
+        "harness",
+        (Requirement("kernel.services", 1), Requirement("organizer", 1), Requirement("codec", 1)),
+        [("harness", 1)],
+    ),
+]
+KERNEL = [("kernel.events", 1), ("kernel.services", 1), ("context", 1), ("mind", 1)]
+PARAMS = {
+    "time": {
+        "heartbeat_seconds": ParamSpec("heartbeat_seconds", "int", 600, 60, 3600, tunable=True),
+        "active_every": ParamSpec("active_every", "int", 3, 0, 12, tunable=True),
+    },
+    "anthropic": {"model": ParamSpec("model", "str")},
+    "organizer": {"policy": ParamSpec("policy", "str")},
+}
+G = Globals.build(ROWS, KERNEL, PARAMS)
+OPERATOR = """
+def mind(me: Mind) -> Mind:
+    return compose(
+        envs=[time(), user(), self(), identity(), social(), design(me)],
+        organizer=organizer(),
+        harness=harness(),
+        llm={"interactive": anthropic(model="claude-sonnet-5-5"), "background": anthropic(model="claude-haiku-5-5")},
+    )
+"""
+OP = operator_from(check(parse(OPERATOR), G), G)
+H = "sha256:" + "ab" * 32
+
+
+def plan(src: str):
+    return evaluate(check(parse(src), G), G, OP)
+
+
+def refused(src: str) -> str:
+    with pytest.raises(DefinitionError) as e:
+        plan(src)
+    return str(e.value)
+
+
+HIGHER_ORDER = f"""
+def with_id(f: Fn[Identity, Env], idn: Identity) -> list[Env]:
+    \"\"\"The social environment and one more environment on the same identity.\"\"\"
+    return [social(idn), f(idn)]
+
+def mind(me: Mind) -> Mind:
+    idn = identity()
+    return compose(
+        envs=[time(heartbeat_seconds=900), user(), self(), library(), idn, *with_id(xirang, idn), design(me)],
+        organizer=organizer(policy=blob("{H}")),
+        harness=harness(),
+        llm={{"interactive": anthropic(model="claude-sonnet-5-5"), "background": anthropic(model="claude-haiku-5-5")}},
+    )
+"""
+
+
+# ---- syntax ------------------------------------------------------------------------------------------------
+@pytest.mark.spec("D-1")
+def test_canonical_form_is_deterministic_and_idempotent():
+    a = parse(HIGHER_ORDER)
+    b = parse(HIGHER_ORDER.replace("    return [social(idn), f(idn)]", "    return [social(idn), f(idn)]  # note"))
+    assert a.source == b.source  # comments dropped, docstrings kept
+    assert '"""The social environment' in a.source
+    assert parse(a.source).source == a.source
+
+
+@pytest.mark.spec("D-1")
+@pytest.mark.parametrize(
+    "src, says",
+    [
+        ("x = 1", "only `def` is allowed"),
+        ("import os\ndef mind(me: Mind) -> Mind:\n    return operator(me)", "an import"),
+        ("def mind(me) -> Mind:\n    return operator(me)", "needs a type"),
+        ("def mind(me: Mind):\n    return operator(me)", "needs a result type"),
+        ("def f(a: Env) -> Env:\n    return a", "the last def must be `mind`"),
+        ("def mind(me: Mind) -> Mind:\n    for x in y:\n        pass\n    return me", "a loop"),
+        ("def mind(me: Mind) -> Mind:\n    return me if me else me", "a conditional expression"),
+        ("def mind(me: Mind) -> Mind:\n    return me.organizer", "an attribute access"),
+        ("def mind(me: Mind) -> Mind:\n    return (lambda: me)()", "only a name can be called"),
+        ("def mind(me: Mind) -> Mind:\n    return f(*xs)", "`*` is not allowed in a call"),
+        ("def mind(me: Mind = 1) -> Mind:\n    return me", "no defaults"),
+        ("def mind(me: Mind) -> Mind:\n    a = 1\n    a = 2\n    return me", "every name is bound once"),
+        ("def mind(me: Mind) -> Mind:\n    def g(x: Env) -> Env:\n        return x\n    return me", "a nested def"),
+        ("@d\ndef mind(me: Mind) -> Mind:\n    return me", "decorators"),
+        ("def mind(me: Mind) -> Mind:\n    return __import__('os')", "underscore"),
+        ("def mind(me: Mind) -> Mind:\n    return {1: me}", "keys must be strings"),
+        ("def mind(me: Mind) -> list:\n    return me", "needs type arguments"),
+    ],
+)
+def test_syntax_outside_the_subset_is_refused_with_a_position(src, says):
+    with pytest.raises(DefinitionError) as e:
+        parse(src)
+    assert says in str(e.value)
+    assert str(e.value).startswith("line ")
+
+
+def test_size_limits():
+    with pytest.raises(DefinitionError, match="too long"):
+        parse("def mind(me: Mind) -> Mind:\n    return operator(me)\n" + "#" * 20_001)
+    defs = "".join(f"def f{i}(m: Mind) -> Mind:\n    return m\n\n" for i in range(40))
+    with pytest.raises(DefinitionError, match="too many defs"):
+        parse(defs + "def mind(me: Mind) -> Mind:\n    return operator(me)")
+
+
+# ---- types -------------------------------------------------------------------------------------------------
+@pytest.mark.spec("D-2")
+def test_functor_types_derive_from_requires_and_provides():
+    show = G.names.show
+    assert show(G.functors["social"].fn()) == "Fn[[Identity], Env]"
+    assert show(G.functors["xirang"].fn()) == "Fn[[Identity], Env]"  # the optional kernel.events is implicit
+    assert show(G.functors["design"].fn()) == "Fn[[Mind], Env]"  # the mind interface is explicit; context implicit
+    assert show(G.functors["harness"].fn()) == "Fn[[], Harness]"  # kernel members' interfaces are implicit
+    assert show(G.functors["organizer"].fn()) == "Fn[[], Organizer]"  # so is a `many` requirement
+    assert show(G.functors["identity"].fn()) == "Fn[[], Identity & Env]"
+
+
+@pytest.mark.spec("D-2")
+def test_subtyping_width_variance():
+    ident_env = ModT(frozenset({("identity", 1), ("env", 1)}))
+    env = ModT(frozenset({("env", 1)}))
+    ident = ModT(frozenset({("identity", 1)}))
+    assert sub(ident_env, env) and sub(ident_env, ident) and not sub(env, ident_env)
+    assert sub(ListT(ident_env), ListT(env))
+    takes_ident = FnT((FnParam(ident),), env)
+    takes_both = FnT((FnParam(ident_env),), env)
+    assert sub(takes_ident, takes_both)  # contravariant in the parameter
+    assert not sub(takes_both, takes_ident)
+    assert sub(FnT((FnParam(ident),), ident_env), takes_ident)  # covariant in the result
+    assert not sub(FnT((), env), takes_ident)  # a functor taking nothing is not one taking an identity
+
+
+@pytest.mark.spec("D-2")
+def test_higher_order_program_type_checks():
+    c = check(parse(HIGHER_ORDER), G)
+    assert G.names.show(c.types["with_id"]) == "Fn[[Fn[[Identity], Env], Identity], list[Env]]"
+    assert G.names.show(c.types["mind"]) == "Fn[[Mind], Mind]"
+
+
+SHORT = 'def mind(me: Mind) -> Mind:\n    return extend(operator(me), add=[library()], tune={"time.active_every": 2})'
+
+
+@pytest.mark.spec("D-2")
+@pytest.mark.parametrize(
+    "src, says",
+    [
+        (SHORT.replace("library()", 'social("x")'), "line 2, col 45: `social`(arg 1): expected Identity, got str"),
+        (HIGHER_ORDER.replace("[social(idn), f(idn)]", "[idn, social(idn)]"), "returns list[Module]"),
+        (HIGHER_ORDER.replace("with_id(xirang, idn)", "with_id(time, idn)"), "expected Fn[[Identity], Env]"),
+        (SHORT.replace("library()", 'time(network="x")'), "`time` has no parameter `network` you can set"),
+        (SHORT.replace("library()", 'time(heartbeat_seconds="x")'), "expected int, got str"),
+        (SHORT.replace("library()", "design(library())"), "`design`(arg 1): expected Mind, got Env"),
+        (SHORT.replace("library()", "me"), "expected list[Env], got list[Mind]"),
+        ("def mind(me: Env) -> Mind:\n    return operator(me)", "expected Mind, got Env"),
+        ("def mind(me: Mind) -> Env:\n    return library()", "the entry must read"),
+        ("def mind(me: Mind) -> Mind:\n    return compose(envs=[design(me)])", "`compose` needs organizer="),
+        ("def mind(me: Mind) -> Mind:\n    return extend(operator(me), add=[gizmo()])", "unknown functor `gizmo`"),
+        ("def mind(me: Mind) -> Mind:\n    x: Gizmo = 1\n    return me", "inside a def only"),
+        ("def f(m: Gizmo) -> Mind:\n    return m\n\ndef mind(me: Mind) -> Mind:\n    return f(me)", "unknown type"),
+        (SHORT.replace("library()", 'library(name="b", model=1)'), "no parameter `model`"),
+        (SHORT.replace("operator(me), ", "operator(me), harness=organizer(), "), "expected Harness, got Organizer"),
+    ],
+)
+def test_type_errors_name_the_position(src, says):
+    with pytest.raises(DefinitionError) as e:
+        check(parse(src), G)
+    assert says in str(e.value)
+
+
+@pytest.mark.spec("D-3")
+def test_no_recursion():
+    with pytest.raises(DefinitionError, match="cannot call itself"):
+        check(parse("def f(m: Mind) -> Mind:\n    return f(m)\n\ndef mind(me: Mind) -> Mind:\n    return f(me)"), G)
+    later = "def f(m: Mind) -> Mind:\n    return g(m)\n\ndef g(m: Mind) -> Mind:\n    return m\n\n"
+    with pytest.raises(DefinitionError, match="unknown functor `g`"):
+        check(parse(later + "def mind(me: Mind) -> Mind:\n    return f(me)"), G)
+    with pytest.raises(DefinitionError, match="already a functor"):
+        check(parse("def social(m: Mind) -> Mind:\n    return m\n\ndef mind(me: Mind) -> Mind:\n    return me"), G)
+
+
+# ---- evaluation ---------------------------------------------------------------------------------------------
+@pytest.mark.spec("D-4")
+def test_initial_design_is_the_operator_design():
+    p = plan(INITIAL)
+    assert p.envs() == ["design", "identity", "self", "social", "time", "user"]
+    assert p.members["design"].binds == {"mind": "kernel"}
+    assert p.routes == {"interactive": "llm_interactive", "background": "llm_background"}
+    assert p.to_json() == plan("def mind(me: Mind) -> Mind:\n    return extend(operator(me))").to_json()
+
+
+@pytest.mark.spec("D-4")
+def test_sharing_is_reference_and_application_is_generative():
+    p = plan(HIGHER_ORDER)
+    assert p.members["social"].binds == {"identity": "identity"}
+    assert p.members["xirang"].binds == {"identity": "identity"}
+    assert p.members["organizer"].args == {"policy": H}
+    assert p.members["time"].args == {"heartbeat_seconds": 900}
+    twice = HIGHER_ORDER.replace("*with_id(xirang, idn)", "*with_id(social, idn)")
+    assert "two instances are named 'social'" in refused(twice)  # two applications, two instances
+    named = twice.replace("return [social(idn), f(idn)]", 'return [social(idn), f(idn, name="social_b")]')
+    p2 = plan(named)
+    assert p2.members["social_b"].functor == "social" and p2.members["social_b"].binds == {"identity": "identity"}
+
+
+@pytest.mark.spec("D-4")
+def test_an_argument_joins_the_mind_and_implicit_requirements_stay_open():
+    p = plan('def mind(me: Mind) -> Mind:\n    return extend(operator(me), add=[xirang(identity(name="id2"))])')
+    assert p.members["xirang"].binds == {"identity": "id2"}
+    assert "id2" in p.envs()  # the argument is a member though it was not listed
+    assert plan(SHORT).members["library"].binds == {}  # social() in the operator design: resolved by interface later
+
+
+@pytest.mark.spec("D-4")
+def test_shared_llm_backend_is_one_member():
+    src = HIGHER_ORDER.replace(
+        'llm={"interactive": anthropic(model="claude-sonnet-5-5"), "background": anthropic(model="claude-haiku-5-5")}',
+        'llm={"interactive": a, "background": a}',
+    ).replace("    idn = identity()\n", '    idn = identity()\n    a = anthropic(model="claude-haiku-5-5")\n')
+    p = plan(src)
+    assert p.routes == {"interactive": "llm", "background": "llm"}
+    assert [n for n, m in p.members.items() if m.kind == "llm"] == ["llm"]
+
+
+@pytest.mark.spec("D-4")
+def test_extend_is_a_functional_update():
+    p = plan(
+        "def mind(me: Mind) -> Mind:\n"
+        '    return extend(operator(me), add=[library()], remove=["social"], tune={"time.active_every": 2},\n'
+        '                  params={"interactive": {"effort": "low"}})'
+    )
+    assert "library" in p.envs() and "social" not in p.envs()
+    assert p.members["time"].args == {"active_every": 2}
+    assert p.params == {"interactive": {"effort": "low"}}
+    w = plan('def mind(me: Mind) -> Mind:\n    return extend(operator(me), remove=["board"], tune={"gizmo.x": 1})')
+    assert any("no environment 'board'" in x for x in w.warnings)
+    assert any("no instance 'gizmo'" in x for x in w.warnings)
+    inner = 'extend(operator(me), add=[xirang(identity(name="i2"))])'
+    dep = f'def mind(me: Mind) -> Mind:\n    return extend({inner}, remove=["i2"])'
+    assert "cannot remove 'i2': xirang depends on it" in refused(dep)
+
+
+def test_two_programs_with_the_same_plan_are_the_same_design():
+    a = plan(SHORT)
+    b = plan(
+        "def add_library(m: Mind) -> Mind:\n"
+        '    return extend(m, add=[library()], tune={"time.active_every": 2})\n\n'
+        "def mind(me: Mind) -> Mind:\n    return add_library(operator(me))"
+    )
+    assert a.to_json() == b.to_json()
+    json.loads(a.to_json())
+
+
+@pytest.mark.spec("D-5")
+@pytest.mark.parametrize(
+    "src, says",
+    [
+        (
+            'def mind(me: Mind) -> Mind:\n    return extend(operator(me), add=[design(me, name="d2")])',
+            "exactly one design(me)",
+        ),
+        ('def mind(me: Mind) -> Mind:\n    return extend(operator(me), remove=["design"])', "found: none"),
+        ("def mind(me: Mind) -> Mind:\n    return extend(me, add=[library()])", "`me` is the mind itself"),
+        (
+            "def mind(me: Mind) -> Mind:\n    return extend(operator(me), add=[design(operator(me), name='d2')])",
+            "takes `me`, the mind itself",
+        ),
+        ("def mind(me: Mind) -> Mind:\n    return operator(operator(me))", "write `operator(me)`"),
+    ],
+)
+def test_me_is_only_the_fixed_point(src, says):
+    assert says in refused(src)
+
+
+def test_whole_mind_errors_point_at_the_users_call_and_label_operator_positions():
+    msg = refused("def mind(me: Mind) -> Mind:\n    return extend(operator(me), add=[social()])")
+    assert msg.startswith("line 2, col 12:")
+    assert "of the operator's design" in msg
+    assert "reserved for the mind's harness" in refused(SHORT.replace("library()", 'library(name="harness")'))
+    assert 'blob("sha256:<64' in refused(
+        SHORT.replace("library()", "library()], organizer=organizer(policy=blob('x')), add=[")
+    )
+
+
+# ---- the store ----------------------------------------------------------------------------------------------
+def test_store_versions_blobs_and_pointer(tmp_path):
+    s = DefinitionStore(tmp_path)
+    assert s.versions() == [] and s.current() == 0 and s.source(0) == INITIAL
+    ref = s.put_blob("[segments]\n")
+    assert ref == blob_ref("[segments]\n") and s.blob(ref) == "[segments]\n"
+    n = s.save(SHORT, "read more", parent=0)
+    assert n == 1 and s.current() == 1 and s.source(1) == parse(SHORT).source
+    assert s.meta(1) == {"version": 1, "reason": "read more", "parent": 0}
+    (s.blobs / ref.removeprefix("sha256:")).write_text("tampered", encoding="utf-8")
+    with pytest.raises(DefinitionError, match="damaged"):
+        s.blob(ref)
+    with pytest.raises(DefinitionError, match="no design version 7"):
+        s.source(7)
+
+
+def test_old_genomes_read_as_programs(tmp_path):
+    g = tmp_path / "genome"
+    g.mkdir()
+    (g / "v1.toml").write_text(
+        'version = 1\ncodec = "native"\nreason = "more books"\n'
+        '[envs]\nadded = ["library", "social_b"]\nremoved = ["board"]\n[tunables]\n"time.active_every" = 2\n',
+        encoding="utf-8",
+    )
+    (g / "v1.organizer.toml").write_text("[segments]\n", encoding="utf-8")
+    (g / "current").write_text("1", encoding="utf-8")
+    s = DefinitionStore(tmp_path, functor_of=lambda n: "social" if n == "social_b" else n)
+    assert s.current() == 1 and s.meta(1)["reason"] == "more books"
+    src = s.source(1)
+    ref = blob_ref("[segments]\n")
+    assert (
+        src
+        == parse(
+            "def mind(me: Mind) -> Mind:\n"
+            f"    return extend(operator(me), add=[library(), social(name='social_b')], remove=['board'],"
+            f" tune={{'time.active_every': 2}}, organizer=organizer(policy=blob('{ref}')))"
+        ).source
+    )
+    assert s.has_blob(ref)
+    p = plan(src)
+    assert {"library", "social_b"} <= set(p.envs()) and p.members["time"].args == {"active_every": 2}
