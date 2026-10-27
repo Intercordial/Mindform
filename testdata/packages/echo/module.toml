@@ -1,0 +1,27 @@
+# A module package run out of process: the fixture of tests/test_modhost.py (the host protocol, trust capping,
+# tunables, a crash on demand).
+id = "echo"
+version = "0.1.0"
+kind = "env"
+entry = "mindform_echo:EchoEnv"
+make = "mindform_echo:make"
+description = "Repeats what it is told; emits what it is asked to; crashes when told to."
+author = "tests"
+licence = "MIT"
+
+[config]
+prefix = { type = "string", default = "", description = "put before every echo" }
+
+[services]
+needs = []
+
+[capabilities]
+needs = []
+
+[host]
+out_of_process = true
+trust = "system"
+
+[signature]
+provides = [{ name = "env", version = 1 }]
+requires = []

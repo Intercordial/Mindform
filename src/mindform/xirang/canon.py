@@ -36,6 +36,8 @@ PURPOSES = frozenset(
         "denylist",
         "asset",
         "probe",
+        "module_package",  # an author over a module package's manifest (modpkg.py)
+        "module_index",  # a publisher over a module index
     }
 )
 MAX_DEPTH = 32

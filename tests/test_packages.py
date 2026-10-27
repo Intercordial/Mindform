@@ -58,6 +58,7 @@ def _copy_package(src: Path, dst: Path, pid: str, *, python: str | None = None) 
 
 
 # ---- the manifest ------------------------------------------------------------------------------------------
+@pytest.mark.spec("S-9")
 def test_manifest_parses_every_field_and_serializes_deterministically():
     m = parse_manifest((HELLO / "module.toml").read_text(encoding="utf-8"))
     assert m.id == "hello" and m.version == "0.1.0" and m.kind == "env" and m.entry == "mindform_hello:HelloEnv"
@@ -120,6 +121,7 @@ def test_known_sets():
 
 
 # ---- loading one package ------------------------------------------------------------------------------------
+@pytest.mark.spec("S-9")
 def test_load_package_imports_reconciles_and_resolves_make(home):
     f = load_package(HELLO)
     assert f.id == "hello" and f.kind == "env" and f.origin == str(HELLO) and f.config == ("greeting",)
@@ -149,6 +151,7 @@ def test_load_package_falls_back_to_from_args_then_to_the_bare_class(tmp_path):
     assert load_package(pkg).make(None).name == "fb"
 
 
+@pytest.mark.spec("S-9")
 def test_load_package_refusals(tmp_path):
     with pytest.raises(PackageError, match="\\[signature\\] requires \\(identity v1\\) but the class requires \\(\\)"):
         load_package(PACKAGES / "badsig")
@@ -182,6 +185,7 @@ def test_load_package_refusals(tmp_path):
 
 
 # ---- the capability policy ---------------------------------------------------------------------------------
+@pytest.mark.spec("S-10")
 def test_allowed_toml_policy(tmp_path):
     pkg = _copy_package(PACKAGES / "greedy", tmp_path / "greedy", "greedy")
     assert allowed_of(pkg) == ()
@@ -201,6 +205,7 @@ def test_allowed_toml_policy(tmp_path):
 
 
 # ---- the catalog --------------------------------------------------------------------------------------------
+@pytest.mark.spec("S-10")
 def test_catalog_load_order_no_shadowing_and_isolation(tmp_path, monkeypatch):
     cat = Catalog(BUILTINS.functors())
     board_clone = _copy_package(HELLO, tmp_path / "board", "board", python="mindform_boardclone")
@@ -235,6 +240,7 @@ def test_catalog_load_order_no_shadowing_and_isolation(tmp_path, monkeypatch):
     assert reports[0].to_dict()["manifest"]["version"] == "0.1.0"
 
 
+@pytest.mark.spec("S-10")
 def test_assembly_catalog_reads_var_modules_and_minds_use_it(home, tmp_path, monkeypatch):
     modules = tmp_path / "modules"
     modules.mkdir()
@@ -276,6 +282,7 @@ def test_manifest_of_a_builtin_is_a_valid_starting_point():
 
 
 # ---- module check -------------------------------------------------------------------------------------------
+@pytest.mark.spec("S-11")
 def test_check_package_passes_every_level_for_hello():
     result = check_package(HELLO, catalog=Catalog(BUILTINS.functors()), tests=True)
     assert result.ok and result.id == "hello"
@@ -293,6 +300,7 @@ def test_check_package_passes_every_level_for_hello():
     assert without.ok and without.levels[4].ok is None  # tests not run
 
 
+@pytest.mark.spec("S-11")
 def test_check_package_stops_at_the_failing_level(tmp_path):
     cat = Catalog(BUILTINS.functors())
     r = check_package(PACKAGES / "badsig", catalog=cat)
@@ -345,7 +353,8 @@ def test_cli_module_list_check_manifest(tmp_path, capsys, monkeypatch):
     assert by_id["hello"]["status"] == "loaded" and by_id["hello"]["origin"] == str(modules / "hello")
     assert by_id["greedy"]["status"] == "refused" and by_id["greedy"]["capabilities"] == ["network"]
     assert by_id["board"]["status"] == "builtin" and by_id["board"]["signer"] is None
-    assert set(rows[0]) == {"id", "version", "kind", "origin", "signer", "capabilities", "allowed", "status", "reason"}
+    assert set(rows[0]) == {"id", "version", "kind", "origin", "signer", "capabilities", "allowed", "host", "status",
+                            "reason"}  # fmt: skip
     assert main(["module", "check", "hello"]) == 0  # a loaded package by id
     assert "hello: ok" in capsys.readouterr().out
     assert main(["module", "check", str(PACKAGES / "badsig"), "--json"]) == 1

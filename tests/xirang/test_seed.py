@@ -93,6 +93,7 @@ def test_keys_are_kept_and_their_capabilities_scoped(tmp_path):
     assert owner.holder.purposes == {"record", "grant", "snapshot", "element", "kind", "asset"}
     assert owner.operator.purposes == {"cert", "record"}
     assert owner.viewer.purposes == {"action", "session"}
+    assert owner.modules.purposes == {"module_package", "module_index"}
     assert seed.prober_signer(signer).purposes == {"session", "record"}
 
 
@@ -102,6 +103,21 @@ async def test_snapshot_signing_is_not_the_stewards_power(tmp_path):
         await canon.sign(owner.steward, "snapshot", {"x": 1})
     with pytest.raises(PermissionError):
         await canon.sign(owner.viewer, "record", {"x": 1})
+
+
+async def test_module_signatures_are_their_own_domain(tmp_path):  # M11: module_package / module_index
+    owner = seed.owner_signers(seed.load_key(tmp_path / "keystore"))
+    doc = {"files": [], "author": owner.key}
+    sig = await canon.sign(owner.modules, "module_package", doc)
+    assert canon.check(owner.key, "module_package", doc, sig)
+    assert not canon.check(owner.key, "module_index", doc, sig)  # the same bytes, another purpose
+    assert not canon.check(owner.key, "asset", doc, sig)
+    with pytest.raises(PermissionError):  # the modules capability signs nothing else
+        await canon.sign(owner.modules, "asset", doc)
+    with pytest.raises(PermissionError):  # and no other owner capability signs packages or indexes
+        await canon.sign(owner.holder, "module_package", doc)
+    with pytest.raises(PermissionError):
+        await canon.sign(owner.steward, "module_index", doc)
 
 
 async def test_the_deployment_is_idempotent_across_restarts(tmp_path):  # X-11

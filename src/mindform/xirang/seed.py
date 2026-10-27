@@ -118,6 +118,7 @@ class OwnerSigners:
     holder: ScopedSigner  # record, grant, snapshot, element, kind, asset: the land of (0, 0) and (1, 0)
     operator: ScopedSigner  # cert, record: the minds' certificates and their certify records
     viewer: ScopedSigner  # action, session: the owner's window (the Gateway signs for the owner's viewer [X-8])
+    modules: ScopedSigner  # module_package, module_index: the module packages the owner publishes (modpkg.py)
 
 
 def owner_signers(signer: Signer) -> OwnerSigners:
@@ -130,6 +131,7 @@ def owner_signers(signer: Signer) -> OwnerSigners:
         holder=scoped("holder", "record", "grant", "snapshot", "element", "kind", "asset"),
         operator=scoped("operator", "cert", "record"),
         viewer=scoped("viewer", "action", "session"),
+        modules=scoped("modules", "module_package", "module_index"),
     )
 
 

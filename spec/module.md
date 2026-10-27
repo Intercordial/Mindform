@@ -94,3 +94,74 @@ The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
   levels: the functor catalog (types) and the current composition (instances
   with their bindings, start order, full signatures and genome version). The
   same configuration and genome give byte-identical output.
+
+## Packages, loading, checking, distribution and remote modules (M11)
+
+A **module package** is a directory: the manifest `module.toml`, the Python
+package its `entry` points into and, optionally, the package's own `tests/`.
+Builtin functors have no manifest; `mindform module manifest <id>` generates one
+from any registered functor as the starting point of a package. The operator's
+packages live in `var/modules/<id>/` (a house-level directory) or behind the
+entry-point group `mindform.modules`; `mindform module list | check | manifest |
+publish | install` are the commands over them.
+
+- **[S-9]** A module package is a manifest plus files. The manifest declares
+  the functor's id, semantic version, kind, entry (and optional `make`), the
+  configuration keys it reads, the house services it takes, the capabilities
+  it needs (`network`, `subprocess`, `docker`, `files`), how it is hosted, and
+  a required `[signature]` table restating the result class's static signature
+  (provides and requires), so a tool can read a package's type without
+  importing Python. Loading imports the entry, requires a `Module` subclass of
+  the declared kind, and refuses the package when the restatement differs from
+  `cls.static_signature()`.
+- **[S-10]** The catalog is the builtins plus the sources loaded in a fixed
+  order — builtins, then entry points, then `var/modules/` — and a later source
+  never shadows an earlier one: a functor id already registered is refused.
+  Every functor records its origin (`builtin`, a package path or an entry
+  point) and its manifest. A package that needs capabilities beyond those the
+  operator allowed (`allowed.toml` next to the package, plus the operator's
+  `--allow`) is not registered but reported, and one package's failure (any
+  exception) is a `LoadReport` that affects neither the other sources nor the
+  start of a mind.
+- **[S-11]** `mindform module check <id | path>` checks a package level by
+  level and stops at the first failure: (1) manifest — fields, semver, kind,
+  an id free in the catalog, the declared against the allowed capabilities;
+  (2) import — the entry imports, the class has the declared kind, and the
+  functor applied to inert arguments builds an instance of it (inertness by
+  convention; the configuration keys it reads are recorded); (3) signature —
+  the restatement equals the static signature; (4) composition — a static
+  check and an instance-level dry run next to the pinned kernel (time, user,
+  self, design and the kernel members); (5) tests — the package's own
+  `tests/` under pytest in a subprocess, only on request. The result is data
+  with a text form.
+- **[S-12]** Distribution: `mindform module publish` archives a package
+  addressed by the hash of its `package.json` listing (paths, sizes, sha256,
+  the manifest, the author's key), which the author signs with purpose
+  `module_package`; the index (`index.json`) is signed by its publisher with
+  purpose `module_index`. `mindform module install` accepts only publishers in
+  the operator's trusted list (`var/modules/trusted.toml`, by default the
+  owner's key alone), verifies the index signature, the archive's hash and the
+  author's signature before unpacking, imports and executes nothing before
+  verification, writes `allowed.toml` from the operator's choice and then runs
+  check levels 1–4; a failure at any step leaves no file behind.
+- **[S-13]** An out-of-process module (`[host] out_of_process = true`) has the
+  type its manifest's `[signature]` restates (the mind never imports its class)
+  and in v1 may have no requirements. It exchanges signature, actions,
+  observations, instructions and perceptions with the mind only through the
+  module host protocol — JSON lines over the child process's stdio: `start`,
+  `signature`, `instructions`, `observe`, `act`, `tune`, `stop` from the mind,
+  each carrying `now`; `reply` and `emit` from the module — and a perception
+  it emits carries a trust no higher than the manifest declares (default
+  `system`), never `owner`. The child's failure becomes an error result of
+  the action or stops that member, and never stops the mind.
+- **[S-14]** The report has a schema 2: the catalog with every functor's
+  origin, the packages' load reports, the house services and, per mind, the
+  composition, its static plan with the explicit binds, the genome and
+  `genomes` — the static plan of every stored genome version (version 0 the
+  initial design), nothing instantiated; the same configuration and genomes
+  give byte-identical output, and one mind's failure is reported in its place.
+  The static resolution of the tool's client-side engine and of the reference
+  implementation agree verbatim on a shared golden set
+  (`testdata/modules_golden.json`, generated from Python and read by both the
+  Python and the node tests) that covers every error kind (`name`, `reserved`,
+  `missing`, `ambiguous`, `version`, `bind`, `cycle`) and the binding forms.

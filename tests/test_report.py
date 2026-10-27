@@ -211,7 +211,8 @@ def test_the_sample_fixture_matches_the_prefab():
     assert [g["version"] for g in sample["minds"]["sora"]["genomes"]] == [0]
 
 
-# ---- schema 2 (design M11 §1.1; the spec statement [S-14] and its marker come with wave W4) -----------------
+# ---- schema 2 (design M11 §1.1, [S-14]) ---------------------------------------------------------------------
+@pytest.mark.spec("S-14")
 def test_report_v2_shape_packages_and_genome_history(home, tmp_path, monkeypatch):
     modules = tmp_path / "modules"
     modules.mkdir()
@@ -237,7 +238,7 @@ def test_report_v2_shape_packages_and_genome_history(home, tmp_path, monkeypatch
     assert set(pk["hello"]) == {"id", "version", "kind", "entry", "description", "author", "licence", "capabilities",
                                 "allowed", "origin", "host", "ok", "reason"}  # fmt: skip
     assert pk["hello"]["ok"] is True and pk["hello"]["version"] == "0.1.0"
-    assert pk["hello"]["host"] == {"out_of_process": False}
+    assert pk["hello"]["host"] == {"out_of_process": False, "trust": "system"}
     assert pk["greedy"]["ok"] is False and "not allowed" in pk["greedy"]["reason"]
     assert pk["greedy"]["capabilities"] == ["network"] and pk["greedy"]["allowed"] == []
     # the mind: composition (schema 1), the static plan with binds, the genome, the history
@@ -306,6 +307,7 @@ async def test_modules_open_serves_the_page_behind_a_token(home):
 
 
 # ---- the golden set (design M11 §1.2) ----------------------------------------------------------------------
+@pytest.mark.spec("S-14")
 def test_golden_set_on_disk_is_the_generated_one():
     """`testdata/modules_golden.json` is generated from Python; regenerate deliberately with
     MINDFORM_UPDATE_GOLDEN=1 (the TypeScript engine's tests read the same file)."""
@@ -316,6 +318,7 @@ def test_golden_set_on_disk_is_the_generated_one():
     assert generated == golden_json()  # deterministic
 
 
+@pytest.mark.spec("S-14")
 def test_golden_set_covers_every_error_kind_and_the_binding_forms():
     cases = {c["name"]: c for c in golden_cases()}
     assert len(cases) == len(golden_cases())  # unique names

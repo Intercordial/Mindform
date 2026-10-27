@@ -7,7 +7,10 @@ result class's static signature, so a tool can read a package's type without imp
 package (§3) reads and validates the manifest, imports the entry, checks that the class is a `Module` of the
 declared kind and that the restated signature equals `cls.static_signature()`, applies the operator's
 capability policy (`allowed.toml` next to the package: `needs ⊆ allowed`, §4) and yields a `Functor` with its
-origin and manifest. Each result is a `LoadReport`; one package's failure never affects another.
+origin and manifest. Each result is a `LoadReport`; one package's failure never affects another. A package
+hosted out of process (`[host] out_of_process = true`, §6) is not imported here: its functor's class is a
+`RemoteEnv` subclass carrying the manifest's restated signature, and the module host checks the restatement
+against the real class in the child.
 
 Capabilities are declared and reviewed only: an in-process module cannot be confined, so the policy decides
 whether a package is registered, and the report shows what each one declared (a known limitation of M11).
@@ -40,6 +43,7 @@ __all__ = [
     "KINDS",
     "MANIFEST",
     "SERVICE_NAMES",
+    "HOST_TRUST",
     "LoadReport",
     "Manifest",
     "PackageError",
@@ -50,6 +54,7 @@ __all__ = [
     "module_entry_points",
     "package_dirs",
     "parse_manifest",
+    "remote_functor",
 ]
 
 MANIFEST = "module.toml"
@@ -59,6 +64,8 @@ KINDS = ("env", "organizer", "codec", "llm", "router", "harness")  # a package n
 CAPABILITIES = ("network", "subprocess", "docker", "files")  # files: outside the instance's state directory
 SERVICE_NAMES = ("frontends", "heartbeat", "relay", "xirang")  # the house services (`catalog.Services`)
 CONFIG_TYPES = ("string", "integer", "float", "boolean", "list", "table", "any")
+HOST_TRUST = ("system", "known", "stranger", "suspicious")  # what an out-of-process module may emit; never owner
+HOST_KEYS = ("out_of_process", "trust")
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 IMPORT_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"
@@ -87,6 +94,7 @@ class Manifest:
     services: tuple[str, ...] = ()  # `[services] needs`
     capabilities: tuple[str, ...] = ()  # `[capabilities] needs`
     out_of_process: bool = False  # `[host] out_of_process`
+    trust: str = "system"  # `[host] trust`: the ceiling of the trust its perceptions carry (out of process)
     provides: tuple[Interface, ...] = ()  # `[signature]` restated: name and version only (no protocol)
     requires: tuple[Requirement, ...] = ()
 
@@ -103,7 +111,7 @@ class Manifest:
             "config": {k: dict(sorted(v.items())) for k, v in sorted(self.config.items())},
             "services": list(self.services),
             "capabilities": list(self.capabilities),
-            "host": {"out_of_process": self.out_of_process},
+            "host": {"out_of_process": self.out_of_process, "trust": self.trust},
             "signature": {
                 "provides": [{"name": i.name, "version": i.version} for i in self.provides],
                 "requires": [r.to_dict() for r in self.requires],
@@ -125,7 +133,7 @@ def toml_form(d: dict[str, Any]) -> dict[str, Any]:
         "config": d.get("config", {}),
         "services": {"needs": list(d.get("services", []))},
         "capabilities": {"needs": list(d.get("capabilities", []))},
-        "host": dict(d.get("host", {"out_of_process": False})),
+        "host": {"out_of_process": False, "trust": "system", **dict(d.get("host", {}))},
         "signature": d["signature"],
     }
 
@@ -171,11 +179,14 @@ def manifest_from_dict(data: dict[str, Any]) -> Manifest:
     services = _needs(data.get("services", {}), "services", SERVICE_NAMES)
     capabilities = _needs(data.get("capabilities", {}), "capabilities", CAPABILITIES)
     host = data.get("host", {})
-    if set(host) - {"out_of_process"}:
-        raise PackageError(f"{MANIFEST}: [host]: unknown keys {', '.join(sorted(set(host) - {'out_of_process'}))}")
+    if set(host) - set(HOST_KEYS):
+        raise PackageError(f"{MANIFEST}: [host]: unknown keys {', '.join(sorted(set(host) - set(HOST_KEYS)))}")
     oop = host.get("out_of_process", False)
     if not isinstance(oop, bool):
         raise PackageError(f"{MANIFEST}: [host] out_of_process must be true or false")
+    trust = host.get("trust", "system")
+    if trust not in HOST_TRUST:
+        raise PackageError(f"{MANIFEST}: [host] trust {trust!r} is not one of {', '.join(HOST_TRUST)} (never owner)")
     if "signature" not in data:
         raise PackageError(
             f"{MANIFEST}: missing [signature] (provides / requires; `mindform module manifest` writes it)"
@@ -198,6 +209,7 @@ def manifest_from_dict(data: dict[str, Any]) -> Manifest:
         services=services,
         capabilities=capabilities,
         out_of_process=oop,
+        trust=trust,
         provides=provides,
         requires=requires,
     )
@@ -392,10 +404,13 @@ def load_package(package: Path | str, *, allow: Iterable[str] = (), origin: str 
             f"{manifest.id}: needs the capabilities {', '.join(refused)} the operator has not allowed "
             f"(allowed: {', '.join(allowed) or 'none'}; write them to {ALLOWED})"
         )
-    cls = entry_class(manifest, package)
-    if (why := signature_mismatch(manifest, cls)) is not None:
-        raise PackageError(f"{manifest.id}: {why}")
-    make = make_of(manifest, cls, package)
+    if manifest.out_of_process:
+        cls, make = remote_functor(manifest, package)  # nothing of the package is imported here
+    else:
+        cls = entry_class(manifest, package)
+        if (why := signature_mismatch(manifest, cls)) is not None:
+            raise PackageError(f"{manifest.id}: {why}")
+        make = make_of(manifest, cls, package)
     return Functor(
         manifest.id,
         cls,
@@ -405,6 +420,41 @@ def load_package(package: Path | str, *, allow: Iterable[str] = (), origin: str 
         origin=origin or str(package),
         manifest={**manifest.to_dict(), "allowed": list(allowed)},
     )
+
+
+def remote_functor(manifest: Manifest, package: Path) -> tuple[type[Module], Callable[[Args], Module]]:
+    """The class and constructor of a package hosted out of process (design §6): a `RemoteEnv` subclass whose
+    static signature is the manifest's restatement, and a `make` that proxies the package directory. In v1 only
+    environments without requirements can be hosted (a binding is an object; it cannot cross a process)."""
+    from mindform.env.remote import RemoteEnv
+
+    if manifest.kind != "env":
+        raise PackageError(f"{manifest.id}: [host] out_of_process: only environments can be hosted in v1")
+    if manifest.requires:
+        raise PackageError(
+            f"{manifest.id}: [host] out_of_process: an out-of-process module may have no requires in v1 "
+            f"(it requires {', '.join(r.name for r in manifest.requires)})"
+        )
+    cls = type(
+        f"Remote_{manifest.id}",
+        (RemoteEnv,),
+        {
+            "__module__": RemoteEnv.__module__,
+            "__doc__": manifest.description or f"The out-of-process module {manifest.id}.",
+            "name": manifest.id,
+            "provides": tuple(Interface(i.name, i.version) for i in manifest.provides),
+            "requires": (),
+        },
+    )
+    root = Path(package).resolve()
+    config = dict(manifest.config)
+    trust = manifest.trust
+
+    def make(args: Args) -> Module:
+        values = {k: args.get(k, spec.get("default")) for k, spec in sorted(config.items())}
+        return cls(root, name=args.name, config=values, trust=trust)
+
+    return cls, make
 
 
 @dataclass(frozen=True)
@@ -422,10 +472,11 @@ class LoadReport:
 
 
 def package_dirs(root: Path) -> list[Path]:
-    """The package directories under `root` (`var/modules/<id>/`): those with a manifest, by name."""
+    """The package directories under `root` (`var/modules/<id>/`): those with a manifest, by name; a dot-directory
+    (an installation in progress, `modpkg.py`) is not one."""
     if not root.is_dir():
         return []
-    return sorted(p for p in root.iterdir() if p.is_dir() and (p / MANIFEST).exists())
+    return sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".") and (p / MANIFEST).exists())
 
 
 def module_entry_points() -> list[EntryPoint]:

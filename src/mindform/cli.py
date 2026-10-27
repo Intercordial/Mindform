@@ -390,35 +390,46 @@ def cmd_module(a: argparse.Namespace) -> int:
     from mindform.assembly import catalog
     from mindform.packages import manifest_of
 
+    if a.mcmd in ("publish", "install"):
+        return _cmd_module_distribution(a)
     cat = catalog(Path(a.modules) if a.modules else None)
     if a.mcmd == "list":
+        from mindform.modpkg import signer_of
+
+        def signer(origin: str) -> str | None:
+            return signer_of(Path(origin)) if origin != "builtin" and not origin.startswith("entry_point:") else None
+
         rows = []
         for f in cat.functors():
             m = f.manifest or {}
             rows.append({
-                "id": f.id, "version": m.get("version"), "kind": f.kind, "origin": f.origin, "signer": None,
+                "id": f.id, "version": m.get("version"), "kind": f.kind, "origin": f.origin, "signer": signer(f.origin),
                 "capabilities": list(m.get("capabilities", [])), "allowed": list(m.get("allowed", [])),
+                "host": "out of process" if m.get("host", {}).get("out_of_process") else None,
                 "status": "loaded" if f.manifest is not None else "builtin", "reason": None,
             })  # fmt: skip
         for r in cat.reports:
             if not r.ok:
                 m = r.manifest or {}
                 rows.append({
-                    "id": r.id, "version": m.get("version"), "kind": m.get("kind"), "origin": r.origin, "signer": None,
+                    "id": r.id, "version": m.get("version"), "kind": m.get("kind"), "origin": r.origin,
+                    "signer": signer(r.origin),
                     "capabilities": list(m.get("capabilities", [])), "allowed": list(m.get("allowed", [])),
+                    "host": "out of process" if m.get("host", {}).get("out_of_process") else None,
                     "status": "refused", "reason": r.reason,
                 })  # fmt: skip
         if a.json:
             print(json.dumps(rows, sort_keys=True, indent=2, ensure_ascii=False))
             return 0
-        print(f"{'id':<14} {'version':<8} {'kind':<10} {'origin':<40} {'signer':<8} {'capabilities':<24} status")
+        print(f"{'id':<14} {'version':<8} {'kind':<10} {'origin':<40} {'signer':<12} {'capabilities':<24} status")
         for r in rows:
             caps = ", ".join(r["capabilities"]) or "-"
             if r["capabilities"]:
                 caps += f" / allowed: {', '.join(r['allowed']) or 'none'}"
             status = r["status"] + (f": {r['reason']}" if r["reason"] else "")
+            status += f" ({r['host']})" if r["host"] else ""
             print(f"{r['id'] or '?':<14} {r['version'] or '-':<8} {r['kind'] or '-':<10} {_short(r['origin'], 40):<40} "
-                  f"{r['signer'] or '-':<8} {caps:<24} {status}")  # fmt: skip
+                  f"{r['signer'] or '-':<12} {caps:<24} {status}")  # fmt: skip
         return 0
     if a.mcmd == "manifest":
         if a.id not in cat:
@@ -433,6 +444,36 @@ def cmd_module(a: argparse.Namespace) -> int:
         json.dumps(result.to_dict(), indent=2, ensure_ascii=False) + "\n" if a.json else render_check(result)
     )
     return 0 if result.ok else 1
+
+
+def _cmd_module_distribution(a: argparse.Namespace) -> int:
+    """`module publish <dir> --out <index dir>` and `module install <id>[@version] --index <url|path>`: the
+    signing / trusted key is the house owner's (`var/owner/keystore`, generated on first use) unless `--key`
+    names another keystore."""
+    import asyncio
+    from pathlib import Path
+
+    from mindform.modpkg import DistributionError, install, publish, trusted_keys
+    from mindform.paths import modules_dir, var_dir
+    from mindform.xirang import seed
+
+    keystore = Path(a.key) if a.key else var_dir() / "owner" / "keystore"
+    try:
+        if a.mcmd == "publish":
+            signer = seed.owner_signers(seed.load_key(keystore)).modules
+            entry = asyncio.run(publish(Path(a.package), Path(a.out), signer))
+            print(f"published {entry['id']} {entry['version']} as {entry['url']} ({entry['size']} bytes) "
+                  f"in {Path(a.out) / 'index.json'}; signed by {signer.public_key}")  # fmt: skip
+            return 0
+        modules = Path(a.modules) if a.modules else modules_dir()
+        trusted = trusted_keys(modules, lambda: seed.load_key(keystore).public_key)
+        done = asyncio.run(install(a.ref, a.index, modules=modules, trusted=trusted, allow=tuple(a.allow or [])))
+        print(f"installed {done.id} {done.version} into {done.path} (author {done.author}; "
+              f"allowed: {', '.join(done.allowed) or 'none'}); check levels 1-4 passed")  # fmt: skip
+        return 0
+    except (DistributionError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 def _short(s: str, n: int) -> str:
@@ -521,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--profile", help="llm profile (test, dev, demo, accept): picks the backend members")
     m.set_defaults(fn=cmd_modules)
 
-    mo = sub.add_parser("module", help="module packages: list, check, manifest")
+    mo = sub.add_parser("module", help="module packages: list, check, manifest, publish, install")
     mo.add_argument("--modules", metavar="DIR", help="the packages directory (default: var/modules, MINDFORM_MODULES)")
     ms = mo.add_subparsers(dest="mcmd", required=True)
     ml = ms.add_parser("list", help="every functor: id, version, kind, origin, signer, capabilities, load status")
@@ -533,6 +574,15 @@ def main(argv: list[str] | None = None) -> int:
     mc.add_argument("--json", action="store_true")
     mm = ms.add_parser("manifest", help="write a module.toml for a registered functor (the start of a package)")
     mm.add_argument("id")
+    mp = ms.add_parser("publish", help="archive a package into a signed index directory")
+    mp.add_argument("package", help="the package directory (with module.toml)")
+    mp.add_argument("--out", required=True, metavar="DIR", help="the index directory (index.json + <hash>.tar)")
+    mp.add_argument("--key", metavar="KEYSTORE", help="the signing key's keystore (default: var/owner/keystore)")
+    mi = ms.add_parser("install", help="install <id>[@version] from a signed index into the packages directory")
+    mi.add_argument("ref", metavar="ID[@VERSION]")
+    mi.add_argument("--index", required=True, metavar="URL|PATH", help="the index.json (a path or http(s) URL)")
+    mi.add_argument("--allow", action="append", metavar="CAP", help="a capability to allow (writes allowed.toml)")
+    mi.add_argument("--key", metavar="KEYSTORE", help="the owner keystore that seeds trusted.toml when it is absent")
     mo.set_defaults(fn=cmd_module)
 
     x = sub.add_parser("xirang", help="read-only views of the local Xirang deployment (var/xirang)")
