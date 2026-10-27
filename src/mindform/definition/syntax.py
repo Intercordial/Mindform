@@ -1,7 +1,7 @@
 """Syntax of the definition language (docs/design/R2.md §2.1, spec/definition.md [D-1]).
 
 A mind's design is a small program: typed `def`s in a subset of Python, parsed
-with `ast` and never executed. The last def is `def mind(me: Mind) -> Mind`,
+with `ast` and never executed. The last def is `def mind(me: Self) -> Mind`,
 of which the kernel takes the fixed point. This module turns source text into
 the language's own syntax tree (with source positions for error messages) and
 gives the canonical form a program is stored in (`ast.unparse`: deterministic,
@@ -22,7 +22,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
-MAX_SOURCE_CHARS = 20_000
+MAX_SOURCE_CHARS = 12_000  # quoted, it still fits in one meta call (20 000)
 MAX_DEFS = 32
 MAX_DEPTH = 32
 ENTRY = "mind"
@@ -172,7 +172,7 @@ class Program:
 def parse(source: str) -> Program:
     """Parse and validate a program; raises DefinitionError. The program's `source` is its canonical form."""
     if not isinstance(source, str) or not source.strip():
-        raise DefinitionError("the definition is empty: write `def mind(me: Mind) -> Mind: ...`")
+        raise DefinitionError("the definition is empty: write `def mind(me: Self) -> Mind: ...`")
     if len(source) > MAX_SOURCE_CHARS:
         raise DefinitionError(f"the definition is too long ({len(source)} characters; at most {MAX_SOURCE_CHARS})")
     try:
@@ -190,7 +190,7 @@ def parse(source: str) -> Program:
         seen[d.name] = d.pos
         defs.append(d)
     if not defs:
-        raise DefinitionError("the definition has no `def`: write `def mind(me: Mind) -> Mind: ...`")
+        raise DefinitionError("the definition has no `def`: write `def mind(me: Self) -> Mind: ...`")
     if len(defs) > MAX_DEFS:
         raise DefinitionError(f"too many defs ({len(defs)}; at most {MAX_DEFS})")
     if defs[-1].name != ENTRY:

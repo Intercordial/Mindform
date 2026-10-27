@@ -69,6 +69,7 @@ class MindV:
     params: dict[str, Any] = field(default_factory=dict)
     tune: dict[str, dict[str, Any]] = field(default_factory=dict)  # instance -> parameter -> value
     removed: dict[str, Pos] = field(default_factory=dict)
+    binds: dict[tuple[str, str], tuple[str, Pos]] = field(default_factory=dict)  # (instance, iface) -> provider
     pos: Pos = Pos(0, 0)  # the call that built this structure (errors about the whole mind point here)
 
 
@@ -184,12 +185,22 @@ class Evaluator:
 
     def _apply(self, f: FnV, args: list[Any], kwargs: dict[str, Any], e: Call) -> Any:
         if f.kind == "def":
+            if kwargs:
+                raise fail(f"`{f.name}` is a def: it takes no keyword arguments (not even name=)", e.pos)
             return self._call_def(self._defs()[f.name], args, e.pos)
         if f.kind == "operator":
             return self._operator_of(args[0], e)
         ft = self.g.functors[f.name]
+        args = list(args)
+        for i, req in enumerate(ft.positional):  # bindings written by interface name
+            if req.name in kwargs:
+                while len(args) <= i:
+                    args.append(None)
+                args[i] = kwargs.pop(req.name)
         deps: list[tuple[str, Any]] = []
         for arg, req in zip(args, ft.positional, strict=False):
+            if arg is None:
+                continue  # omitted: resolved by interface in the composition
             if req.name == SELF_INTERFACE:
                 if arg is not ME:
                     raise fail(f"`{ft.id}` takes `me`, the mind itself (the fixed point), not another mind", e.pos)
@@ -243,6 +254,7 @@ class Evaluator:
             params=_merge(base.params, kwargs.get("params") or {}),
             tune={k: dict(v) for k, v in base.tune.items()},
             removed=dict(base.removed),
+            binds=dict(base.binds),
             pos=e.pos,
         )
         for name in kwargs.get("remove") or []:
@@ -258,6 +270,11 @@ class Evaluator:
             if not dot or not inst or not param:
                 raise fail(f'tune keys are "instance.parameter", not {key!r}', e.pos)
             m.tune.setdefault(inst, {})[param] = value
+        for key, provider in (kwargs.get("bind") or {}).items():
+            inst, dot, iface = key.partition(".")
+            if not dot or not inst or not iface or not isinstance(provider, str):
+                raise fail(f'bind entries are "instance.interface": "provider instance", not {key!r}', e.pos)
+            m.binds[(inst, iface)] = (provider, e.pos)
         return m
 
 
@@ -326,6 +343,15 @@ def build_plan(m: MindV, warnings: list[str] | None = None) -> Plan:
         name = names[id(n)]
         if name in by_name and by_name[name] is not n:
             other = by_name[name]
+            same = (other.functor, other.args, [(i, names.get(id(d), d)) for i, d in other.deps]) == (
+                n.functor,
+                n.args,
+                [(i, names.get(id(d), d)) for i, d in n.deps],
+            )
+            if same and other.origin != n.origin:  # added by the mind, later enabled by the operator too: one member
+                where = f"{other.where()} and {n.where()}"
+                warnings.append(f"{name!r} is in the mind twice, identically ({where}); kept once")
+                continue
             raise fail(
                 f"two instances are named {name!r} ({other.where()} and {n.where()}); "
                 f'give one of them a name, e.g. {n.functor}(..., name="{name}_2")',
@@ -354,6 +380,18 @@ def build_plan(m: MindV, warnings: list[str] | None = None) -> Plan:
     for inst in sorted(m.tune):
         if inst not in members:
             warnings.append(f"tune: there is no instance {inst!r} (ignored)")
+    for (inst, iface), (provider, at) in sorted(m.binds.items()):
+        if inst not in members:
+            warnings.append(f"bind: there is no instance {inst!r} (ignored)")
+            continue
+        if provider not in members:
+            raise fail(f"bind {inst}.{iface}: there is no instance {provider!r}", at)
+        mem = members[inst]
+        if mem.binds.get(iface, provider) != provider:
+            raise fail(f"bind {inst}.{iface}: it is already bound to {mem.binds[iface]!r} by an argument", at)
+        members[inst] = Member(
+            mem.name, mem.functor, mem.kind, mem.args, dict(sorted({**mem.binds, iface: provider}.items())), mem.line
+        )
     route_names = {r: names[id(m.llm[r])] for r in routes}
     return Plan(members, route_names, {k: m.params[k] for k in sorted(m.params)}, tuple(warnings))
 

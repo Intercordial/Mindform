@@ -60,7 +60,12 @@ class FnT:
 
 @dataclass(frozen=True)
 class MindT:
-    pass
+    """A description of what a mind is made of: what `compose`, `extend` and `operator` return."""
+
+
+@dataclass(frozen=True)
+class SelfT:
+    """The mind itself, the fixed point: the type of `me` only. It may be passed on, never stored or returned."""
 
 
 @dataclass(frozen=True)
@@ -78,9 +83,10 @@ class Never:
     """The element type of an empty list: a subtype of everything."""
 
 
-Type = ModT | ListT | DictT | FnT | MindT | Scalar | DataT | Never
+Type = ModT | ListT | DictT | FnT | MindT | SelfT | Scalar | DataT | Never
 
 MIND = MindT()
+SELF = SelfT()
 DATA = DataT()
 NEVER = Never()
 STR, INT, FLOAT, BOOL, NONE = (Scalar(n) for n in ("str", "int", "float", "bool", "none"))
@@ -183,6 +189,8 @@ class TypeNames:
             return f"Fn[[{ps}], {self.show(t.result)}]"
         if isinstance(t, MindT):
             return "Mind"
+        if isinstance(t, SelfT):
+            return "Self"
         if isinstance(t, Scalar):
             return "None" if t.name == "none" else t.name
         if isinstance(t, DataT):
@@ -242,12 +250,26 @@ class FunctorType:
 
     def fn(self) -> FnT:
         """The functor as a value."""
-        return FnT(tuple(FnParam(param_type(r), r.optional) for r in self.positional), self.result)
+        # every parameter but the mind itself may be omitted (resolved by interface in the composition)
+        return FnT(tuple(FnParam(param_type(r), r.name != SELF_INTERFACE) for r in self.positional), self.result)
 
 
 def param_type(req: Requirement) -> Type:
     """The type of a positional parameter: the mind itself for the self interface, else the module type."""
-    return MIND if req.name == SELF_INTERFACE else ModT(frozenset({(req.name, req.version)}))
+    return SELF if req.name == SELF_INTERFACE else ModT(frozenset({(req.name, req.version)}))
+
+
+def contains_self(t: Type) -> bool:
+    """Whether a type would store `me` (a list or dict of Self) or return it."""
+    if isinstance(t, SelfT):
+        return True
+    if isinstance(t, ListT):
+        return contains_self(t.elem)
+    if isinstance(t, DictT):
+        return contains_self(t.value)
+    if isinstance(t, FnT):
+        return contains_self(t.result)
+    return False
 
 
 def explicit(req: Requirement, implicit: frozenset[str]) -> bool:

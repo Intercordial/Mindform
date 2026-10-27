@@ -26,7 +26,7 @@ from typing import Any
 from mindform.definition.syntax import DefinitionError, parse
 
 GENOME_DIR = "genome"
-INITIAL = parse("def mind(me: Mind) -> Mind:\n    return operator(me)\n").source
+INITIAL = parse("def mind(me: Self) -> Mind:\n    return operator(me)\n").source
 INITIAL_REASON = "the initial design (the operator's)"
 
 
@@ -151,7 +151,7 @@ class DefinitionStore:
         if org.exists():
             parts.append(f"organizer=organizer(policy=blob({self.put_blob(org.read_text(encoding='utf-8'))!r}))")
         body = f"extend(operator(me), {', '.join(parts)})" if parts else "operator(me)"
-        return parse(f"def mind(me: Mind) -> Mind:\n    return {body}\n").source
+        return parse(f"def mind(me: Self) -> Mind:\n    return {body}\n").source
 
     def _application(self, instance: str) -> str:
         functor = self.functor_of(instance)

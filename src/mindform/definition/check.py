@@ -39,6 +39,7 @@ from mindform.definition.types import (
     NEVER,
     NONE,
     SCALARS,
+    SELF,
     SELF_INTERFACE,
     STR,
     DictT,
@@ -50,6 +51,7 @@ from mindform.definition.types import (
     ParamSpec,
     Type,
     TypeNames,
+    contains_self,
     functor_type,
     join,
     param_type,
@@ -91,7 +93,11 @@ class Globals:
         names = TypeNames.of(interfaces)
         out = cls(names)
         for fid, kind, req, prov in table:
-            out.functors[fid] = functor_type(fid, kind, req, prov, frozenset(implicit), (params or {}).get(fid))
+            ft = functor_type(fid, kind, req, prov, frozenset(implicit), (params or {}).get(fid))
+            clash = {r.name for r in ft.positional} & {*ft.params, NAME_KW}
+            if clash:
+                raise ValueError(f"functor {fid}: parameter names clash with its interfaces: {sorted(clash)}")
+            out.functors[fid] = ft
         return out
 
     @classmethod
@@ -125,6 +131,7 @@ class Globals:
             "add": Kw(ListT(env)),
             "remove": Kw(ListT(STR)),
             "tune": Kw(DictT(DATA)),
+            "bind": Kw(DictT(STR)),
             **{k: v for k, v in parts.items() if k != "envs"},
         }
 
@@ -145,8 +152,8 @@ def check(program: Program, g: Globals) -> Checked:
             raise fail(f"`{d.name}` is already a functor; give your def another name", d.pos)
         types[d.name] = _check_def(d, types, g)
     entry = types[ENTRY]
-    if len(entry.params) != 1 or entry.params[0].type != MIND or entry.result != MIND:
-        raise fail(f"the entry must read `def {ENTRY}(me: Mind) -> Mind`", program.entry.pos)
+    if len(entry.params) != 1 or entry.params[0].type != SELF or entry.result != MIND:
+        raise fail(f"the entry must read `def {ENTRY}(me: Self) -> Mind`", program.entry.pos)
     return Checked(program, types)
 
 
@@ -154,11 +161,13 @@ def resolve(t: TypeExpr, g: Globals) -> Type:
     if isinstance(t, TName):
         if t.name == "Mind":
             return MIND
+        if t.name == "Self":
+            return SELF
         if t.name in SCALARS:
             return SCALARS[t.name]
         m = g.names.module(t.name)
         if m is None:
-            known = ", ".join(sorted([*g.names.ifaces, "Mind"]))
+            known = ", ".join(sorted([*g.names.ifaces, "Mind", "Self"]))
             raise fail(f"unknown type `{t.name}` (types: {known})", t.pos)
         return m
     if isinstance(t, TAnd):
@@ -195,6 +204,11 @@ def _check_def(d: Def, defs: dict[str, FnT], g: Globals) -> FnT:
         s.bind(p.name, t, p.pos)
         params.append(FnParam(t))
     result = resolve(d.result, g)
+    if contains_self(result):
+        raise fail(f"`{d.name}` cannot return `me` (Self): the mind itself is only passed on", d.result.pos)
+    for p, fp in zip(d.params, params, strict=True):
+        if contains_self(fp.type) and fp.type != SELF and not isinstance(fp.type, FnT):
+            raise fail(f"`{p.name}`: Self may only be a parameter's whole type", p.type.pos)
     for let in d.lets:
         s.bind(let.name, _type(let.expr, s), let.pos)
     got = _type(d.ret, s)
@@ -222,6 +236,8 @@ def _type(e: Expr | Splat, s: _Scope) -> Type:
                 t = t.elem
             else:
                 t = _type(item, s)
+            if t == SELF:
+                raise fail("`me` is the mind itself and cannot be listed", item.pos)
             j = join(elem, t)
             if j is None:
                 raise fail(f"a list mixes {g.names.show(elem)} and {g.names.show(t)}", item.pos)
@@ -231,6 +247,8 @@ def _type(e: Expr | Splat, s: _Scope) -> Type:
         value: Type = NEVER
         for key, v in e.items:
             t = _type(v, s)
+            if t == SELF:
+                raise fail("`me` is the mind itself and cannot be stored in a dictionary", v.pos)
             j = join(value, t)
             if j is None:
                 others = g.names.show(value)
@@ -251,7 +269,7 @@ def _var(e: Var, s: _Scope) -> Type:
     if e.name in g.functors:
         return g.functors[e.name].fn()
     if e.name == "operator":
-        return FnT((FnParam(MIND),), MIND)
+        return FnT((FnParam(SELF),), MIND)
     if e.name in BUILTINS:
         raise fail(f"`{e.name}` must be called: `{e.name}(...)`", e.pos)
     if e.name == s.d.name:
@@ -320,6 +338,11 @@ def _apply_functor(ft: FunctorType, e: Call, s: _Scope) -> Type:
     for i, (arg, req) in enumerate(zip(e.args, ft.positional, strict=False)):
         _arg(f"`{ft.id}`", i, _type(arg, s), param_type(req), arg.pos, g)
     allowed = {k: Kw(p.scalar()) for k, p in ft.params.items()}
+    for i, req in enumerate(ft.positional):  # a binding may also be written by its interface name
+        if req.name.isidentifier():
+            if req.name in dict(e.kwargs) and i < len(e.args):
+                raise fail(f"`{ft.id}`: {req.name} is given twice (by position and by name)", e.pos)
+            allowed[req.name] = Kw(param_type(req))
     if ft.kind not in ("llm", "organizer", "harness"):  # kernel members are named by their place in the mind
         allowed[NAME_KW] = Kw(STR)
     _kwargs(e, allowed, s, f"`{ft.id}`")
@@ -342,7 +365,7 @@ def _builtin(e: Call, s: _Scope) -> Type:
     if e.func == "operator":
         if len(e.args) != 1 or e.kwargs:
             raise fail("write `operator(me)`", e.pos)
-        _arg("`operator`", 0, _type(e.args[0], s), MIND, e.args[0].pos, g)
+        _arg("`operator`", 0, _type(e.args[0], s), SELF, e.args[0].pos, g)
         return MIND
     if len(e.args) != 1 or e.kwargs or not isinstance(e.args[0], Lit) or not isinstance(e.args[0].value, str):
         raise fail('write `blob("sha256:<hash>")` with the hash as a string literal', e.pos)

@@ -1,10 +1,10 @@
 # The definition language: a mind as the fixed point of its definition
 
 ```
-type     τ ::= I | τ & τ | list[τ] | dict[str, τ] | Fn[[τ, …], τ] | Mind | str | int | float | bool
+type     τ ::= I | τ & τ | list[τ] | dict[str, τ] | Fn[[τ, …], τ] | Mind | Self | str | int | float | bool
 def      D ::= def f(x: τ, …) -> τ:  (x = e)*  return e
-program  P ::= D*  ending with  def mind(me: Mind) -> Mind
-Mind       = fix(mind)
+program  P ::= D*  ending with  def mind(me: Self) -> Mind
+the mind = fix(mind)       mind : Fn[Self, Mind]
 ```
 
 A mind's design is a program. Its last def, `mind`, says what the mind is
@@ -57,8 +57,9 @@ organizer policy).
   explicit binding and a member of the mind; an omitted requirement is
   resolved by interface in the composition ([S-3]). Two programs with the
   same plan are the same design.
-- **[D-5]** `me` is the mind itself and is opaque: it may only be passed on,
-  to `design` (the fixed point) and to `operator`. A mind has exactly one
-  member bound to `me`, the design environment; a design that has none, has
-  two, binds `design` to another mind, or extends, lists or stores `me` is
-  refused.
+- **[D-5]** `me` is the mind itself, of type `Self`; `Mind` is the type of a
+  description of what a mind is made of (`compose`, `extend`, `operator`).
+  `Self` may only be passed on — to `design` (the fixed point), to `operator`
+  and to defs whose parameter is `Self` — and never returned, listed, stored
+  in a dictionary or extended. A mind has exactly one member bound to `me`,
+  the design environment; a design that has none or two is refused.
