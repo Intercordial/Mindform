@@ -1,6 +1,9 @@
 # 进度
 
-## 当前：M11 模块工具与模块管理，实现中（2026-10-27，分支 `worktree-m11-modtool`）
+## 当前：M11 模块工具与模块管理，完成，待合并（2026-10-27，分支 `worktree-m11-modtool`）
+
+- 报告：`docs/reports/M11.md`。验收 `scripts/accept_m11.py` 全过；独立审查的全部问题已修复；测试 1156、node 38、规范 118 条。
+- 工具已发布：https://claude.ai/artifact/Me7LoaE8WiNepnSTK4KSHs
 
 - 设计：`docs/design/M11.md`；决策：`docs/DECISIONS.md` 2026-10-27 "M11"。
 - 内容：分析工具（VisualProof 风格、闭包、what-if、diff、导出；TypeScript + Vite 单文件）；模块包清单、`Catalog.load`、五级检查、能力声明；签名分发（publish / install）；最小进程外模块宿主（`library` 示范）；报告 v2；规范 [S-9..14]。
