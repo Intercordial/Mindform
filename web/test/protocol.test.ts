@@ -193,16 +193,20 @@ test('world: home, focus, and the talk so far', () => {
     focus: [1, 0],
     time: { iso: '2026-10-26T12:00:00+08:00', daylight: 3 },
     transcript: [
-      { type: 'say', agent: 'abc', name: 'Sora', text: 'hi', plot: [1, 0] },
+      { type: 'say', agent: 'abc', name: 'Sora', avatar: 'char/sora', text: 'hi', plot: [1, 0] },
       { type: 'say', text: 'no agent' },
       { type: 'user_said', text: 'hello', from: 'me' },
+      { type: 'say', agent: 'def', avatar: '../../x', text: 'a bad avatar is left out' },
     ],
     watching: true,
   }) as WorldMsg;
   assert.equal(msg.type, 'world');
   assert.deepEqual(msg.focus, [1, 0]);
   assert.equal(msg.time?.daylight, 1);
-  assert.equal(msg.transcript?.length, 2);
+  assert.equal(msg.transcript?.length, 3);
+  const [first, , last] = msg.transcript ?? [];
+  assert.equal(first.type === 'say' && first.avatar, 'char/sora'); // a house mind's colour before her plot arrives
+  assert.equal(last.type === 'say' && 'avatar' in last, false);
   assert.equal(msg.watching, true);
   assert.equal(validateServerMsg({ type: 'world', you: {}, home: [0, 0], focus: [0.5, 0] }), null);
 });
@@ -313,4 +317,14 @@ test('kind names and element labels', () => {
   assert.equal(elementLabel({ ...base, id: 'e', kind: 'std/koi_pond@1', params: { label: 'Koi pond' } }), 'Koi pond');
   assert.equal(elementLabel({ ...base, id: 'e', kind: 'std/koi_pond@1', params: {} }), 'koi pond');
   assert.equal(elementLabel({ ...base, id: 'e', kind: 'plot/kiosk', params: {} }, [{ id: 'plot/kiosk', label: 'Tea kiosk', uses: [] }]), 'Tea kiosk');
+});
+
+test('speech_cut names the character to stop (barge-in, R1)', () => {
+  assert.deepEqual(validateServerMsg({ type: 'speech_cut', plot: [0, 0], agent: '367afbb3eca9d431' }), {
+    type: 'speech_cut',
+    agent: '367afbb3eca9d431',
+    plot: [0, 0],
+  });
+  assert.deepEqual(validateServerMsg({ type: 'speech_cut', agent: 'sora' }), { type: 'speech_cut', agent: 'sora' });
+  assert.equal(validateServerMsg({ type: 'speech_cut', agent: 5 }), null);
 });

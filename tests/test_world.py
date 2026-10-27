@@ -62,6 +62,8 @@ async def test_viewer_gets_snapshot_and_sees_actions(tmp_path):
             await sora.act("say", text="夕阳好漂亮")
             say = await recv(ws, "say")
             assert say["agent"] == fp and say["text"] == "夕阳好漂亮" and say["plot"] == [0, 0]
+            line = x.gw.transcript[-1]  # replayed to later viewers with her avatar (her colour before her plot came)
+            assert line["agent"] == fp and line["avatar"] == "char/sora"
             await sora.act("emote", expression="happy", gesture="wave")
             emote = await recv(ws, "emote")
             assert emote["expression"] == "happy" and emote["gesture"] == "wave"
@@ -86,6 +88,19 @@ async def test_owner_speech_wakes_the_addressee_and_others_overhear(tmp_path):
             assert line.text == "小铃，你在做什么？"
             await until(lambda: len(sora.on("overheard", Trust.OWNER)) == 1)
             assert sora.on("overheard", Trust.OWNER)[0].text == "小铃，你在做什么？"
+            # spoken utterances follow attention [V-5]: the typed line engaged yui, so a hands-free follow-up that
+            # names nobody is for her; once the conversation is over, it is for nobody and both overhear it; with
+            # push-to-talk it is for the primary mind
+            await x.gw.dispatch_utterance("我也想去", hands_free=True)
+            assert (await until(lambda: yui.on("speech", Trust.OWNER)))[-1].text == "我也想去"
+            await x.w.clock.advance(100)
+            await x.gw.dispatch_utterance("今天好累啊", hands_free=True)
+            await until(lambda: len(sora.on("overheard", Trust.OWNER)) == 3)
+            await until(lambda: [p.text for p in yui.on("overheard", Trust.OWNER)][-1:] == ["今天好累啊"])
+            await x.w.clock.advance(100)
+            await x.gw.dispatch_utterance("在吗")
+            assert (await until(lambda: sora.on("speech", Trust.OWNER)))[-1].text == "在吗"
+            assert [p.text for p in yui.on("speech", Trust.OWNER)] == ["小铃，你在做什么？", "我也想去"]
 
 
 async def test_agents_hear_each_other_and_owner_presence(tmp_path):
@@ -214,6 +229,7 @@ async def test_addressed_mind_without_voice_module_still_hears_it(tmp_path):
 
 
 @pytest.mark.spec("W-5")
+@pytest.mark.spec("W-6")
 async def test_one_speaker_at_a_time(tmp_path):
     async with window(tmp_path, minds=("sora", "yui", "nana")) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
         sora = await body("sora", "天野空")

@@ -10,7 +10,8 @@ Checks (docs/instruction.md, M0):
   4. the mind sets an alarm two minutes ahead with time.set_alarm and is woken by it
   5. between two consecutive heartbeats the stable segments are byte-identical;
      with --real the second wake's cache hit rate is > 80% (from API usage)
-  6. five messages arriving while the mind is thinking are merged into one wake, none lost
+  6. five messages arriving while the mind is thinking are delivered together, in order, none lost
+     (since R1 they join the running conversation between two steps instead of waiting for the next wake)
 """
 
 from __future__ import annotations
@@ -43,9 +44,9 @@ CAT_RE = re.compile(r"猫叫(?!什么)([^\s，。！？,.!?：:]{1,6})")
 
 
 def fake_policy(req: LLMRequest) -> FakeReply:
-    if req.turns:
+    if not req.first_step:
         return FakeReply()
-    percs = req.segments[-1].content
+    percs = req.latest("perceptions").content
     context = "\n".join(s.content for s in req.segments if s.key != "perceptions")
     msgs = [line.split("«", 1)[1].rsplit("»", 1)[0] for line in percs.splitlines() if "user.message" in line]
     if msgs:
@@ -222,16 +223,23 @@ class Scenario:
         burst = [f"第{i + 1}条消息" for i in range(5)]
         for b in burst:
             fe.send(b)
-        await until(lambda: mind.wakes >= n0 + 2 and not mind.busy, t_real)
+        await until(
+            lambda: not mind.busy and any(p["payload"].get("text") == burst[-1] for ep in mind.history.all()[n0:]
+                                          for p in ep["perceptions"]),
+            t_real,
+        )  # fmt: skip
         self.fake.delay = 0.0
         await asyncio.sleep(1.0 if not self.real else 3.0)
         later = mind.history.all()[n0:]
         holders = [ep for ep in later if any(p["payload"].get("text") in burst for p in ep["perceptions"])]
-        got = [p["payload"].get("text") for ep in holders for p in ep["perceptions"] if p["stream"] == "message"]
+        got = [
+            p["payload"].get("text") for ep in holders for p in ep["perceptions"] if p["payload"].get("text") in burst
+        ]
         self.check(
             "6 burst merged",
             len(holders) == 1 and got == burst,
-            f"{len(holders)} wake(s) carried the burst; messages in order: {got}",
+            f"{len(holders)} wake(s) carried the burst (interruptions: {[ep.get('interrupts') for ep in holders]}); "
+            f"messages in order: {got}",
         )
 
         # 5. two consecutive heartbeats: stable bytes identical (+ cache hit rate when real)

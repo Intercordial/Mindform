@@ -130,7 +130,7 @@ export function renderTop(c: Chrome, st: AppState, actions: Actions): void {
   if (st.mind) c.minds.value = st.mind;
   if (st.report && st.mind) {
     const m = st.report.minds[st.mind];
-    c.status.textContent = `${m.instances.length} instances · ${st.report.catalog.length} functors · genome v${m.genome.version}${st.report.packages.length ? ` · ${st.report.packages.length} packages` : ''}`;
+    c.status.textContent = `${m.instances.length} instances · ${st.report.catalog.length} functors · design v${m.definition.version}${st.report.packages.length ? ` · ${st.report.packages.length} packages` : ''}`;
   } else c.status.textContent = '';
   c.src.value = st.source;
   c.notice.classList.toggle('hidden', !st.error);

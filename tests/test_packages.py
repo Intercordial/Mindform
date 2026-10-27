@@ -354,9 +354,9 @@ def test_manifest_of_a_builtin_is_a_valid_starting_point():
     assert m.make == "mindform.assembly:_make_social" and set(m.config) == {"relay", "contacts", "allow_unverified"}
     assert m.requires == (Requirement("identity", 1),) and [i.name for i in m.provides] == ["env"]
     assert parse_manifest(m.to_toml()) == m
-    assert manifest_of(BUILTINS.get("harness")).make is None  # a lambda has no importable name
+    assert manifest_of(BUILTINS.get("organizer")).make is None  # a lambda has no importable name
     assert manifest_of(load_package(HELLO)) == parse_manifest((HELLO / "module.toml").read_text(encoding="utf-8"))
-    assert isinstance(manifest_of(BUILTINS.get("native")), Manifest)
+    assert isinstance(manifest_of(BUILTINS.get("meta")), Manifest)
 
 
 # ---- module check -------------------------------------------------------------------------------------------
@@ -423,11 +423,11 @@ def test_check_package_stops_at_the_failing_level(tmp_path):
 
 def test_check_package_of_builtins_and_kernel_members():
     cat = Catalog(BUILTINS.functors())
-    for fid in ("board", "native", "fake", "router", "organizer", "harness", "design"):
+    for fid in ("board", "meta", "fake", "router", "organizer", "harness", "design"):
         r = check_package(fid, catalog=cat)
         assert r.ok, (fid, [lv.to_dict() for lv in r.levels])
         assert "a builtin functor" in r.levels[0].notes[0]
-    assert PINNED_PLAN["codec"] == "native" and PINNED_PLAN["llm"] == "fake"
+    assert PINNED_PLAN["codec"] == "meta" and PINNED_PLAN["llm"] == "fake"
     r = check_package("xirang", catalog=cat)  # yields nothing without a deployment: the static check stands alone
     assert r.ok and "yielded nothing" in r.levels[1].detail and "yields nothing" in r.levels[3].notes[-1]
 

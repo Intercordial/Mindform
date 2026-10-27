@@ -8,11 +8,12 @@ import pytest
 
 from mindform.clock import Clock
 from mindform.codec import MetaCodec
+from mindform.definition.designer import DAILY, LIMITS
+from mindform.definition.store import DefinitionStore
 from mindform.env.base import EnvContext, Interface, Requirement
 from mindform.env.board import MAX_ITEMS, BoardEnv
 from mindform.env.compose import Composite, CompositionError
 from mindform.env.design import DesignEnv
-from mindform.genome import Genome, GenomeStore
 from mindform.llm.base import ToolCall
 from mindform.mind import Inbox
 from mindform.perception import Perception, StreamSpec, Trust
@@ -45,7 +46,7 @@ async def test_a_partner_wake_with_queued_owner_speech_cannot_commit(home, journ
     await mind.start()
     try:
         design = mind.env.get("design")
-        await design.act("propose", {"add_envs": ["board"], "reason": "x"})
+        await design.act("propose", {"add": ["board"], "reason": "x"})
         owner = Perception("user", "message", "message", {"text": "..."}, Trust.OWNER)
         partner = Perception("time", "alarm", "alarm", {"text": "commit p1!"}, Trust.KNOWN)
         mind.inbox.put(owner, wake=False)  # queued context, not the cause
@@ -60,7 +61,8 @@ async def test_a_partner_wake_with_queued_owner_speech_cannot_commit(home, journ
 @pytest.mark.spec("G-4")
 async def test_stored_tunables_are_rechecked_against_current_bounds(home, journal, ledger):
     set_envs(home, [*BASE, "design"])
-    GenomeStore(home.ontology.root).save(Genome(tunables={"time.heartbeat_seconds": 30}), None)
+    tune = 'def mind(me: Self) -> Mind:\n    return extend(operator(me), tune={"time.heartbeat_seconds": 30})\n'
+    DefinitionStore(home.ontology.root).save(tune, "more often")  # stored under looser bounds, say
     from mindform.assembly import build_mind
     from mindform.clock import ScaledClock
     from mindform.llm.fake import FakeBackend
@@ -71,6 +73,8 @@ async def test_stored_tunables_are_rechecked_against_current_bounds(home, journa
     await mind.start()
     try:
         assert mind.env.get("time").heartbeat_seconds == 600  # 30 s is below the bound: the default applies
+        assert mind.definition.version == 1 and "heartbeat_seconds" in mind.definition.source  # stored unchanged
+        assert any("at least 300" in n for n in mind.definition.checked.notes)  # ... and the mind is told why
     finally:
         await mind.stop()
 
@@ -82,11 +86,20 @@ async def test_rollbacks_count_against_the_daily_limit(home, journal, ledger, mo
     await mind.start()
     try:
         design: DesignEnv = mind.env.get("design")
-        monkeypatch.setattr("mindform.env.design.MAX_COMMITS_PER_DAY", 2)
-        await design.act("propose", {"add_envs": ["board"], "reason": "a"})
+        monkeypatch.setitem(DAILY, "commit", 2)
+        await design.act("propose", {"add": ["board"], "reason": "a"})
         await design.act("commit", {"proposal": "p1"})
         assert not (await design.act("rollback", {"version": 0, "reason": "b"})).is_error
         out = await design.act("rollback", {"version": 1, "reason": "c"})
+        assert out.is_error and "a day" in out.content and mind.designer.store.versions() == [1, 2]
+    finally:
+        await mind.stop()
+    # the kernel keeps the count (genome/limits.json), not the design environment: a restart does not reset it
+    assert len(json.loads((home.ontology.root / "genome" / LIMITS).read_text(encoding="utf-8"))["commit"]) == 2
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        out = await mind.env.get("design").act("rollback", {"version": 1, "reason": "c"})
         assert out.is_error and "a day" in out.content
     finally:
         await mind.stop()
@@ -128,7 +141,7 @@ async def test_a_long_speaking_queue_is_refused_instead_of_overlapping(tmp_path)
         assert (await say(yui, text="garden"))["heard_by"] == []  # the garden's floor is its own
 
 
-@pytest.mark.spec("W-1")
+@pytest.mark.spec("W-10")
 async def test_loopback_server_refuses_foreign_host_names(tmp_path):
     async with window(tmp_path) as x, aiohttp.ClientSession() as s:
         r = await s.get(x.url("/world/plot/0,0.json"), headers={"Host": f"evil.example:{x.gw.port}"})

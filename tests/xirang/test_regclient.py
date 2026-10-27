@@ -13,10 +13,11 @@ from aiohttp import web
 
 from mindform.clock import ManualClock
 from mindform.xirang import canon
-from mindform.xirang.node import RegistryNode, check_snapshot
+from mindform.xirang.node import RegistryNode
 from mindform.xirang.records import Rejected, make, sign_record
 from mindform.xirang.regclient import RegistryClient, RegistryError
 from mindform.xirang.registry import RegistryState
+from tests.xirang.fixtures import weak_snapshot_check
 from tests.xirang.test_node import BOX, vocab_doc
 from tests.xirang.test_records import (
     ALICE,
@@ -39,7 +40,7 @@ A = (1, 0)
 
 def node_at(tmp_path, clock, port: int = 0, genesis: dict | None = None) -> RegistryNode:
     return RegistryNode(tmp_path / "registry", genesis or genesis_doc(), port=port, clock=clock, prober=PROBER,
-                        verify_snapshot=check_snapshot, probe_loop=False)  # fmt: skip
+                        verify_snapshot=weak_snapshot_check, probe_loop=False)  # fmt: skip
 
 
 async def settle(client: RegistryClient, record: dict) -> dict:
@@ -64,7 +65,8 @@ async def following(tmp_path, clock, node: RegistryNode | None = None):
         await node.stop()
 
 
-async def test_replica_follows_submissions(tmp_path):  # X-9
+@pytest.mark.spec("X-9")
+async def test_replica_follows_submissions(tmp_path):
     clock = ManualClock(start=T0 + 5)
     async with following(tmp_path, clock) as (node, client):
         seen = []
@@ -90,7 +92,8 @@ async def test_replica_follows_submissions(tmp_path):  # X-9
             await client.until_height(99, 0.05)
 
 
-async def test_catch_up_on_start(tmp_path):  # X-9
+@pytest.mark.spec("X-9")
+async def test_catch_up_on_start(tmp_path):
     clock = ManualClock(start=T0 + 5)
     node = node_at(tmp_path, clock)
     node.open()
@@ -126,7 +129,8 @@ async def test_queries(tmp_path):
         assert e.value.code == "bad_request"
 
 
-async def test_reconnects_and_resubscribes(tmp_path):  # X-9
+@pytest.mark.spec("X-9")
+async def test_reconnects_and_resubscribes(tmp_path):
     clock = ManualClock(start=T0 + 5)
     node = node_at(tmp_path, clock)
     await node.start()
@@ -165,7 +169,8 @@ async def test_reconnects_and_resubscribes(tmp_path):  # X-9
 
 
 @pytest.mark.parametrize("seed", [11, 12])
-async def test_live_replay_and_replica_agree(tmp_path, seed):  # X-9
+@pytest.mark.spec("X-9")
+async def test_live_replay_and_replica_agree(tmp_path, seed):
     """Random mixed valid and invalid records: the node's live state, its replayed log and a replica are equal."""
     rng = random.Random(seed)
     clock = ManualClock(start=T0)
@@ -195,7 +200,9 @@ async def test_live_replay_and_replica_agree(tmp_path, seed):  # X-9
     await reopened.stop()
 
 
-async def test_the_replica_verifies_what_the_node_sends(tmp_path):  # X-9 X-14
+@pytest.mark.spec("X-9")
+@pytest.mark.spec("X-14")
+async def test_the_replica_verifies_what_the_node_sends(tmp_path):
     """A node that pushes a forged lapse (signed by the steward) is not followed."""
     clock = ManualClock(start=T0 + 5)
     good = await signed(ALICE, "claim", 1, plot=list(A), endpoint=ENDPOINT)
@@ -245,7 +252,8 @@ async def test_digest_of_put_documents_matches(tmp_path):
         assert await client.put_doc(v1) == canon.digest(canon.unsigned(v1))
 
 
-async def test_a_node_whose_log_went_back_is_not_followed(tmp_path):  # X-9
+@pytest.mark.spec("X-9")
+async def test_a_node_whose_log_went_back_is_not_followed(tmp_path):
     """An acknowledged entry is never lost, so a node behind the replica keeps another log: stop following it."""
     clock = ManualClock(start=T0 + 5)
     node = node_at(tmp_path / "a", clock)

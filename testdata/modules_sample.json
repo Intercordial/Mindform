@@ -106,8 +106,14 @@
       "requires": [
         {
           "many": false,
-          "name": "kernel.design",
+          "name": "mind",
           "optional": false,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "context",
+          "optional": true,
           "version": 1
         }
       ]
@@ -224,11 +230,6 @@
       "origin": "builtin",
       "provides": [
         {
-          "name": "kernel.design",
-          "protocol": "mindform.kernel.KernelDesign",
-          "version": 1
-        },
-        {
           "name": "kernel.events",
           "protocol": "mindform.kernel.KernelEvents",
           "version": 1
@@ -236,6 +237,16 @@
         {
           "name": "kernel.services",
           "protocol": "mindform.kernel.KernelServices",
+          "version": 1
+        },
+        {
+          "name": "mind",
+          "protocol": "mindform.definition.interface.MindSelf",
+          "version": 1
+        },
+        {
+          "name": "context",
+          "protocol": "mindform.env.context.ContextService",
           "version": 1
         }
       ],
@@ -260,21 +271,6 @@
       "cls": "mindform.codec.MetaCodec",
       "config": [],
       "id": "meta",
-      "kind": "codec",
-      "origin": "builtin",
-      "provides": [
-        {
-          "name": "codec",
-          "protocol": "mindform.codec.Codec",
-          "version": 1
-        }
-      ],
-      "requires": []
-    },
-    {
-      "cls": "mindform.codec.NativeCodec",
-      "config": [],
-      "id": "native",
       "kind": "codec",
       "origin": "builtin",
       "provides": [
@@ -351,7 +347,14 @@
           "version": 1
         }
       ],
-      "requires": []
+      "requires": [
+        {
+          "many": false,
+          "name": "context",
+          "optional": true,
+          "version": 1
+        }
+      ]
     },
     {
       "cls": "mindform.env.social.SocialEnv",
@@ -488,7 +491,12 @@
         "bindings": [
           {
             "instance": "design",
-            "interface": "kernel.design",
+            "interface": "context",
+            "to": "kernel"
+          },
+          {
+            "instance": "design",
+            "interface": "mind",
             "to": "kernel"
           },
           {
@@ -567,6 +575,11 @@
             "to": [
               "llm"
             ]
+          },
+          {
+            "instance": "self",
+            "interface": "context",
+            "to": "kernel"
           },
           {
             "instance": "social",
@@ -672,6 +685,13 @@
               }
             ],
             "requires": [],
+            "segments": [
+              {
+                "description": "the open items on the project board (titles only)",
+                "name": "open",
+                "tier": "dynamic"
+              }
+            ],
             "streams": [
               {
                 "description": "others changed the board",
@@ -785,8 +805,8 @@
           },
           {
             "actions": [],
-            "cls": "mindform.codec.NativeCodec",
-            "functor": "native",
+            "cls": "mindform.codec.MetaCodec",
+            "functor": "meta",
             "kind": "codec",
             "name": "codec",
             "provides": [
@@ -924,11 +944,6 @@
             "name": "kernel",
             "provides": [
               {
-                "name": "kernel.design",
-                "protocol": "mindform.kernel.KernelDesign",
-                "version": 1
-              },
-              {
                 "name": "kernel.events",
                 "protocol": "mindform.kernel.KernelEvents",
                 "version": 1
@@ -936,6 +951,16 @@
               {
                 "name": "kernel.services",
                 "protocol": "mindform.kernel.KernelServices",
+                "version": 1
+              },
+              {
+                "name": "mind",
+                "protocol": "mindform.definition.interface.MindSelf",
+                "version": 1
+              },
+              {
+                "name": "context",
+                "protocol": "mindform.env.context.ContextService",
                 "version": 1
               }
             ],
@@ -965,23 +990,37 @@
               },
               {
                 "confirm": false,
-                "description": "Propose a change to your design and dry-run it (nothing changes yet). Leave out what you keep. organizer: the complete new organizer.toml text, or empty to keep yours.",
+                "description": "Propose a new design and dry-run it (nothing changes yet). Either `definition`: a whole new program `def mind(me: Self) -> Mind: ...`; or a short change of your current one: `add` / `remove` environments by name, `tune` parameters ({\"key\": \"time.active_every\", \"value\": 2}), `bind` an instance's interface to a provider ({\"key\": \"social.identity\", \"provider\": \"id2\"}). `organizer`: the complete text of a new organizer policy (with either form).",
                 "name": "propose",
                 "params": {
                   "additionalProperties": false,
                   "properties": {
-                    "add_envs": {
+                    "add": {
                       "items": {
                         "type": "string"
                       },
                       "type": "array"
                     },
-                    "codec": {
-                      "enum": [
-                        "",
-                        "native",
-                        "meta"
-                      ],
+                    "bind": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "provider"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "definition": {
                       "type": "string"
                     },
                     "organizer": {
@@ -990,22 +1029,20 @@
                     "reason": {
                       "type": "string"
                     },
-                    "remove_envs": {
+                    "remove": {
                       "items": {
                         "type": "string"
                       },
                       "type": "array"
                     },
-                    "tunables": {
+                    "tune": {
                       "items": {
                         "additionalProperties": false,
                         "properties": {
                           "key": {
                             "type": "string"
                           },
-                          "value": {
-                            "type": "number"
-                          }
+                          "value": {}
                         },
                         "required": [
                           "key",
@@ -1045,12 +1082,52 @@
               },
               {
                 "confirm": false,
-                "description": "Show your current design (genome), what you may change, and its history.",
+                "description": "Show your definition (the one in effect, and one pending), your operator's design, what you may change and within which bounds, and your history.",
                 "name": "show",
                 "params": {
                   "additionalProperties": false,
                   "properties": {},
                   "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Try a proposal before committing: it and your current design answer the same probe situations on an isolated copy of you; nothing is said or done. Situations (at most 3) are optional: [{\"source\": \"owner\" | \"partner\" | \"heartbeat\", \"text\": \"...\"}].",
+                "name": "trial",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "proposal": {
+                      "type": "string"
+                    },
+                    "situations": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "source": {
+                            "enum": [
+                              "owner",
+                              "partner",
+                              "heartbeat"
+                            ],
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "source"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "proposal"
+                  ],
                   "type": "object"
                 }
               }
@@ -1069,8 +1146,14 @@
             "requires": [
               {
                 "many": false,
-                "name": "kernel.design",
+                "name": "mind",
                 "optional": false,
+                "version": 1
+              },
+              {
+                "many": false,
+                "name": "context",
+                "optional": true,
                 "version": 1
               }
             ],
@@ -1434,10 +1517,17 @@
                 "version": 1
               }
             ],
-            "requires": [],
+            "requires": [
+              {
+                "many": false,
+                "name": "context",
+                "optional": true,
+                "version": 1
+              }
+            ],
             "streams": [
               {
-                "description": "your environments or your design changed (applied at this wake)",
+                "description": "your modules or your design changed (applied at this wake)",
                 "interactive": false,
                 "modality": "text",
                 "name": "changed",
@@ -1974,6 +2064,24 @@
               },
               {
                 "confirm": false,
+                "description": "Take back a plot of yours that lapsed into a ruin, during its grace period; your house serves it again.",
+                "name": "restore",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
                 "description": "Take back what you granted someone in a plot you hold.",
                 "name": "revoke",
                 "params": {
@@ -2326,24 +2434,23 @@
           "xirang"
         ]
       },
-      "genome": {
-        "codec": "native",
-        "envs_added": [],
-        "envs_removed": [],
-        "reason": "",
+      "definition": {
+        "codec": "meta",
+        "pending": null,
+        "reason": "the initial design (the operator's)",
+        "source": "def mind(me: Self) -> Mind:\n    return operator(me)",
         "tunables": {},
         "version": 0
       },
-      "genomes": [
+      "definitions": [
         {
-          "codec": "native",
           "error": null,
           "plan": {
             "binds": {},
             "instances": {
               "board": "board",
               "claude_code": "claude_code",
-              "codec": "native",
+              "codec": "meta",
               "computer": "computer",
               "design": "design",
               "glance": "glance",
@@ -2363,7 +2470,7 @@
               "xirang": "xirang"
             }
           },
-          "reason": "the initial design",
+          "reason": "the initial design (the operator's)",
           "version": 0
         }
       ],
@@ -2372,7 +2479,7 @@
         "instances": {
           "board": "board",
           "claude_code": "claude_code",
-          "codec": "native",
+          "codec": "meta",
           "computer": "computer",
           "design": "design",
           "glance": "glance",

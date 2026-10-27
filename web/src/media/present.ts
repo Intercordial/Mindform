@@ -21,7 +21,8 @@ export interface Speaker {
  * audio to start, reveals over its duration and the mouth follows the signal;
  * otherwise (or if the audio fails) the bubble types out with the placeholder
  * mouth. `onTiming` fires when the bubble appears. `queue`: lines in the same
- * queue play one after another (default: per speaker).
+ * queue play one after another (default: per speaker). `agent`: the browser's id
+ * of the character saying it (what a barge-in or `speech_cut` stops).
  */
 export function presentSay(
   speaker: Speaker,
@@ -30,6 +31,7 @@ export function presentSay(
   player: SpeechPlayer | null,
   onTiming?: (t: SpeechTiming) => void,
   queue: string = speaker.id,
+  agent: string = speaker.id,
 ): void {
   text = bubbleText(text);
   const silent = () => {
@@ -39,15 +41,20 @@ export function presentSay(
     onTiming?.(t);
   };
   if (!audioUrl || !player) return silent();
-  const queued = player.enqueue(queue, audioUrl, {
-    start: (durationMs, mouth) => {
-      speaker.avatar?.setLipSync(mouth);
-      const t = audioSpeechTiming(text, durationMs);
-      speaker.overlay.say(text, t);
-      onTiming?.(t);
+  const queued = player.enqueue(
+    queue,
+    audioUrl,
+    {
+      start: (durationMs, mouth) => {
+        speaker.avatar?.setLipSync(mouth);
+        const t = audioSpeechTiming(text, durationMs);
+        speaker.overlay.say(text, t);
+        onTiming?.(t);
+      },
+      end: () => speaker.avatar?.setLipSync(null),
+      fail: silent,
     },
-    end: () => speaker.avatar?.setLipSync(null),
-    fail: silent,
-  });
+    agent,
+  );
   if (!queued) silent();
 }

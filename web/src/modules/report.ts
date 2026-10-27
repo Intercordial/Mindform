@@ -1,7 +1,9 @@
 // The report as the tool sees it: v2 (docs/design/M11.md §1.1: shared catalog, packages, services, several
-// minds with plans and genome history) and v1 (one mind, top-level composition; also a `{minds: {...}}` map of
-// v1 reports as the house served it) are both accepted and normalized to `Report`. Nothing here touches the
-// DOM; every string stays data until the views put it into text nodes.
+// minds with plans and the design history) and v1 (one mind, top-level composition; also a `{minds: {...}}` map
+// of v1 reports as the house served it) are both accepted and normalized to `Report`. A mind's design is its
+// `definition` (R2: the stage in effect) with `definitions` as the version history; a report written before R2
+// (`genome` / `genomes`, pasted from a file) is read the same way. Nothing here touches the DOM; every string
+// stays data until the views put it into text nodes.
 import { type Binds, type FunctorType, type Iface, type Plan, type Req } from './engine.ts';
 
 export interface FunctorEntry extends FunctorType {
@@ -56,21 +58,21 @@ export interface Binding {
   to: string | string[] | null;
 }
 
-export interface Genome {
+export interface Definition {
   version: number;
   codec: string;
-  envs_added: string[];
-  envs_removed: string[];
-  tunables: Record<string, number>;
+  source: string; // the canonical program of the stage in effect ('' in a report written before R2)
+  pending: number | null; // a version committed, in effect from the next wake boundary
+  tunables: Record<string, number>; // `instance.parameter` the program sets
   reason: string;
 }
 
-export interface GenomeVersion {
+export interface DefinitionVersion {
   version: number;
   reason: string;
-  codec: string;
-  plan: Plan;
+  plan: Plan; // empty when the version no longer evaluates (then `error` says why)
   binds: Binds;
+  error: string | null;
 }
 
 export interface MindReport {
@@ -80,10 +82,10 @@ export interface MindReport {
   order: string[];
   absent: string[];
   services: string[];
-  plan: Plan; // every planned instance (the absent ones included), as the configuration + genome plan it
+  plan: Plan; // every planned instance (the absent ones included), as the configuration + definition plan it
   binds: Binds;
-  genome: Genome;
-  genomes: GenomeVersion[];
+  definition: Definition;
+  definitions: DefinitionVersion[];
 }
 
 export interface Package {
@@ -166,11 +168,12 @@ function instance(v: unknown): Instance {
   };
 }
 
-function genome(v: unknown): Genome {
+function definition(v: unknown): Definition {
   const o = obj(v);
   const tun: Record<string, number> = {};
   for (const [k, x] of Object.entries(obj(o.tunables))) tun[k] = num(x);
-  return { version: num(o.version), codec: str(o.codec), envs_added: strs(o.envs_added), envs_removed: strs(o.envs_removed), tunables: tun, reason: str(o.reason) };
+  const pending = typeof o.pending === 'number' && Number.isFinite(o.pending) ? o.pending : null;
+  return { version: num(o.version), codec: str(o.codec, 'meta'), source: str(o.source), pending, tunables: tun, reason: str(o.reason) };
 }
 
 function planOf(v: unknown): Plan {
@@ -229,15 +232,15 @@ function mind(name: string, v: unknown): MindReport | null {
   }
   // the composition is the authority on what is a member: an instance it holds is in the plan
   for (const i of instances) if (!(i.name in plan)) plan = { ...plan, [i.name]: i.functor ?? i.cls };
-  const genomes: GenomeVersion[] = arr(o.genomes).map((g) => {
+  const definitions: DefinitionVersion[] = arr(o.definitions ?? o.genomes).map((g) => {
     const x = obj(g);
     const p = obj(x.plan);
     return {
       version: num(x.version),
       reason: str(x.reason),
-      codec: str(x.codec),
       plan: planOf('instances' in p ? p.instances : x.plan),
       binds: bindsOf(x.binds ?? p.binds),
+      error: typeof x.error === 'string' && x.error ? x.error : null,
     };
   });
   return {
@@ -249,8 +252,8 @@ function mind(name: string, v: unknown): MindReport | null {
     services: strs(comp.services),
     plan,
     binds: bindsOf(planned.binds),
-    genome: genome(o.genome),
-    genomes: genomes.sort((a, b) => a.version - b.version),
+    definition: definition(o.definition ?? o.genome),
+    definitions: definitions.sort((a, b) => a.version - b.version),
   };
 }
 

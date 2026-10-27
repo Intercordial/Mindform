@@ -11,15 +11,16 @@ from mindform.assembly import (
     AssemblyEnvFactory,
     binds_of,
     build_envs,
+    build_mind,
     functor_of,
     instances_of,
 )
 from mindform.config import MindConfig
+from mindform.definition.syntax import DefinitionError
 from mindform.env.base import ENV
 from mindform.env.compose import CompositionError
 from mindform.env.identity import IDENTITY
 from mindform.env.social import SocialEnv
-from mindform.genome import Genome, GenomeError
 from mindform.module import Requirement
 
 
@@ -33,9 +34,9 @@ def _config(home, **envs) -> MindConfig:
 def test_builtin_catalog_lists_every_environment_with_its_type():
     assert set(BUILTINS.ids("env")) == KNOWN_ENVS and KNOWN_ENVS < set(BUILTINS.ids())
     assert "design" in KNOWN_ENVS and "social" in KNOWN_ENVS
-    kernel_members = {"organizer", "native", "meta", "fake", "anthropic", "deepseek", "router", "harness"}
+    kernel_members = {"organizer", "meta", "fake", "anthropic", "deepseek", "router", "harness"}
     assert set(BUILTINS.ids()) - KNOWN_ENVS == kernel_members
-    assert BUILTINS.ids("codec") == ["meta", "native"] and BUILTINS.ids("llm") == ["anthropic", "deepseek", "fake"]
+    assert BUILTINS.ids("codec") == ["meta"] and BUILTINS.ids("llm") == ["anthropic", "deepseek", "fake"]
     assert BUILTINS.get("social").type() == ((Requirement("identity", 1),), (ENV,))
     assert BUILTINS.get("identity").type() == ((), (ENV, IDENTITY))
     assert BUILTINS.get("time").config == ("heartbeat_seconds", "heartbeat_min", "active_every")
@@ -91,24 +92,47 @@ def test_social_without_identity_does_not_compose(home):
         build_envs(home, config)
 
 
-def test_genome_static_check_refuses_social_without_identity():
-    enabled, available = ["time", "user", "self", "design"], ["social", "identity", "board"]
-    with pytest.raises(GenomeError, match="requires identity"):
-        Genome(envs_added=("social",)).checked(enabled, available, {}, catalog=BUILTINS)
-    ok = Genome(envs_added=("identity", "social", "board")).checked(enabled, available, {}, catalog=BUILTINS)
-    assert ok.envs_added == ("identity", "social", "board")
-    # without a catalog nothing changes (the M6 behaviour)
-    Genome(envs_added=("social",)).checked(enabled, available, {})
-    # renamed instances and explicit binds take part; unknown names (extra modules) are left out
-    plan = {"social_b": "social"}
-    with pytest.raises(GenomeError, match="requires identity"):
-        Genome().checked([*enabled, "social_b", "extra"], [], {}, catalog=BUILTINS, instances=plan)
-    Genome().checked(
-        [*enabled, "identity", "social_b"], [], {}, catalog=BUILTINS, instances=plan,
-        binds={("social_b", "identity"): "identity"},
-    )  # fmt: skip
-    with pytest.raises(GenomeError, match="not in the composition"):
-        Genome().checked(
-            [*enabled, "identity", "social_b"], [], {}, catalog=BUILTINS, instances=plan,
-            binds={("social_b", "identity"): "identity_b"},
-        )  # fmt: skip
+def test_a_definitions_static_check_refuses_social_without_identity(home):
+    _config(
+        home,
+        enabled=["time", "user", "self", "design"],
+        available=["social", "identity", "board", "social_b"],
+        instances={"social_b": {"functor": "social", "relay": "ws://127.0.0.1:1/relay"}},
+    )
+    check = build_mind(home, profile="test", heartbeat_seconds=0).designer.check
+
+    def program(body: str) -> str:
+        return f"def mind(me: Self) -> Mind:\n    return extend(operator(me), {body})\n"
+
+    with pytest.raises(CompositionError, match="requires identity"):
+        check(program("add=[social()]"))
+    ok = check(program("add=[identity(), social(), board()]"))
+    assert {"identity", "social", "board"} <= set(ok.run.envs())
+    # an operator's instance name and explicit binds take part
+    with pytest.raises(CompositionError, match="requires identity"):
+        check(program('add=[social(name="social_b")]'))
+    ok = check(program('add=[identity(), social(name="social_b")], bind={"social_b.identity": "identity"}'))
+    assert ok.run.members["social_b"].functor == "social"
+    with pytest.raises(DefinitionError, match="there is no instance 'identity_b'"):
+        check(program('add=[identity(), social(name="social_b")], bind={"social_b.identity": "identity_b"}'))
+
+
+def test_the_offline_profile_answers_the_terminal_and_the_owners_window():
+    """`--profile test` (the fake backend) echoes the owner: typed in the terminal (answered there) or said in the
+    owner's window (answered in the plot); other minds' speech is not echoed (two fake minds would never stop)."""
+    from types import SimpleNamespace
+
+    from mindform.assembly import _echo_policy
+
+    def reply(*lines: str):
+        seg = SimpleNamespace(content="\n".join(lines))
+        return _echo_policy(SimpleNamespace(first_step=True, latest=lambda key: seg))
+
+    terminal = "[10:00:00] user.message from Yingte (owner): «你好»"
+    window = "[10:00:01] xirang.speech from Yingte (owner): «天野，你好呀»"
+    voice = "[10:00:02] voice.utterance from Yingte (owner): «听得到吗»"
+    yui = "[10:00:03] xirang.speech from 白石结衣 (known): «Sora, look»"
+    assert reply(terminal).calls == [("user__say", {"text": "(fake backend) 我听到了：你好"})]
+    assert reply(terminal, window).calls == [("xirang__say", {"text": "(fake backend) 我听到了：天野，你好呀"})]
+    assert reply(voice).calls == [("xirang__say", {"text": "(fake backend) 我听到了：听得到吗"})]
+    assert reply(yui).calls == [] and reply(window, yui).calls[0][0] == "xirang__say"

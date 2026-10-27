@@ -288,9 +288,41 @@ def cmd_xirang(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_design(a: argparse.Namespace) -> int:
+    """A mind's definition (R2): the stored version in effect or `--version N`, the operator's design, the history.
+    Read-only: the mind changes its design through its design environment."""
+    from mindform.definition.store import DefinitionStore
+
+    home = MindHome.named(a.name)
+    if not home.exists():
+        print(f"no mind named {a.name!r}; run `mindform birth {a.name}` first", file=sys.stderr)
+        return 1
+    from mindform.catalog import functor_of
+    from mindform.config import MindConfig
+
+    config = MindConfig.load(home.config_path)
+    store = DefinitionStore(home.ontology.root, functor_of=lambda n: functor_of(config, n)[0], read_only=True)
+    n = a.version if a.version is not None else store.current()
+    try:
+        source = store.source(n)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    meta = store.meta(n)
+    print(f"# {a.name}: design v{n}" + (f" — {meta.get('reason')}" if meta.get("reason") else ""))
+    print(source)
+    versions = store.versions()
+    if versions:
+        print("\n# history")
+        for v in versions:
+            mark = " (current)" if v == store.current() else ""
+            print(f"v{v}{mark}: {store.meta(v).get('reason', '')}")
+    return 0
+
+
 def cmd_modules(a: argparse.Namespace) -> int:
     """The composition report (schema 2, [S-8][S-14]) of minds that are not running: built from their configs and
-    genomes over the house's catalog (builtins + `var/modules`). No names: every mind under var/minds."""
+    stored designs over the house's catalog (builtins + `var/modules`). No names: every mind under var/minds."""
     from mindform.paths import minds_dir
     from mindform.report import plan_minds, render_text, to_json, xirang_standin
 
@@ -573,7 +605,12 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("cost", help="show real API spend")
     c.set_defaults(fn=cmd_cost)
 
-    m = sub.add_parser("modules", help="the composition report of minds: instances, bindings, functors, genomes")
+    d = sub.add_parser("design", help="show a mind's definition (the program it is the fixed point of) and history")
+    d.add_argument("name")
+    d.add_argument("--version", type=int, help="a stored version (default: the current one; 0: the initial)")
+    d.set_defaults(fn=cmd_design)
+
+    m = sub.add_parser("modules", help="the composition report of minds: instances, bindings, functors, definitions")
     m.add_argument("names", nargs="*", help="minds (default: every mind under var/minds)")
     m.add_argument(
         "--json", action="store_true", help="the deterministic JSON report (schema 2, also at /modules.json)"

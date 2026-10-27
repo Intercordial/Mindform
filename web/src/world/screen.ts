@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { plotDate } from '../daylight';
 
 export interface ScreenState {
   on?: boolean;
@@ -18,6 +19,7 @@ export class ComputerScreen {
   private state: ScreenState = { on: true, title: 'terminal', text: '' };
   private cursorOn = true;
   private acc = 0;
+  private utcOffset: number | null = null; // the plot's: its taskbar clock says the plot's time
 
   constructor() {
     this.canvas.width = W;
@@ -29,6 +31,11 @@ export class ComputerScreen {
     this.draw();
     // redraw once the bundled CJK font is available
     document.fonts?.ready.then(() => this.draw());
+  }
+
+  setUtcOffset(minutes: number | null): void {
+    this.utcOffset = minutes;
+    this.draw();
   }
 
   setState(s: Record<string, unknown>): void {
@@ -78,7 +85,7 @@ export class ComputerScreen {
     g.beginPath();
     g.arc(22, H - 15, 8, 0, Math.PI * 2);
     g.fill();
-    const now = new Date();
+    const now = plotDate(this.utcOffset);
     g.fillStyle = '#e8f3f2';
     g.font = `18px ${FONT}`;
     g.textAlign = 'right';

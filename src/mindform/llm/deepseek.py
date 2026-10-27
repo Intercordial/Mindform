@@ -24,6 +24,11 @@ Notes that shape this module:
   byte-stable system message and the dynamic part into the first user message.
 - Usage: prompt_cache_hit_tokens -> cache_read_tokens,
   prompt_cache_miss_tokens -> input_tokens; there are no cache writes.
+- A UserTurn (session context or a mid-activation interruption) is one more
+  user message after the tool messages. There is no mid-conversation effort
+  message: the effort of the last EffortTurn becomes the request's
+  `reasoning_effort` (it applies to this generation only and does not touch
+  the prefix cache). Anchors and TTLs do not apply (caching is automatic).
 """
 
 from __future__ import annotations
@@ -43,13 +48,16 @@ from mindform.llm import pricing
 from mindform.llm.base import (
     LLM,
     AssistantTurn,
+    EffortTurn,
     LLMError,
     LLMRequest,
     LLMResponse,
+    Segment,
     Tier,
     ToolCall,
     ToolResultsTurn,
     Usage,
+    UserTurn,
     ordered,
 )
 from mindform.llm.pricing import price_for
@@ -100,22 +108,32 @@ def _assistant_message(turn: AssistantTurn, backend_name: str) -> dict[str, Any]
     return msg
 
 
+def _user_message(segments: list[Segment]) -> dict[str, Any]:
+    """Semi and dynamic segments as one user message (images only from dynamic segments)."""
+    texts: list[str] = []
+    parts: list[dict[str, Any]] = []
+    has_images = False
+    for seg in segments:
+        for img in seg.images if seg.tier == Tier.DYNAMIC else ():
+            has_images = True
+            url = f"data:{img['media_type']};base64,{img['data']}"
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        if seg.content:
+            texts.append(seg.content)
+            parts.append({"type": "text", "text": seg.content})
+    if has_images:
+        return {"role": "user", "content": parts}
+    return {"role": "user", "content": "\n\n".join(texts) or EMPTY_USER_TEXT}
+
+
 def build_request(model: str, req: LLMRequest, *, thinking: bool = True) -> dict[str, Any]:
     """JSON body for POST /chat/completions."""
     name = f"deepseek:{model}"
     system_parts: list[str] = []
-    user_texts: list[str] = []
-    user_parts: list[dict[str, Any]] = []
-    has_images = False
+    user_segments: list[Segment] = []
     for seg in ordered(req.segments):
         if seg.tier != Tier.STABLE:  # semi + dynamic open the user message; only stable is system
-            for img in seg.images if seg.tier == Tier.DYNAMIC else ():
-                has_images = True
-                url = f"data:{img['media_type']};base64,{img['data']}"
-                user_parts.append({"type": "image_url", "image_url": {"url": url}})
-            if seg.content:
-                user_texts.append(seg.content)
-                user_parts.append({"type": "text", "text": seg.content})
+            user_segments.append(seg)
         else:
             if seg.images:
                 log.warning(
@@ -127,11 +145,10 @@ def build_request(model: str, req: LLMRequest, *, thinking: bool = True) -> dict
     messages: list[dict[str, Any]] = []
     if system_parts:
         messages.append({"role": "system", "content": "\n\n".join(system_parts)})
-    if has_images:
-        messages.append({"role": "user", "content": user_parts})
-    else:
-        messages.append({"role": "user", "content": "\n\n".join(user_texts) or EMPTY_USER_TEXT})
+    messages.append(_user_message(user_segments))
 
+    p = req.params
+    effort_name = p.effort
     for turn in req.turns:
         if isinstance(turn, AssistantTurn):
             messages.append(_assistant_message(turn, name))
@@ -139,14 +156,17 @@ def build_request(model: str, req: LLMRequest, *, thinking: bool = True) -> dict
             for r in turn.results:
                 content = TOOL_ERROR_PREFIX + r.content if r.is_error else r.content
                 messages.append({"role": "tool", "tool_call_id": r.call_id, "content": content})
+        elif isinstance(turn, UserTurn):
+            messages.append(_user_message(turn.segments))
+        elif isinstance(turn, EffortTurn):
+            effort_name = turn.effort  # no mid-conversation effort message: it applies to this request
         else:  # pragma: no cover - defensive
             raise TypeError(f"unknown turn type {type(turn).__name__}")
 
-    p = req.params
     body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": p.max_tokens}
-    effort = EFFORT_MAP.get(p.effort) if p.effort else None
-    if p.effort and effort is None:
-        raise ValueError(f"unsupported effort {p.effort!r} for DeepSeek")
+    effort = EFFORT_MAP.get(effort_name) if effort_name else None
+    if effort_name and effort is None:
+        raise ValueError(f"unsupported effort {effort_name!r} for DeepSeek")
     if not thinking or effort == "none":
         body["thinking"] = {"type": "disabled"}
     else:

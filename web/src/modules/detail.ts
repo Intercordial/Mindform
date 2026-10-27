@@ -1,5 +1,5 @@
 // The right panel: the full signature of what is selected (an instance: provides / requires -> bound to,
-// bound into, actions with params, streams, tunables with their genome values, instructions; a functor; an
+// bound into, actions with params, streams, tunables with their design values, instructions; a functor; an
 // interface; a service), or the mind's overview with the scenario's problems.
 import { h, fmt } from './dom.ts';
 import type { Analysis, BindingEntry, Bound } from './engine.ts';
@@ -91,7 +91,7 @@ export function instanceDetail(ctx: DetailContext, name: string): HTMLElement {
     const body = h('tbody');
     for (const t of inst.tunables) {
       const key = `${t.env}.${t.name}`;
-      const now = m.genome.tunables[key];
+      const now = m.definition.tunables[key];
       body.append(h('tr', {}, h('td', {}, h('code', {}, t.name), h('div', { class: 'small muted' }, t.description)), h('td', {}, String(t.default)), h('td', {}, `${t.minimum} – ${t.maximum}`), h('td', { class: now !== undefined ? 'strong' : 'muted' }, now !== undefined ? String(now) : 'default')));
     }
     table.append(body);
@@ -166,7 +166,7 @@ export function serviceDetail(ctx: DetailContext, name: string): HTMLElement {
 
 export function overview(ctx: DetailContext, problems: Analysis['problems']): HTMLElement {
   const m = ctx.mind;
-  const g = m.genome;
+  const g = m.definition;
   const out = h('div', { class: 'detail' });
   out.append(h('h2', { class: 'detail-title' }, m.name));
   out.append(
@@ -181,13 +181,12 @@ export function overview(ctx: DetailContext, problems: Analysis['problems']): HT
   );
   out.append(
     section(
-      `genome v${g.version}`,
+      `design v${g.version}${g.pending !== null ? ` (v${g.pending} pending)` : ''}`,
       row('codec', g.codec),
-      row('envs added', g.envs_added.length ? g.envs_added.join(', ') : 'none'),
-      row('envs removed', g.envs_removed.length ? g.envs_removed.join(', ') : 'none'),
       row('tunables', Object.keys(g.tunables).length ? h('span', {}, ...Object.entries(g.tunables).map(([k, v]) => h('code', { class: 'sp' }, `${k}=${fmt(v)}`))) : h('span', { class: 'muted' }, 'defaults')),
       row('reason', g.reason || '—'),
-      m.genomes.length ? row('history', `${m.genomes.length} version${m.genomes.length > 1 ? 's' : ''} (Diff tab)`) : null,
+      g.source ? row('definition', h('pre', { class: 'wrap' }, g.source)) : null,
+      m.definitions.length ? row('history', `${m.definitions.length} version${m.definitions.length > 1 ? 's' : ''} (Diff tab)`) : null,
     ),
   );
   if (problems.length) out.append(section(`problems (${problems.length})`, ...problems.map((p) => h('div', { class: 'line bad' }, h('span', { class: 'chip chip-bad' }, p.kind), ' ', p.message))));

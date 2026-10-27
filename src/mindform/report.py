@@ -12,18 +12,19 @@ Schema 2 (design M11 §1.1):
         "<name>": {
           "composition": {instances, bindings, order, absent, services},             -- as in schema 1
           "plan":   {"instances": {name: functor id}, "binds": {"inst.iface": provider}},
-          "genome": {version, codec, envs_added, envs_removed, tunables, reason},
-          "genomes": [{version, reason, codec, plan: {instances, binds} | null, error: null | str}]
+          "definition":  {version, reason, source, pending, tunables, codec},        -- the stage in effect
+          "definitions": [{version, reason, plan: {instances, binds} | null, error: null | str}]
         }
       }
     }
 
 `plan` is the static plan a wake boundary composes (`Mind.static_plan`: the kernel included) with the
-operator's explicit binds; `genomes` is the same for every stored version of the genome (version 0 is the
-initial design), nothing instantiated. A binding key is `<instance>.<interface>`: instance names contain no
-dots, so the split is at the first one (interfaces like `kernel.design` do). Schema 1 is the per-mind report
-(`report_mind`: catalog, composition, genome, mind), still produced for one mind. Everything is sorted and
-nothing carries a timestamp or an id: the same configuration and genomes give byte-identical output.
+definition's explicit binds; `definitions` is the same for every stored version of the mind's definition
+(version 0 is the operator's design), each evaluated to its plan under this run's configuration (R2's
+`Designer.stage`), nothing instantiated. A binding key is `<instance>.<interface>`: instance names contain no
+dots, so the split is at the first one (interfaces like `kernel.events` do). Schema 1 is the per-mind report
+(`report_mind`: catalog, composition, definition, mind), still produced for one mind. Everything is sorted and
+nothing carries a timestamp or an id: the same configuration and stored versions give byte-identical output.
 
 The golden set (`golden_cases`, `testdata/modules_golden.json`) pins the static resolution of plans for the
 tool's client-side engine: each case is a catalog of functor types, a plan `{instances, binds}` and what
@@ -50,8 +51,9 @@ from pathlib import Path
 from typing import Any
 
 from mindform.catalog import Catalog, Functor, Services
+from mindform.definition.designer import STAGE_ERRORS
+from mindform.env.base import Env
 from mindform.env.compose import Binds, Composite, CompositionError
-from mindform.genome import Genome, GenomeError
 from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Interface, Module, Requirement
 from mindform.ontology import MindHome
@@ -64,6 +66,8 @@ __all__ = [
     "SCHEMA",
     "SERVICE_NAMES",
     "check_plan",
+    "definition_history",
+    "definition_of",
     "error_kind",
     "golden_cases",
     "modules_page",
@@ -88,19 +92,20 @@ def report(
     catalog: Catalog,
     composite: Composite,
     *,
-    genome: Genome,
+    definition: dict[str, Any],
     services: Services | None = None,
     plan: dict[str, str] | None = None,
     name: str | None = None,
 ) -> dict[str, Any]:
-    """The schema 1 report of one composition. `plan` maps the planned instance names to functor ids; a planned
-    instance that is not a member is reported as absent (its functor yielded nothing in this run, e.g. the xirang,
-    voice and vision environments without a Xirang deployment). An instance that is not in the plan is attributed
-    to the functor whose result class it is an instance of (the kernel included), else to its class alone."""
+    """The schema 1 report of one composition. `definition` is the design in effect (`definition_of`). `plan`
+    maps the planned instance names to functor ids; a planned instance that is not a member is reported as absent
+    (its functor yielded nothing in this run, e.g. the xirang, voice and vision environments without a Xirang
+    deployment). An instance that is not in the plan is attributed to the functor whose result class it is an
+    instance of (the kernel included), else to its class alone."""
     out: dict[str, Any] = {
         "catalog": catalog_dicts(catalog),
         "composition": composition_dict(catalog, composite, services=services, plan=plan),
-        "genome": genome_dict(genome),
+        "definition": definition,
     }
     if name is not None:
         out["mind"] = name
@@ -127,17 +132,6 @@ def composition_dict(
         "order": [m.name for m in composite.modules],
         "absent": sorted(n for n in (plan or {}) if n not in members),
         "services": service_names(services),
-    }
-
-
-def genome_dict(genome: Genome) -> dict[str, Any]:
-    return {
-        "version": genome.version,
-        "codec": genome.codec,
-        "envs_added": sorted(genome.envs_added),
-        "envs_removed": sorted(genome.envs_removed),
-        "tunables": dict(sorted(genome.tunables.items())),
-        "reason": genome.reason,
     }
 
 
@@ -197,6 +191,11 @@ def _instance_dict(catalog: Catalog, m: Module, plan: dict[str, str]) -> dict[st
     d = m.signature().to_dict()
     d["functor"] = functor_id(catalog, m, plan)
     d["cls"] = _cls_name(type(m))
+    if isinstance(m, Env) and (segments := m.segments()):  # context segments it offers ([O-9])
+        d["segments"] = [
+            {"name": s.name, "tier": str(s.tier), "description": s.description}
+            for s in sorted(segments, key=lambda s: s.name)
+        ]
     return d
 
 
@@ -268,34 +267,61 @@ def check_plan(plan: Mapping[str, Functor], binds: Binds | None = None) -> dict[
 # ---- minds ---------------------------------------------------------------------------------------
 def report_mind(mind: Any) -> dict[str, Any]:
     """The schema 1 report of a mind, running or not: the composition it holds at this moment, its catalog,
-    services and genome, and its plan (what is absent)."""
+    services and the design in effect, and its plan (what is absent)."""
     return report(
-        mind.catalog, mind.composition, genome=mind.genome, services=mind.services, plan=mind.plan(), name=mind.name
-    )
+        mind.catalog, mind.composition, definition=definition_of(mind), services=mind.services, plan=mind.plan(),
+        name=mind.name,
+    )  # fmt: skip
 
 
-def mind_dict(mind: Any) -> dict[str, Any]:
-    """A mind's entry in a schema 2 report: composition, plan, genome and the static plans of its genome history."""
+def definition_of(mind: Any) -> dict[str, Any]:
+    """The stage in effect (version, reason, canonical program), the version pending, and the tunable values the
+    program sets (`instance.parameter`): deterministic for the same configuration and stored versions."""
+    d = mind.designer
+    applied = d.applied.definition
+    space = d.space()
+    tunables = {
+        f"{name}.{key}": value
+        for name, m in sorted(applied.checked.run.members.items())
+        for key, value in sorted(m.args.items())
+        if key in space.tunable(m.functor) and key != "policy"
+    }
+    pending = d.pending
     return {
-        "composition": composition_dict(mind.catalog, mind.composition, services=mind.services, plan=mind.plan()),
-        "plan": plan_dict(mind.static_plan(), mind.binds),
-        "genome": genome_dict(mind.genome),
-        "genomes": genome_history(mind),
+        "version": applied.version,
+        "reason": applied.reason,
+        "source": applied.source,
+        "pending": pending.version if pending is not None else None,
+        "tunables": tunables,
+        "codec": "meta",
     }
 
 
-def genome_history(mind: Any) -> list[dict[str, Any]]:
-    """The static plan of every stored version of the mind's genome (version 0: the initial design), the current
-    one included; a version that no longer plans under the current configuration carries `error`."""
-    store = mind.genomes
+def mind_dict(mind: Any) -> dict[str, Any]:
+    """A mind's entry in a schema 2 report: composition, plan, the design in effect and the static plans of every
+    stored version of its definition."""
+    return {
+        "composition": composition_dict(mind.catalog, mind.composition, services=mind.services, plan=mind.plan()),
+        "plan": plan_dict(mind.static_plan(), mind.binds),
+        "definition": definition_of(mind),
+        "definitions": definition_history(mind),
+    }
+
+
+def definition_history(mind: Any) -> list[dict[str, Any]]:
+    """The static plan of every stored version of the mind's definition (version 0: the operator's design), the
+    current one included, each evaluated under this run's configuration without instantiating anything; a
+    version that no longer evaluates (a functor withdrawn, a package unloaded, a bound violated) carries `error`
+    and no plan."""
+    d = mind.designer
     out: list[dict[str, Any]] = []
-    for v in [0, *store.versions()]:
-        entry: dict[str, Any] = {"version": v, "reason": "", "codec": None, "plan": None, "error": None}
+    for v in [0, *d.store.versions()]:
+        entry: dict[str, Any] = {"version": v, "reason": "", "plan": None, "error": None}
         try:
-            genome, _ = store.load(v)
-            entry.update(reason=genome.reason, codec=genome.codec)
-            entry["plan"] = plan_dict(mind.static_plan(genome), mind.binds)
-        except (GenomeError, CompositionError, ValueError, KeyError) as exc:
+            entry["reason"] = str(d.store.meta(v).get("reason", ""))
+            staged = d.stage(v)
+            entry["plan"] = plan_dict(mind.static_plan(staged), staged.binds)
+        except STAGE_ERRORS as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
         out.append(entry)
     return out
@@ -333,12 +359,12 @@ def plan_mind(
     home: MindHome, *, profile: str | None = None, xirang: XirangDeps | None = None, catalog: Catalog | None = None
 ) -> dict[str, Any]:
     """The schema 1 report of a mind's home: built the way `mindform run` / `mindform up` build it (configuration
-    + current genome, the catalog applied), nothing started. With a Xirang deployment (`xirang_standin()` will do)
-    the xirang, voice and vision environments are members, as under `mindform up`; without one they are absent,
-    as under `mindform run`."""
+    + current definition, the catalog applied), nothing started or written. With a Xirang deployment
+    (`xirang_standin()` will do) the xirang, voice and vision environments are members, as under `mindform up`;
+    without one they are absent, as under `mindform run`."""
     from mindform.assembly import build_mind
 
-    return report_mind(build_mind(home, profile=profile, xirang=xirang, catalog=catalog))
+    return report_mind(build_mind(home, profile=profile, xirang=xirang, catalog=catalog, read_only=True))
 
 
 def plan_minds(
@@ -359,7 +385,7 @@ def plan_minds(
     services: Services | None = None
     for h in homes:
         try:
-            mind = build_mind(h, profile=profile, xirang=xirang, catalog=cat)
+            mind = build_mind(h, profile=profile, xirang=xirang, catalog=cat, read_only=True)
             entries[h.name] = mind_dict(mind)
         except Exception as exc:  # noqa: BLE001 - one mind's trouble must not hide the others
             entries[h.name] = {"error": f"{type(exc).__name__}: {exc}"}
@@ -417,7 +443,7 @@ def xirang_standin() -> XirangDeps:
 # ---- text form -----------------------------------------------------------------------------------
 def render_text(data: dict[str, Any]) -> str:
     """A readable form of a report (schema 1 or 2): per mind the instances in start order, kind, functor,
-    requirements -> providers, and the genome history; then the packages and the catalog."""
+    requirements -> providers, and the design history; then the packages and the catalog."""
     if data.get("schema") == SCHEMA:
         lines: list[str] = []
         for name, m in data["minds"].items():
@@ -425,8 +451,10 @@ def render_text(data: dict[str, Any]) -> str:
                 lines.append(f"mind: {name}  error: {m['error']}\n")
                 continue
             lines.append(_mind_text(name, m))
-            versions = ", ".join(f"v{g['version']}" + (f" ({g['error']})" if g["error"] else "") for g in m["genomes"])
-            lines.append(f"genome history: {versions}\n")
+            versions = ", ".join(
+                f"v{g['version']}" + (f" ({g['error']})" if g["error"] else "") for g in m["definitions"]
+            )
+            lines.append(f"design history: {versions}\n")
         if data["packages"]:
             lines.append(f"packages ({len(data['packages'])}):")
             for p in data["packages"]:
@@ -451,7 +479,9 @@ def _mind_text(name: str, data: dict[str, Any]) -> str:
             shown = "(none)" if to is None else ", ".join(to) if isinstance(to, list) else to
             reqs.append(f"{_mark(r)} -> {shown}")
         rows.append((inst["name"], inst["kind"], inst.get("functor") or inst["cls"], "; ".join(reqs) or "-"))
-    lines = [f"mind: {name}  genome v{data['genome']['version']}  codec {data['genome']['codec']}"]
+    d = data["definition"]
+    pending = f" (v{d['pending']} pending)" if d.get("pending") else ""
+    lines = [f"mind: {name}  design v{d['version']}{pending}  codec {d['codec']}"]
     lines.append(f"services: {', '.join(comp['services']) or 'none'}")
     if comp["absent"]:
         lines.append(f"absent (planned, not built in this run): {', '.join(comp['absent'])}")
@@ -511,7 +541,7 @@ def golden_cases() -> list[dict[str, Any]]:
         "all_identities": _env("all_identities", Requirement("identity", 1, many=True)),
         "probe": _env("probe", provides=(probe,)),
         "mirror": _env("mirror", Requirement("kernel.events", 1, optional=True)),
-        "design": _env("design", Requirement("kernel.design", 1)),
+        "design": _env("design", Requirement("mind", 1)),
         "self_provider": _env("self_provider", Requirement("identity", 1), provides=(ident,)),
         "organizer": _type(
             "organizer",

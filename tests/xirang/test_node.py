@@ -15,9 +15,10 @@ import pytest
 from mindform.clock import ManualClock
 from mindform.xirang import canon
 from mindform.xirang.canon import ScopedSigner
-from mindform.xirang.node import ProbeFailed, RegistryLogError, RegistryNode, check_snapshot
+from mindform.xirang.node import ProbeFailed, RegistryLogError, RegistryNode
 from mindform.xirang.records import Rejected
 from mindform.xirang.registry import DEFAULT_PARAMS, RegistryState
+from tests.xirang.fixtures import weak_snapshot_check
 from tests.xirang.test_records import (
     ALICE,
     BOB,
@@ -59,7 +60,7 @@ class FakeProbe:
 
 
 def make_node(tmp_path, clock, probe=None, **kw) -> RegistryNode:
-    kw.setdefault("verify_snapshot", check_snapshot)
+    kw.setdefault("verify_snapshot", weak_snapshot_check)
     kw.setdefault("probe_loop", False)
     return RegistryNode(tmp_path / "registry", kw.pop("genesis", genesis_doc()), port=0, clock=clock,
                         prober=PROBER, probe=probe, **kw)  # fmt: skip
@@ -138,7 +139,8 @@ BENCH = {**BOX, "id": "std/bench@1", "label": "Bench"}
 
 
 # ---- the log ---------------------------------------------------------------------------------------------
-async def test_log_is_durable_and_replays(tmp_path):  # X-9
+@pytest.mark.spec("X-9")
+async def test_log_is_durable_and_replays(tmp_path):
     clock = ManualClock(start=T0 + 5)
     node = make_node(tmp_path, clock)
     node.open()
@@ -159,7 +161,9 @@ async def test_log_is_durable_and_replays(tmp_path):  # X-9
     await again.stop()
 
 
-async def test_entries_are_fsynced_before_they_count(tmp_path, monkeypatch):  # X-9 X-10
+@pytest.mark.spec("X-9")
+@pytest.mark.spec("X-10")
+async def test_entries_are_fsynced_before_they_count(tmp_path, monkeypatch):
     import mindform.xirang.node as node_mod
 
     clock = ManualClock(start=T0 + 5)
@@ -200,7 +204,8 @@ async def test_log_time_is_monotonic_integer_seconds(tmp_path):
     await node.stop()
 
 
-async def test_truncated_tail_is_cut_off(tmp_path, caplog):  # X-9
+@pytest.mark.spec("X-9")
+async def test_truncated_tail_is_cut_off(tmp_path, caplog):
     clock = ManualClock(start=T0 + 5)
     node = make_node(tmp_path, clock)
     node.open()
@@ -224,7 +229,8 @@ async def test_truncated_tail_is_cut_off(tmp_path, caplog):  # X-9
     await third.stop()
 
 
-async def test_corrupt_or_foreign_logs_are_refused(tmp_path):  # X-9
+@pytest.mark.spec("X-9")
+async def test_corrupt_or_foreign_logs_are_refused(tmp_path):
     clock = ManualClock(start=T0 + 5)
     node = make_node(tmp_path, clock)
     node.open()
@@ -250,7 +256,8 @@ async def test_corrupt_or_foreign_logs_are_refused(tmp_path):  # X-9
 
 
 # ---- documents and snapshots ----------------------------------------------------------------------------
-async def test_vocabulary_documents_are_append_only(tmp_path):  # X-38
+@pytest.mark.spec("X-38")
+async def test_vocabulary_documents_are_append_only(tmp_path):
     node = make_node(tmp_path, ManualClock(start=T0 + 5))
     node.open()
     v1 = await vocab_doc(1, [BOX])
@@ -288,7 +295,8 @@ async def test_vocabulary_documents_are_append_only(tmp_path):  # X-38
     await node.stop()
 
 
-async def test_put_doc_checks_author_signature_and_form(tmp_path):  # X-37
+@pytest.mark.spec("X-37")
+async def test_put_doc_checks_author_signature_and_form(tmp_path):
     node = make_node(tmp_path, ManualClock(start=T0 + 5))
     node.open()
     cases = [
@@ -313,7 +321,36 @@ async def test_put_doc_checks_author_signature_and_form(tmp_path):  # X-37
     await node.stop()
 
 
-async def test_snapshots(tmp_path):  # X-13 X-17
+async def test_a_known_snapshot_is_not_verified_again_and_new_ones_are_bounded(tmp_path):
+    """put_snapshot verifies a whole snapshot only when the node does not keep it yet, a few per plot and minute:
+    the same big snapshot sent over and over costs one check, not one each time."""
+    from mindform.xirang.node import NEW_PUTS_PER_MINUTE
+
+    clock = ManualClock(start=T0 + 5)
+    node = make_node(tmp_path, clock)
+    node.open()
+    await claim(node)
+    checked: list[int] = []
+    real = node._verify
+    node._verify = lambda *a: checked.append(1) or real(*a)  # type: ignore[method-assign]
+    mine = await snapshot_of(ALICE, A)
+    h = node.put_snapshot(mine)
+    assert all(node.put_snapshot(mine) == h for _ in range(30)) and len(checked) == 1
+    with pytest.raises(Rejected):
+        node.put_snapshot({**mine, "version": 2})  # (the signature is still checked every time)
+    for v in range(2, NEW_PUTS_PER_MINUTE + 1):
+        node.put_snapshot(await snapshot_of(ALICE, A, version=v))
+    with pytest.raises(Rejected) as e:
+        node.put_snapshot(await snapshot_of(ALICE, A, version=99))
+    assert e.value.code == "rate_limited" and len(checked) == NEW_PUTS_PER_MINUTE
+    await clock.advance(61)
+    node.put_snapshot(await snapshot_of(ALICE, A, version=99))
+    await node.stop()
+
+
+@pytest.mark.spec("X-13")
+@pytest.mark.spec("X-17")
+async def test_snapshots(tmp_path):
     clock = ManualClock(start=T0 + 5)
     node = make_node(tmp_path, clock)
     node.open()
@@ -340,6 +377,21 @@ async def test_snapshots(tmp_path):  # X-13 X-17
     await node.stop()
 
 
+async def test_a_wrongly_wired_probe_shows_in_the_log(tmp_path, caplog):
+    """`plotclient.probe` takes five arguments; the node calls a three-argument ProbeFn (`plotclient.make_probe`).
+    Wired wrongly, every probe fails: that must show at WARNING, long before served plots would lapse."""
+    import logging
+
+    from mindform.xirang import plotclient
+
+    node = make_node(tmp_path, ManualClock(start=T0 + 5), probe=plotclient.probe)
+    node.open()
+    with caplog.at_level(logging.WARNING, logger="mindform.xirang.node"):
+        assert await node.probe_once() == {(0, 0): "unreachable"}
+    assert "failed unexpectedly" in caplog.text and "TypeError" in caplog.text
+    await node.stop()
+
+
 # ---- the prober [X-32] ---------------------------------------------------------------------------------------
 async def rounds(node: RegistryNode, clock: ManualClock, n: int) -> list[dict]:
     out = []
@@ -361,7 +413,9 @@ async def probing(tmp_path, **kw):
     return clock, probe, node
 
 
-async def test_lapse_with_the_default_parameters(tmp_path):  # X-32 X-13
+@pytest.mark.spec("X-32")
+@pytest.mark.spec("X-13")
+async def test_lapse_with_the_default_parameters(tmp_path):
     clock, probe, node = await probing(tmp_path)
     assert node.state.params["lapse_s"] == 7 * DAY and node.state.params["probe_s"] == H
     await claim(node)
@@ -406,7 +460,8 @@ async def test_lapse_with_the_default_parameters(tmp_path):  # X-32 X-13
     await node.stop()
 
 
-async def test_update_does_not_reset_the_lapse_clock(tmp_path):  # X-32
+@pytest.mark.spec("X-32")
+async def test_update_does_not_reset_the_lapse_clock(tmp_path):
     clock, probe, node = await probing(tmp_path)
     await claim(node)
     await rounds(node, clock, 50)
@@ -419,7 +474,9 @@ async def test_update_does_not_reset_the_lapse_clock(tmp_path):  # X-32
     await node.stop()
 
 
-async def test_suspended_plots_and_holders_never_lapse(tmp_path):  # X-14 X-32
+@pytest.mark.spec("X-14")
+@pytest.mark.spec("X-32")
+async def test_suspended_plots_and_holders_never_lapse(tmp_path):
     clock, probe, node = await probing(tmp_path)
     await claim(node)
     await claim(node, BOB, (0, 1))
@@ -441,7 +498,8 @@ async def test_suspended_plots_and_holders_never_lapse(tmp_path):  # X-14 X-32
     await node.stop()
 
 
-async def test_a_probing_gap_breaks_the_evidence(tmp_path):  # X-32
+@pytest.mark.spec("X-32")
+async def test_a_probing_gap_breaks_the_evidence(tmp_path):
     clock, probe, node = await probing(tmp_path)
     await claim(node)
     await rounds(node, clock, 100)
@@ -455,7 +513,8 @@ async def test_a_probing_gap_breaks_the_evidence(tmp_path):  # X-32
     await node.stop()
 
 
-async def test_probe_outcomes(tmp_path):  # X-32
+@pytest.mark.spec("X-32")
+async def test_probe_outcomes(tmp_path):
     clock, probe, node = await probing(tmp_path)
     await claim(node)
     good = await snapshot_of(ALICE, A)
@@ -489,7 +548,8 @@ async def test_probe_outcomes(tmp_path):  # X-32
     await node.stop()
 
 
-async def test_probe_lists_are_kept_on_disk(tmp_path):  # X-32
+@pytest.mark.spec("X-32")
+async def test_probe_lists_are_kept_on_disk(tmp_path):
     clock, probe, node = await probing(tmp_path, lapse_s=10 * H)
     await claim(node)
     probe.serving[A] = await snapshot_of(ALICE, A)
@@ -502,7 +562,8 @@ async def test_probe_lists_are_kept_on_disk(tmp_path):  # X-32
     await again.stop()
 
 
-async def test_the_probe_loop_follows_the_clock(tmp_path):  # X-32
+@pytest.mark.spec("X-32")
+async def test_the_probe_loop_follows_the_clock(tmp_path):
     clock = ManualClock(start=T0)
     probe = FakeProbe()
     probe.serving[(0, 0)] = await snapshot_of(STEWARD, (0, 0))
@@ -541,7 +602,9 @@ async def test_reads_over_the_websocket(tmp_path):
             assert (await c.ask("probes", plot=list(A)))["probes"] == []
 
 
-async def test_submit_over_the_websocket(tmp_path):  # X-10 X-14
+@pytest.mark.spec("X-10")
+@pytest.mark.spec("X-14")
+async def test_submit_over_the_websocket(tmp_path):
     clock = ManualClock(start=T0 + 5)
     async with running(tmp_path, clock) as node:
         record = await signed(ALICE, "claim", 1, plot=list(A), endpoint=ENDPOINT)
@@ -566,7 +629,8 @@ async def test_submit_over_the_websocket(tmp_path):  # X-10 X-14
             assert node.state.plots[A].status == "live" and node.state.height == 1
 
 
-async def test_subscribe_catches_up_then_streams(tmp_path):  # X-9
+@pytest.mark.spec("X-9")
+async def test_subscribe_catches_up_then_streams(tmp_path):
     clock = ManualClock(start=T0 + 5)
     async with running(tmp_path, clock) as node:
         await claim(node)
@@ -585,7 +649,8 @@ async def test_subscribe_catches_up_then_streams(tmp_path):  # X-9
             assert pushed == [{"t": "entry", "entry": node.entries[4]}]
 
 
-async def test_documents_and_snapshots_over_the_websocket(tmp_path):  # X-37
+@pytest.mark.spec("X-37")
+async def test_documents_and_snapshots_over_the_websocket(tmp_path):
     clock = ManualClock(start=T0 + 5)
     async with running(tmp_path, clock) as node:
         await claim(node)
@@ -624,6 +689,7 @@ async def test_bad_requests(tmp_path):
                 assert (reply["t"], reply["code"]) == ("err", "bad_request"), t
 
 
+@pytest.mark.spec("W-10")
 async def test_browser_origins_are_refused(tmp_path):
     async with running(tmp_path, ManualClock(start=T0 + 5), allowed_origins=("https://ok.example",)) as node:
         with pytest.raises(aiohttp.WSServerHandshakeError) as e:
@@ -683,7 +749,9 @@ async def plot_snapshot(holder: ScopedSigner, plot, kind: str | None = None) -> 
     return await plotinfo.make_snapshot(holder, info, {}, {}, version=1, time=T0)
 
 
-async def test_default_verifier_uses_the_genesis_bounds_and_the_published_vocabulary(tmp_path):  # X-17 X-32
+@pytest.mark.spec("X-17")
+@pytest.mark.spec("X-32")
+async def test_default_verifier_uses_the_genesis_bounds_and_the_published_vocabulary(tmp_path):
     from mindform.xirang import plotinfo
 
     clock, probe, node = await probing(tmp_path / "a", verify_snapshot=None)  # the node's own default
@@ -706,7 +774,8 @@ async def test_default_verifier_uses_the_genesis_bounds_and_the_published_vocabu
         await node.stop()
 
 
-async def test_a_hostile_answer_does_not_stop_the_round(tmp_path):  # X-32
+@pytest.mark.spec("X-32")
+async def test_a_hostile_answer_does_not_stop_the_round(tmp_path):
     clock, probe, node = await probing(tmp_path)
     await claim(node)
     await claim(node, BOB, (0, 1))
@@ -723,7 +792,8 @@ async def test_a_hostile_answer_does_not_stop_the_round(tmp_path):  # X-32
     await node.stop()
 
 
-async def test_transfer_and_release_name_a_snapshot_the_node_holds(tmp_path):  # X-13
+@pytest.mark.spec("X-13")
+async def test_transfer_and_release_name_a_snapshot_the_node_holds(tmp_path):
     node = make_node(tmp_path, ManualClock(start=T0 + 5))
     node.open()
     await claim(node)

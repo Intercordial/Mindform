@@ -19,12 +19,15 @@ A functor's type is written like a function on signatures: `Social : (Identity) 
 `Harness : (Kernel, Organizer, Codec, Router, Env*) -> HARNESS`, where `X*` is a `many`
 requirement (all providers of `X`, possibly none). Functors are generative: every
 application makes a new instance, and sharing is reference — one member bound into
-several dependents. The mind is not a module but the **evaluator** of its composition:
-it builds the kernel, derives the instance table from its configuration and genome,
-applies the functors from the **catalog**, starts the members in dependency order and
-runs the wake loop over them. There are no higher-order functors and no sharing
-constraints; a functor's type is derived from its result class and never depends on
-the values of its arguments.
+several dependents. A mind is the fixed point of its **definition**, a program in the
+definition language ([definition.md](definition.md)), where functors are values: a def
+may take a functor (`Fn[A, B]`) and apply it, which makes the module language
+higher-order. The runtime is the **evaluator**: it builds the kernel, evaluates the
+definition to a plan (the instance table), applies the functors from the **catalog**,
+ties the knot (`design(me)` bound to the kernel's `mind` interface), starts the members
+in dependency order and runs the wake loop over them. There are no sharing
+constraints; a catalog functor's type is derived from its result class and never
+depends on the values of its arguments.
 
 Kernel members and the interfaces they provide and require (`env*`: all
 environments; every `Env` provides `env v1` by its base class):
@@ -33,12 +36,12 @@ environments; every `Env` provides `env v1` by its base class):
 |---|---|---|---|
 | `Kernel` | kernel | `kernel.events v1` (`KernelEvents`), `kernel.services v1` (`KernelServices`), `kernel.design v1` (`KernelDesign`) | — |
 | `Organizer` | organizer | `organizer v1` | `kernel.services`, `env*` |
-| `NativeCodec` / `MetaCodec` | codec | `codec v1` | — |
+| `MetaCodec` | codec | `codec v1` | — |
 | `AnthropicBackend` / `DeepSeekBackend` / `FakeBackend` | llm | `llm v1` | — |
 | `Router` | router | `router v1` | `llm*` (the route table picks instances) |
 | `Harness` | harness | `harness v1` | `kernel.services`, `kernel.events`, `organizer`, `codec`, `router`, `env*` |
 | `DesignEnv` | env | `env v1` | `kernel.design` |
-| `WorldEnv` / `XirangEnv` | env | `env v1` | `identity` (xirang); `kernel.events` (optional, mirrors events) |
+| `XirangEnv` | env | `env v1` | `identity`; `kernel.events` (optional, mirrors events) |
 | other environments | env | `env v1` | as declared ([environment.md](environment.md)) |
 
 The kernel is one member with three interfaces, each the power one kind of
@@ -51,8 +54,9 @@ stored versions, the members' signatures, a read-only view of the operator's
 environment lists). The `kernel.design` interface is exactly the power of the
 design environment ([G-1]): what `KernelDesign` exposes is all the mind can do
 to its own design. No interface hands a member the mutable configuration or
-another member. Services outside any mind (the shared world, the relay, a
-gateway) are not modules; they are constants in the functor's arguments.
+another member. Services outside any mind (the registry and plot servers of
+the shared world, the relay, the owner's window) are not modules; they are
+constants in the functor's arguments.
 The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
 `harness`, `llm` / `llm_*`) are reserved for members of those kinds.
 
@@ -76,9 +80,10 @@ The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
   in it passes the structural check.
 - **[S-5]** A mind is one composition: the kernel, organizer, codec, LLM
   backends, router, harness and the environments are members of the same
-  composition, and the wake loop is its evaluator. Everything a member gets
-  from the mind comes from its context or its bindings, and nothing else; the
-  design environment's power is the `kernel.design` interface.
+  composition, which is the fixed point of the mind's definition ([D-5]),
+  and the wake loop is its evaluator. Everything a member gets from the mind
+  comes from its context or its bindings, and nothing else; the design
+  environment's power is the `mind` interface, bound to `me`.
 - **[S-6]** A plan (instance name -> functor id, plus explicit bindings) can be
   checked statically from the catalog alone — name conflicts, missing,
   ambiguous and wrong-version requirements, and dependency cycles — without
@@ -86,8 +91,8 @@ The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
   that does not compose is rejected when it is proposed.
 - **[S-7]** Hot-plug ([E-9]) applies to every member except the kernel, and
   still only at wake boundaries with the same checks and rollback; a change
-  of codec is the replacement of one member, and so is a change of a member's
-  arguments (a model, a route table). A refused or failed change leaves every
+  of a member's arguments (a model, a route table, an instance's settings) is
+  the replacement of that one member. A refused or failed change leaves every
   member and every binding as it was: a composition binds its members all or
   nothing, after every member accepted its providers.
 - **[S-8]** A mind's composition can be reported deterministically at two
@@ -170,10 +175,12 @@ publish | install` are the commands over them.
   error result of the action or stops that member, and never stops the mind.
 - **[S-14]** The report has a schema 2: the catalog with every functor's
   origin, the packages' load reports, the house services and, per mind, the
-  composition, its static plan with the explicit binds, the genome and
-  `genomes` — the static plan of every stored genome version (version 0 the
-  initial design), nothing instantiated; the same configuration and genomes
-  give byte-identical output, and one mind's failure is reported in its place.
+  composition, its static plan with the explicit binds, the definition in
+  effect and `definitions` — the static plan of every stored version of the
+  mind's definition (version 0 the operator's design), each evaluated under
+  the run's configuration, nothing instantiated; the same configuration and
+  stored versions give byte-identical output, and one mind's failure is
+  reported in its place.
   The static resolution of the tool's client-side engine and of the reference
   implementation agree verbatim on a shared golden set
   (`testdata/modules_golden.json`, generated from Python and read by both the

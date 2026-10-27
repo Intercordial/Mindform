@@ -16,6 +16,7 @@ from typing import Any
 import aiohttp
 import pytest
 
+from mindform import gateway as gateway_module
 from mindform.env.base import EnvContext
 from mindform.env.vision import GlanceEnv, WatchEnv
 from mindform.env.voice import VoiceEnv
@@ -75,9 +76,11 @@ class Window:
 
 
 @contextlib.asynccontextmanager
-async def window(tmp_path: Path, *, minds: tuple[str, ...] = ("sora", "yui"), **kw: Any) -> AsyncIterator[Window]:
+async def window(
+    tmp_path: Path, *, minds: tuple[str, ...] = ("sora", "yui"), params: dict[str, int] | None = None, **kw: Any
+) -> AsyncIterator[Window]:
     """The owner's window (port 0) over a local deployment with `minds` (certified; house order)."""
-    async with xirang_world(tmp_path, minds=minds) as w:
+    async with xirang_world(tmp_path, minds=minds, params=params) as w:
         gw = Gateway(owner=w.owner.scoped("action", "session"), owner_key=w.owner.key, owner_name=OWNER,
                      registry_url=w.node.url, world=w.world, clock=w.clock, port=0, static_dir=tmp_path / "nodist",
                      models_dir=tmp_path / "models", **kw)  # fmt: skip
@@ -210,7 +213,9 @@ async def test_the_window_closes_when_the_last_viewer_leaves(tmp_path):
             assert x.gw._viewers_left_at is not None
 
 
-async def test_owner_speech_is_signed_and_addressed(tmp_path):  # W-2
+@pytest.mark.spec("W-2")
+@pytest.mark.spec("X-8")
+async def test_owner_speech_is_signed_and_addressed(tmp_path):
     async with window(tmp_path) as x:
         sora, _ = await x.body("sora", "天野空", at="desk", aliases=("空",))
         yui, _ = await x.body("yui", "白石结衣", at="sofa", aliases=("小衣",))
@@ -251,8 +256,8 @@ async def test_only_the_gateways_own_audio_is_played(tmp_path):
             return b"\xff\xfb" + bytes(12000)  # about 2 s at 48 kbit/s
 
     async with window(tmp_path, speech=Speech()) as x:
-        sora, _ = await x.body("sora", "天野空", at="desk")
-        x.gw.voice_settings["sora"] = {"azure": "zh-CN-XiaoyiNeural"}
+        sora, mind = await x.body("sora", "天野空", at="desk")
+        mind.voice = {"azure": "zh-CN-XiaoyiNeural"}  # (her environment's [voice])
         async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
             await first(ws)
             assert await x.gw.speak_audio("sora", "你好", None) is None  # nobody listens yet
@@ -345,7 +350,8 @@ async def test_a_refused_focus_keeps_the_window_where_it_is(tmp_path):
             assert x.gw.focus == HOUSE and present(x.w, HOUSE, owner) is not None
 
 
-async def test_on_someone_elses_plot_the_owner_stands_beside_the_primary_mind(tmp_path):  # X-19
+@pytest.mark.spec("X-19")
+async def test_on_someone_elses_plot_the_owner_stands_beside_the_primary_mind(tmp_path):
     async with window(tmp_path) as x:
         owner, stranger = x.w.owner.key, participant("stranger")
         await claimed(x.w, stranger, (-1, 0))
@@ -381,7 +387,23 @@ async def test_the_window_follows_the_primary_mind_out_of_it(tmp_path):
             assert x.gw.focus == HOUSE
 
 
+async def test_the_window_follows_the_primary_mind_while_another_stays(tmp_path):
+    async with window(tmp_path) as x:
+        sora = x.mind("sora", "天野空", plot=HOUSE, zone="desk")
+        x.mind("yui", "白石结衣", plot=HOUSE, zone="sofa")  # stays home: the first of the house's minds there now
+        async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+            await first(ws)
+            await x.gw._check_follow()
+            sora.plot = None  # on her way
+            await x.gw._check_follow()
+            sora.plot = (3, 0)
+            await x.gw._check_follow()
+            assert x.gw.focus == (3, 0) and (await recv(ws, "world"))["focus"] == [3, 0]
+            assert x.gw.main_mind() == "sora"
+
+
 # ---- plots that cannot be had, the denylist, signatures [X-17] [X-27] [X-31] [X-39] -----------------------------
+@pytest.mark.spec("X-13")
 async def test_unreachable_and_ruined_plots_are_shown_read_only(tmp_path):
     async with window(tmp_path) as x:
         stranger = participant("stranger")
@@ -402,7 +424,37 @@ async def test_unreachable_and_ruined_plots_are_shown_read_only(tmp_path):
         assert x.gw.time_info()["iso"].endswith("+08:00")
 
 
-async def test_the_denylist_is_followed(tmp_path):  # X-39
+@pytest.mark.spec("X-13")
+async def test_a_ruin_is_shown_from_the_snapshot_it_keeps_whoever_signed_it(tmp_path):
+    """A ruin whose kept snapshot is an earlier holder's: the stranger who claimed the open ruin never served it,
+    so it lapsed keeping the snapshot it inherited."""
+    async with window(tmp_path, params={"probe_s": 60, "lapse_s": 600, "grace_s": 600}) as x:
+        first_holder, second = participant("first"), participant("second")
+        await claimed(x.w, first_holder, (0, 1))
+        released = await x.w.server.put_snapshot((0, 1))
+        await x.w.submit(first_holder.land, "release", plot=[0, 1], snapshot=released)
+        x.w.server.unhost(first_holder.key)
+        await x.w.submit(second.land, "claim", plot=[0, 1], endpoint="ws://127.0.0.1:1/xirang")  # never served
+        for _ in range(12):
+            await x.w.clock.advance(60)
+            await x.w.node.probe_once()
+            if x.w.node.state.plots[(0, 1)].status == "ruin":
+                break
+        await x.w.registry.until_height(x.w.node.state.height, 5)
+        entry = x.w.registry.state.plots[(0, 1)]
+        assert (entry.status, entry.holder, entry.snapshot) == ("ruin", second.key, released)
+        await x.gw.refresh()
+        async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+            _, plots = await first(ws)
+        ruin = plots[(0, 1)]
+        assert ruin["status"] == "ruin" and ruin["readonly"] and ruin["holder"] == {"key": second.key}
+        assert ruin["info"]["plot"] == [0, 1] and ruin["info"]["holder"] == first_holder.key
+        x.gw._reapply(x.gw._views[(0, 1)])  # (and again when the vocabulary or the denylist changes)
+        assert x.gw._views[(0, 1)].info is not None
+
+
+@pytest.mark.spec("X-39")
+async def test_the_denylist_is_followed(tmp_path):
     async with window(tmp_path) as x:
         stranger = participant("stranger")
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session"))
@@ -434,7 +486,8 @@ async def test_the_denylist_is_followed(tmp_path):  # X-39
             assert "denylisted" in (await recv(ws, "error"))["error"]
 
 
-async def test_elements_say_whether_their_signature_verified(tmp_path):  # X-27
+@pytest.mark.spec("X-27")
+async def test_elements_say_whether_their_signature_verified(tmp_path):
     async with window(tmp_path) as x:
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session"))
         box = await element(x.w.owner, "claimed", "std/box@1", [60, 0.5, 60], "meadow")
@@ -448,7 +501,8 @@ async def test_elements_say_whether_their_signature_verified(tmp_path):  # X-27
             assert sum(not e["attributed"] for e in plots[MEADOW]["info"]["elements"]) == 1
 
 
-async def test_a_snapshot_that_does_not_verify_is_not_shown(tmp_path):  # X-17
+@pytest.mark.spec("X-17")
+async def test_a_snapshot_that_does_not_verify_is_not_shown(tmp_path):
     async with window(tmp_path) as x:
         v = x.gw._views[MEADOW]
         title = v.info["title"]
@@ -459,7 +513,9 @@ async def test_a_snapshot_that_does_not_verify_is_not_shown(tmp_path):  # X-17
         assert x.gw._views[MEADOW].source == "server" and x.gw._views[MEADOW].info["title"] == title
 
 
-async def test_asset_packages_are_proxied_from_the_plot_server(tmp_path):  # X-30 X-31
+@pytest.mark.spec("X-30")
+@pytest.mark.spec("X-31")
+async def test_asset_packages_are_proxied_from_the_plot_server(tmp_path):
     async with window(tmp_path) as x:
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session", "asset"))
         model = glb()
@@ -559,6 +615,10 @@ async def test_cross_origin_viewers_are_refused(tmp_path):
         assert r.status == 403  # no DNS rebinding
         r = await s.get(x.url("/world/plot/0,0.json"), headers={"Host": f"localhost:{x.gw.port + 1}"})
         assert r.status == 200  # a forwarded port on localhost is fine
+        for path in ("/", "/world/plot/0,0.json", "/nothing-here"):  # no other site frames the window's pages
+            r = await s.get(x.url(path))
+            assert r.headers["X-Frame-Options"] == "DENY"
+            assert r.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
 
 
 @pytest.mark.spec("W-10")
@@ -644,7 +704,7 @@ async def test_a_plot_server_going_away_makes_its_plots_unreachable(tmp_path):
 
 
 # ---- review (M7 wave 3a) ----------------------------------------------------------------------------------------
-async def test_large_asset_files_are_proxied_whole(tmp_path):  # X-30
+async def test_large_asset_files_are_proxied_whole(tmp_path):
     async with window(tmp_path) as x:
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session", "asset"))
         size = 1536 * 1024  # far more than one read of the socket
@@ -662,7 +722,8 @@ async def test_large_asset_files_are_proxied_whole(tmp_path):  # X-30
             assert r.status == 200 and await r.read() == model
 
 
-async def test_a_hidden_plot_says_nothing_to_the_browser(tmp_path):  # X-39
+@pytest.mark.spec("X-39")
+async def test_a_hidden_plot_says_nothing_to_the_browser(tmp_path):
     async with window(tmp_path) as x:
         stranger = participant("stranger")
         visitor = await entered(x.w, stranger, MEADOW, name="visitor")
@@ -718,7 +779,7 @@ async def test_speech_is_synthesized_only_for_plots_the_window_shows(tmp_path):
 
     async with window(tmp_path, speech=Speech()) as x:
         sora = x.mind("sora", "天野空", plot=(5, 5))
-        x.gw.voice_settings["sora"] = {"azure": "zh-CN-XiaoyiNeural"}
+        sora.voice = {"azure": "zh-CN-XiaoyiNeural"}
         async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
             await first(ws)
             await ws.send_json({"type": "audio_on", "enabled": True})
@@ -770,7 +831,8 @@ async def test_servers_the_window_left_are_forgotten(tmp_path):
 
 
 # ---- decisions on the wave-3a reviews (M7 wave 3b) ---------------------------------------------------------------
-async def test_a_visitor_named_in_the_line_does_not_take_it_from_the_primary_mind(tmp_path):  # W-2
+@pytest.mark.spec("W-2")
+async def test_a_visitor_named_in_the_line_does_not_take_it_from_the_primary_mind(tmp_path):
     async with window(tmp_path) as x:
         sora, _ = await x.body("sora", "天野空", at="desk")
         guest = await entered(x.w, participant("guest"), HOUSE, at="east_gate", name="大家")  # a common word
@@ -806,3 +868,113 @@ async def test_only_a_browser_opens_the_owners_window(tmp_path):
         async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:  # the page itself
             await first(ws)
             await until(lambda: present(x.w, HOUSE, x.w.owner.key) is not None)
+
+
+# ---- decisions on the final review (M7 wave 5) -------------------------------------------------------------------
+async def test_a_neighbour_server_that_never_answers_holds_up_nothing(tmp_path, monkeypatch):
+    """The window talks to other plot servers outside its lock, with a short timeout: a neighbour whose server
+    completes the handshake and then never answers delays neither the owner's speech nor a change of focus."""
+    from tests.xirang.test_plotclient import fake_server
+
+    monkeypatch.setattr(gateway_module, "PEER_TIMEOUT_S", 3.0)
+
+    async def silent(ws, auth):
+        async for _ in ws:  # every request goes unanswered
+            pass
+
+    async with window(tmp_path) as x:
+        sora, _ = await x.body("sora", "天野空", at="desk")
+        async with fake_server(silent, world=x.w.world) as url:
+            stranger = participant("stranger")
+            await x.w.submit(stranger.land, "claim", plot=[0, 1], endpoint=url)  # next to the house
+            async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+                await first(ws)
+                await until(lambda: x.gw._present is not None)
+                refreshing = asyncio.create_task(x.gw.refresh())
+                await until(lambda: (0, 1) in x.gw._subscribing)  # waiting for the silent server
+                await asyncio.wait_for(x.gw.user_say("未来，在吗"), 1)  # not after the refresh gives up
+                said = await sora.inbox.wait_for(lambda m: m["t"] == "said" and m["action"]["text"] == "未来，在吗")
+                assert said["action"]["key"] == x.w.owner.key
+                focusing = asyncio.create_task(x.gw.set_focus(MEADOW))
+                await until(lambda: x.gw.focus == MEADOW, 1)  # at once, not after the refresh
+                # its own look at the silent neighbour (still in the window) is given up after the short timeout
+                assert await asyncio.wait_for(focusing, 6) is None
+                await asyncio.wait_for(refreshing, 6)
+                assert x.gw._endpoints[x.w.server.endpoint].client.seen is x.gw._seen  # one replay memory [X-20]
+
+
+async def test_neighbours_snapshots_are_taken_seldom(tmp_path):
+    """Verifying a snapshot runs on the house's one event loop: the focus plot's new snapshots are taken soon, a
+    neighbour's at most every NEIGHBOUR_FETCH_EVERY_S."""
+    async with window(tmp_path) as x:
+        owner = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session"))
+
+        def ids(plot) -> set[str]:
+            return {el["id"] for el in (x.gw._views[plot].info or {}).get("elements", [])}
+
+        async def place(plot, eid: str, area: str, pos) -> None:
+            await build(owner, plot, {"op": "place", "element": await element(x.w.owner, eid, "std/box@1", pos, area)})
+            await x.w.server.flush()  # signed now: a `version` push
+
+        await place(MEADOW, "first", "meadow", [60, 0.5, 60])
+        await until(lambda: "first" in ids(MEADOW))  # never fetched before: at once
+        await place(MEADOW, "second", "meadow", [62, 0.5, 60])
+        await place(HOUSE, "third", "grounds", [10, 0.5, 10])
+        await x.w.clock.advance(gateway_module.FETCH_EVERY_S + 1)
+        await until(lambda: "third" in ids(HOUSE))  # the focus plot
+        await asyncio.sleep(0.2)
+        assert "second" not in ids(MEADOW)
+        await x.w.clock.advance(gateway_module.NEIGHBOUR_FETCH_EVERY_S)
+        await until(lambda: "second" in ids(MEADOW))
+
+
+@pytest.mark.spec("V-5")
+async def test_hands_free_talk_to_nobody_stays_with_the_owner_when_others_could_hear_it(tmp_path):
+    async with window(tmp_path) as x:
+        sora, _ = await x.body("sora", "天野空", at="desk", aliases=("空",))
+        guest = await entered(x.w, participant("guest"), HOUSE, at="east_gate")
+        async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+            await first(ws)
+            await until(lambda: x.gw._present is not None and guest.key in x.gw._views[HOUSE].presences)
+            await x.gw.dispatch_utterance("喂，妈，我晚点回去", hands_free=True)  # a phone call: for nobody
+            assert (await recv(ws, "heard"))["text"] == "喂，妈，我晚点回去"  # the owner's own transcript has it
+            assert await guest.inbox.nothing(lambda m: m["t"] == "said" and m["key"] == x.w.owner.key)
+            await x.gw.dispatch_utterance("未来，你听得到吗", hands_free=True)  # called by name: said
+            said = await guest.inbox.wait_for(lambda m: m["t"] == "said" and m["key"] == x.w.owner.key)
+            assert said["action"]["to"] == [sora.key]
+            await guest.client.leave(HOUSE)
+            await until(lambda: guest.key not in x.gw._views[HOUSE].presences)
+            await x.w.clock.advance(100)  # the conversation with her is over
+            await x.gw.dispatch_utterance("今天好累啊", hands_free=True)  # only the house hears it: said, overheard
+            said = await sora.inbox.wait_for(lambda m: m["t"] == "said" and m["action"]["text"] == "今天好累啊")
+            assert said["action"]["to"] == []
+
+
+@pytest.mark.spec("X-19")
+@pytest.mark.spec("X-18")
+async def test_moving_inside_an_estate_is_told_as_entering_first_then_leaving(tmp_path):
+    """Both plots on one server (the house's): the viewer hears her `joined` in the new plot before the old plot's
+    `left`, as for a move between servers, so the browser follows her (an existing character walking on)."""
+    async with window(tmp_path) as x:
+        sora, _ = await x.body("sora", "天野空", at="desk")
+        fp = fingerprint(sora.key)
+        async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+            await first(ws)
+            await sora.client.enter(MEADOW, at="west_gate")
+            order = []
+            async with asyncio.timeout(5):
+                while len(order) < 2:
+                    msg = await ws.receive_json()
+                    agent = msg.get("agent")
+                    who = agent.get("id") if isinstance(agent, dict) else agent
+                    if msg["type"] in ("joined", "left") and who == fp:
+                        order.append((msg["type"], msg["plot"]))
+            assert order == [("joined", [1, 0]), ("left", [0, 0])]
+        assert present(x.w, HOUSE, sora.key) is None and present(x.w, MEADOW, sora.key) is not None
+
+
+async def test_free_land_keeps_the_time_of_the_plot_looked_at_before(tmp_path):
+    async with window(tmp_path) as x:
+        assert x.gw.time_info()["iso"].endswith("+08:00")  # the house's plot
+        assert await x.gw.set_focus((1, 1)) is None  # free land: no UTC offset of its own
+        assert x.gw.time_info()["iso"].endswith("+08:00")  # not the server's zone: the house next door stays lit

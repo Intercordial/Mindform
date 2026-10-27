@@ -47,9 +47,9 @@ def fake_policy(me: str):
     state = {"lines": 0, "noted": False}
 
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        percs = req.segments[-1].content
+        percs = req.latest("perceptions").content
         if "time.alarm" in percs and "秋天的歌" in percs:
             state["lines"] += 1
             return FakeReply(calls=[("social__send", {"to": other, "text": "第1句：枫叶把风染成了橙色"})])
@@ -225,7 +225,7 @@ class Scenario:
             fb = FakeBackend(
                 lambda req: (
                     FakeReply()
-                    if req.turns
+                    if not req.first_step
                     else FakeReply(calls=[("user__say", {"text": "我在呢，只是现在联系不上伙伴们。"})])
                 )
             )
@@ -249,8 +249,10 @@ class Scenario:
         finally:
             await mind.stop()
         modules = [m.name for m in mind.env.modules]
-        tools = self.journals["sora"].last_calls(1)[0]["tools"]
-        ok = "social" not in modules and not any(t.startswith("social__") for t in tools) and bool(reply)
+        last = self.journals["sora"].last_calls(1)[0]
+        stubs = next((s["content"] for s in last["segments"] if s["key"] == "actions"), "")
+        offered = re.findall(r"^([a-z_]+)\.[a-z_]+\(", stubs, re.M)  # the action stubs' environments
+        ok = "social" not in modules and "social" not in offered and last["tools"] == ["call"] and bool(reply)
         self.check("4 unplugged communication", ok, f"modules {modules}; reply: {reply}")
 
 

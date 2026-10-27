@@ -48,7 +48,7 @@ function mindsSection(ctx: LeftContext): HTMLElement {
           'li',
           { class: n === ctx.st.mind ? 'current' : '' },
           h('button', { type: 'button', class: 'linkbtn', 'aria-current': String(n === ctx.st.mind), onclick: () => ctx.actions.setMind(n) }, h('strong', {}, n)),
-          h('span', { class: 'muted small' }, ` ${m.instances.length} members · v${m.genome.version} · ${m.genome.codec}`),
+          h('span', { class: 'muted small' }, ` ${m.instances.length} members · design v${m.definition.version} · ${m.definition.codec}`),
           sc && !isEmpty(sc) ? h('span', { class: 'chip' }, 'scenario') : null,
         );
       }),
@@ -222,7 +222,7 @@ function diffSection(ctx: LeftContext): HTMLElement {
   const d = diffResult?.diff;
   return section(
     'diff',
-    h('p', { class: 'muted small' }, 'Two plans, checked by the engine: what B adds, drops, replaces (another functor) or rebinds. Minds, genome versions of one mind, or a base against its scenario.'),
+    h('p', { class: 'muted small' }, 'Two plans, checked by the engine: what B adds, drops, replaces (another functor) or rebinds. Minds, design versions of one mind, or a base against its scenario.'),
     pick('A (base)', st.diffA, (v) => actions.setDiff(v || null, st.diffB)),
     pick('B', st.diffB, (v) => actions.setDiff(st.diffA, v || null)),
     h('button', { type: 'button', class: 'btn', onclick: () => actions.setDiff(st.diffB, st.diffA) }, 'swap'),

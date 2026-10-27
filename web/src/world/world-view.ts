@@ -161,6 +161,9 @@ export class WorldView {
    * walks on into another plot, the window follows.
    */
   private primary: string | null = null;
+  /** The primary mind's `left` from the focus plot came before her `joined` elsewhere (a server that sends them in
+   * that order): the `joined` that follows still moves the window. */
+  private primaryLeftFocus = false;
   /**
    * Presences whose plot this connection has seen (a `joined`, or a snapshot
    * that listed them). For these, only `joined` moves them between plots; a
@@ -278,8 +281,10 @@ export class WorldView {
       case 'left': {
         const a = this.agents.get(msg.agent);
         // entering the new plot comes first ([X-19]): a late `left` from the old one is old news
-        if (a && a.plot === plotKey(msg.plot)) this.removeAgent(a);
-        else if (!a && this.presences.get(msg.agent)?.plot === plotKey(msg.plot)) this.presences.delete(msg.agent);
+        if (a && a.plot === plotKey(msg.plot)) {
+          if (a.id === this.primary && a.plot === this.focusKey) this.primaryLeftFocus = true;
+          this.removeAgent(a);
+        } else if (!a && this.presences.get(msg.agent)?.plot === plotKey(msg.plot)) this.presences.delete(msg.agent);
         this.reportAreas();
         break;
       }
@@ -328,6 +333,7 @@ export class WorldView {
     }
     const moved = !samePlot(focus, this.focus);
     this.focus = [focus[0], focus[1]];
+    if (moved) this.primaryLeftFocus = false;
     // plots outside the new window go (the server sends `unplot` too)
     for (const [key, p] of [...this.plots]) if (!this.inWindow(p.id)) this.dropPlot(key);
     this.resetTransient();
@@ -469,6 +475,13 @@ export class WorldView {
     this.lighting.setRigs(outdoorRig(centre));
   }
 
+  /** The house's minds (drawn) on the plot the window shows. */
+  mindsHere(): number {
+    let n = 0;
+    for (const a of this.agents.values()) if (a.plot === this.focusKey && a.info.mine && !a.info.window) n++;
+    return n;
+  }
+
   /** Characters per area of the focus plot, by the zone they are in or heading to (for the area buttons). */
   areaMembers(): Record<string, string[]> {
     // server-chosen keys: no prototype to collide with (an area called "__proto__" is just an area)
@@ -542,6 +555,10 @@ export class WorldView {
       a.zone = info.zone ?? p.info?.spawn ?? p.zoneList[0]?.id ?? null;
       a.slot = this.takeSlot(a.id, p.key, a.zone);
       this.setStatus(a.id, info.status);
+      if (joined && this.primaryLeftFocus && info.id === this.primary && p.key !== this.focusKey) {
+        this.primaryLeftFocus = false;
+        this.opts.onFollow?.(p.id);
+      }
       return;
     }
     const wasFocus = existing.plot === this.focusKey;
@@ -780,7 +797,9 @@ export class WorldView {
       const a = this.agents.get(t.agent);
       if (info?.window) return { kind: 'user', who: 'user', name: (info.name || '你') + where, text: t.text, key: talkKey(t), ts: t.ts };
       const name = info?.name ?? t.name ?? t.agent;
-      const color = (a?.style ?? characterStyle(avatarCharacter(info?.avatar) ?? t.agent, name)).color;
+      // her own colour even before her plot arrived: the Gateway names a house mind's avatar with her line
+      const avatar = info?.avatar ?? (t.type === 'say' ? t.avatar : undefined);
+      const color = (a?.style ?? characterStyle(avatarCharacter(avatar) ?? t.agent, name)).color;
       return { kind: 'agent', who: t.agent, name: name + where, color, text: t.text, key: talkKey(t), ts: t.ts };
     }
     return { kind: 'user', who: 'user', name: (t.from || '你') + where, text: t.text, voice: t.type === 'heard', key: talkKey(t), ts: t.ts };

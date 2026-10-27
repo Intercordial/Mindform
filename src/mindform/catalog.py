@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
 
     from mindform.config import MindConfig
+    from mindform.definition.types import ParamSpec
     from mindform.ontology import MindHome
     from mindform.packages import LoadReport
     from mindform.xirang.deps import XirangDeps
@@ -72,6 +73,8 @@ class Functor:
     config: tuple[str, ...] = ()  # the configuration keys it reads (documentation and visualization)
     origin: str = "builtin"  # "builtin", a package directory, or "entry_point:<name>" (packages.py)
     manifest: dict[str, Any] | None = field(default=None, compare=False, hash=False)  # the package's, if any
+    # the parameters a mind's definition may set, with this configuration's bounds (R2; none by default)
+    params: Callable[[Args], dict[str, ParamSpec]] | None = None
 
     def __post_init__(self) -> None:
         check_name("functor", self.id)

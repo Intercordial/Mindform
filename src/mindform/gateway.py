@@ -23,6 +23,14 @@ What it does:
   first), and to the primary mind when it names none of the house's minds there. Voice utterances go to the
   addressed minds' voice modules as well, and the say is marked `via: voice` where the server keeps the mark (the
   owner's own side), so a mind does not hear it twice.
+- **Attention** ([V-5], attention.py): an utterance that names none of the house's minds is for the mind in a
+  conversation with the owner, else (push-to-talk) the primary mind, else (hands-free) nobody: then its say names
+  no mind of the house and every mind there overhears it. Typed speech engages the minds it is for; a mind's own
+  line keeps its conversation going. In hands-free speech a short name counts only where it calls someone.
+- **Barge-in** ([V-6]): a viewer that hears the owner start talking over a line (hands-free, with headphones)
+  sends `barge_in`. A line of one of the house's minds that is still on the air is cut: every viewer is told
+  (`speech_cut`, never before the line's `say`), the mind stops speaking and learns of it with the next owner speech
+  that reaches it, and its plot server (`cut`) gives the rest of the floor back and drops the mind's waiting lines.
 - **The primary mind** is the first of the house's minds (in house order) in the focus plot, else the house's first
   mind: it answers when nobody is named, gets the owner's glances and the arrival greeting (not at night by the
   house clock, not after a short absence, at most once per absence window [W-9]). When it travels out of the window,
@@ -46,7 +54,7 @@ import logging
 import math
 import re
 import secrets
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -58,6 +66,7 @@ import aiohttp
 from aiohttp import web
 
 from mindform import music
+from mindform.attention import BARGE_IN_SLACK_S, ENGAGEMENT_WINDOW_S, Attention, called
 from mindform.clock import Clock
 from mindform.identity import fingerprint
 from mindform.paths import REPO_ROOT
@@ -87,12 +96,16 @@ ARRIVAL_ABSENCE_S = 1200.0  # the owner coming back after this long is greeted (
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 TIME_EVERY_S = 60.0
 FOLLOW_EVERY_S = 2.0  # how often the primary mind's whereabouts are checked (besides on its comings and goings)
-FETCH_EVERY_S = 2.0  # a plot's new snapshot is fetched at most this often after `version` pushes
+FETCH_EVERY_S = 2.0  # the focus plot's new snapshot is fetched at most this often after `version` pushes
+NEIGHBOUR_FETCH_EVERY_S = 30.0  # and a neighbour's (each one is verified on the house's one event loop)
 RETRY_S = (2.0, 60.0)  # backoff of a plot server that could not be reached
 READY_TIMEOUT_S = 10.0
+PEER_TIMEOUT_S = 5.0  # how long the window waits for another plot server (subscribe, get, leave, unsubscribe)
 ASSET_CACHE_BYTES = 64 * 1024 * 1024
 ASSET_TIMEOUT_S = 30.0
 NAMES_MIN = 2  # a visitor's name shorter than this never addresses anyone (it would match nearly any text)
+MAX_UTTERANCE_PARTS = 40  # recognized segments merged into one utterance; more pending ones are dropped
+FLOOR_GAP_S = protocol.FLOOR_GAP_S  # the plot server's pause after a line: a floor is the line's length plus this
 AUDIO_URL_RE = re.compile(r"^/audio/([A-Za-z0-9_-]{1,64})\.mp3\Z")
 PLOT_JSON_RE = re.compile(r"^(-?\d{1,10}),(-?\d{1,10})\.json\Z")
 ASSET_ROUTE = r"/assets/{plot:-?\d{1,10},-?\d{1,10}}/{package:[0-9a-f]{64}}/{path:[a-z0-9][a-z0-9_./-]{0,255}}"
@@ -185,6 +198,20 @@ class _View:
         return self.fact[3]
 
 
+@dataclass(frozen=True)
+class _Line:
+    """A line of one of the house's minds as the window heard it, with its floor window (clock seconds) [V-6]."""
+
+    agent: str  # the speaker as the browser names it
+    mind: str
+    key: str
+    plot: Plot
+    endpoint: str | None
+    text: str
+    start: float
+    until: float  # the end of its floor (the line plus the pause after it)
+
+
 @dataclass(eq=False)
 class _Endpoint:
     url: str
@@ -213,9 +240,11 @@ class Gateway:
         allowed_hosts: tuple[str, ...] = (),
         speech: AzureSpeech | None = None,
         registry: RegistryClient | None = None,
+        attention_window_s: float = ENGAGEMENT_WINDOW_S,
     ) -> None:
         """`owner` is the owner's viewer capability (purposes action and session) of `owner_key`. With `registry`
-        the Gateway follows that replica (shared, not stopped here); otherwise it runs its own on `registry_url`."""
+        the Gateway follows that replica (shared, not stopped here); otherwise it runs its own on `registry_url`.
+        A conversation of the owner with a mind stays engaged `attention_window_s` [V-5]."""
         if owner.public_key != owner_key or not {"action", "session"} <= owner.purposes:
             raise ValueError("the owner's viewer capability must be of owner_key and sign actions and sessions")
         self.viewer = owner
@@ -239,7 +268,6 @@ class Gateway:
         self.voices: dict[str, Any] = {}  # mind -> its voice module (hears the microphone)
         self.eyes: dict[str, Any] = {}  # mind -> its glance module
         self.watchers: dict[str, Any] = {}  # mind -> its watch module
-        self.voice_settings: dict[str, dict[str, Any]] = {}  # mind -> its [voice] settings (TTS), from the house
         self.order: list[str] = []  # the house's minds in house order (the first is the primary by default)
         self.focus: Plot = self.home
         self.watching = False
@@ -249,11 +277,12 @@ class Gateway:
         self._viewers: dict[web.WebSocketResponse, _Viewer] = {}
         self._views: dict[Plot, _View] = {}
         self._endpoints: dict[str, _Endpoint] = {}
+        self._seen = protocol.Nonces()  # relayed actions already taken, over every session (no replays [X-20])
         self._present: tuple[str, Plot] | None = None  # (endpoint, plot) of the owner's presence
         self._present_window = False
         self._epoch = 0  # increases with every focus change (plot messages are resent per epoch)
         self._lock = asyncio.Lock()  # changes of the window: focus, subscriptions, the owner's presence
-        self._kinds: KindResolver | None = None  # the published vocabulary (None: the bundled standard kinds)
+        self._kinds: KindResolver = vocab.published_kinds(None, published=False)  # the published vocabulary
         self._vocab_hash: str | None = None
         self._denied = Denied()
         self._denylist_hash: str | None = None
@@ -261,13 +290,18 @@ class Gateway:
         self._local = True
         self._audio: dict[str, tuple[bytes, float]] = {}
         self._ear: Coalescer | None = None
+        self.attention = Attention(clock.now, attention_window_s)  # whom an utterance naming nobody is for [V-5]
+        self._lines: dict[str, _Line] = {}  # the browser's id of a mind -> its last line, until it is cut [V-6]
+        self._on_air: _Line | None = None  # the last line of the house's minds
         self._last_frame: dict[str, float] = {}
         self._watch_owner: web.WebSocketResponse | None = None
         self._viewers_left_at: float | None = None  # when the last viewer left (None: never connected yet)
         self._last_arrival: float | None = None
+        self._time_offset: int | None = None  # the UTC offset of the last plot looked at that has one
         self._following: str | None = None  # the primary mind at the last look, and where it was
         self._following_at: Plot | None = None
         self._fetching: dict[Plot, asyncio.Task] = {}
+        self._subscribing: Counter[Plot] = Counter()  # plots with a subscription on the way (outside the lock)
         self._fetched_at: dict[Plot, float] = {}
         self._refresh_due = False
         self._refresher: asyncio.Task | None = None
@@ -382,8 +416,9 @@ class Gateway:
         async with self._lock:
             self._refresh_due = False
             await self._load_docs()
-            await self._resolve()
+        await self._resolve()
         app = web.Application(middlewares=[self._guard], client_max_size=4 * 1024 * 1024)
+        app.on_response_prepare.append(self._not_framed)
         app.router.add_get("/ws", self._handle_ws)
         app.router.add_get("/models/index.json", self._model_index)
         app.router.add_get("/voice/config", self._voice_config)
@@ -484,7 +519,8 @@ class Gateway:
             if await self._load_docs():
                 for v in self._views.values():
                     self._reapply(v)
-            await self._resolve()
+        await self._resolve()
+        async with self._lock:
             if self._viewers:
                 await self._open_window()
         await self._check_follow()
@@ -499,6 +535,9 @@ class Gateway:
             digest = published[1] if published else None
             if digest == (self._vocab_hash if name == "vocab" else self._denylist_hash):
                 continue
+            if name == "vocab" and self._vocab_hash is None and self._kinds.vocab_ids:  # published, not loaded yet:
+                self._kinds = vocab.published_kinds(None, published=True)  # nothing is shown on a guess meanwhile
+                changed = True
             doc: dict[str, Any] | None = None
             if digest is not None:
                 try:
@@ -512,7 +551,7 @@ class Gateway:
                     log.warning("the published %s does not verify; keeping the previous one", name)
                     continue
             if name == "vocab":
-                self._kinds = KindResolver.from_vocabs([doc]) if doc is not None else None
+                self._kinds = vocab.published_kinds(doc, published=digest is not None)
                 self._vocab_hash = digest
             else:
                 self._denied = Denied.of(doc)
@@ -551,33 +590,39 @@ class Gateway:
 
     async def _resolve(self) -> None:
         """Subscribe to the window's live plots, fall back to the registry for the others, drop what left the
-        window, and send the plot messages the browsers do not have yet (call with the lock held)."""
-        plots = self.window()
-        present = self._present[1] if self._present else None
-        for p in list(self._views):
-            if p not in plots and p != present:
-                del self._views[p]
-        wanted: dict[str, list[Plot]] = {}
-        for p in plots:
-            v = self._view(p)
-            reg, _, endpoint, hidden = v.fact
-            if hidden or reg == "free":
-                continue
-            if reg == "live" and endpoint and v.source != "server":
-                wanted.setdefault(endpoint, []).append(p)
-            elif v.source is None:
-                await self._from_registry(v)
-        await asyncio.gather(*(self._subscribe(endpoint, ps) for endpoint, ps in wanted.items()))  # side by side
-        for ps in wanted.values():
-            for p in ps:
+        window, and send the plot messages the browsers do not have yet. Call it WITHOUT the lock: it takes the lock
+        to plan and to finish, but talks to the plot servers outside it, side by side and with a short timeout, so
+        a server that never answers holds up neither the owner's speech nor the focus."""
+        async with self._lock:
+            plots = self.window()
+            present = self._present[1] if self._present else None
+            for p in list(self._views):
+                if p not in plots and p != present:
+                    del self._views[p]
+            wanted: dict[str, list[Plot]] = {}
+            for p in plots:
+                v = self._view(p)
+                reg, _, endpoint, hidden = v.fact
+                if not hidden and reg == "live" and endpoint and v.source != "server":
+                    wanted.setdefault(endpoint, []).append(p)
+            self._subscribing.update(p for ps in wanted.values() for p in ps)
+        try:
+            await asyncio.gather(*(self._subscribe(endpoint, ps) for endpoint, ps in wanted.items()))
+        finally:
+            self._subscribing.subtract(p for ps in wanted.values() for p in ps)
+            self._subscribing = +self._subscribing  # (drops the plots that reached zero)
+        async with self._lock:
+            plots = self.window()
+            for p in plots:
+                v = self._view(p)
+                reg, _, _, hidden = v.fact
+                if not hidden and reg != "free" and v.source is None and p not in self._subscribing:
+                    await self._from_registry(v)  # a ruin, or a live plot its server does not give
+            self._prune_clients(set(plots))
+            for p in plots:
                 v = self._views.get(p)
-                if v is not None and v.source is None:
-                    await self._from_registry(v)
-        await self._prune_clients(set(plots))
-        for p in plots:
-            v = self._views.get(p)
-            if v is not None and v.sent != self._epoch:
-                self._send_plot(v)
+                if v is not None and v.sent != self._epoch:
+                    self._send_plot(v)
 
     async def _subscribe(self, endpoint: str, plots: list[Plot]) -> None:
         """Subscribe to `plots` at `endpoint` (their snapshots arrive as pushes before the answer); plots the
@@ -588,7 +633,7 @@ class Gateway:
         fresh = [p for p in plots if p not in client.watching]
         try:
             if fresh:
-                await client.subscribe(fresh)
+                await client.subscribe(fresh, timeout=PEER_TIMEOUT_S)
             for p in plots:
                 if p not in fresh:
                     await self._fetch_now(client, p)
@@ -599,7 +644,7 @@ class Gateway:
 
     async def _fetch_now(self, client: PlotClient, plot: Plot) -> None:
         self._fetched_at[plot] = self.clock.now()
-        reply = await client.get(plot)
+        reply = await client.get(plot, timeout=PEER_TIMEOUT_S)
         v = self._views.get(plot)
         if v is not None and v.endpoint == client.endpoint:
             self._take_snapshot(client, v, reply.get("snapshot"), reply.get("presences"))
@@ -615,14 +660,26 @@ class Gateway:
         if self._views.get(v.plot) is not v or v.source == "server":
             return  # the plot changed meanwhile (or its server answered)
         v.source = "registry"
-        holder = v.holder
-        if isinstance(snap, dict) and holder and self._verify(None, snap, holder, v.plot):
+        signer = self._signer_of(v, snap)
+        if isinstance(snap, dict) and signer and self._verify(None, snap, signer, v.plot):
             self._apply(v, snap)
         else:
             v.snap = v.info = None
             v.states, v.version, v.shown = {}, None, None
         v.presences.clear()
         self._send_plot(v)
+
+    def _signer_of(self, v: _View, snap: Any) -> str | None:
+        """Whom a plot's snapshot must be signed by: the registry's holder; for a ruin, whoever signed the snapshot
+        the registry keeps for it (it may be an earlier holder's: one that claimed the ruin or accepted it, then
+        never served it, left the plot with the snapshot it inherited [X-13])."""
+        state = self.registry.state
+        entry = state.plots.get(v.plot) if state is not None else None
+        if v.fact[0] == "ruin" and entry is not None and entry.snapshot and isinstance(snap, dict):
+            signer = snap.get("holder")
+            if records.valid_key(signer) and vocab.doc_hash(snap) == entry.snapshot:
+                return signer  # (the registry names this very snapshot)
+        return v.holder
 
     def _verify(self, client: PlotClient | None, snap: Any, holder: str, plot: Plot) -> bool:
         if client is not None:
@@ -642,7 +699,8 @@ class Gateway:
         v.sent = -1
         if v.snap is None:
             return
-        if v.holder is None or not self._verify(None, v.snap, v.holder, v.plot):
+        signer = self._signer_of(v, v.snap)
+        if signer is None or not self._verify(None, v.snap, signer, v.plot):
             v.snap = v.info = None
             v.states, v.shown, v.source = {}, None, None
             return
@@ -665,7 +723,7 @@ class Gateway:
                 return None
             try:
                 client = PlotClient(endpoint, signer=self.viewer, world=self.world, name=self._name, avatar=None,
-                                    cert=None, clock=self.clock, local=self._local,
+                                    cert=None, clock=self.clock, local=self._local, seen=self._seen,
                                     on_message=functools.partial(self._on_plot_message, endpoint))  # fmt: skip
                 await client.connect()
             except (PlotRefused, ValueError) as e:
@@ -677,8 +735,10 @@ class Gateway:
             ep.client, ep.delay, ep.retry_at = client, RETRY_S[0], -math.inf
             return client
 
-    async def _prune_clients(self, plots: set[Plot]) -> None:
-        """Unsubscribe from the plots that left the window, and close sessions with nothing left to watch."""
+    def _prune_clients(self, plots: set[Plot]) -> None:
+        """Unsubscribe from the plots that left the window, and close sessions with nothing left to watch (closing
+        needs no answer; an unsubscribe is sent in the background, so a server that does not answer holds up
+        nothing)."""
         present = self._present
         for url, ep in list(self._endpoints.items()):
             client = ep.client
@@ -689,14 +749,14 @@ class Gateway:
                 p
                 for p in client.watching
                 if p != here
+                and p not in self._subscribing
                 and (p not in plots or p not in self._views or self._views[p].endpoint != url or self._views[p].hidden)
             ]
-            if stale:
-                with contextlib.suppress(PlotError):
-                    await client.unsubscribe(stale)
-            if not client.watching and here is None:
-                await client.close()
+            if here is None and set(stale) == client.watching and not ep.lock.locked():
+                self._spawn(client.close())
                 ep.client = None
+            elif stale:
+                self._spawn(self._unsubscribe(client, stale))
         # forget the servers and fetch times of plots the window left (they stay bounded by what it shows)
         used = {v.endpoint for v in self._views.values() if v.endpoint}
         idle = [u for u, ep in self._endpoints.items() if ep.client is None and not ep.lock.locked()]
@@ -705,6 +765,11 @@ class Gateway:
                 del self._endpoints[url]
         for p in [p for p in self._fetched_at if p not in self._views]:
             del self._fetched_at[p]
+
+    @staticmethod
+    async def _unsubscribe(client: PlotClient, plots: list[Plot]) -> None:
+        with contextlib.suppress(PlotError):
+            await client.unsubscribe(plots, timeout=PEER_TIMEOUT_S)
 
     # ---- what the plot servers say --------------------------------------------------------------------
     def _on_plot_message(self, endpoint: str, msg: dict[str, Any]) -> None:
@@ -725,7 +790,7 @@ class Gateway:
         ep = self._endpoints.get(endpoint)
         client = ep.client if ep is not None else None
         if t == "snapshot":
-            if v.source == "server" and self.clock.now() - v.taken_at < FETCH_EVERY_S:
+            if v.source == "server" and self.clock.now() - v.taken_at < self._fetch_every(plot):
                 self._announced(v, None)  # pushed again so soon: fetched (and verified) a little later
             else:
                 self._take_snapshot(client, v, msg.get("snapshot"), msg.get("presences"))
@@ -797,17 +862,23 @@ class Gateway:
 
     def _announced(self, v: _View, digest: Any) -> None:
         """`version` (or a snapshot pushed too soon after the last one, `digest` None): the plot has a newer
-        snapshot; fetch it, at most every FETCH_EVERY_S per plot (verifying a snapshot can be costly)."""
+        snapshot; fetch it, at most every FETCH_EVERY_S (a neighbour: NEIGHBOUR_FETCH_EVERY_S) per plot (verifying
+        a snapshot can be costly)."""
         if digest is not None and (not isinstance(digest, str) or digest == v.snap_hash):
             return
         v.want = digest if digest is not None else "?"
         if v.plot not in self._fetching:
             self._fetching[v.plot] = self._spawn(self._fetch_later(v.plot))
 
+    def _fetch_every(self, plot: Plot) -> float:
+        """How often a plot's newer snapshots are taken: the focus plot's soon, its neighbours' seldom (a hostile
+        neighbour publishing big snapshots without pause cannot keep the house busy verifying them)."""
+        return FETCH_EVERY_S if plot == self.focus else NEIGHBOUR_FETCH_EVERY_S
+
     async def _fetch_later(self, plot: Plot) -> None:
         try:
             while True:
-                wait = self._fetched_at.get(plot, -math.inf) + FETCH_EVERY_S - self.clock.now()
+                wait = self._fetched_at.get(plot, -math.inf) + self._fetch_every(plot) - self.clock.now()
                 if wait > 0:
                     await self.clock.sleep(wait)
                 v = self._views.get(plot)
@@ -903,9 +974,21 @@ class Gateway:
         if self._own_audio(audio):
             out["audio"] = audio
         name = self._shown_name(key, v.presences.get(key))
-        self.transcript.append({"type": "say", "agent": agent, "name": name, "text": action["text"],
-                                "plot": list(v.plot), "ts": self.clock.now()})  # fmt: skip
+        entry: dict[str, Any] = {"type": "say", "agent": agent, "name": name, "text": action["text"],
+                                 "plot": list(v.plot), "ts": self.clock.now()}  # fmt: skip
+        avatar = getattr(self._mind_by_key().get(key), "avatar", None)
+        if isinstance(avatar, str) and protocol.valid_avatar(avatar):
+            entry["avatar"] = avatar  # a house mind's line keeps her colour in a replayed transcript
+        self.transcript.append(entry)
         self._broadcast(out)
+        mind = getattr(self._mind_by_key().get(key), "me", None)
+        if isinstance(mind, str):
+            self.attention.spoke(mind)  # her line keeps a conversation with the owner going [V-5]
+            # only a line that went out can be cut: a speech_cut never reaches a viewer before its say [V-6]
+            now = self.clock.now()
+            self._lines = {a: x for a, x in self._lines.items() if x.until + BARGE_IN_SLACK_S > now}
+            until = now + action["duration_ms"] / 1000 + FLOOR_GAP_S
+            self._lines[agent] = self._on_air = _Line(agent, mind, key, v.plot, v.endpoint, action["text"], now, until)
 
     def _on_used(self, v: _View, msg: dict[str, Any]) -> None:
         key = msg["action"]["key"]
@@ -955,7 +1038,7 @@ class Gateway:
         el = next((e for e in (v.info or {}).get("elements", []) if e["id"] == action["element"]), None)
         if self._blocked(key) or el is None:
             return
-        kinds = (self._kinds or KindResolver.std()).with_plot((v.info or {}).get("kinds", []))
+        kinds = self._kinds.with_plot((v.info or {}).get("kinds", []))
         instrument = (kinds(el["kind"]) or {}).get("instrument")
         try:  # the signed notes, not the server's rendering of them
             notes, length = music.parse(action["notes"], action["bpm"])
@@ -1076,9 +1159,14 @@ class Gateway:
             viewer.put(data)
 
     def time_info(self) -> dict[str, Any]:
-        """The time of day in the focus plot (its UTC offset), else in the house's time zone."""
+        """The time of day in the focus plot (its UTC offset); looking at land without one (free land), that of the
+        plot looked at before, so the house next door does not turn to night; else the house's time zone."""
         v = self._views.get(self.focus)
         offset = v.info.get("utc_offset") if v is not None and v.info is not None else None
+        if isinstance(offset, int) and not isinstance(offset, bool):
+            self._time_offset = offset
+        else:
+            offset = self._time_offset
         if isinstance(offset, int):
             now = datetime.fromtimestamp(self.clock.now(), timezone(timedelta(minutes=offset)))
         else:
@@ -1134,7 +1222,7 @@ class Gateway:
         ep = self._endpoints.get(where[0])
         if ep is not None and ep.client is not None and ep.client.connected:
             with contextlib.suppress(PlotError):
-                await ep.client.leave(where[1])
+                await ep.client.leave(where[1], timeout=PEER_TIMEOUT_S)
         if self._present == where:
             self._present = None
 
@@ -1186,8 +1274,8 @@ class Gateway:
             for p in self.window_order(before - set(self.window())):
                 for viewer in self._viewers.values():
                     viewer.put(json.dumps({"type": "unplot", "plot": list(p)}))
-            await self._resolve()
             log.info("the owner's window moved to %s", plot_key(target))
+        await self._resolve()
         return None
 
     @staticmethod
@@ -1196,18 +1284,22 @@ class Gateway:
 
     async def _check_follow(self) -> None:
         """When the primary mind travels out of the window, the window follows it (design 18.4: the browser never
-        sees it arrive there)."""
+        sees it arrive there). The mind followed is the one that was primary at the last look: once she left, another
+        of the house's minds may be the first in the focus plot, and that must not keep the window behind."""
+        name, prev = self._following, self._following_at
+        env = self._minds.get(name) if name is not None else None
+        if env is not None and prev is not None:
+            at = _plot_of(env)
+            if at is None:
+                return  # on her way (reconnecting, going home): look again when she is somewhere
+            if at != prev and self.in_window(prev) and not self.in_window(at):
+                self._following_at = at
+                why = await self.set_focus(at)
+                if why is not None:
+                    log.info("the window cannot follow %s to %s: %s", name, plot_key(at), why)
         mind = self.primary()
-        name = getattr(mind, "me", None)
-        at = _plot_of(mind) if mind is not None else None
-        before, self._following, prev = self._following, name, self._following_at
-        self._following_at = at
-        if name is None or name != before or at is None or at == prev or prev is None:
-            return
-        if self.in_window(prev) and not self.in_window(at):
-            why = await self.set_focus(at)
-            if why is not None:
-                log.info("the window cannot follow %s to %s: %s", name, plot_key(at), why)
+        self._following = getattr(mind, "me", None)
+        self._following_at = _plot_of(mind) if mind is not None else None
 
     async def _follow_loop(self) -> None:
         while True:
@@ -1221,76 +1313,107 @@ class Gateway:
             self._prune_audio()
 
     # ---- owner speech ---------------------------------------------------------------------------------
-    def _addressed(self, text: str, plot: Plot) -> list[str]:
+    @staticmethod
+    def _calls(env: Any, text: str, strict: bool = False) -> bool:
+        """Does `text` call the house's mind `env` by its display name, name or an alias (attention.called: Latin
+        names as whole words; `strict` for hands-free speech, where a short name counts only as a call) [V-5]?"""
+        display = getattr(env, "display", "")
+        names = [n for n in (getattr(env, "me", ""), *(getattr(env, "aliases", ()) or ())) if isinstance(n, str)]
+        return called(text, display if isinstance(display, str) else "", names, strict=strict)
+
+    def _addressed(self, text: str, plot: Plot, strict: bool = False) -> list[str]:
         """Keys of the presences in `plot` that `text` names: the house's minds (by name, display name or alias)
         first, then others by their names."""
         v = self._views.get(plot)
         if v is None:
             return []
-        low = text.lower()
         out: list[str] = []
         for key, env in self._mind_by_key().items():
-            names = (getattr(env, "display", ""), getattr(env, "me", ""), *(getattr(env, "aliases", ()) or ()))
-            if key in v.presences and any(isinstance(n, str) and n and n.lower() in low for n in names):
+            if key in v.presences and self._calls(env, text, strict):
                 out.append(key)
         for key, p in sorted(v.presences.items()):
             name = protocol.clean_name(p.get("name"))
             if key in out or key == self.owner_key or p.get("window") or self._blocked(key):
                 continue
-            if name and len(name) >= NAMES_MIN and name.lower() in low:
+            if name and len(name) >= NAMES_MIN and called(text, name, strict=strict):
                 out.append(key)
         return out[: protocol.MAX_TO]
 
-    def _addressed_minds(self, text: str) -> list[Any]:
-        """The house's minds `text` names (anywhere), else the primary mind."""
-        low = text.lower()
-        named = [
-            env
-            for env in self._ordered()
-            if any(isinstance(n, str) and n and n.lower() in low
-                   for n in (getattr(env, "display", ""), getattr(env, "me", ""), *(getattr(env, "aliases", ()) or ())))
-        ]  # fmt: skip
-        primary = self.primary()
-        return named or ([primary] if primary is not None else [])
+    def _named_minds(self, text: str, strict: bool = False) -> list[Any]:
+        """The house's minds `text` names (anywhere), in house order."""
+        return [env for env in self._ordered() if self._calls(env, text, strict)]
 
-    def _to(self, text: str, plot: Plot) -> list[str]:
+    def _to(self, text: str, plot: Plot, minds: Sequence[Any] | None = None, strict: bool = False) -> list[str]:
         """The `to` of the owner's line in `plot`: the presences it names; when it names none of the house's minds
-        there, the primary mind as well (design 8): a visitor whose name happens to be in the line (a common word,
-        say) does not take the owner's words away from the house's own mind."""
-        to = self._addressed(text, plot)
-        minds = self._mind_by_key()
-        if not any(k in minds for k in to):
-            key = getattr(self.primary(), "key", None)
-            if records.valid_key(key) and key != self.owner_key and key not in to:
-                to = [key, *to][: protocol.MAX_TO]
+        there, `minds` as well, by default the primary mind (design 8): a visitor whose name happens to be in the line
+        (a common word, say) does not take the owner's words away from the house's own mind. For an utterance that
+        names none of the house's minds, attention passes whom it is for ([V-5]: the mind in a conversation, the
+        primary mind, or nobody: then the line names no mind of the house and every mind overhears it)."""
+        to = self._addressed(text, plot, strict)
+        if not any(k in self._mind_by_key() for k in to):
+            keys = [getattr(env, "key", None) for env in ([self.primary()] if minds is None else minds)]
+            keys = [k for k in dict.fromkeys(keys) if records.valid_key(k) and k != self.owner_key and k not in to]
+            to = [*keys, *to][: protocol.MAX_TO]
         return to
 
-    async def _say(self, text: str, via_voice: bool = False, to: list[str] | None = None) -> str | None:
+    async def _present_here(self) -> None:
+        """The owner present in the focus plot before speaking there; the window's lock only when that takes an
+        entry (it is not waited for while the owner is there already)."""
+        if self._viewers and (self._present is None or self._present[1] != self.focus):
+            async with self._lock:
+                if self._viewers and (self._present is None or self._present[1] != self.focus):
+                    await self._open_window()
+
+    async def _say(
+        self,
+        text: str,
+        via_voice: bool = False,
+        to: list[str] | None = None,
+        minds: Sequence[Any] | None = None,
+        strict: bool = False,
+        aside: bool = False,
+    ) -> str | None:
         """The owner says `text` in the focus plot (signed by the viewer capability), to `to` (by default as
-        `_to` says). None, or why not."""
-        async with self._lock:
-            if self._viewers and (self._present is None or self._present[1] != self.focus):
-                await self._open_window()
-            present = self._present
+        `_to(text, plot, minds, strict)` says). An `aside` (hands-free talk) that addresses nobody is said only
+        where nobody but the house's minds is there to hear it, else it stays with the owner. None, or why not."""
+        await self._present_here()
+        present = self._present
         if present is None or present[1] != self.focus:
             return "you are not present in this plot, so nobody here can hear you"
         ep = self._endpoints.get(present[0])
         if ep is None or ep.client is None:
             return "the plot server cannot be reached"
         if to is None:
-            to = self._to(text, present[1])
+            to = self._to(text, present[1], minds, strict)
+        if aside and not to and not self._only_the_house(present[1]):
+            return None  # (a side remark, a phone call: never signed and sent to a visitor or another holder)
         extra = {"via": "voice"} if via_voice else None
         duration = protocol.speech_duration_ms(text)  # a window is heard at once; a guest waits for the floor
+        if not self._present_window:  # and holds it for a bounded time
+            duration = min(duration, protocol.MAX_VISITOR_LINE_MS)
         try:
             await ep.client.act("say", present[1], extra=extra, text=text, to=to, duration_ms=duration)
         except PlotError as e:
             return f"it could not be said ({e.code})"
         return None
 
+    def _only_the_house(self, plot: Plot) -> bool:
+        """Is nobody but the owner and the house's minds present in `plot` (and is it a plot of the owner's side,
+        where nobody else hears its speech either)?"""
+        v = self._views.get(plot)
+        if v is None or not self._may_window(v.holder):
+            return False
+        mine = self._mind_by_key()
+        return all(k == self.owner_key or k in mine for k in v.presences)
+
     async def user_say(self, text: str, viewer: _Viewer | None = None) -> None:
+        """Typed owner speech: said in the focus plot (to whom `_to` says); it engages the house's minds it names,
+        else the primary mind [V-5]."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
+        minds = self._named_minds(text) or [m for m in (self.primary(),) if m is not None]
+        self.attention.addressed([n for m in minds if isinstance(n := getattr(m, "me", None), str)])
         entry = {"type": "user_said", "text": text, "from": self.owner_name, "plot": list(self.focus)}
         self._broadcast(entry)
         self.transcript.append({**entry, "ts": self.clock.now()})
@@ -1300,38 +1423,47 @@ class Gateway:
         if why is not None and viewer is not None:
             viewer.put(json.dumps({"type": "error", "error": why}, ensure_ascii=False))
 
-    async def voice(self, text: str) -> None:
-        """A recognized speech segment from the owner's microphone; merged into utterances by pauses."""
+    async def voice(self, text: str, mode: str = "ptt") -> None:
+        """A recognized speech segment from the owner's microphone; merged into utterances by pauses. `mode` is how
+        the microphone was used: "ptt" (push-to-talk, the default) or "handsfree" (always on) [V-5]."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
         if self._ear is None:
             # browser recognition already ends a segment at a pause; this only joins segments said in one go
             self._ear = Coalescer(self._utterance, quiet_s=0.7, max_wait_s=8.0)
-        self._ear.push(text)
+        if len(self._ear) < MAX_UTTERANCE_PARTS:  # a flood of segments cannot grow it without limit
+            self._ear.push((text, mode == "handsfree"))
 
-    def _utterance(self, parts: list[str]) -> None:
-        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in parts[:40]).rstrip("，,")
-        self._spawn(self.dispatch_utterance(text[:MAX_VIEWER_TEXT]))
+    def _utterance(self, parts: list[tuple[str, bool]]) -> None:
+        texts = [t for t, _ in parts[:MAX_UTTERANCE_PARTS]]
+        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in texts).rstrip("，,")
+        # hands-free only if every segment was: a push-to-talk segment makes the whole utterance deliberate
+        hands_free = all(h for _, h in parts)
+        self._spawn(self.dispatch_utterance(text[:MAX_VIEWER_TEXT], hands_free))
 
-    async def dispatch_utterance(self, text: str) -> None:
-        """One utterance of the owner: to the addressed minds' voice modules, and said in the focus plot (marked
-        `via: voice` where the mark is kept, so the minds there do not hear it twice) [V-1]."""
+    async def dispatch_utterance(self, text: str, hands_free: bool = False) -> None:
+        """One utterance of the owner: to the voice modules of the minds it is for ([V-5]: those it names, else the
+        mind in a conversation, else with push-to-talk the primary mind, else nobody), and said in the focus plot
+        (marked `via: voice` where the mark is kept, so the minds there do not hear it twice) [V-1]."""
         entry = {"type": "heard", "text": text, "from": self.owner_name, "plot": list(self.focus)}
         self._broadcast(entry)
         self.transcript.append({**entry, "ts": self.clock.now()})
+        named = self._named_minds(text, strict=hands_free)
+        host = getattr(self.primary(), "me", None)
+        routed = self.attention.route(addressed=[n for m in named if isinstance(n := getattr(m, "me", None), str)],
+                                      host=host if isinstance(host, str) else None, hands_free=hands_free)  # fmt: skip
+        minds = [self._minds[n] for n in routed if n in self._minds]
+        default = None if named else list(minds)  # naming nobody: the line is for whom attention chose
         if not self.voices:  # no voice module: still let the owner be heard, as speech in the plot
-            await self._say(text)
+            await self._say(text, minds=default, strict=hands_free, aside=hands_free)
             return
-        async with self._lock:
-            if self._viewers and (self._present is None or self._present[1] != self.focus):
-                await self._open_window()
+        await self._present_here()
         present = self._present
         here_now = present is not None and present[1] == self.focus
         marked = here_now and self._present_window
-        to = self._to(text, self.focus) if here_now else None
+        to = self._to(text, self.focus, default, hands_free) if here_now else None
         here = self._views.get(self.focus)
-        minds = self._addressed_minds(text)
         by_key = self._mind_by_key()
         for key in to or ():  # a mind the say is addressed to ignores it when marked: it must get the voice
             env = by_key.get(key)
@@ -1341,8 +1473,42 @@ class Gateway:
             voice = self.voices.get(getattr(env, "me", ""))
             # where the mark is stripped (someone else's plot) a mind present there hears the say instead
             if voice is not None and (marked or here is None or getattr(env, "key", None) not in here.presences):
-                voice.utterance(text, addressed=True)
-        await self._say(text, via_voice=marked, to=to)
+                take_note = getattr(env, "take_note", None)  # a line of hers the owner just talked over [V-6]
+                voice.utterance(text, addressed=True, note=take_note() if callable(take_note) else None)
+        await self._say(text, via_voice=marked, to=to, minds=default, strict=hands_free, aside=hands_free)
+
+    async def barge_in(self, agent: str | None = None) -> str | None:
+        """The owner started talking over a line being played (hands-free, wearing headphones) [V-6]. `agent` is the
+        character the viewer was playing (as the browser names it): its last line is cut up to BARGE_IN_SLACK_S after
+        its floor window (the viewer plays behind the plot server); without it, the line whose floor window holds the
+        present. Only lines of the house's minds are cut: every viewer is told (`speech_cut`), the mind stops
+        speaking and is told with the next owner speech that reaches it, and its plot server gives the rest of the
+        floor back (unless someone queued behind it) and drops the mind's lines still waiting for the floor there.
+        Returns the mind that was cut off, if any."""
+        now = self.clock.now()
+        if agent is not None:
+            line = self._lines.get(agent)
+            if line is None or not line.start <= now < line.until + BARGE_IN_SLACK_S:
+                return None
+        else:
+            line = self._on_air
+            if line is None or not line.start <= now < line.until:
+                return None
+        if self._lines.get(line.agent) is line:
+            del self._lines[line.agent]
+        if self._on_air is line:
+            self._on_air = None
+        self._broadcast({"type": "speech_cut", "plot": list(line.plot), "agent": line.agent})
+        cut_off = getattr(self._minds.get(line.mind), "cut_off", None)
+        if callable(cut_off):
+            cut_off(line.text)  # no longer speaking; the note for the next owner speech
+        ep = self._endpoints.get(line.endpoint) if line.endpoint else None
+        if ep is not None and ep.client is not None:
+            try:
+                await ep.client.cut(line.plot, line.key)
+            except PlotError as e:  # the viewers stopped it anyway; only the floor is not given back
+                log.info("the plot server did not cut %s's line: %s", line.mind, e)
+        return line.mind
 
     # ---- vision ---------------------------------------------------------------------------------------
     def frame(self, kind: str, source: str, image: str) -> bool:
@@ -1384,9 +1550,7 @@ class Gateway:
     async def speak_audio(self, agent: str, text: str, tone: str | None) -> tuple[str, int] | None:
         """The TTS hook of the minds' environments: (url, duration ms) of `text` spoken with `agent`'s voice, only
         while some viewer has audio on and the mind has a voice."""
-        settings = self.voice_settings.get(agent)
-        if settings is None:
-            settings = getattr(self._minds.get(agent), "voice", None) or {}
+        settings = getattr(self._minds.get(agent), "voice", None) or {}  # the [voice] of its mind.toml (one source)
         voice = settings.get("azure") if isinstance(settings, dict) else None
         if not (voice and self.audio_on() and self.speech.available):
             return None
@@ -1505,7 +1669,11 @@ class Gateway:
         if kind == "user_say" and isinstance(msg.get("text"), str):
             self._spawn(self.user_say(msg["text"], viewer))  # a guest's line may wait for the floor
         elif kind == "voice" and isinstance(msg.get("text"), str):
-            await self.voice(msg["text"])
+            await self.voice(msg["text"], mode="handsfree" if msg.get("mode") == "handsfree" else "ptt")
+        elif kind == "barge_in":
+            agent = msg.get("agent")
+            mine = {fingerprint(k) for k in self._mind_by_key()}
+            self._spawn(self.barge_in(agent if isinstance(agent, str) and agent in mine else None))
         elif kind == "audio_on":
             viewer.audio = bool(msg.get("enabled"))
         elif kind in ("glance", "watch_frame") and isinstance(msg.get("image"), str):
@@ -1531,6 +1699,13 @@ class Gateway:
         host = (request.headers.get("X-Forwarded-Host") if local_peer else None) or request.host
         scheme = (request.headers.get("X-Forwarded-Proto") if local_peer else None) or request.scheme
         return host.split(",")[0].strip(), scheme.split(",")[0].strip()
+
+    @staticmethod
+    async def _not_framed(request: web.Request, response: web.StreamResponse) -> None:
+        """No page of the window may be framed by another site [W-10]: a framed page has the window's own origin,
+        so it would pass the same-origin check, open the owner's presence and could be clickjacked."""
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        response.headers["X-Frame-Options"] = "DENY"
 
     @web.middleware
     async def _guard(self, request: web.Request, handler):

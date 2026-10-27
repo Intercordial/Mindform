@@ -46,7 +46,7 @@ KERNEL_MEMBERS = {n: n for n in ("kernel", "organizer", "codec", "router", "harn
 
 
 def check_name(kind: str, name: str) -> str:
-    if not NAME_RE.match(name) or WIRE_SEP in name:
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name) or WIRE_SEP in name:
         raise ValueError(f"invalid {kind} name {name!r}: use lowercase letters, digits and single underscores")
     return name
 

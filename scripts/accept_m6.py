@@ -7,7 +7,7 @@ is plot (0, 0) of the house's local deployment; the minds act through their Xira
 Checks (docs/design/M6.md):
   1. areas, uses, instruments: asked by the owner, Sora goes to the garden, lights the stone lanterns and plays
      a melody; minds elsewhere do not hear her; an ambient event reaches only minds in that area
-  2. library + the meta codec: Nana (deep-embedded tools: one `call` tool) finds a spring poem and recites a line
+  2. library over the meta codec (one `call` tool, the only encoding since R2): Nana finds a spring poem and recites a line
   3. the project board: Yui puts a shared project on the board and the others are told
   4. hot-plug: the operator unplugs Yui's board while she runs; her next wake has no board tools and tells her why
   5. redesign: Sora changes her own heartbeat through the design environment; it applies at the next wake
@@ -39,7 +39,7 @@ from mindform.house import HOME, House
 from mindform.identity import fingerprint
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
-from mindform.llm.fake import FakeBackend, FakeReply
+from mindform.llm.fake import FakeBackend, FakeReply, offered
 from mindform.ontology import birth
 from mindform.paths import REPO_ROOT, runs_dir
 
@@ -61,10 +61,10 @@ print(json.dumps({"type": "result", "is_error": False, "result": "写好了 poem
 
 def fake(name: str):
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        p = req.segments[-1].content
-        tools = {t.name for t in req.tools}
+        p = req.latest("perceptions").content
+        tools = offered(req)
         if name == "sora" and "石灯笼" in p:
             return FakeReply(calls=[
                 ("xirang__use", {"element": "lanterns", "use": "light"}),
@@ -96,7 +96,7 @@ def fake(name: str):
             return FakeReply(calls=[("xirang__say", {"text": "写好啦：春风吹粉雪，池上落花轻。"})])
         if name == "sora" and "心跳" in p and "design__propose" in tools:
             return FakeReply(calls=[
-                ("design__propose", {"tunables": [{"key": "time.heartbeat_seconds", "value": 900}],
+                ("design__propose", {"tune": [{"key": "time.heartbeat_seconds", "value": 900}],
                                      "reason": "主人觉得心跳太频繁"}),
                 ("design__commit", {"proposal": "p1"}),
                 ("xirang__say", {"text": "改好啦，下次醒来起每 15 分钟一次。"}),
@@ -129,8 +129,6 @@ class Scenario:
         self._configure()
 
     def _configure(self) -> None:
-        nana = self.homes["nana"].config_path
-        nana.write_text(nana.read_text(encoding="utf-8").replace("[llm]\n", '[llm]\ntools = "meta"\n', 1))
         if not self.real:
             binary = self.root / "bin" / "claude"
             binary.parent.mkdir(parents=True)
@@ -228,7 +226,7 @@ class Scenario:
                 await self.ask(ws, house, ASK_LIBRARY, t)
                 acts = self.actions(nana, l0)
                 names = [a["name"] for a in acts]
-                tools = last_tools(self.runs, "nana")
+                tools = last_wire_tools(self.runs, "nana")
                 said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == ids["nana"]]
                 self.check(
                     "2 library + meta codec",
@@ -278,8 +276,9 @@ class Scenario:
                 hb = sora.env.get("time").heartbeat_seconds
                 self.check(
                     "5 redesign through the design environment",
-                    sora.genome.version >= 1 and hb == 900,
-                    f"actions {acts}; genome v{sora.genome.version} ({sora.genome.reason!r}); heartbeat now {hb:.0f} s",
+                    sora.definition.version >= 1 and hb == 900,
+                    f"actions {acts}; design v{sora.definition.version} ({sora.definition.reason!r}); "
+                    f"heartbeat now {hb:.0f} s",
                 )
 
                 # 6. Claude Code as an environment
@@ -340,10 +339,29 @@ class Scenario:
         return ok
 
 
-def last_tools(runs: Path, name: str) -> list[str]:
+def last_wire_tools(runs: Path, name: str) -> list[str]:
+    """The provider tool array of the mind's last LLM call."""
     path = runs / name / "llm.jsonl"
     if not path.exists():
         return []
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        rec = json.loads(line)
+        if "tools" in rec:
+            return rec["tools"]
+    return []
+
+
+def last_tools(runs: Path, name: str) -> list[str]:
+    """The actions (as `env__action`) offered in the mind's last LLM call: its stubs segment."""
+    path = runs / name / "llm.jsonl"
+    if not path.exists():
+        return []
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        rec = json.loads(line)
+        seg = next((s for s in rec.get("segments", []) if s.get("key") == "actions"), None)
+        if seg is not None:
+            return sorted(f"{e}__{x}" for e, x in re.findall(r"^([a-z_]+)\.([a-z_]+)\(", seg["content"], re.M))
+    return []
     for line in reversed(path.read_text(encoding="utf-8").splitlines()):
         rec = json.loads(line)
         if "tools" in rec:

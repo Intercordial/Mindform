@@ -112,9 +112,12 @@ class PlotClient:
         clock: Clock,
         on_message: Callable[[dict[str, Any]], None] | None = None,
         local: bool = True,
+        seen: Nonces | None = None,
     ) -> None:
         """`endpoint` is normalized (ValueError if it is not one); with `local=False` loopback, private and other
-        non-public addresses are refused, after DNS resolution too."""
+        non-public addresses are refused, after DNS resolution too. `seen` is the receiver's replay memory of
+        relayed actions: a receiver that opens a new session (after a reconnect) passes the one it had, so the
+        server cannot hand it an action it was given before [X-20]."""
         self.endpoint = records.normalize_endpoint(endpoint, local=local)
         self.signer = signer
         self.key = signer.public_key
@@ -127,7 +130,7 @@ class PlotClient:
         self.local = local
         self.connected = False
         self.plots: list[Plot] = []  # the plots the server listed at welcome
-        self.seen = Nonces()  # this receiver's replay memory of relayed actions
+        self.seen = seen if seen is not None else Nonces()  # the receiver's replay memory of relayed actions
         self.dropped = 0  # messages dropped: relayed actions that failed verification, news of plots not asked for
         self.watching: set[Plot] = set()  # the plots asked about: subscribed to or entered (the server's view)
         self.present: Plot | None = None  # the plot of this client's presence on this server
@@ -393,20 +396,20 @@ class PlotClient:
         self.present = target
         return {**reply, "presence": self._clean_presence(reply.get("presence"))}
 
-    async def leave(self, plot: Sequence[int]) -> dict[str, Any]:
+    async def leave(self, plot: Sequence[int], timeout: float = REQUEST_TIMEOUT_S) -> dict[str, Any]:
         """Leave a plot (it stays subscribed, as on the server)."""
-        reply = await self.request("leave", action=await self.signed("leave", plot))
+        reply = await self.request("leave", timeout=timeout, action=await self.signed("leave", plot))
         if self.present == as_plot(plot):
             self.present = None
         return reply
 
-    async def subscribe(self, plots: Sequence[Sequence[int]]) -> list[Plot]:
+    async def subscribe(self, plots: Sequence[Sequence[int]], timeout: float = REQUEST_TIMEOUT_S) -> list[Plot]:
         """Subscribe to plots; returns those the server serves (their snapshots come as `snapshot` messages)."""
         wanted = {as_plot(p) for p in plots}
         new = wanted - self.watching
         self.watching |= new  # the snapshots come before the answer
         try:
-            reply = await self.request("subscribe", plots=[list(p) for p in plots])
+            reply = await self.request("subscribe", timeout=timeout, plots=[list(p) for p in plots])
         except BaseException:
             self.watching -= new
             raise
@@ -414,13 +417,16 @@ class PlotClient:
         self.watching -= new - set(served)
         return served
 
-    async def unsubscribe(self, plots: Sequence[Sequence[int]]) -> None:
-        await self.request("unsubscribe", plots=[list(p) for p in plots])
-        self.watching -= {as_plot(p) for p in plots} - {self.present}  # the plot one is in stays subscribed
+    async def unsubscribe(self, plots: Sequence[Sequence[int]], timeout: float = REQUEST_TIMEOUT_S) -> None:
+        """Unsubscribe from plots (the plot one is in stays subscribed). They are no longer watched from the moment
+        this is asked, not when the answer comes: a subscribe sent meanwhile (after it on the connection) watches
+        them again, and the late answer does not undo that."""
+        self.watching -= {as_plot(p) for p in plots} - {self.present}
+        await self.request("unsubscribe", timeout=timeout, plots=[list(p) for p in plots])
 
-    async def get(self, plot: Sequence[int]) -> dict[str, Any]:
+    async def get(self, plot: Sequence[int], timeout: float = REQUEST_TIMEOUT_S) -> dict[str, Any]:
         """{snapshot, presences} of a plot (verify the snapshot against the registry's holder before trusting it)."""
-        reply = await self.request("get", plot=list(plot))
+        reply = await self.request("get", timeout=timeout, plot=list(plot))
         if "presences" in reply:
             reply["presences"] = self._clean_presences(reply["presences"])
         return reply
@@ -463,6 +469,10 @@ class PlotClient:
 
     async def status(self, plot: Sequence[int], status: str) -> dict:
         return await self.request("status", plot=list(plot), status=status)
+
+    async def cut(self, plot: Sequence[int], key: str) -> bool:
+        """Barge-in [V-6]: cut off the last line of an agent this client's key operates. Whether it was cut."""
+        return (await self.request("cut", plot=list(plot), key=key)).get("cut") is True
 
     async def upload(
         self, package: str, manifest: dict[str, Any], files: Mapping[str, bytes], *, plot: Sequence[int]

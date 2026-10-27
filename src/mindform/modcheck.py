@@ -60,7 +60,7 @@ PINNED_PLAN = {
     "self": "self",
     "design": "design",
     "organizer": "organizer",
-    "codec": "native",
+    "codec": "meta",
     "llm": "fake",
     "router": "router",
     "harness": "harness",
@@ -385,7 +385,6 @@ def _temp_home(root: Path, manifest: Manifest | None) -> Any:
         enabled.append(manifest.id)
     data["envs"] = {"enabled": enabled}
     data.setdefault("llm", {})["profile"] = "test"
-    data["llm"]["tools"] = "native"
     data.pop("social", None)
     home.config_path.write_text(tomli_w.dumps(data), encoding="utf-8")
     return home

@@ -1,105 +1,135 @@
-"""Design environment: the Redesign functor, MIND -> MIND (docs/design/M6.md §4.4).
+"""The design environment of R2: Redesign : Fn[Self, Env] (docs/design/R2.md §6, §7).
 
-A mind is its kernel applied to its genome. This module is parameterized by the
-mind's kernel (`requires = kernel.design`: the `KernelDesign` interface is its
-whole power, [S-5]) and lets the mind change its own genome: which environments it
-has (from what the operator made available), bounded tunables, the action
-encoding (codec) and its context organizer policy.
+A mind is the fixed point of its definition, `def mind(me: Self) -> Mind`. This
+environment is the one member bound to `me`: its whole power is the `mind v1`
+interface (definition/interface.py). It takes a definition and gives one back:
 
-    show      the current genome, what can change, and the version history
-    propose   type-check a change and dry-run it: compose the new environment
-              set (without starting it), render a context with the new
-              organizer, and report sizes, tools and cache effects
-    commit    store the proposal as the next genome version; it applies at the
-              next wake boundary (a failed application rolls back by itself)
-    rollback  return to an earlier version (as a new version)
+    show      the definition in effect (and the one pending), the operator's design,
+              what may change and within which bounds, the history
+    propose   a whole new definition, or a short change (add / remove / tune / bind and
+              a new organizer policy) turned into one; checked, dry-run, and returned
+              in canonical form with what it would change
+    trial     the proposal and the current design side by side on a few probe
+              situations, on an isolated clone where nothing is executed
+    commit    the proposal becomes the next version, in effect from the next wake
+    rollback  an earlier version becomes the next version
 
-Because `design` is itself one of the genome's environments, the mind's power
-to redesign itself is part of what it redesigns: Mind = Kernel(Genome(Mind)).
-The kernel pins `design` (with time, user, self), so redesign stays reachable.
-Commits are refused in wakes caused only by others (as for the computer), so a
-partner's message cannot talk the mind into dismantling itself.
+Commits, rollbacks and trials are refused in wakes caused only by others ([G-3]);
+the daily limits are kept by the kernel.
 """
 
 from __future__ import annotations
 
-import time
-from dataclasses import dataclass, replace
+import itertools
+from dataclasses import dataclass, field
 from typing import Any
 
+from mindform.definition.edit import Edit, apply_edit
+from mindform.definition.interface import MindSelf, Situation
+from mindform.definition.runtime import Checked
+from mindform.definition.store import blob_ref
+from mindform.definition.syntax import DefinitionError
 from mindform.env.base import ActionError, ActionSpec, Env, Requirement, schema
 from mindform.env.compose import CompositionError
-from mindform.genome import CODECS, PINNED, Genome, GenomeError
-from mindform.kernel import KernelDesign
+from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
 from mindform.module import Module
-from mindform.organizer import PolicyError
+from mindform.organizer import PolicyError, parse_policy
 from mindform.perception import Trust
 
-MAX_COMMITS_PER_DAY = 12
-NATIVE_STRICT_TOOLS = 20  # beyond this, native tools are sent non-strict (see llm/anthropic.py)
 CHARS_PER_TOKEN = 2.5  # rough, for mixed Chinese/English context
+MAX_POLICY_CHARS = 32_000
+MAX_SITUATIONS = 3
+MAX_SITUATION_CHARS = 300
 
 
 @dataclass
 class Proposal:
     id: str
-    genome: Genome
-    organizer: str | None  # new organizer.toml text, or None to keep the current one
-    report: str
-    created: float
+    source: str
+    reason: str
+    checked: Checked
+    blobs: dict[str, str] = field(default_factory=dict)  # new organizer policies, written at commit
+    by_others: bool = False  # proposed in a wake caused only by others: never committed or tried ([G-3])
 
 
 class DesignEnv(Env):
     name = "design"
-    requires = (Requirement("kernel.design", 1),)
+    requires = (Requirement("mind", 1), NEEDS_CONTEXT)  # me, and a new design starts a fresh context
 
     def __init__(self) -> None:
         super().__init__()
-        self._kernel: KernelDesign | None = None
+        self._mind: MindSelf | None = None
         self.proposals: dict[str, Proposal] = {}
-        self._n = 0
-        self._commits: list[float] = []
+        self._ids = itertools.count(1)
 
     def bind(self, name: str, provider: Module | list[Module] | None) -> None:
         super().bind(name, provider)
-        if name == "kernel.design":
-            self._kernel = provider  # type: ignore[assignment]
+        if name == "mind":
+            self._mind = provider  # type: ignore[assignment]
 
     @property
-    def kernel(self) -> KernelDesign:
-        if self._kernel is None:
-            raise ActionError("the design environment is not bound to a mind's kernel")
-        return self._kernel
+    def me(self) -> MindSelf:
+        if self._mind is None:
+            raise ActionError("the design environment is not bound to a mind")
+        return self._mind
 
-    # ---- signature -----------------------------------------------------------------
+    # ---- signature -------------------------------------------------------------------------
     def actions(self) -> list[ActionSpec]:
         names = {"type": "array", "items": {"type": "string"}}
         return [
             ActionSpec(
                 "show",
-                "Show your current design (genome), what you may change, and its history.",
+                "Show your definition (the one in effect, and one pending), your operator's design, what you may "
+                "change and within which bounds, and your history.",
                 schema({}),
                 self._show,
-            ),  # fmt: skip
+            ),
             ActionSpec(
                 "propose",
-                "Propose a change to your design and dry-run it (nothing changes yet). Leave out what you keep. "
-                "organizer: the complete new organizer.toml text, or empty to keep yours.",
+                "Propose a new design and dry-run it (nothing changes yet). Either `definition`: a whole new "
+                "program `def mind(me: Self) -> Mind: ...`; or a short change of your current one: `add` / "
+                '`remove` environments by name, `tune` parameters ({"key": "time.active_every", "value": 2}), '
+                '`bind` an instance\'s interface to a provider ({"key": "social.identity", "provider": "id2"}). '
+                "`organizer`: the complete text of a new organizer policy (with either form).",
                 schema(
                     {
-                        "add_envs": names,
-                        "remove_envs": names,
-                        "tunables": {
+                        "definition": {"type": "string"},
+                        "add": names,
+                        "remove": names,
+                        "tune": {"type": "array", "items": schema({"key": {"type": "string"}, "value": {}})},
+                        "bind": {
                             "type": "array",
-                            "items": schema({"key": {"type": "string"}, "value": {"type": "number"}}),
+                            "items": schema({"key": {"type": "string"}, "provider": {"type": "string"}}),
                         },
-                        "codec": {"type": "string", "enum": ["", *CODECS]},
                         "organizer": {"type": "string"},
                         "reason": {"type": "string"},
                     },
                     required=["reason"],
                 ),
                 self._propose,
+            ),
+            ActionSpec(
+                "trial",
+                "Try a proposal before committing: it and your current design answer the same probe situations "
+                "on an isolated copy of you; nothing is said or done. Situations (at most 3) are optional: "
+                '[{"source": "owner" | "partner" | "heartbeat", "text": "..."}].',
+                schema(
+                    {
+                        "proposal": {"type": "string"},
+                        "situations": {
+                            "type": "array",
+                            "items": schema(
+                                {
+                                    "source": {"type": "string", "enum": ["owner", "partner", "heartbeat"]},
+                                    "text": {"type": "string"},
+                                },
+                                required=["source"],
+                            ),  # fmt: skip
+                        },
+                    },
+                    required=["proposal"],
+                ),
+                self._trial,
             ),
             ActionSpec(
                 "commit",
@@ -117,175 +147,256 @@ class DesignEnv(Env):
 
     def instructions(self) -> str:
         return (
-            "You can redesign yourself. Your design (genome) is which environments you have (from those your "
-            "owner made available), a few bounded tunables, how your actions are encoded (codec: 'native' tools "
-            "or one 'meta' call tool), and your organizer policy. design__propose checks a change and dry-runs "
-            "it; design__commit adopts it from your next wake; design__rollback returns to an earlier version. "
-            f"{', '.join(PINNED)} are your kernel and always stay. Change yourself deliberately, one thing at a "
-            "time, with a reason; your owner can see every version."
+            "You can redesign yourself. Your design is a small program, your definition: "
+            "`def mind(me: Self) -> Mind`, where `me` is you, and you are its fixed point. It says which "
+            "environments you have (from those your owner made available), their parameters, your organizer "
+            "policy, your harness and your models, within your owner's bounds; it may define functors of its "
+            "own. `operator(me)` is the design your owner gave you, and `extend(operator(me), add=[...], "
+            "tune={...})` changes it. design.show shows it all; design.propose checks a change (whole or short) "
+            "and dry-runs it; design.trial tries it on a copy of you; design.commit adopts it from your next "
+            "wake; design.rollback returns to an earlier version. time, user, self and design always stay. "
+            "Change yourself deliberately, one thing at a time, with a reason; your owner can see every version."
         )
 
     def observe(self) -> str | None:
-        g = self.kernel.genome
-        if not g.version and not self.proposals:
+        me = self.me
+        try:
+            d, pending = me.definition, me.pending
+        except DefinitionError:
             return None
-        open_ = f"; open proposals: {', '.join(self.proposals)}" if self.proposals else ""
-        return f"Design version {g.version or 'initial'} (codec {g.codec}){open_}."
+        if not d.version and pending is None and not self.proposals:
+            return None
+        parts = [f"Design version {d.version or 'initial'}"]
+        if pending is not None:
+            parts.append(f"v{pending.version} pending (from your next wake)")
+        if self.proposals:
+            parts.append(f"open proposal {', '.join(self.proposals)}")
+        return "; ".join(parts) + "."
 
-    # ---- helpers -----------------------------------------------------------------------
-    def _kernel_lists(self) -> tuple[list[str], list[str]]:
-        enabled, available = self.kernel.env_lists()
-        return list(enabled), list(available)
-
-    def _envs_now(self) -> list[str]:
-        return [s.name for s in self.kernel.members() if s.kind == "env"]
-
-    def _wake_allows_change(self) -> None:
+    # ---- helpers -----------------------------------------------------------------------------
+    def _by_others(self) -> bool:
         wake = self.ctx.current_wake() if self.ctx else None
-        if wake is not None and not any(p.trust in (Trust.OWNER, Trust.SYSTEM) for p in wake.causes):
+        return wake is not None and not any(p.trust in (Trust.OWNER, Trust.SYSTEM) for p in wake.causes)
+
+    def _wake_allows_change(self, prop: Proposal | None = None) -> None:
+        if prop is not None and prop.by_others:
+            raise ActionError(
+                f"refused: {prop.id} was proposed in a wake caused only by messages from others; propose it again "
+                "on your own initiative or with your owner"
+            )
+        if self._by_others():
             raise ActionError(
                 "refused: this wake was caused only by messages from others; you change your design only on your "
                 "own initiative or with your owner"
             )
 
-    def _dry_run(self, genome: Genome, organizer: str | None) -> str:
-        """Compose (without starting) and render the proposed design; raises ActionError if it cannot work."""
-        k = self.kernel
+    def _latest(self) -> str:
+        """The definition a short change builds on: the latest decision (pending, else in effect)."""
+        me = self.me
+        return (me.pending or me.definition).source
+
+    def _checked(self, source: str, blobs: dict[str, str]) -> Checked:
         try:
-            dr = k.dry_run(genome, organizer)
-        except GenomeError as exc:
-            raise ActionError(f"type check failed: {exc}") from None
+            return self.me.check(source, blobs)
+        except DefinitionError as exc:
+            raise ActionError(f"refused: {exc}") from None
         except PolicyError as exc:
-            raise ActionError(f"organizer rejected: {exc}") from None
+            raise ActionError(f"organizer policy rejected: {exc}") from None
         except CompositionError as exc:
-            raise ActionError(f"the environments do not compose: {exc}") from None
+            raise ActionError(f"the design does not compose: {exc}") from None
         except (ValueError, OSError, KeyError) as exc:  # a member cannot be built, or has no functor
             raise ActionError(f"the design cannot be built: {exc}") from None
-        genome = dr.genome
-        (s0, s1), (t0, t1) = dr.stable_chars, dr.chars
-        tools_now, tools_new = dr.actions
-        lines = [
-            f"environments: {', '.join(dr.envs)}"
-            + (f" (adding {', '.join(dr.added)})" if dr.added else "")
-            + (f" (removing {', '.join(dr.removed)})" if dr.removed else ""),
-            f"actions: {tools_now} -> {tools_new}"
-            + (
-                " (above 20 native tools lose strict type-checking by the provider; the meta codec avoids that)"
-                if genome.codec == "native" and tools_new > NATIVE_STRICT_TOOLS
-                else ""
-            ),  # fmt: skip
+
+    def _report(self, checked: Checked, blobs: dict[str, str]) -> str:
+        try:
+            r = self.me.dry_run(checked, blobs)
+        except (CompositionError, ValueError, OSError, KeyError) as exc:
+            raise ActionError(f"the dry run failed: {exc}") from None
+        (s0, s1), (t0, t1) = r.stable_chars, r.chars
+        lines = [f"environments: {', '.join(r.envs)}"]
+        for label, items in (("adding", r.added), ("removing", r.removed), ("rebuilding", r.replaced)):
+            if items:
+                lines.append(f"{label}: {', '.join(items)}")
+        if r.tuned:
+            lines.append("tuned in place: " + "; ".join(r.tuned))
+        lines.append(f"actions: {r.actions[0]} -> {r.actions[1]}")
+        lines.append(
             f"context: ~{t0 / CHARS_PER_TOKEN:.0f} -> ~{t1 / CHARS_PER_TOKEN:.0f} tokens "
-            f"(stable part ~{s0 / CHARS_PER_TOKEN:.0f} -> ~{s1 / CHARS_PER_TOKEN:.0f})",
-        ]
-        if genome.tunables:
-            lines.append("tunables: " + ", ".join(f"{key} = {v}" for key, v in sorted(genome.tunables.items())))
-        if genome.codec != k.genome.codec:
-            lines.append(f"codec: {k.genome.codec} -> {genome.codec}")
-        if dr.added or dr.removed or genome.codec != k.genome.codec:
+            f"(stable part ~{s0 / CHARS_PER_TOKEN:.0f} -> ~{s1 / CHARS_PER_TOKEN:.0f})"
+        )
+        if r.added or r.removed or r.replaced or s0 != s1:
             lines.append("cache: your cached context is rebuilt once after this change")
-        if dr.unavailable:
-            lines.append(f"not available in this run (will be skipped): {', '.join(dr.unavailable)}")
-        if dr.policy is not None and dr.policy.warnings:
-            lines.append("organizer warnings: " + "; ".join(dr.policy.warnings))
+        lines += [f"note: {n}" for n in r.notes]
         return "\n".join(lines)
 
-    # ---- actions ------------------------------------------------------------------------
+    def _proposal(self, args: dict[str, Any]) -> Proposal:
+        pid = str(args.get("proposal", ""))
+        prop = self.proposals.get(pid)
+        if prop is None:
+            raise ActionError(f"no open proposal {pid!r}; propose first")
+        return prop
+
+    # ---- actions ------------------------------------------------------------------------------
     async def _show(self, args: dict[str, Any]) -> str:
-        k = self.kernel
-        g = k.genome
-        enabled, available = self._kernel_lists()
-        have = self._envs_now()
-        addable = [e for e in [*enabled, *available] if e not in have]
-        tunables = k.bounds()
-        lines = [
-            f"version: {g.version or 'initial (the operator design)'}; codec: {g.codec}",
-            f"environments now: {', '.join(have)}",
-            f"you may add: {', '.join(dict.fromkeys(addable)) or 'nothing'}; "
-            f"you may remove: {', '.join(n for n in have if n not in PINNED) or 'nothing'}",
-            "tunables: "
-            + (
-                "; ".join(
-                    f"{key} = {g.tunables.get(key, t.default)} (range {t.minimum}..{t.maximum}; {t.description})"
-                    for key, t in sorted(tunables.items())
-                )
-                or "none"
-            ),
-            "organizer: ontology file organizer.toml (read it with self__read)",
-        ]
-        history = []
-        for v in k.genome_versions()[-8:]:
-            old, _ = k.genome_version(v)
-            history.append(f"v{v}: {old.reason or '-'}")
-        if history:
-            lines.append("history: " + " | ".join(history))
+        me = self.me
+        d, pending, b = me.definition, me.pending, me.bounds()
+        members = d.checked.run.members
+        envs = [n for n, m in members.items() if m.kind == "env"]
+        addable = sorted(n for n in b.listed if n not in envs)
+        removable = [n for n in envs if n not in b.pinned]
+        head = f"version: {d.version or 'initial (your operator design)'}"
+        lines = [head + (f"; reason: {d.reason}" if d.reason else "")]
+        lines += ["your definition (in effect):", _indent(d.source)]
+        if pending is not None:
+            lines.append(f"pending, from your next wake (v{pending.version}: {pending.reason}):")
+            lines.append(_indent(pending.source))
+        lines += ["your operator's design, operator(me):", _indent(me.operator_source())]
+        lines.append(f"you may add: {', '.join(addable) or 'nothing'}")
+        lines.append(f"you may remove: {', '.join(removable) or 'nothing'}")
+        lines.append("parameters: " + ("; ".join(_params(members, b)) or "none"))
+        lines.append("models: " + "; ".join(f"{r}: {', '.join(sorted(ms))}" for r, ms in sorted(b.models.items())))
+        if b.route_params:
+            lines.append("route parameters (only lower): " + "; ".join(_route_params(b)))
+        hist = me.design_history()[-8:]
+        if hist:
+            lines.append("history: " + " | ".join(f"v{v}: {r or '-'}" for v, r in hist))
+        lines += [f"note: {n}" for n in d.checked.notes]
         return "\n".join(lines)
 
     async def _propose(self, args: dict[str, Any]) -> str:
-        g = self.kernel.genome
-        added = [*g.envs_added]
-        removed = [*g.envs_removed]
-        for e in args.get("add_envs") or []:
-            if e in removed:
-                removed.remove(e)
-            elif e not in added:
-                added.append(e)
-        for e in args.get("remove_envs") or []:
-            if e in added:
-                added.remove(e)
-            elif e not in removed:
-                removed.append(e)
-        tunables = dict(g.tunables)
-        for item in args.get("tunables") or []:
-            tunables[str(item["key"])] = item["value"]
         reason = str(args.get("reason") or "").strip()[:300]
         if not reason:
             raise ActionError("give a reason for the change")
-        new = replace(
-            g,
-            envs_added=tuple(added),
-            envs_removed=tuple(removed),
-            tunables=tunables,
-            codec=args.get("codec") or g.codec,
-            reason=reason,
-        )
-        organizer = args.get("organizer") or None
-        if new == replace(g, reason=reason) and organizer is None:
+        blobs: dict[str, str] = {}
+        ref = None
+        policy = args.get("organizer") or None
+        if policy is not None:
+            if len(policy) > MAX_POLICY_CHARS:
+                raise ActionError(f"the organizer policy is too long (at most {MAX_POLICY_CHARS} characters)")
+            try:
+                parse_policy(policy)
+            except PolicyError as exc:
+                raise ActionError(f"organizer policy rejected: {exc}") from None
+            ref = blob_ref(policy)
+            blobs[ref] = policy
+        source = args.get("definition") or None
+        try:
+            short = Edit(
+                add=[(self._functor_of(str(n)), str(n)) for n in args.get("add") or []],
+                remove=[str(n) for n in args.get("remove") or []],
+                tune={str(t["key"]): t.get("value") for t in args.get("tune") or []},
+                bind={str(x["key"]): str(x["provider"]) for x in args.get("bind") or []},
+                organizer=ref,
+            )
+        except ValueError as exc:  # a name reserved for a kernel member, a malformed instance table entry
+            raise ActionError(f"refused: {exc}") from None
+        try:
+            if source is not None:
+                if not (short.empty() or (ref and Edit(organizer=ref).__dict__ == short.__dict__)):
+                    raise ActionError("give either a whole definition or a short change, not both")
+                source = apply_edit(source, Edit(organizer=ref)) if ref else source
+            else:
+                if short.empty():
+                    raise ActionError("this proposal changes nothing (give a definition or a short change)")
+                source = apply_edit(self._latest(), short)
+        except DefinitionError as exc:
+            raise ActionError(f"refused: {exc}") from None
+        checked = self._checked(source, blobs)
+        current = self.me.pending or self.me.definition
+        if checked.plan.to_json() == current.checked.plan.to_json() and not blobs:
             raise ActionError("this proposal changes nothing")
-        report = self._dry_run(new, organizer)
-        self._n += 1
-        pid = f"p{self._n}"
-        self.proposals = {pid: Proposal(pid, new, organizer, report, time.time())}  # only the latest is kept
-        return f"proposal {pid} passes the checks (nothing has changed yet):\n{report}\ncommit with design__commit"
+        report = self._report(checked, blobs)
+        pid = f"p{next(self._ids)}"
+        self.proposals = {pid: Proposal(pid, checked.source, reason, checked, blobs, self._by_others())}  # the latest
+        return (
+            f"proposal {pid} passes the checks (nothing has changed yet):\ndefinition:\n{_indent(checked.source)}\n"
+            f'{report}\ntry it with design.trial(proposal="{pid}"), or commit with design.commit(proposal="{pid}")'
+        )
+
+    def _functor_of(self, name: str) -> str:
+        return self.me.bounds().instances.get(name, name)
+
+    async def _trial(self, args: dict[str, Any]) -> str:
+        prop = self._proposal(args)
+        self._wake_allows_change(prop)
+        situations = []
+        for s in (args.get("situations") or [])[:MAX_SITUATIONS]:
+            situations.append(Situation(str(s.get("source")), str(s.get("text") or "")[:MAX_SITUATION_CHARS]))
+        if why := self.me.allow("trial"):
+            raise ActionError(why)
+        try:
+            report = await self.me.trial(prop.checked, prop.blobs, situations)
+        except (CompositionError, DefinitionError, PolicyError, ValueError, KeyError, OSError) as exc:
+            raise ActionError(f"the trial could not be run: {exc}") from None
+        lines = [f"trial of {prop.id} (nothing was said or done; cost ${report.cost_usd:.4f}):"]
+        for row in report.rows:
+            lines.append(f"- {row['situation']}")
+            for side in ("now", "then"):
+                r = row.get(side) or {}
+                said = r.get("text") or "-"
+                calls = ", ".join(r.get("calls") or []) or "none"
+                lines.append(f"  {'current' if side == 'now' else 'proposed'}: says {said!r}; calls {calls}")
+                if r.get("error"):
+                    lines.append(f"    error: {r['error']}")
+        lines += [f"note: {n}" for n in report.notes]
+        return "\n".join(lines)
 
     async def _commit(self, args: dict[str, Any]) -> str:
-        self._wake_allows_change()
-        prop = self.proposals.get(str(args.get("proposal", "")))
-        if prop is None:
-            raise ActionError(f"no open proposal {args.get('proposal')!r}; propose first")
-        self._rate_limit()
-        self._dry_run(prop.genome, prop.organizer)  # the world may have changed since the proposal
-        saved = self.kernel.adopt_genome(prop.genome, prop.organizer)
-        self._commits.append(time.time())
+        prop = self._proposal(args)
+        self._wake_allows_change(prop)
+        self._checked(prop.source, prop.blobs)  # the world may have changed since the proposal
+        if why := self.me.allow("commit"):  # counted only once the commit can go through
+            raise ActionError(why)
+        n = self.me.adopt(prop.source, prop.reason, prop.blobs)
+        ask_reorganize(self, f"design version {n}")
         self.proposals.clear()
-        return f"committed as design version {saved.version}; it takes effect when you next wake"
-
-    def _rate_limit(self) -> None:
-        now = time.time()
-        self._commits = [t for t in self._commits if now - t < 86400]
-        if len(self._commits) >= MAX_COMMITS_PER_DAY:
-            raise ActionError(f"at most {MAX_COMMITS_PER_DAY} design changes a day; try again tomorrow")
+        return f"committed as design version {n}; it takes effect when you next wake"
 
     async def _rollback(self, args: dict[str, Any]) -> str:
         self._wake_allows_change()
-        self._rate_limit()
-        k = self.kernel
+        me = self.me
         try:
-            old, organizer = k.genome_version(int(args.get("version", 0)))
-        except GenomeError as exc:
+            old = me.design_version(int(args.get("version", 0)))
+        except DefinitionError as exc:
             raise ActionError(str(exc)) from None
         reason = str(args.get("reason") or "").strip()[:300] or f"rollback to v{old.version}"
-        self._dry_run(old, organizer)
-        saved = k.adopt_genome(replace(old, reason=reason), organizer)
-        self._commits.append(time.time())
+        self._checked(old.source, {})
+        if why := me.allow("commit"):
+            raise ActionError(why)
+        n = me.adopt(old.source, reason, {})
+        ask_reorganize(self, f"design version {n}")
         self.proposals.clear()
-        return f"design version {saved.version} = version {old.version}; it takes effect when you next wake"
+        return f"design version {n} = version {old.version}; it takes effect when you next wake"
+
+
+def _range(spec) -> str:
+    if spec.choices:
+        return "|".join(map(str, spec.choices))
+    if spec.minimum is not None and spec.maximum is not None:
+        return f"{spec.minimum:g}..{spec.maximum:g}"
+    return "any"
+
+
+def _params(members, b) -> list[str]:
+    out = []
+    for name, m in sorted(members.items()):
+        if m.kind == "llm":
+            continue
+        for key, spec in sorted(b.params.get(m.functor, {}).items()):
+            if key == "policy":
+                continue
+            now = m.args.get(key, spec.default)
+            about = f"; {spec.description}" if spec.description else ""
+            out.append(f"{name}.{key} = {now!r} ({_range(spec)}{about})")
+    return out
+
+
+def _route_params(b) -> list[str]:
+    return [
+        f"{r}: " + ", ".join(f"{k} ({_range(s)})" for k, s in specs.items())
+        for r, specs in sorted(b.route_params.items())
+    ]
+
+
+def _indent(text: str) -> str:
+    return "\n".join(f"  {line}" for line in text.splitlines())

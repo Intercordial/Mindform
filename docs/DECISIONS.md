@@ -161,6 +161,286 @@
 - 理由：接口就是权限声明；一个成员声明的 requires 应当恰好等于它用到的东西，可视化上也才诚实。
 - 改回：三个接口合并回一个 `kernel`，各成员的 `requires` 改名即可。
 
+## 2026-10-26 R1：与 M7 并行的运行时改动
+- 选择：会话、可打断的激活、去掉步数上限、思维即独白、Module 改名、`context@1` 与模块段、模块可视化、免提注意力与打断，作为独立的一轮 R1，在分支 `r1-runtime` 上实现（设计 `docs/design/R1.md`，验收 `scripts/accept_r1.py`，报告 `docs/reports/R1.md`）。不占用 M8/M9 的编号（它们属于 Xirang）。
+- 理由：M7 正在主工作区重写 world/assembly/genome；单独分支、单独编号，合并时冲突面最小。
+- 改回：不合并 `r1-runtime`。
+
+## 2026-10-26 Module 改名分阶段
+- 选择：概念、规范、文档和心智体看到的文字统一叫 module；`Module`/`ModuleContext` 是正式类名，`Env`/`EnvContext` 保留为别名；包名 `src/mindform/env/`、具体模块类名、配置键 `envs.*`、基因组字段 `envs_added/envs_removed`、`KNOWN_ENVS` 暂不改；组织器来源 `module:instructions/observe` 为正式名，`env:*` 作为别名继续可用。
+- 理由：这些名字被持久化（心智体的配置、基因组版本、organizer.toml），或正被 M7 修改；分阶段改可以避免和 M7 大面积冲突。
+- 收尾：M7 合入后，一次性把包改名为 `modules/`、具体类改名，并为持久化的键做加载时迁移。
+
+## 2026-10-26 会话的默认值
+- 选择：对话路由默认开启会话（organizer.toml 没有 `[session]` 表时也开启）；`idle_minutes = 55`、`max_tokens = 60000`、`new_day = true`；只有因为长度触发重组时才做 flush（给心智体一次存档的机会）；会话的顶层 effort 取第一次激活的值，之后用逐条消息的 effort（beta）改变。
+- 理由：缓存用 1h TTL，闲置超过 55 分钟后缓存已经冷了，继续用旧会话要整段重写，不如重组；60k 时每步读缓存约 $0.012（Sonnet 5.5），再长就不划算；闲置和改稳定层触发的重组不做 flush，因为缓存已经失效，flush 要付全价，而 episode 已经记在历史里。
+- 改回：organizer.toml 里写 `[session] enabled = false`，回到每次重新组织（M6 的行为）。
+
+## 2026-10-26 激活的保护代替步数上限
+- 选择：默认没有步数上限；每次激活的花费上限按路由（对话 $1.0、语音 $0.5、后台 $0.1），重复保护（同样的调用和结果连续 3 次），连续 6 步全部失败就停，后台激活在主人说话时让出。
+- 理由：长任务（比如专注时段）需要很多步；真正要防的是失控的花费和死循环，花费上限和重复保护直接对准它们。
+- 改回：`mind.toml` 里设置 `llm.max_steps`。
+
+## 2026-10-26 思维即内心独白
+- 选择：episode 的"想法"保存思维摘要（`display: "summarized"`）；纯文本只记日志，不再作为想法保存，也不交给任何人。
+- 理由：思维才是真正驱动决定的内容；Sonnet/Opus 5.5 把工具调用之间稍长的文字本来就作为 thinking 块返回。已知代价：摘要常是分析口吻、英文。
+- 改回：`harness.py` 里把 `thoughts` 改回取纯文本。
+
+## 2026-10-26 免提注意力与打断
+- 选择：假设主人一直戴耳机。免提时，没有点名、也不在进行中的对话里（最近 75 秒内她和主人有来回）的话，不唤醒任何心智体，作为 overheard 搭下一次唤醒；按键说话的行为不变（没点名就给主角）。戴耳机时去掉回声保护，主人开口就打断正在播放的语音，并告诉被打断的心智体。网页设置 `mf.headphones` 默认开启。
+- 理由：一直开麦时不能每句话都唤醒她；戴耳机就不会把她自己的声音录进去，可以安全地打断。
+- 改回：网页里关掉 headphones（恢复回声保护、不打断）；按键说话不受影响。
+
+## 2026-10-26 组织器是内核模块
+- 选择：每个组合里都有内核模块 `context`（接口 `context@1`：请求重组、读取会话信息），设计修改不能移除它；组织器本身的可塑性仍然通过 organizer.toml 体现。模块可以声明上下文段，组织器用 `module:<m>/<s>` 引用。
+- 理由：模块需要能告诉组织器"该重组了"；如果组织器可以被热插拔卸掉或改坏，心智体就无法醒来修复自己。
+- 改回：去掉 `env/context.py` 和 Mind 里的构造。
+
+## 2026-10-26 免提的称呼规则与打断的细节
+- 选择：
+  - 免提时，短名字（"空""结衣"）只有作为称呼才算叫她：在句首、停顿或语气词后面，并且后面跟停顿、空格、句末或"你/您"；或者后面跟逗号式的停顿再接话。拉丁字母的名字在任何模式下都按整词匹配。全名在哪里出现都算。
+  - 按键说话不点名时，交给正在对话的那位（75 秒窗口内），没有对话就交给主角。打字不点名仍然交给主角（[W-2]）。
+  - 对话窗口从主人最后一次叫她、或她最后一次说话起算；没点名的追问不延长窗口。
+  - 打断只切掉被打断的那一句；排在后面的其他心智体的话保持原来的顺序；被打断者排队中的话不再说出。
+- 理由：一直开麦时，误唤醒既花钱又打扰人，宁可漏叫也不误叫；"你在干嘛小铃"这种句末无停顿的称呼会被漏掉。
+- 改回：`attention.called()` 的规则；`World.barge_in()`。
+
+## 2026-10-26 R1 在 M8 之后移植
+- 选择：M8（模块系统）先合入 main；之后在 M8 上开新分支，移植 R1 独有的部分：会话、打断、保护条件、思维独白、免提注意力与打断、模块上下文段、重组请求。R1 里和 M8 重复的部分（改名、`context@1` 门面、modules 视图）作废，用 M8 的。
+- 理由：M8 是用户选定的模块系统根基，已经在第 3/5 波；两边从同一个提交出发，重叠 28 个文件，而 M8 的设计更彻底（函子目录、内核成员）。
+- 改回：直接合并 `r1-runtime`，由 M8 适配。
+
+## 2026-10-26 独白只记思维
+- 选择：episode 的"想法"只来自思维（摘要）；没有思维就空着，不退回纯文本。
+- 理由：符合"用思维链实现独白"；会话里原话本来就都保留着，丢的只是重组后历史里那一行"我想过"。真实运行里，Sonnet 5.5 在 effort low/medium 下很少思考（25 次调用里只有 1 次）。
+- 改回：`harness.py` 里，没有思维时把最后的纯文本作为想法。
+
+## 2026-10-27 R1 移植到 M8：context@1 由内核提供
+- 选择：会话和重组请求保存在组织器里；`context@1` 由内核（第四个内核接口）提供，内核把请求转发给组织器。R1 的 `ContextModule` 和 modules 视图去掉了，用 M8 的组合报告，报告里加上模块声明的段。段的变动统计和会话信息不进报告。
+- 理由：
+  - 组织器依赖所有环境，design 和 self 又依赖 `context@1`；如果组织器自己提供它，就会形成依赖环。内核什么也不依赖。
+  - M8 的报告要求同样的配置和 genome 输出逐字节相同（[S-8]），运行时状态不能放进去。
+- 改回：给组织器增加 `provides`，并让 design 和 self 去掉这个依赖。
+
+## 2026-10-27 R1 合入 main：注意力和打断搬到 Gateway 与地块服务器
+- 问题：M7 第 3 波删掉了 `World`，R1 的注意力、打断和 `user_say(..., to=)` 要搬到哪里，跨进程的部分怎么做。
+- 选择：
+  - 注意力在 Gateway：`Gateway.attention`（时钟用注入的 `clock.now`），`dispatch_utterance(text, hands_free)` 用 `route()`，打字的 `user_say` 用 `addressed()`，`_on_said` 收到自家心智体的话时调用 `spoke()`。R1 的 `user_say(..., to=)` 变成 `_to(text, plot, minds, strict)` 的 `minds`：没点名自家心智体时，`to` 里补上注意力选中的那位（按键说话是主角，追问是正在对话的那位，免提没人就不补）。
+  - 主人的话以 `to` 为准：主人的 say 带 `to` 时，心智体只看自己在不在 `to` 里，不再按文字里有没有自己的名字判断（"未来几天"不算叫她）；`to` 为空列表就是对谁都不说，主角也只是旁听。不带 `to` 的主人发言（没有 Gateway 的情形）仍按名字、否则交给主角。冷却只在主人对这个心智体或她的联系人说话时重置。
+  - 打断分两半：Gateway 选出被打断的那一句（只限自家心智体的话，`_lines` / `_on_air` 在 say 广播之后才登记），广播 `speech_cut`，调用心智体环境的 `cut_off()`；地块服务器新增会话请求 `cut {plot, key}`，只有说话者的 operator 可以发，在那句话的发言时段加 2 秒余量内有效：没人排在后面时归还剩余的发言权，并且这个说话者在本地块还在排队的话不再说出（错误码 `speech_cut`）。
+  - 被打断的提示由心智体自己的 Xirang 环境保存（`cut_off` / `take_note`），下一条到达她的主人发言（语音模块或地块里的说话，哪个先到算哪个）带上一次。
+  - 拉丁字母名字按整词匹配，也用于访客的名字和心智体自己说话时的 `to`（`_addressees`）。
+- 理由：发言权和排队在地块服务器上，只有它能释放发言权、丢掉排队的话；只让 operator 打断，访客不能借此让别人闭嘴。提示放在心智体环境里，语音和地块两条路只会用掉一次。
+- 改回：`gateway.py` 的 `barge_in`、`_to`；`plotserver.py` 的 `_rq_cut` 和 `_act_say` 里的检查；`env/xirang.py` 的 `_on_said`。
+
+---
+
+# M7 Xirang 实现中的自主决策（2026-10-26/27，非关键，可改）
+
+设计的第二版（吸收三份独立审查）和第 1–3 波的实现记录在 `docs/design/M7.md`（第 0、17–21 节）。这里只记选择本身。
+
+## 2026-10-26 失效记录由创世指定的探测密钥签名，证据为紧凑形式
+- 问题：lapse 由谁签，证据要放多少？
+- 选择：创世写明一把 prober 密钥，它必须和 steward 不同，lapse 只能由它签。证据是摘要 `{first, last, count, max_gap, codes, probes, snapshot}`，其中 `probes` 是完整探测列表的哈希，完整列表存在节点上，用 `probes` 请求查询。节点自己停机造成的探测空档会让证据无效，偏向安全的一方。prober 永远不会被暂停或屏蔽名单拒绝。
+- 理由：
+  - 管家不能借 lapse 夺地 [X-14]；
+  - 带上完整列表，记录会超过 2 KiB 的上限。
+  - 剩下的限制：运行节点的人仍能伪造探测，M9 的多方探测解决这个问题。
+- 改回：`records.py` 的 lapse 语法、`registry.py` 的资格和证据检查、`node.py` 的探测轮次。日志格式一变就需要新的创世。
+
+## 2026-10-26 暂停冻结失效计时
+- 问题：被暂停的地块或地主，会不会因为暂停期间没有被服务而失效？
+- 选择：
+  - 暂停期间不探测，也不会失效；
+  - 解除暂停时 `tenure_reset = now`；
+  - 前任被暂停期间，因失效而成的废墟按"宽限中"处理，解除暂停时宽限期延长到 `now + grace_s`。主动 release 的废墟不适用。
+  - `update` 和 `accept` 不重置失效计时。
+- 理由：否则"暂停 7 天"就等于夺地。`update` 不重置，是为了防止只发记录、不服务，也能一直保有土地。
+- 改回：`registry.py` 的 `tenure_reset`、`status()` 和 unsuspend 的效果。
+
+## 2026-10-26 certify 需要 agent 同意
+- 问题：任何密钥都能把别人登记成自己的 agent 吗？
+- 选择：
+  - `certify` 记录带 `consent` 字段：agent 用 `cert` 用途对 `{agent, operator, issued, expires}` 的签名。
+  - 已登记的 agent 只能由原 operator 续期；证书过期后，别的 operator 才能重新登记。
+  - 心智体在 `XirangEnv.start` 时签同意，由 house 提交记录。
+- 理由：没有这一条，抢注者可以先把受害者登记成自己的 agent，再让自己被暂停。operator 被暂停时它的 agent 一并被拒，受害者就被冻结了。
+- 改回：`records.py` 的 certify 字段、`registry.py` 的 certify 检查、`protocol.sign_consent`。
+
+## 2026-10-26 脚本在子进程里运行，用墙钟超时
+- 问题：怎样给地块脚本（QuickJS）限时、限内存？
+- 选择：
+  - 进程：一个专用的 worker 子进程（`python -m mindform.xirang.scriptworker`），`RLIMIT_AS` 512 MiB，`RLIMIT_CPU` 60 s。
+  - 超时：父进程给每次调用设 `script_ms + 100 ms` 的墙钟超时，超时就杀掉 worker 并重启。
+  - 串行：每个地块服务器一个 worker，事务一个接一个执行。
+  - 停用：同一类型连续 5 次失败就被停用。由访客触发的失败不计入，防止访客故意把别人的类型弄到停用。
+- 理由：实测 `set_time_limit` 拦不住正则回溯，计的又是整个进程的 CPU 时间。在进程内运行，一个坏脚本就能卡住整个 house。
+- 改回：`script.py` 的 worker 管理，换回进程内的 `quickjs.Context`（不推荐）。已知：RLIMIT 不是完整的操作系统沙箱。
+
+## 2026-10-26 标准词表只追加
+- 问题：已发布的 std 类型能不能修改？
+- 选择：新版本的词表必须逐字节包含旧版本的每一个类型。要改一个类型，就发布 `@N+1`，旧的 `@N` 继续有效。`world/vocab` 里一个已发布的类型变了，启动时报错。
+- 理由：已放置的元素引用 `std/x@N`。类型内容一变，别人地块里已签名内容的含义就跟着变，管家就能借此改动别人的内容 [X-38]。
+- 改回：`vocab.check_successor`（节点的 `put_doc` 和 `seed.ensure_records` 调用它）。开发时想改一个已发布的类型，就重置本地世界（`rm -rf var/xirang`，见 GUIDE）。
+
+## 2026-10-26 地块接口只绑本机，并拒绝浏览器 Origin
+- 问题：注册表和地块服务器绑定在哪里，谁能连？
+- 选择：
+  - 注册表（8772）和地块服务器（8773）一律绑 127.0.0.1，与 `--host` 无关；只有 `--xirang-public` 才会绑到 `--host`。
+  - 两者都拒绝带 `Origin` 头的 WebSocket 握手，允许列表默认为空。
+  - [W-10] 只约束主人窗口（8770）。
+- 理由：
+  - 地块接口靠签名会话认证，谁都能以访客身份连上来；
+  - 本机浏览器里的恶意网页也能连 localhost，拒绝 Origin 堵住了这条路；
+  - M7 是单机部署，不需要对外开放。
+- 改回：`mindform up --xirang-public`；Origin 允许列表是 `RegistryNode(allowed_origins=...)` 和 `PlotServer(public_origins=...)`。
+
+## 2026-10-26 说话的私密性：在场者和地主一方
+- 问题：一块地里的说话推送给谁？
+- 选择：
+  - `said` 和 `played` 只推送给两类会话：在该地块有 presence 的会话，以及地主一方的会话（holder、holder 的 agent、holder 的 operator）。
+  - 只订阅、不在场的会话看得到地块，听不到说话。
+  - 心智体只感知同一区域的话，以及主人窗口那种整块地都能听到的话。
+- 理由：订阅不要求在场，不加这条限制，任何人都能远程旁听。地主一方本来就能看自己服务器的日志，瞒也瞒不住，所以照实写进指南。
+- 改回：`plotserver.py` 里 said / played 的推送对象。
+
+## 2026-10-26 主人的窗口 presence
+- 问题：主人看着一块地时，他在那块地里是什么？
+- 选择：
+  - 在 holder 是主人、或 holder 的 operator 是主人（即本 house 心智体的地）的地块，Gateway 用 `window: true` 进入：没有位置，不画出来，说话不排队，整块地都听得到。
+  - 在别人的地块，作为普通 presence 进入：画成通用人形，站在主心智体旁边。
+  - 最后一个观看者离开时签名 leave，心智体由此感知主人关上了窗口。
+- 理由：让 [W-2] 和 [W-6] 在地块里继续成立；在别人的地上，主人不享受特权。
+- 改回：`gateway.py` 的 `_open_window`，以及 enter 动作的 `window` 字段（`protocol.py`、`plotserver.py`）。
+
+## 2026-10-26 内容信任取因果链上的最低值
+- 问题：地块内容（事件、标签、元素上的文字、状态）以什么信任进入心智体？
+- 选择：取以下各方信任的最低值：
+  - holder 和行为者；
+  - 事务 `chain` 里每个元素的作者，签名无效的按 STRANGER 计；
+  - 这些元素的地块类型的作者，已发布的 std 类型不降低信任；
+  - 显示状态里的文字时，加上最后一次写入状态的人。
+  低于 KNOWN 的文字一律引用、截断，并标注作者。
+- 理由：元素可以复制。一个陌生人复制主人的元素定义，配上自己地块类型的脚本，如果只看元素作者，陌生人的文字就会以主人的信任唤醒心智体。
+- 改回：`env/xirang.py` 的 `lowest`、`XirangEnv._judge` 和 `_state_judged`。
+
+## 2026-10-26 本机部署：主人的一把钥匙身兼三职
+- 问题：本机部署里谁是管家、谁是地主、谁是心智体的 operator？
+- 选择：主人密钥 `var/owner/keystore/identity.key` 同时担任三个角色：
+  - 管家；
+  - (0,0) 和 (1,0) 的地主；
+  - 本 house 心智体的 operator。
+  它以 `{"*": "auto"}` 策略加载，因为这是 house 自己的钥匙，没有审批者；但只通过按用途限定的签名能力使用（`seed.owner_signers`）。prober 用另一把钥匙（`var/xirang/registry/keystore/`）。
+- 理由：单机部署只有一个人，分开的钥匙只会增加要备份的文件。按用途限定的签名能力已经保证了一个调用方签不了别的用途。
+- 改回：`seed.owner_signers` 改为从几把钥匙加载。换钥匙就是换世界（创世写着 steward 的公钥）。
+
+## 2026-10-26 网页的渲染原点固定在 home 地块
+- 问题：多块地的渲染坐标以哪里为原点？
+- 选择：渲染坐标 = local − (64, 0, 64) + 128·(plot − home)。焦点只决定相机目标和订阅中心，不平移坐标。
+- 理由：
+  - home 是 (0,0) 时，Sora's house 的坐标和 M6 完全一样，`plan.ts`、导航、视角和池塘着色器都不用改；
+  - ±192 m 在 float32 里精度足够。
+- 改回：`web/src/world/plot-math.ts` 的 `plotCentre` 和 `localToRender`。世界大到几千米时，再改成以焦点为原点。
+
+## 2026-10-27 土地动作的来源规则
+- 问题：心智体什么时候可以不经询问就签土地记录（申领、放弃、转让、接受、授权）？
+- 选择：
+  - 唤醒原因里有 OWNER 或 SYSTEM 的感知（主人的话、心跳、闹钟）时，她的工具调用就是批准，在 `mind_initiated()` 里签名。
+  - 唤醒只由 KNOWN 或更低的感知引起时，动作在后台签名，不带 `mind_initiated()`，于是 `xirang_land` 的 `ask` 策略生效：她收到 `identity.sign_request`，结果作为 `xirang.land` 感知到达。
+  - 策略是 `deny` 时一律拒绝。
+  - 一个等待批准的动作占着锁时，新的土地调用立即失败，并说明怎样批准或拒绝那个等待中的动作。
+- 理由：
+  - 与 [I-10] 和 DesignEnv 的来源检查一致；
+  - 伙伴或陌生人的一句话不能直接让她转让土地，又不必事事打扰主人；
+  - 立即失败而不是排队，避免死等。
+- 改回：`env/xirang.py` 的 `_land` 和 `_initiated`；策略在 `mind.toml` 的 `[identity] policy`，例如 `xirang_land = "deny"`。
+
+## 2026-10-27 "known" 指联系人的 key
+- 问题：Xirang 里谁的话算 KNOWN？
+- 选择：
+  - 主人的 key → OWNER；
+  - 心智体联系人的 key（通过身份目录按名字解析，和 social 环境一致）→ KNOWN；同一个 house 的伙伴是联系人；
+  - 其他一切 key → STRANGER：进 pending，永远不唤醒。
+  自称的名字和 avatar 不影响信任。
+- 理由：key 是 Xirang 里唯一可靠的身份，名字和 avatar 谁都能声明。晋升规范时，[X-21] 照此措辞。
+- 改回：`env/xirang.py` 的 `bind`（`known` 表）和 `_key_trust`。
+
+## 2026-10-27 主人窗口的 /ws 要求 Origin
+- 问题：除了 [W-10] 的守卫，主人窗口还要不要别的检查？
+- 选择：`/ws` 还要求请求带 `Origin` 头，没有就返回 403。地块接口正好相反：拒绝带 Origin 的请求。
+- 理由：
+  - 浏览器和桌宠总会带 Origin；
+  - 注册表里的 endpoint 由地主自己写。心智体或 prober 被一个指向 8770 的 endpoint 引过去时，不带 Origin 的程序化连接因此冒充不了主人的观看窗口，而这个窗口是以主人身份签名的。
+- 改回：`gateway.py` 里 `/ws` 处理函数的 Origin 检查。
+
+## 2026-10-27 遗留名字 world → xirang 的迁移
+- 问题：已有心智体的 `mind.toml` 和 genome 历史里还写着 `world`，怎么办？
+- 选择：加载时把环境名 `world` 规范化为 `xirang`，文件本身不改写：
+  - `mind.toml` 的 `envs.enabled` 和 `envs.available`；
+  - `[world]` 节作为 `[xirang]` 的后备；
+  - genome 的 `envs_added`、`envs_removed` 和 tunables；
+  - `without` 参数。
+  replan 对旧配置是空操作，有测试保证。没有 identity 的旧配置得不到 xirang，心智体照常运行 [X-43]。
+- 理由：只在内存里迁移，不改用户的文件；回滚到旧的 genome 版本也照样能用。
+- 改回：`genome.LEGACY_ENVS` 和 `config.migrate`。
+
+## 2026-10-27 证书有效期与部署目录
+- 问题：agent 证书的有效期设多长？脚本和测试的部署放在哪里？
+- 选择：
+  - 证书有效 365 天（`seed.CERT_DAYS`），每次 `up` 重新签发；
+  - 每次启动时，house 把主人的地块指回当前的地块服务器，宽限期内失效了的就 restore；
+  - house 的部署目录放在心智体目录旁边（`House._var`）：`var/minds/*` 用 `var/xirang`，脚本在自己根目录下诞生的心智体用自己的部署。
+- 理由：
+  - 运行中续期需要心智体重新签同意，这一点还没实现；证书太短，会让 house 自己的心智体在长时间运行后变成自家的访客；
+  - 验收脚本和测试永远不会碰主人真实的世界和钥匙。
+- 改回：`seed.CERT_DAYS`、`seed.ensure_records`、`House._var`。
+
+## 2026-10-27 R2：只用 meta 编码
+- 选择：线上编码只有 meta（一个 `call(code)` 工具）。删除 `NativeCodec`、`[llm] tools`、基因组的 `codec` 字段；`codec` 仍是组合成员，由内核加入，不在心智体的定义里。设计：`docs/design/R2.md` §8。
+- 理由：用户的决定。M6 实测 meta 便宜约 18%、快约 21%，插拔环境不改工具数组，缓存不失效；所有调用本来就在客户端做类型检查。
+- 改回：从 git 历史恢复 `NativeCodec` 和目录里的 `native` 函子。
+
+## 2026-10-27 R2：高阶函子与真正的不动点
+- 选择：心智体的设计是一个带类型注解的 def 程序（Python 子集，只解析不执行），顶层 `def mind(me: Mind) -> Mind`，内核取 `fix`：`Mind = fix(mind)`。函子是一等值，类型 `Fn[A, B]`，可以作为参数传递（高阶）；没有 lambda、闭包和递归，求值终止。design 环境 `Redesign : Fn[Mind, Env]` 接受并返回定义。推翻 M8 的"不做高阶函子"。设计：`docs/design/R2.md` §1–§3。
+- 理由：用户的决定，对应其 2026-10-25 的设想"修改 agent 设计的环境模块接受和返回 agent 模块，递归自调整成为递归定义"。带注解的 def 使类型错误能精确报告，也不需要类型推断。
+- 改回：`definition/` 的语言只是 Genome 的超集；退回时把定义投影成 M6 的差异表。
+
+## 2026-10-27 R2：改造范围与上下界
+- 选择：心智体能改内核以外的全部内部：环境（只从运营者的 `enabled ∪ available` 里选）、各函子声明的可设参数（在上下界内，其余参数固定）、组织器策略、harness 与路由参数（只能调低）、显式实例与绑定、自己定义的函子。模型只能在 `[llm] allowed` 里选，默认只有当前 profile 已配置的模型。组织器策略只经 design 改，`organizer.toml` 对 self 环境变为只读镜像。
+- 理由：用户的决定（推荐项）。白名单的默认值保证不会因为改造多花钱；组织器只留一条修改路径，版本才完整。
+- 改回：`[llm] allowed` 放宽白名单；self 环境恢复写 organizer.toml。
+
+## 2026-10-27 R2：试运行
+- 选择：新增 `design.trial`：对提议的定义取不动点，造隔离的克隆（动作不执行、不发感知、不写历史），用后台模型在 2–3 个探针情境上和当前设计各跑一步，并排报告。每天最多 6 次，花费入账。
+- 理由：用户的决定（推荐项）。RSI 需要在提交前评估；Haiku 一次约 $0.01。
+- 改回：去掉 `trial` 动作和 `mind.trial`。
+
+## 2026-10-27 R2：默认的做法（未问用户）
+- 选择：
+  - 这一轮叫 R2，和 R1 一样不占 M 编号。
+  - 在 R1 合入 main 之后开工（R1 大改 kernel、harness、organizer、design）；R1 迟迟不合就基于 `r1-m8` 加最新 main。
+  - 内建 `operator(me)` 由运营者当前的 `mind.toml` 生成，引用它的定义会跟着运营者的改动走（保留 M6 [G-1] 的语义）；v0 就是 `return operator(me)`。
+  - 旧基因组在读入时转换成 `extend(operator(me), …)` 程序，计划必须不变；`codec` 字段丢弃。
+  - 心智体自己的参数叫 `me`，因为 `self` 是本体环境的函子名。
+  - house 这一轮不写成定义。
+- 理由：最小改动、保持现有语义。
+- 改回：见 `docs/design/R2.md` 各节。
+
+## 2026-10-27 R2：`me` 的类型是 `Self`（设计审查后的细化）
+- 选择：定义的入口写成 `def mind(me: Self) -> Mind`。`Self` 是心智体自己（不动点），只有 `me` 是这个类型，只能传给 `design`、`operator` 和参数类型为 `Self` 的 def，不能返回、存放或扩展；`Mind` 是心智体组成的描述（`compose` / `extend` / `operator` 的结果）。用户确认的写法是 `me: Mind`，语义不变，只是把"design 只绑定到自己"从求值时的检查变成类型规则。
+- 理由：独立审查指出两者共用 `Mind` 时，`design(compose(...))`、`extend(me, …)` 都能通过类型检查，只能靠额外规则拦住。
+- 改回：把 `Self` 当作 `Mind` 的别名。
+
+## 2026-10-27 R2：实现中的自主决策
+- 选择：
+  - 运营者没有给 design 环境的心智体，不动点是平凡的（定义里没有 `design(me)`，她不能改造自己）；运营者启用了 design，就去不掉。默认配置 `enabled = ["time", "user", "self"]` 没有 design，这样它照样能用。
+  - 存储的定义里某个成员需要的提供者被运营者撤走时（[D-10]），这个成员连同依赖它的成员一起跳过并告诉她，版本不变；钉住的成员（time、user、self、design）缺失才回滚。两位审查者之一建议这样做；比整版回滚少丢东西。
+  - 运营者的组织器策略在 `ontology/genome/operator.organizer.toml`（R2 第一次启动时从 M6 的 `v0.organizer.toml`、或当时的 `organizer.toml`、或默认策略生成）；`ontology/organizer.toml` 变成只读镜像，在唤醒边界写入。
+  - 运营者在 `[envs.instances]` 里给实例固定的设置总是优先；只通过这样的实例提供的函子，只能以那些实例的名字使用（审查发现换名字就能绕开固定设置）。
+  - 运营者关掉心跳时，心跳参数不可设；运营者把 `active_every` 设为 0 时，它保持 0。
+  - 新命令 `mindform design <mind> [--version N]`：只读地显示定义和历史。报告类命令（`modules`、`design`）不写存储。
+- 理由：最小改动、保持运营者的控制、审查的结论。
+- 改回：见 `docs/design/R2.md` 与 `src/mindform/definition/` 各处。
 ## 2026-10-27 M11 模块工具与模块管理：范围
 - 选择：M8 的可视化页面改成一个分析工具（只读）：闭包模式（rests on / used by）、客户端静态检查（与参考实现在黄金集上逐字一致）、what-if 场景、组合与 genome 版本的 diff、接口视图、导出。视觉沿用 VisualProof 的语言；箭头堆叠用分层布局、`many` 总线、选中点亮其余退后来修。模块管理做到：清单（`module.toml`）、加载（内置 + entry points + `var/modules`，不得遮蔽）、五级检查、能力声明与运营者允许集（只声明与审阅，不强制）、签名分发（沿用 Xirang 的 canon 签名，用途 `module_package` / `module_index`）。进程外模块做一个最小的（JSON lines over stdio 的宿主，`library` 作示范；v1 无 requires、无 alarms、无隔离）。编号 M11（M9/M10 留给 Xirang）。设计：`docs/design/M11.md`。
 - 理由：模块边界本来就是消息形的，所以分发、沙箱化和外来代码的热插拔都落在"模块可以在进程外运行"上；工具与 `propose` 必须说同一种话，所以静态解析要有共享的黄金集。
@@ -180,3 +460,9 @@
 - 选择：（1）归档读取先看头部再读内容：稀疏成员、单项超过 8 MiB、超过 512 项、`package.json` 不是第一项或出现两次、重复项一律拒绝；`package.json` 解析的 RecursionError 也是 DistributionError。`package.json` 的路径表里，一个文件不能是另一项的目录（`module.toml/x`），安装器的 `package.json` / `allowed.toml` 不能被列出；索引项的 `id` / `version` 按清单规则校验。（2）安装后的 1–4 级检查改在**新解释器**里跑（`python -m mindform.modcheck <tmp> --json --modules DIR --replacing DEST`）：本进程可能已载入旧版本的代码，升级必须对新代码对账。该子进程只导入内置，第 1 级"id 是否被占"改用**只读清单**的列表（`packages.registered_ids`：entry points 与 `var/modules` 的 `module.toml`，排除被替换的目录），不再导入所有已装包。`module check <path>` 对已从同一目录载入的包视为自身（不算遮蔽），CLI 路径同样。（3）包内的 Python 包按**位置**导入到自己的命名空间 `mindform_modules.<目录名>.<包名>`（父命名空间模块的 `__path__` 指向包目录），不再改 `sys.path`：两个包各带同名 Python 包也各得其码；包内自引用用相对导入；目录里没有的入口（从内置生成的清单，`mindform.env.board:BoardEnv`）照旧从环境导入。同名目录再次加载时替换该命名空间（先前的类保留自己的模块）。（4）`RemoteEnv` 在用子进程的签名之前校验其形状（列表、名字合法且不重复、动作的 description/params、流的 modality/overflow、可调项数值且 min ≤ default ≤ max），不合格视同启动失败；`act`/`tune` 的回复有超时（清单 `[host] timeout_s`，缺省 60 s；`observe` 10 s），超时、超长行、非 JSON 行都是**协议失败**：在途调用全部得到错误结果、杀掉子进程、按一次死亡计入重启预算（stdout 不再是可以随便 print 的地方）。重启预算在子进程连续运行 `[host] budget_reset_s`（缺省 600 s）后回满。这两个值是清单的宿主设置而不是 genome 可调项，为的是进程外实例的签名与进程内的类保持逐字相同（`library_remote` 对照 `library`）。（5）`load_packages` / `import_entry` 捕获 `BaseException`（`SystemExit` 是包的加载失败），只放行 `KeyboardInterrupt`；规范 [S-9]/[S-10]/[S-11]/[S-12] 明写加载、检查 2–5 级与安装后的检查会以 house 的权限执行包代码，`allowed.toml` 是审阅记录而非沙箱；[S-12] 的"什么都不留下"指包目录，`var/modules/` 与 `trusted.toml` 可能已创建；[S-13] 明写远程模块只读到 `[config]` 声明的键。（6）`publish` 扩展已有索引前先用发布者的键验签，别人签的或被改过的索引拒绝。（7）子进程 stderr 经 `journal.redact` 再进日志。（8）`modules --open` 的 Origin 校验改为与 `scheme://host[:port]` 完全相等。（9）`--key` 生成新钥时在 stderr 明说；`trusted.toml` 缺失且钥匙是本命令刚生成的，安装拒绝，除非 `--trust-new-key`。（10）`/modules` 在 `web/dist/modules.html` 未构建时给一页说明（`cd web && npm run build:modules`）而不是不能用的 Vite 源页；artifact 构建把嵌入 JSON 的每个 `<` 转义成 `<`。（11）`report.plan_minds` 对构建失败的心智体（配置点名了未知函子）在原位给 `{"error": ...}`，`mindform modules` 退出 0。
 - 理由：审查员复现了每个 (A) 项；子进程检查是唯一能保证"对新代码对账"又不污染 house 进程的办法；按位置导入解决了同名包互相遮蔽而不要求作者改名；协议失败一律致命比"丢掉这一行继续"更诚实——半截协议的后果（挂起的 future、错位的回复）比重启一次更糟。
 - 改回：子进程检查回到进程内只需把 `modpkg._check` 换回 `check_package(tmp, catalog=...)`；命名空间导入回到 `sys.path` 只在 `packages.import_entry`；超时与预算回满各一处常量（`env/remote.py`）；宿主设置两个键在 `packages.HOST_SECONDS`。
+
+## 2026-10-27 M11 合入 main：genome → definition
+- 选择：M11 分支（从 eb9a09f 分出）合入 main（e889f5b：R1、R2、M7 第 4–5 波）时，两边都碰到的地方取 main 的 R1/R2 模型，M11 的新增叠在上面。（1）报告 v2 里心智体的 `genome` 改为 `definition`（R2 的 `report.definition_of`：`{version, reason, source, pending, tunables, codec}`），`genomes` 改为 `definitions`：`[{version, reason, plan: {instances, binds} | null, error}]`——每个存储版本（v0 是运营者的设计 `operator(me)`）由 `Designer.stage(n)`（新加的公开方法，`version(n)` 改用它）在本次运行的配置下宽松求值（[D-10]）到静态计划，不实例化；求不出的版本（函子被撤、包被卸、越界）`plan` 为 null、`error` 记原因；条目里不再有 `codec`（只有 meta）。报告入口 `plan_mind` / `plan_minds` 以 `read_only=True` 构建心智体：一个不再成立的当前版本在报告里显示会回退到的阶段，但不写新版本。（2）`kernel.design` 改为 `mind` 接口：黄金集的 `design` 用例改为 requires `mind`，黄金文件重生成（变化只有内核的静态类型多了 `mind`、`context`，以及这一个绑定键；每个用例的解析结果不变）；[S-14] 的措辞改为 definition / definitions，编号不变。（3）`native` 编码不复存在：`modcheck.PINNED_PLAN["codec"] = "meta"`，检查用的临时心智体不再写 `[llm] tools`；`testdata/modules_sample.json` 重生成。（4）网页工具：`report.ts` 把 `definition` / `definitions` 规范化为 `Definition`（含 `source`、`pending`）/ `DefinitionVersion`（含 `error`），粘贴进来的旧报告 `genome` / `genomes` 仍接受；标签改为 "design v<n>"，Diff 选择器的种类改为 `design`（旧键 `genome:` 仍可解析），求不出的版本不进选择器；概览里显示定义源码。（5）`accept_m11` 第 5 项由"提交 codec meta"改为 R2 的改造：`design.propose(add=["board"])` + commit，`definitions` 列出 v0 与 v1 的计划，`definition` 为 v1。（6）冲突文件：`accept_m8.py` 取 main 的（第 6 项改读 schema 2 里该心智体的 `composition` 与 `definition`，逐部分与进程内报告比较）；`web/modules.html` 取分支的 Vite 入口；`catalog.py` 的 `Functor` 同时保留 `origin` / `manifest`（M11）与 `params`（R2）；`cli.py` 保留 M11 的 `modules [<mind>...] [--open]` 并加上 main 的 `design` 子命令；DECISIONS / PROGRESS 两边都留。
+- 理由：R2 之后设计是一个定义程序而不是差异表，报告只能如实给出计划；黄金集对照的是真内核的类型，内核接口变了文件就必须跟着变；报告不该有副作用（回退版本由运行中的心智体自己写）。
+- 改回：`report.definition_history` 一处；网页 `report.ts` 的 `definition()` / `definitions` 规范化；`Designer.stage` 可内联回 `version`。
+- 没有改的：main 的 `spec/module.md` 内核成员表仍写 `kernel.design v1 (KernelDesign)` 与 "design 环境 requires `kernel.design`"（第 37、43、51–54 行），而 [S-5] 与内核代码已是 `mind`；这是 main 自己的遗留，不属于这次合并。

@@ -147,7 +147,9 @@ async def test_the_deployment_is_idempotent_across_restarts(tmp_path):  # X-11
         assert json.dumps(d.server.served[HOUSE].info, sort_keys=True) == house  # kept, not seeded again
 
 
-async def test_a_changed_standard_kind_needs_a_new_id(tmp_path):  # X-38
+@pytest.mark.spec("X-22")
+@pytest.mark.spec("X-38")
+async def test_a_changed_standard_kind_needs_a_new_id(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock) as d:
         kinds = vocab.std_kinds()
@@ -166,7 +168,9 @@ async def test_a_changed_standard_kind_needs_a_new_id(tmp_path):  # X-38
         assert await seed.ensure_vocab(d.registry, d.owner.steward, [*kinds, bench2]) == 2  # nothing new
 
 
-async def test_land_that_lapsed_while_the_house_was_down_is_restored(tmp_path):  # X-12 X-32
+@pytest.mark.spec("X-13")
+@pytest.mark.spec("X-32")
+async def test_land_that_lapsed_while_the_house_was_down_is_restored(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock, params={"probe_s": 60, "lapse_s": 600, "grace_s": 6000}) as d:
         state = d.registry.state
@@ -199,11 +203,12 @@ async def test_the_house_does_not_take_land_it_does_not_hold(tmp_path):
         assert sorted(d.server.open_plots()) == [HOUSE]
 
 
-async def test_certificates_are_registered_with_the_minds_consent(tmp_path):  # X-7
+@pytest.mark.spec("X-7")
+async def test_certificates_are_registered_with_the_minds_consent(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock) as d:
         sora = participant("sora")
-        cert = await seed.issue_cert(d.owner.operator, sora.key, clock.now())
+        cert = await seed.house_cert(d.owner.operator, sora.key, clock.now())
         assert protocol.check_cert(cert, sora.key, clock.now()) and cert["expires"] - cert["issued"] == 365 * 86400
         # a house that runs for months keeps its minds agents of their home (the session's certificate is fixed)
         assert protocol.check_cert(cert, sora.key, clock.now() + 90 * 86400)
@@ -215,10 +220,10 @@ async def test_certificates_are_registered_with_the_minds_consent(tmp_path):  # 
         assert d.registry.state.agents[sora.key] == (d.owner.key, cert["expires"])
         assert await seed.certify(d.registry, d.owner.operator, cert, consent) is None  # already registered
         await clock.advance(24 * 86400)  # close to its end: a new certificate is registered again
-        renewed = await seed.issue_cert(d.owner.operator, sora.key, clock.now())
+        renewed = await seed.house_cert(d.owner.operator, sora.key, clock.now())
         consent = await protocol.sign_consent(sora.world, d.owner.key, renewed["issued"], renewed["expires"])
         assert await seed.certify(d.registry, d.owner.operator, renewed, consent) is not None
         other = seed.owner_signers(seed.load_key(tmp_path / "other"))
-        foreign = await seed.issue_cert(other.operator, sora.key, clock.now())
+        foreign = await seed.house_cert(other.operator, sora.key, clock.now())
         with pytest.raises(ValueError, match="this operator"):
             await seed.certify(d.registry, d.owner.operator, foreign, consent)

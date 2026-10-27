@@ -44,7 +44,8 @@ def plot_kind(**over) -> dict:
     return kind
 
 
-def test_std_vocabulary_is_the_design_table():  # X-22
+@pytest.mark.spec("X-22")
+def test_std_vocabulary_is_the_design_table():
     kinds = vocab.load_std()
     assert [k["id"] for k in kinds] == sorted(f"std/{n}@1" for n in DESIGN_KINDS)
     by = {k["id"]: k for k in kinds}
@@ -90,11 +91,14 @@ def test_load_std_checks_file_names_and_scripts(tmp_path):
         {"type": "array"},  # parameters are an object
     ],
 )
-def test_kind_schemas_use_only_enforced_keywords(schema):  # X-22
+@pytest.mark.spec("X-22")
+def test_kind_schemas_use_only_enforced_keywords(schema):
     with pytest.raises(VocabError):
         vocab.check_kind(plot_kind(params=schema, author="x", sig="y"), std=False)
 
 
+@pytest.mark.spec("X-22")
+@pytest.mark.spec("X-23")
 def test_check_kind_structure():
     signer = scoped("kind")
     good = plot_kind(author=signer.public_key, sig=b64(bytes(64)))
@@ -135,7 +139,8 @@ def test_label_is_injected_into_every_kind():
     assert vocab.display_label({"params": {}}, sofa) == "Sofa"
 
 
-def test_extent_from_box_parameter_and_path():  # X-6
+@pytest.mark.spec("X-6")
+def test_extent_from_box_parameter_and_path():
     std = KindResolver.std()
     assert vocab.extent(std.resolve("std/sofa@1"), {}) == (2.0, 0.9, 0.85)
     assert vocab.extent(std.resolve("std/room@1"), {}) == (6.4, 2.8, 5.2)
@@ -150,7 +155,9 @@ def test_extent_from_box_parameter_and_path():  # X-6
         vocab.extent(std.resolve("std/box@1"), {"size": [1, -1, 1]})
 
 
-async def test_vocab_is_signed_by_the_steward(steward):  # X-22, X-37
+@pytest.mark.spec("X-22")
+@pytest.mark.spec("X-37")
+async def test_vocab_is_signed_by_the_steward(steward):
     kinds = vocab.load_std()
     doc = await vocab.make_vocab(kinds, 1, steward)
     assert doc["author"] == steward.public_key and [k["id"] for k in doc["kinds"]] == [k["id"] for k in kinds]
@@ -168,7 +175,9 @@ async def test_vocab_is_signed_by_the_steward(steward):  # X-22, X-37
         await vocab.make_vocab(kinds, 1, scoped("record"))
 
 
-async def test_vocabulary_only_grows(steward):  # X-38
+@pytest.mark.spec("X-38")
+@pytest.mark.spec("X-22")
+async def test_vocabulary_only_grows(steward):
     kinds = vocab.load_std()
     v1 = await vocab.make_vocab(kinds, 1, steward)
     lamp = {k: v for k, v in plot_kind(id="std/lamp@1").items()}
@@ -186,7 +195,8 @@ async def test_vocabulary_only_grows(steward):  # X-38
     vocab.check_successor(v1, await vocab.make_vocab([*kinds, sofa2], 2, steward))  # a change is a new @N
 
 
-async def test_kind_resolver_prefers_plot_kinds_and_keeps_old_versions(steward):  # X-22
+@pytest.mark.spec("X-22")
+async def test_kind_resolver_prefers_plot_kinds_and_keeps_old_versions(steward):
     author = scoped("kind")
     lamp = await vocab.sign_kind(author, plot_kind())
     assert lamp["author"] == author.public_key and vocab.kind_attributed(lamp)
@@ -201,7 +211,9 @@ async def test_kind_resolver_prefers_plot_kinds_and_keeps_old_versions(steward):
     assert res.with_plot([]).resolve("plot/lamp") is None
 
 
-async def test_denylist(steward):  # X-37, X-39
+@pytest.mark.spec("X-37")
+@pytest.mark.spec("X-39")
+async def test_denylist(steward):
     key = scoped("action").public_key
     lantern = KindResolver.std().resolve("std/stone_lantern@1")
     h = vocab.kind_script_hash(lantern)
@@ -231,7 +243,8 @@ def test_key_and_signature_syntax():
     assert vocab.valid_hash("ab" * 32) and not vocab.valid_hash("AB" * 32)
 
 
-def test_grammars_reject_a_final_newline():  # X-22
+@pytest.mark.spec("X-22")
+def test_grammars_reject_a_final_newline():
     """Python's `$` also matches before a final newline; ids, kind ids and hashes must not end in one."""
     assert vocab.valid_id("sofa") and not vocab.valid_id("sofa\n")
     assert vocab.valid_hash("ab" * 32) and not vocab.valid_hash("ab" * 32 + "\n")
@@ -263,7 +276,8 @@ def test_malformed_kinds_raise_vocab_errors_only():
             vocab.check_kind(bad, std=False)
 
 
-def test_script_hash_is_the_script_hosts():  # X-37: denylists name scripts by this hash
+@pytest.mark.spec("X-37")
+def test_script_hash_is_the_script_hosts():  # denylists name scripts by this hash
     from mindform.xirang import script
 
     for source in ("export function onUse(s) { return { state: s }; }", "// \ud800 a lone surrogate", ""):
@@ -273,7 +287,9 @@ def test_script_hash_is_the_script_hosts():  # X-37: denylists name scripts by t
     assert vocab.kind_script_hash(KindResolver.std().resolve("std/sofa@1")) is None
 
 
-def test_std_boxes_cover_their_parameters():  # X-6, X-22
+@pytest.mark.spec("X-6")
+@pytest.mark.spec("X-22")
+def test_std_boxes_cover_their_parameters():
     """A kind's box bounds the element for its parameters: no parameter may make it larger than its box."""
     std = KindResolver.std()
     assert (
@@ -297,7 +313,8 @@ def std_kinds_with_box_param(std: KindResolver) -> list[dict]:
     return [k for k in map(std.resolve, std.vocab_ids) if isinstance(k["bbox"], dict)]
 
 
-def test_empty_schemas_are_object_schemas():  # X-22
+@pytest.mark.spec("X-22")
+def test_empty_schemas_are_object_schemas():
     """`{}` is a schema (it constrains nothing); parameters, state and arguments are objects anyway."""
     kind = {
         "id": "std/thing@1",
@@ -315,3 +332,32 @@ def test_empty_schemas_are_object_schemas():  # X-22
     for bad in ({"type": "string"}, {"type": ["object", "null"]}):
         with pytest.raises(VocabError, match="type object"):
             vocab.check_kind({**kind, "params": bad}, std=True)
+
+
+@pytest.mark.spec("X-22")
+async def test_one_rule_for_the_kinds_plots_are_judged_by():
+    """Plot server, environment, owner's window and registry node judge plots by the same kinds: the bundled
+    standard kinds before anything is published, none while a published vocabulary is not loaded, then it."""
+    std = vocab.published_kinds(None, published=False)
+    assert std("std/box@1") is not None and std.vocab_ids == vocab.KindResolver.std().vocab_ids
+    assert vocab.published_kinds(None, published=True).vocab_ids == []
+    steward = ScopedSigner(Signer(SigningKey.generate(), {"*": "auto"}).handle("t"), {"vocab"})
+    doc = await vocab.make_vocab([k for k in vocab.std_kinds() if k["id"] == "std/box@1"], 1, steward)
+    assert vocab.published_kinds(doc, published=True).vocab_ids == ["std/box@1"]
+
+
+def test_shared_rules_have_one_definition():
+    """Validators and constants that several modules apply are defined once and imported, so changing one changes
+    every module (a copy that drifts makes the registry refuse what plot servers accept, or the other way round)."""
+    from mindform import gateway
+    from mindform.xirang import node, plotinfo, plotserver, protocol, records, registry, script, seed
+
+    assert (vocab.valid_key, vocab.valid_sig, vocab.valid_hash) == (records.valid_key, records.valid_sig,
+                                                                    records.valid_hash)  # fmt: skip
+    assert node.VOCAB_FIELDS is vocab.VOCAB_FIELDS and node.DENYLIST_FIELDS is vocab.DENYLIST_FIELDS
+    assert vocab.DENYLIST_LISTS == tuple(vocab.DENYLIST_CHECKS)
+    assert script.script_hash is vocab.script_hash
+    assert gateway.FLOOR_GAP_S == plotserver.FLOOR_GAP_S == protocol.FLOOR_GAP_S
+    for subset in (plotinfo.DEFAULT_PARAMS, script.DEFAULT_PARAMS):
+        assert subset == {k: registry.DEFAULT_PARAMS[k] for k in subset}
+    assert not hasattr(seed, "issue_cert")  # (the house's certificates: seed.house_cert, of CERT_DAYS)

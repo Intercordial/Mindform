@@ -15,8 +15,9 @@ import tomli_w
 from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Catalog, binds_of, functor_of, instances_of
 from mindform.config import MindConfig, migrate
+from mindform.definition.store import DefinitionStore
+from mindform.definition.syntax import parse
 from mindform.env.xirang import XirangEnv
-from mindform.genome import Genome, GenomeStore
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.xirang.deps import XirangDeps
 from tests.xirang.fixtures import HOUSE, xirang_world
@@ -100,21 +101,24 @@ def test_malformed_tables_are_left_for_their_readers():
 
 
 def test_stored_genomes_are_migrated_when_read(tmp_path):
+    """A genome stored before R2 (`v<n>.toml`) is read as a definition, with the old names migrated (and its codec,
+    which only had one value left, dropped)."""
     text = 'version = 2\ncodec = "native"\nreason = "r"\n[envs]\nadded = ["world"]\nremoved = []\n[tunables]\n'
     text += '"world.x" = 1\n"time.heartbeat" = 2\n'
-    g = Genome.from_toml(text)
-    assert g.envs_added == ("xirang",) and g.tunables == {"xirang.x": 1, "time.heartbeat": 2}
-    assert Genome.from_toml(g.to_toml()) == g
-    assert Genome(envs_removed=("world", "xirang")).envs_removed == ("xirang",)
-    assert g.effective_envs(["time"], ["xirang"]) == ["time", "xirang"]
-    store = GenomeStore(tmp_path)
+    store = DefinitionStore(tmp_path)
     store.dir.mkdir(parents=True)
     (store.dir / "v1.toml").write_text(text, encoding="utf-8")
     (store.dir / "current").write_text("1", encoding="utf-8")
-    assert store.current().envs_added == ("xirang",)
+    assert store.versions() == [1] and store.current() == 1 and store.meta(1)["reason"] == "r"
+    expected = "return extend(operator(me), add=[xirang()], tune={'time.heartbeat': 2, 'xirang.x': 1})"
+    assert store.source(1) == parse(f"def mind(me: Self) -> Mind:\n    {expected}\n").source
+    assert "codec" not in store.source(1) and "world" not in store.source(1)
+    (store.dir / "v2.toml").write_text('[envs]\nadded = []\nremoved = ["world", "xirang"]\n', encoding="utf-8")
+    assert "remove=['xirang'])" in store.source(2)  # the old and the new name are one environment
 
 
-async def test_a_legacy_config_replans_as_a_no_op_without_a_deployment(home, journal, ledger):  # X-43
+@pytest.mark.spec("X-43")
+async def test_a_legacy_config_replans_as_a_no_op_without_a_deployment(home, journal, ledger):
     edit_config(home, legacy)
     mind = make(home, journal, ledger)
     assert mind.plan()["xirang"] == "xirang" and "world" not in mind.plan()
@@ -130,9 +134,11 @@ async def test_a_legacy_config_replans_as_a_no_op_without_a_deployment(home, jou
     assert "xirang" not in without.plan()
 
 
-async def test_a_legacy_config_and_genome_do_not_churn_a_running_body(home, journal, ledger, tmp_path):  # E-9 S-7
+@pytest.mark.spec("E-9")
+@pytest.mark.spec("S-7")
+async def test_a_legacy_config_and_genome_do_not_churn_a_running_body(home, journal, ledger, tmp_path):
     edit_config(home, legacy)
-    store = GenomeStore(home.ontology.root)  # a design stored before M7
+    store = DefinitionStore(home.ontology.root)  # a design stored before M7 (and R2)
     store.dir.mkdir(parents=True, exist_ok=True)
     (store.dir / "v1.toml").write_text('version = 1\nreason = "old"\n[envs]\nadded = ["world"]\nremoved = []\n')
     (store.dir / "current").write_text("1")
@@ -141,6 +147,7 @@ async def test_a_legacy_config_and_genome_do_not_churn_a_running_body(home, jour
         mind = make(home, journal, ledger, clock=w.clock, xirang=deps)
         body = mind.composition.get("xirang")
         assert isinstance(body, XirangEnv) and body.aliases == ("测试", "Testy")
+        assert mind.definition.version == 1 and "add=[xirang()]" in mind.definition.source  # read as a definition
         await mind.start()
         try:
             assert body.online and body.plot == HOUSE

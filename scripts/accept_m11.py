@@ -22,8 +22,9 @@ Checks:
      `library`: the same `list` and `read` actions give identical results on both; the child killed with an
      action in flight -> the action returns an error result, the mind goes on and a fake wake works; the wake's
      observe restarts the child once, the following action succeeds; a second death leaves it stopped
-  5. report v2: `mindform modules <mind> --json` twice byte-identical; schema 2, the loaded packages, `genomes`
-     with version 0 and, after a design commit (codec meta), version 1 with a plan
+  5. report v2: `mindform modules <mind> --json` twice byte-identical; schema 2, the loaded packages,
+     `definitions` with version 0 and, after a design change (R2: `design.propose(add=["board"])` + commit),
+     version 1 with a plan
   6. web: `npm test` (the golden set included) and `npm run build:modules` -> web/dist/modules.html with no
      http(s) URL but the XML namespaces (skipped with a note when web/node_modules is missing)
   7. the full test suite passes and ruff is clean on src, tests and scripts (subprocesses; counts reported)
@@ -140,7 +141,7 @@ class Scenario:
 
     @staticmethod
     def _configure(d: dict) -> None:
-        d["envs"] = {"enabled": ENABLED, "available": []}
+        d["envs"] = {"enabled": ENABLED, "available": ["board"]}  # board: for the design change of check 5
         llm = d.setdefault("llm", {})
         llm["max_steps"] = 2
         llm["profile"] = "test"
@@ -331,7 +332,7 @@ class Scenario:
             assert isinstance(env, RemoteEnv) and env.alive and env.pid is not None, "library_remote is not running"
             await self._check_same_results(mind)
             await self._check_death_and_restart(mind, env)
-            await self._commit_codec(mind)
+            await self._commit_design(mind)
         finally:
             await mind.stop()
 
@@ -386,20 +387,23 @@ class Scenario:
             f"observe {note2!r}; action error {r3.is_error}",
         )
 
-    async def _commit_codec(self, mind) -> None:
+    async def _commit_design(self, mind) -> None:
         design = mind.env.get("design")
-        proposed = await design.act("propose", {"codec": "meta", "reason": "one call tool is cheaper"})
+        proposed = await design.act("propose", {"add": ["board"], "reason": "a board to plan on"})
         pid = re.search(r"proposal (p\d+)", proposed.content)
         committed = await design.act("commit", {"proposal": pid.group(1) if pid else "?"})
         notes = await mind.replan()
+        defn = mind.definition
         self.check(
-            "5a a design commit (codec meta) stores genome v1",
+            "5a a design change (add board) committed: definition v1 in effect at the next boundary",
             not proposed.is_error
             and not committed.is_error
-            and mind.genome.version == 1
-            and mind.genome.codec == "meta",
-            f"propose: {proposed.content.splitlines()[0][:80]!r}; commit error {committed.is_error}; genome "
-            f"v{mind.genome.version} codec {mind.genome.codec}; replan notes {notes}",
+            and defn.version == 1
+            and "extend(operator(me), add=[board()])" in defn.source
+            and mind.env.get("board") is not None,
+            f"propose: {proposed.content.splitlines()[0][:80]!r}; commit error {committed.is_error}; design "
+            f"v{defn.version} {defn.source.splitlines()[-1].strip()!r}; board {mind.env.get('board') is not None}; "
+            f"replan notes {notes}",
         )
 
     # ---- 5b. the report v2 from the command line -----------------------------------------------------------
@@ -412,31 +416,33 @@ class Scenario:
         pk = {p["id"]: p for p in data.get("packages", [])}
         loaded = {pid: p.get("ok") for pid, p in pk.items()}
         m = data.get("minds", {}).get(MIND, {})
-        genomes = {g["version"]: g for g in m.get("genomes", [])}
-        v1 = genomes.get(1, {})
+        versions = {g["version"]: g for g in m.get("definitions", [])}
+        v1 = versions.get(1, {})
         history = (
-            0 in genomes
-            and genomes[0].get("plan") is not None
-            and genomes[0].get("codec") == "native"
+            0 in versions
+            and versions[0].get("plan") is not None
+            and "board" not in versions[0]["plan"]["instances"]
             and v1.get("plan") is not None
-            and v1.get("codec") == "meta"
+            and v1.get("error") is None
+            and v1["plan"]["instances"].get("board") == "board"
             and v1["plan"]["instances"].get("codec") == "meta"
             and v1["plan"]["instances"].get("library_remote") == "library_remote"
+            and m.get("definition", {}).get("version") == 1
         )
         shape = (
             data.get("schema") == 2
             and set(data) == {"schema", "catalog", "packages", "services", "minds"}
-            and set(m) == {"composition", "plan", "genome", "genomes"}
+            and set(m) == {"composition", "plan", "definition", "definitions"}
             and loaded == {"board2": True, "greedy": True, "library_remote": True}
             and any(f["id"] == "library_remote" and f.get("package") == "library_remote" for f in data["catalog"])
         )
         (self.runs / "modules.json").write_text(outs[0], encoding="utf-8")
         self.check(
-            "5b `mindform modules --json` byte-identical: schema 2, packages, genome history v0 and v1",
+            "5b `mindform modules --json` byte-identical: schema 2, packages, design history v0 and v1",
             identical and shape and history,
             f"{len(outs[0])} bytes x2 identical: {identical}; schema {data.get('schema')}; packages {loaded}; "
-            f"genomes {sorted(genomes)} (v1 codec {v1.get('codec')}, plan {len((v1.get('plan') or {}).get('instances', {}))}"
-            f" instances); stderr {runs[0].stderr[-160:]!r}",
+            f"definitions {sorted(versions)} (v1 plan {len((v1.get('plan') or {}).get('instances', {}))} instances, "
+            f"in effect v{m.get('definition', {}).get('version')}); stderr {runs[0].stderr[-160:]!r}",
         )
 
     # ---- 6. the web tool ------------------------------------------------------------------------------------

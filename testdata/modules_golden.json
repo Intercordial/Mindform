@@ -9,11 +9,6 @@
         "origin": "builtin",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -21,6 +16,16 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
+            "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
             "version": 1
           }
         ],
@@ -52,11 +57,6 @@
         "origin": "builtin",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -64,6 +64,16 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
+            "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
             "version": 1
           }
         ],
@@ -511,11 +521,6 @@
         "origin": "builtin",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -523,6 +528,16 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
+            "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
             "version": 1
           }
         ],
@@ -730,11 +745,6 @@
         "origin": "builtin",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -742,6 +752,16 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
+            "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
             "version": 1
           }
         ],
@@ -928,7 +948,7 @@
         "requires": [
           {
             "many": false,
-            "name": "kernel.design",
+            "name": "mind",
             "optional": false,
             "version": 1
           }
@@ -942,11 +962,6 @@
         "origin": "builtin",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -954,6 +969,16 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
+            "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
             "version": 1
           }
         ],
@@ -984,7 +1009,7 @@
     ],
     "expected": {
       "bindings": {
-        "design.kernel.design": "kernel",
+        "design.mind": "kernel",
         "mirror.kernel.events": "kernel"
       },
       "ok": true,
@@ -2161,11 +2186,6 @@
         "origin": "builtin",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -2173,6 +2193,16 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
+            "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
             "version": 1
           }
         ],
@@ -2310,11 +2340,6 @@
         "origin": "builtin",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -2322,6 +2347,16 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
+            "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
             "version": 1
           }
         ],

@@ -1,8 +1,8 @@
 """Builds a runnable Mind from its home directory and operator config.
 
 Every member of a mind but the kernel is a functor in the `BUILTINS` catalog
-(one small maker each): the environments, the organizer, the codecs (`native`
-/ `meta`), the LLM backends (`fake` / `anthropic` / `deepseek`), the router
+(one small maker each): the environments, the organizer, the codec (`meta`),
+the LLM backends (`fake` / `anthropic` / `deepseek`), the router
 and the harness. `mind.toml` names the environment instances (`[envs] enabled
 / available`, instance name = functor id by default), may declare renamed or
 repeated instances (`[envs.instances]`) and explicit bindings (`[envs.bind]`),
@@ -17,14 +17,16 @@ loaded from the house's `var/modules/` and the installed entry points
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 from mindform.catalog import Args, Catalog, Functor, Services, binds_of, functor_of, instances_of
 from mindform.clock import Clock
-from mindform.codec import MetaCodec, NativeCodec
+from mindform.codec import MetaCodec
 from mindform.config import MindConfig
+from mindform.definition.types import ParamSpec
 from mindform.env.base import Env
 from mindform.env.board import BoardEnv
 from mindform.env.claude_code import ClaudeCodeEnv
@@ -89,15 +91,22 @@ def make_backend(spec: str) -> LLMBackend:
 
 
 def _echo_policy(req) -> FakeReply:
-    """Offline stand-in: echo the owner's last message once per wake."""
-    if req.turns:
+    """Offline stand-in: echo the owner's last words once per wake: the terminal's (`user.message`, answered there)
+    or the owner's window's (owner speech on `xirang.speech` or `voice.utterance`, answered in the plot)."""
+    if not req.first_step:
         return FakeReply()
-    text = req.segments[-1].content if req.segments else ""
-    last = [line for line in text.splitlines() if "user.message" in line]
+    seg = req.latest("perceptions")
+    text = seg.content if seg is not None else ""
+    last = [line for line in text.splitlines() if "user.message" in line or _OWNER_SPEECH.search(line)]
     if last:
         msg = last[-1].split("«", 1)[-1].rsplit("»", 1)[0]
-        return FakeReply(calls=[("user__say", {"text": f"(fake backend) 我听到了：{msg}"})])
+        tool = "user__say" if "user.message" in last[-1] else "xirang__say"
+        return FakeReply(calls=[(tool, {"text": f"(fake backend) 我听到了：{msg}"})])
     return FakeReply()
+
+
+# the owner's speech only (another mind's is not echoed: two fake minds would echo each other without end)
+_OWNER_SPEECH = re.compile(r"\] (xirang\.speech|voice\.utterance) from .* \(owner\): «")
 
 
 log = logging.getLogger("mindform.assembly")
@@ -106,6 +115,56 @@ DEFAULT_RELAY = "ws://127.0.0.1:8771/relay"
 
 
 # ---- the environment functors ------------------------------------------------------------------
+def _time_params(a: Args) -> dict[str, ParamSpec]:
+    """time's tunables (M6), as parameters of its functor: the heartbeat and how often a daytime one is active."""
+    hb = a.services.heartbeat_seconds
+    hb = hb if hb is not None else float(a.get("heartbeat_seconds", 600))
+    if hb <= 0:
+        return {}  # heartbeats switched off by the operator: nothing to tune (a definition cannot switch them on)
+    low = int(min(float(a.get("heartbeat_min", 300)), hb))
+    active = int(a.get("active_every", 3))
+    return {
+        "heartbeat_seconds": ParamSpec("heartbeat_seconds", "int", int(hb), low, 3600,
+                                       description="seconds between your heartbeats (free time)", tunable=True),
+        "active_every": ParamSpec("active_every", "int", active, 0, 12 if active else 0,
+                                  description="every n-th daytime heartbeat is an active one (0: never)",
+                                  tunable=True),
+    }  # fmt: skip
+
+
+def _model_params(a: Args) -> dict[str, ParamSpec]:
+    """An LLM backend's model; which models a route may use is the operator's white list (definition bounds)."""
+    return {"model": ParamSpec("model", "str", a.get("model"), description="the provider's model id")}
+
+
+def _organizer_params(a: Args) -> dict[str, ParamSpec]:
+    return {"policy": ParamSpec("policy", "str", description="the organizer policy, as blob(\"sha256:...\")",
+                                tunable=True, pattern=r"sha256:[0-9a-f]{64}")}  # fmt: skip
+
+
+def _harness_params(a: Args) -> dict[str, ParamSpec]:
+    """What a definition may set on the harness: each route's cost cap of one activation, only lower than the
+    operator's (and above 0, which in the operator's settings means "no cap"), and a step limit."""
+    from mindform.harness import ACTIVATION_BUDGET_USD
+
+    out: dict[str, ParamSpec] = {}
+    caps = {**ACTIVATION_BUDGET_USD, **(a.config.get("llm.activation_budget_usd") or {})}
+    for route, cap in sorted(caps.items()):
+        if cap:  # an operator without a cap gives no bound to lower from: not settable
+            out[f"budget_{route}"] = ParamSpec(f"budget_{route}", "float", float(cap), 0.01, float(cap),
+                                               description=f"cost cap of one {route} activation (USD)")  # fmt: skip
+    top = a.config.get("llm.max_steps")
+    out["max_steps"] = ParamSpec("max_steps", "int", top, 4, int(top) if top else 200,
+                                 description="the most model steps in one activation")  # fmt: skip
+    return out
+
+
+def _make_harness(a: Args) -> Harness:
+    budgets = {k.removeprefix("budget_"): float(v) for k, v in a.overrides.items() if k.startswith("budget_")}
+    steps = a.overrides.get("max_steps")
+    return Harness(budgets=budgets, max_steps=int(steps) if steps else None)
+
+
 def _make_time(a: Args) -> TimeEnv:
     hb = a.services.heartbeat_seconds
     return TimeEnv(
@@ -276,7 +335,13 @@ def _make_router(a: Args) -> Router:
 
 BUILTINS = Catalog(
     [
-        Functor("time", TimeEnv, _make_time, config=("heartbeat_seconds", "heartbeat_min", "active_every")),
+        Functor(
+            "time",
+            TimeEnv,
+            _make_time,
+            config=("heartbeat_seconds", "heartbeat_min", "active_every"),
+            params=_time_params,
+        ),  # fmt: skip
         Functor("user", UserEnv, _make_user, config=("owner", "display_name", "owner_language")),
         Functor("self", SelfEnv, _make_self),
         Functor("identity", IdentityEnv, _make_identity, config=("policy",)),
@@ -295,14 +360,13 @@ BUILTINS = Catalog(
             config=("binary", "model", "per_hour", "timeout_s", "max_turns", "web"),
         ),  # fmt: skip
         Functor("design", DesignEnv, _make_design),
-        Functor("organizer", Organizer, lambda a: Organizer(), kind="organizer"),
-        Functor("native", NativeCodec, lambda a: NativeCodec(), kind="codec"),
+        Functor("organizer", Organizer, lambda a: Organizer(), kind="organizer", params=_organizer_params),
         Functor("meta", MetaCodec, lambda a: MetaCodec(), kind="codec"),
-        Functor("fake", FakeBackend, _make_fake, kind="llm"),
-        Functor("anthropic", AnthropicBackend, _make_anthropic, kind="llm", config=("model",)),
-        Functor("deepseek", DeepSeekBackend, _make_deepseek, kind="llm", config=("model",)),
+        Functor("fake", FakeBackend, _make_fake, kind="llm", params=_model_params),
+        Functor("anthropic", AnthropicBackend, _make_anthropic, kind="llm", config=("model",), params=_model_params),
+        Functor("deepseek", DeepSeekBackend, _make_deepseek, kind="llm", config=("model",), params=_model_params),
         Functor("router", Router, _make_router, kind="router", config=("routes",)),
-        Functor("harness", Harness, lambda a: Harness(), kind="harness"),
+        Functor("harness", Harness, _make_harness, kind="harness", params=_harness_params),
     ]
 )
 
@@ -413,11 +477,13 @@ def build_mind(
     without: list[str] | None = None,
     xirang: XirangDeps | None = None,
     catalog: Catalog | None = None,
+    read_only: bool = False,
 ) -> Mind:
-    """A mind over its home: the configuration and current genome planned and applied from the catalog (default:
-    `catalog()`, the builtins and the house's packages), with pre-built `backends` (route -> backend) and
-    `extra_envs` as members that stay. `xirang` is the house's deployment (without one, the xirang, voice,
-    glance and watch environments are left out)."""
+    """A mind over its home: the configuration and current definition planned and applied from the catalog
+    (default: `catalog()`, the builtins and the house's packages), with pre-built `backends` (route -> backend)
+    and `extra_envs` as members that stay. `xirang` is the house's deployment (without one, the xirang, voice,
+    glance and watch environments are left out). `read_only`: for reports (nothing is written to the stored
+    design)."""
     config = MindConfig.load(home.config_path)
     without = env_names(list(without or []))  # legacy names, as in mind.toml
     apply_without(config, without)
@@ -436,4 +502,5 @@ def build_mind(
         extra=extra_envs,
         profile=profile,
         without=without,
+        read_only=read_only,
     )

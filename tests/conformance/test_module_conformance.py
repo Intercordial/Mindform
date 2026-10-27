@@ -14,22 +14,24 @@ from nacl.signing import SigningKey
 import mindform.env as env_pkg
 from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Args, Catalog, Functor, Services
-from mindform.codec import MetaCodec, NativeCodec
+from mindform.codec import MetaCodec
 from mindform.config import MindConfig
+from mindform.definition.interface import MIND_SELF, MindSelf
 from mindform.env.base import ENV, ActionSpec, Env, Interface, Requirement, schema
 from mindform.env.compose import Composite, CompositionError
+from mindform.env.context import NEEDS_CONTEXT
 from mindform.env.design import DesignEnv
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import SocialEnv
 from mindform.env.xirang import XirangEnv
-from mindform.genome import Genome, GenomeError
 from mindform.harness import Harness
 from mindform.identity import Signer
-from mindform.kernel import KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES, KernelDesign, KernelEvents, KernelServices
+from mindform.kernel import KERNEL_EVENTS, KERNEL_SERVICES, KernelEvents, KernelServices
 from mindform.module import Module, Signature
 from mindform.module import Requirement as Req
 from mindform.perception import Perception, StreamSpec, Trust
 from mindform.report import report_mind, to_json
+from tests.conftest import stub_envs
 from tests.test_kernel import StubKernel, make, set_envs
 
 # ---- a small module language for the tests ------------------------------------------------------------
@@ -214,13 +216,13 @@ async def test_a_built_mind_is_one_composition_of_kernel_members_and_environment
         "kernel", "organizer", "codec", "llm", "router", "harness"
     }  # fmt: skip
     assert members["kernel"] is mind.kernel
-    assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, KernelDesign))
+    assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, MindSelf))
     assert members["llm"] is be  # a pre-built backend is a member like any other
-    # the design environment's whole power is the `kernel.design` interface
+    # the design environment's whole power is the `mind` interface: design(me), bound to the kernel
     design = members["design"]
-    assert DesignEnv.requires == (Requirement("kernel.design", 1),) and KERNEL_DESIGN.protocol is KernelDesign
-    assert design.bound == {"kernel.design": mind.kernel}
-    assert isinstance(design.bound["kernel.design"], KernelDesign)
+    assert DesignEnv.requires == (Requirement("mind", 1), NEEDS_CONTEXT) and MIND_SELF.protocol is MindSelf
+    assert design.bound == {"mind": mind.kernel, "context": mind.kernel}  # context@1 ([E-11])
+    assert isinstance(design.bound["mind"], MindSelf)
     assert KERNEL_EVENTS.protocol is KernelEvents and KERNEL_SERVICES.protocol is KernelServices
     # the evaluator's bindings: everything a member gets comes from its context or its bindings
     assert mind.harness.bound["kernel.services"] is mind.kernel and mind.harness.bound["codec"] is members["codec"]
@@ -271,19 +273,24 @@ def test_environments_reach_the_mind_only_through_context_and_bindings():
 
 
 @pytest.mark.spec("S-6")
-def test_a_genome_whose_plan_does_not_compose_is_rejected_before_instantiation():
+def test_a_definition_whose_plan_does_not_compose_is_rejected_before_instantiation(home):
+    from dataclasses import replace
+
+    set_envs(home, ["time", "user", "self", "design"], ["social", "identity"])
+    mind = build_mind(home, profile="test", heartbeat_seconds=0)
     applied: list[str] = []
 
     def boom(a: Args) -> Module:
         applied.append(a.name)
         raise AssertionError("a functor was applied during a static check")
 
-    cat = Catalog([Functor(f.id, f.cls, boom, kind=f.kind) for f in (BUILTINS.get(i) for i in BUILTINS.ids())])
-    enabled, available = ["time", "user", "self", "design"], ["social", "identity"]
-    with pytest.raises(GenomeError, match="do not compose.*requires identity"):
-        Genome(envs_added=("social",)).checked(enabled, available, {}, catalog=cat)
-    ok = Genome(envs_added=("identity", "social")).checked(enabled, available, {}, catalog=cat)
-    assert ok.envs_added == ("identity", "social") and applied == []
+    mind.catalog = Catalog([replace(BUILTINS.get(i), make=boom) for i in BUILTINS.ids()])
+    mind.designer.invalidate()  # this run's design space, over the catalog that must not be applied
+    entry = "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[{}])\n"
+    with pytest.raises(CompositionError, match="requires identity"):
+        mind.designer.check(entry.format("social()"))
+    ok = mind.designer.check(entry.format("identity(), social()"))
+    assert {"identity", "social"} <= set(ok.run.envs()) and applied == []
 
 
 @pytest.mark.spec("S-6")
@@ -326,29 +333,27 @@ def test_the_static_check_finds_name_conflicts_missing_ambiguous_and_cycles():
 
 
 @pytest.mark.spec("S-7")
-async def test_a_codec_change_replaces_one_member_and_never_the_kernel(home, journal, ledger):
+async def test_a_changed_argument_replaces_one_member_and_never_the_kernel(home, journal, ledger):
     set_envs(home, ["time", "user", "self", "design"], ["board"])
     mind, _ = make(home, journal, ledger)
     await mind.start()
     try:
         before = {m.name: m for m in mind.composition.modules}
-        design = before["design"]
-        assert isinstance(before["codec"], NativeCodec)
-        await design.act("propose", {"codec": "meta", "reason": "one tool"})
-        await design.act("commit", {"proposal": "p1"})
-        assert mind.composition.get("codec") is before["codec"]  # nothing changes until the wake boundary
+        assert isinstance(before["codec"], MetaCodec)
+        cfg = home.config_path.read_text(encoding="utf-8")
+        home.config_path.write_text(cfg + '\n[envs.instances.user]\nfunctor = "user"\nowner_language = "English"\n')
+        assert mind.composition.get("user") is before["user"]  # nothing changes until the wake boundary
         await mind.replan()
         after = {m.name: m for m in mind.composition.modules}
         assert set(after) == set(before)
-        assert isinstance(after["codec"], MetaCodec) and after["codec"] is not before["codec"]
-        assert all(after[n] is before[n] for n in before if n != "codec")  # exactly one member replaced
-        assert mind.harness.bound["codec"] is after["codec"]  # the dependents are rebound to it
+        assert after["user"] is not before["user"]
+        assert all(after[n] is before[n] for n in before if n != "user")  # exactly one member replaced
+        assert mind.organizer.bound["env"] == mind.composition.envs()  # the dependents are rebound to it
         # an environment change at the next boundary: the kernel still keeps its identity
         set_envs(home, ["time", "user", "self", "design", "board"], ["board"])
         await mind.replan()
         assert mind.composition.get("board") is not None
         assert mind.composition.get("kernel") is mind.kernel is before["kernel"]
-        assert mind.composition.get("codec") is after["codec"]
     finally:
         await mind.stop()
 
@@ -388,7 +393,7 @@ async def test_a_refused_change_leaves_every_member_and_binding_as_it_was(home, 
         mind.inbox.put(Perception("user", "message", "message", {"text": "hi"}, Trust.OWNER), wake=True)
         ep = await mind.wake(mind.inbox.drain("w1"))
         assert ep.error is None
-        assert {t.name.split("__")[0] for t in be.requests[-1].tools} == {"design", "self", "time", "user"}
+        assert stub_envs(be.requests[-1]) == {"design", "self", "time", "user"}
         assert await mind.replan() == []  # not retried until something changes
     finally:
         await mind.stop()
@@ -419,7 +424,8 @@ def test_the_report_lists_the_catalog_and_every_member_byte_identically(home, jo
     for m in mind.composition.modules:  # full signatures, as the members report them
         sig = m.signature().to_dict()
         assert all(by_name[m.name][k] == v for k, v in sig.items()), m.name
-    assert {"instance": "design", "interface": "kernel.design", "to": "kernel"} in comp["bindings"]
+    assert {"instance": "design", "interface": "mind", "to": "kernel"} in comp["bindings"]  # the knot
     assert {"instance": "harness", "interface": "kernel.services", "to": "kernel"} in comp["bindings"]
     assert {"instance": "router", "interface": "llm", "to": ["llm"]} in comp["bindings"]
-    assert data["genome"]["version"] == mind.genome.version
+    assert data["definition"]["version"] == mind.definition.version == 0
+    assert data["definition"]["source"] == mind.definition.source

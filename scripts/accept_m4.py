@@ -43,9 +43,9 @@ SAY = "小空，到窗边来看看外面的天色吧，顺便跟奈奈打个招�
 
 def fake(name: str):
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        percs = req.segments[-1].content
+        percs = req.latest("perceptions").content
         if name == "sora" and "xirang.speech" in percs and "窗边" in percs:
             return FakeReply(calls=[
                 ("xirang__move_to", {"zone": "window"}),

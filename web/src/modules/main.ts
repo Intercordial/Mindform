@@ -148,7 +148,7 @@ function render(): void {
     for (const [n, f] of Object.entries(absent)) if (!(n in res.plan.instances)) ghosts[n] = f;
     graph = instanceGraph(res.analysis, ghosts, m.services);
     const edited = !isEmpty(scenarioOf(m.name));
-    title = `composition of ${m.name} · genome v${m.genome.version} · codec ${m.genome.codec} · ${res.analysis.members.length} members${edited ? ' · scenario' : ''}${res.analysis.problems.length ? ` · ${res.analysis.problems.length} problem${res.analysis.problems.length > 1 ? 's' : ''}` : ''}`;
+    title = `composition of ${m.name} · design v${m.definition.version} · codec ${m.definition.codec} · ${res.analysis.members.length} members${edited ? ' · scenario' : ''}${res.analysis.problems.length ? ` · ${res.analysis.problems.length} problem${res.analysis.problems.length > 1 ? 's' : ''}` : ''}`;
   }
   currentGraph = graph;
   if (isTable) {
@@ -295,7 +295,7 @@ function setReport(json: unknown, label: string): void {
     st.diffB = st.diffB && choices(report, {}, () => false).some((c) => c.key === st.diffB) ? st.diffB : null;
     if (!st.diffA && names.length) st.diffA = `mind:${names[0]}`;
     if (!st.diffB && names.length > 1) st.diffB = `mind:${names[1]}`;
-    if (!st.diffB && report.minds[names[0]].genomes.length) st.diffB = `genome:${names[0]}:${report.minds[names[0]].genomes[0].version}`;
+    if (!st.diffB && report.minds[names[0]].definitions.length) st.diffB = `design:${names[0]}:${report.minds[names[0]].definitions[0].version}`;
     layoutKey = '';
     render();
   } catch (e) {

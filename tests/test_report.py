@@ -16,8 +16,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from mindform.assembly import BUILTINS, build_mind
 from mindform.cli import main, modules_app
 from mindform.config import MindConfig
+from mindform.definition.store import INITIAL, INITIAL_REASON
 from mindform.env.base import Env
-from mindform.genome import Genome
 from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Interface, Module, Requirement
 from mindform.report import (
@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "testdata" / "modules_golden.json"
 SAMPLE = ROOT / "testdata" / "modules_sample.json"
 HELLO = ROOT / "testdata" / "packages" / "hello"
-MIND_KEYS = {"composition", "plan", "genome", "genomes"}
+MIND_KEYS = {"composition", "plan", "definition", "definitions"}
 ENABLED = ["time", "user", "self", "identity", "social", "social_b", "xirang", "voice", "design"]
 KERNEL = ["kernel", "organizer", "codec", "llm", "router", "harness"]
 
@@ -74,7 +74,7 @@ def test_report_is_deterministic_and_complete(home):
     first = to_json(plan_mind(home, xirang=xirang_standin()))  # a deployment stands in: the house's composition
     assert first == to_json(plan_mind(home, xirang=xirang_standin()))
     data = json.loads(first)
-    assert set(data) == {"catalog", "composition", "genome", "mind"} and data["mind"] == "testmind"
+    assert set(data) == {"catalog", "composition", "definition", "mind"} and data["mind"] == "testmind"
     comp = data["composition"]
     assert set(comp) == {"absent", "bindings", "instances", "order", "services"}
     assert comp["order"] == [i["name"] for i in comp["instances"]] and set(comp["order"]) == {*ENABLED, *KERNEL}
@@ -85,14 +85,14 @@ def test_report_is_deterministic_and_complete(home):
     assert comp["absent"] == [] and comp["services"] == ["xirang"]
     by_binding = {(b["instance"], b["interface"]): b["to"] for b in comp["bindings"]}
     assert by_binding[("social", "identity")] == "identity" and by_binding[("social_b", "identity")] == "identity"
-    assert by_binding[("design", "kernel.design")] == "kernel" and by_binding[("harness", "organizer")] == "organizer"
+    assert by_binding[("design", "mind")] == "kernel" and by_binding[("harness", "organizer")] == "organizer"
     assert by_binding[("harness", "kernel.services")] == "kernel"
     assert by_binding[("xirang", "kernel.events")] == "kernel" and by_binding[("xirang", "identity")] == "identity"
     assert by_binding[("harness", "env")] == sorted(ENABLED) and by_binding[("router", "llm")] == ["llm"]
     by_name = {i["name"]: i for i in comp["instances"]}
     assert by_name["social_b"]["functor"] == "social" and by_name["social"]["functor"] == "social"
     assert by_name["kernel"]["functor"] == "kernel" and by_name["kernel"]["kind"] == "kernel"
-    assert by_name["llm"]["functor"] == "fake" and by_name["codec"]["functor"] == "native"
+    assert by_name["llm"]["functor"] == "fake" and by_name["codec"]["functor"] == "meta"
     assert {by_name[n]["kind"] for n in KERNEL} == set(KERNEL)
     assert {a["name"] for a in by_name["xirang"]["actions"]} >= {"say", "emote", "travel", "claim"}
     assert {s["name"] for s in by_name["voice"]["streams"]} and by_name["time"]["tunables"]
@@ -105,9 +105,10 @@ def test_report_is_deterministic_and_complete(home):
     assert social["config"] == sorted(BUILTINS.get("social").config)
     harness = next(f for f in data["catalog"] if f["id"] == "harness")
     assert {r["name"] for r in harness["requires"]} >= {"kernel.services", "organizer", "codec", "router", "env"}
-    assert data["genome"] == {
-        "version": 0, "codec": "native", "envs_added": [], "envs_removed": [], "tunables": {}, "reason": ""
+    assert data["definition"] == {
+        "version": 0, "reason": INITIAL_REASON, "source": INITIAL, "pending": None, "tunables": {}, "codec": "meta"
     }  # fmt: skip
+    assert by_name["kernel"]["version"] == 1  # the kernel's module version
     assert '"ts":' not in first and '"id": "p-' not in first  # no timestamps, no perception ids
 
 
@@ -144,7 +145,7 @@ def test_cli_modules_is_byte_identical_across_runs(home, capsys):
     assert main(["modules", "testmind", "--no-world"]) == 0
     text = capsys.readouterr().out
     assert "social_b" in text and "requires -> bound to" in text and "services: none" in text
-    assert "genome history: v0" in text and "catalog (" in text
+    assert "design history: v0" in text and "design v0" in text and "catalog (" in text
     assert main(["modules", "nobody"]) == 1
     assert main(["modules", "--json"]) == 0  # no names: every mind under var/minds
     assert list(json.loads(capsys.readouterr().out)["minds"]) == ["testmind"]
@@ -183,7 +184,7 @@ async def test_house_serves_the_live_report(home, journal, ledger, monkeypatch):
             assert "xirang" in mind["composition"]["services"] and "relay" in mind["composition"]["services"]
             assert "xirang" in data["services"] and "relay" in data["services"]
             assert mind["composition"] == report_mind(house.minds["testmind"])["composition"]
-            assert [g["version"] for g in mind["genomes"]] == [0]
+            assert [g["version"] for g in mind["definitions"]] == [0]
             assert (await s.get(base + "/modules.json", headers={"Origin": "https://evil.example"})).status == 403
             page = await s.get(base + "/modules")  # web/dist/modules.html: the single-file build
             text = await page.text()
@@ -201,6 +202,8 @@ def test_the_sample_fixture_matches_the_prefab():
     sample = json.loads(SAMPLE.read_text(encoding="utf-8"))
     assert sample["schema"] == 2 and set(sample) == {"schema", "catalog", "packages", "services", "minds"}
     assert list(sample["minds"]) == ["sora"] and set(sample["minds"]["sora"]) == MIND_KEYS
+    d = sample["minds"]["sora"]["definition"]
+    assert d["version"] == 0 and d["source"] == INITIAL and d["pending"] is None and d["codec"] == "meta"
     assert [f["id"] for f in sample["catalog"]] == sorted([*BUILTINS.ids(), "kernel"])
     assert all(f["origin"] == "builtin" and "package" not in f for f in sample["catalog"])
     assert sample["packages"] == [] and sample["services"] == ["xirang"]
@@ -214,12 +217,12 @@ def test_the_sample_fixture_matches_the_prefab():
     plan = sample["minds"]["sora"]["plan"]
     assert set(plan["instances"]) == set(comp["order"]) | set(comp["absent"])
     assert plan["instances"]["kernel"] == "kernel"
-    assert [g["version"] for g in sample["minds"]["sora"]["genomes"]] == [0]
+    assert [g["version"] for g in sample["minds"]["sora"]["definitions"]] == [0]
 
 
 # ---- schema 2 (design M11 §1.1, [S-14]) ---------------------------------------------------------------------
 @pytest.mark.spec("S-14")
-def test_report_v2_shape_packages_and_genome_history(home, tmp_path, monkeypatch):
+def test_report_v2_shape_packages_and_design_history(home, tmp_path, monkeypatch):
     modules = tmp_path / "modules"
     modules.mkdir()
     shutil.copytree(HELLO, modules / "hello")
@@ -227,8 +230,12 @@ def test_report_v2_shape_packages_and_genome_history(home, tmp_path, monkeypatch
     monkeypatch.setenv("MINDFORM_MODULES", str(modules))
     _configure(home, available=["board", "hello", "library"])
     mind = build_mind(home, xirang=xirang_standin())
-    mind.adopt_genome(Genome(envs_added=("board",), reason="a board to plan on"))
-    mind.adopt_genome(Genome(envs_added=("board", "hello"), codec="meta", reason="say hello"))
+    mind.designer.adopt(
+        "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[board()])", "a board to plan on"
+    )
+    mind.designer.adopt(
+        "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[board(), hello()])", "say hello"
+    )
     first = to_json(plan_minds([home], xirang=xirang_standin()))
     assert first == to_json(plan_minds([home], xirang=xirang_standin()))  # byte-identical
     data = json.loads(first)
@@ -247,37 +254,41 @@ def test_report_v2_shape_packages_and_genome_history(home, tmp_path, monkeypatch
     assert pk["hello"]["host"] == {"out_of_process": False, "trust": "system"}
     assert pk["greedy"]["ok"] is False and "not allowed" in pk["greedy"]["reason"]
     assert pk["greedy"]["capabilities"] == ["network"] and pk["greedy"]["allowed"] == []
-    # the mind: composition (schema 1), the static plan with binds, the genome, the history
+    # the mind: composition (schema 1), the static plan with binds, the design in effect, the history
     m = data["minds"]["testmind"]
     assert set(m) == MIND_KEYS and set(m["composition"]) == {"absent", "bindings", "instances", "order", "services"}
-    assert m["genome"]["version"] == 2 and m["genome"]["codec"] == "meta"
+    assert m["definition"]["version"] == 2 and m["definition"]["codec"] == "meta"
+    assert set(m["definition"]) == {"version", "reason", "source", "pending", "tunables", "codec"}
+    assert "add=[board(), hello()]" in m["definition"]["source"] and m["definition"]["reason"] == "say hello"
     assert set(m["plan"]) == {"instances", "binds"} and m["plan"]["binds"] == {"social_b.identity": "identity"}
     assert m["plan"]["instances"]["kernel"] == "kernel" and m["plan"]["instances"]["codec"] == "meta"
     assert m["plan"]["instances"]["hello"] == "hello" and m["plan"]["instances"]["social_b"] == "social"
     assert set(m["plan"]["instances"]) == set(m["composition"]["order"])
-    assert [g["version"] for g in m["genomes"]] == [0, 1, 2]
-    assert all(set(g) == {"version", "reason", "codec", "plan", "error"} for g in m["genomes"])
-    v0, v1, v2 = m["genomes"]
-    assert v0["reason"] == "the initial design" and v0["codec"] == "native" and v0["error"] is None
-    assert "board" not in v0["plan"]["instances"] and v0["plan"]["instances"]["codec"] == "native"
+    assert [g["version"] for g in m["definitions"]] == [0, 1, 2]
+    assert all(set(g) == {"version", "reason", "plan", "error"} for g in m["definitions"])
+    v0, v1, v2 = m["definitions"]
+    assert v0["reason"] == INITIAL_REASON and v0["error"] is None
+    assert "board" not in v0["plan"]["instances"] and v0["plan"]["instances"]["codec"] == "meta"
     assert v1["plan"]["instances"]["board"] == "board" and "hello" not in v1["plan"]["instances"]
     assert v2["plan"] == m["plan"] and v2["reason"] == "say hello"
     # every stored plan checks out client-side the way the engine will do it
     cat = mind.catalog
-    for g in m["genomes"]:
+    for g in m["definitions"]:
         typed = {n: cat.get(f) if f in cat else KERNEL_FUNCTOR for n, f in g["plan"]["instances"].items()}
         binds = {tuple(k.split(".", 1)): v for k, v in g["plan"]["binds"].items()}
         assert check_plan(typed, binds)["ok"]
-    # a version whose functor is gone (the package unloaded) is reported, not fatal
+    # a version whose functor is gone (the package unloaded) is reported, not fatal: the report shows the stage
+    # the mind would fall back to ([G-4]) and stores nothing (read-only)
     monkeypatch.setenv("MINDFORM_MODULES", str(tmp_path / "none"))
     data = plan_minds([home])
     m = data["minds"]["testmind"]
-    assert m["genome"]["version"] == 3 and "automatic rollback" in m["genome"]["reason"]  # v2 no longer composes
-    bad = next(g for g in m["genomes"] if g["version"] == 2)
-    assert bad["plan"] is None and "unknown functor 'hello'" in bad["error"]
-    assert next(g for g in m["genomes"] if g["version"] == 3)["error"] is None
+    assert m["definition"]["version"] == 1 and "board" in m["plan"]["instances"]  # v2 no longer evaluates
+    assert mind.designer.store.versions() == [1, 2]  # nothing stored by the report
+    bad = next(g for g in m["definitions"] if g["version"] == 2)
+    assert bad["plan"] is None and "hello" in bad["error"] and bad["reason"] == "say hello"
+    assert next(g for g in m["definitions"] if g["version"] == 1)["error"] is None
     text = render_text(data)
-    assert "genome history: v0, v1, v2 (ValueError" in text and "packages" not in text
+    assert "design history: v0, v1, v2 (DefinitionError" in text and "packages" not in text
 
 
 @pytest.mark.spec("S-14")
@@ -294,15 +305,16 @@ def test_plan_minds_reports_a_mind_that_does_not_build_in_its_place(home, tmp_pa
     assert set(data["minds"]) == {"testmind", "other"} and set(data["minds"]["other"]) == MIND_KEYS
     assert (
         set(data["minds"]["testmind"]) == {"error"}
-        and "unknown functor 'nonesuch'" in data["minds"]["testmind"]["error"]
+        and "unknown functor" in data["minds"]["testmind"]["error"]
+        and "nonesuch" in data["minds"]["testmind"]["error"]
     )
     assert data["services"] == ["xirang"]  # from the mind that built
-    assert "mind: testmind  error: ValueError" in render_text(data)
+    assert "mind: testmind  error: DefinitionError" in render_text(data)
     assert main(["modules", "testmind", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert "unknown functor 'nonesuch'" in out["minds"]["testmind"]["error"]
+    assert "unknown functor" in out["minds"]["testmind"]["error"] and "nonesuch" in out["minds"]["testmind"]["error"]
     assert main(["modules", "testmind"]) == 0
-    assert "error: ValueError" in capsys.readouterr().out
+    assert "error: DefinitionError" in capsys.readouterr().out
 
 
 def test_report_house_isolates_a_failing_mind(home):
@@ -383,7 +395,7 @@ def test_golden_set_covers_every_error_kind_and_the_binding_forms():
     assert cases["optional_absent"]["expected"]["bindings"]["maybe_social.identity"] is None
     assert cases["explicit_bind_disambiguates"]["expected"]["bindings"]["social.identity"] == "id_b"
     assert cases["explicit_bind_disambiguates"]["plan"]["binds"] == {"social.identity": "id_b"}
-    assert cases["kernel_interfaces"]["expected"]["bindings"]["design.kernel.design"] == "kernel"
+    assert cases["kernel_interfaces"]["expected"]["bindings"]["design.mind"] == "kernel"
     assert cases["simple_dependency"]["expected"]["order"] == ["identity", "social"]
     assert cases["version_mismatch_ignored_when_another_fits"]["expected"]["ok"]
     assert cases["reserved_names_for_their_kinds"]["expected"]["ok"]

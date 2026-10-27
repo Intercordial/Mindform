@@ -44,9 +44,9 @@ QUESTIONS = ["你好呀，你现在在做什么呢？", "那你最喜欢唱什�
 
 def fake(name: str):
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        percs = req.segments[-1].content
+        percs = req.latest("perceptions").content
         if name == "sora" and "voice.utterance" in percs:
             return FakeReply(calls=[("xirang__say", {"text": "我在电脑前写歌呢，你要听听吗？"})])
         return FakeReply()

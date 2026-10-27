@@ -78,7 +78,8 @@ async def test_a_signed_session_is_welcomed(w):
     assert reply == {"t": "welcome", "plots": [[0, 0], [1, 0]]}
 
 
-async def test_bad_sessions_are_refused(w):  # X-20
+@pytest.mark.spec("X-20")
+async def test_bad_sessions_are_refused(w):
     who = participant("a")
     assert (await raw_auth(w, who, sig=b64(bytes(64))))["code"] == "bad_auth"
     other = "ws://127.0.0.1:1/xirang"  # a session signed for another server cannot be relayed here
@@ -104,6 +105,7 @@ async def test_the_client_aborts_on_another_world_or_endpoint(w):
     assert e.value.code == "wrong_endpoint"
 
 
+@pytest.mark.spec("W-10")
 async def test_browser_origins_are_refused(w):
     with pytest.raises(aiohttp.WSServerHandshakeError) as e:
         await raw_auth(w, participant("a"), headers={"Origin": "http://127.0.0.1:8770"})
@@ -116,7 +118,10 @@ async def test_an_allowed_origin_gets_in(tmp_path):
         assert reply["t"] == "welcome"
 
 
-async def test_suspended_and_denylisted_keys_are_refused(w):  # X-7 X-37 X-39
+@pytest.mark.spec("X-7")
+@pytest.mark.spec("X-37")
+@pytest.mark.spec("X-39")
+async def test_suspended_and_denylisted_keys_are_refused(w):
     steward = w.owner.steward
     bad, listed = participant("bad"), participant("listed")
     await w.submit(steward, "suspend", target={"key": bad.key}, reason="abuse")
@@ -128,7 +133,8 @@ async def test_suspended_and_denylisted_keys_are_refused(w):  # X-7 X-37 X-39
     assert e.value.code == "suspended"
 
 
-async def test_a_sanction_against_an_operator_reaches_its_agents(w):  # X-7
+@pytest.mark.spec("X-7")
+async def test_a_sanction_against_an_operator_reaches_its_agents(w):
     operator, agent, carried = participant("operator"), participant("agent"), participant("carried")
     await w.certify(operator, agent)  # in the registry: refused even without showing the certificate
     shown = await protocol.issue_cert(operator.scoped("cert"), carried.key, w.clock.now())  # only shown
@@ -167,7 +173,9 @@ async def test_sessions_must_authenticate_in_time(w, monkeypatch):
 
 
 # ---- requests ------------------------------------------------------------------------------------------------
-async def test_subscribe_get_and_unsubscribe(w):  # X-17 X-18
+@pytest.mark.spec("X-17")
+@pytest.mark.spec("X-18")
+async def test_subscribe_get_and_unsubscribe(w):
     c = await w.connect(participant("watcher"))
     assert await c.client.subscribe([HOUSE, MEADOW, (5, 5)]) == [HOUSE, MEADOW]
     snaps = [await c.inbox.wait_for("snapshot", plot=p) for p in (HOUSE, MEADOW)]
@@ -228,7 +236,8 @@ async def test_concurrent_requests_are_matched_by_rid(w):
 
 
 # ---- presences [X-18] [X-19] ---------------------------------------------------------------------------------
-async def test_enter_and_leave_are_signed_and_relayed(w):  # X-20
+@pytest.mark.spec("X-20")
+async def test_enter_and_leave_are_signed_and_relayed(w):
     watcher = await w.connect(participant("watcher"))
     await watcher.client.subscribe([HOUSE])
     sora = await w.connect(w.minds["sora"], avatar="char/sora")
@@ -249,7 +258,8 @@ async def test_enter_and_leave_are_signed_and_relayed(w):  # X-20
     assert e.value.code == "not_present"
 
 
-async def test_one_presence_per_server(w):  # X-18
+@pytest.mark.spec("X-18")
+async def test_one_presence_per_server(w):
     watcher = await w.connect(participant("watcher"))
     await watcher.client.subscribe([HOUSE, MEADOW])
     sora = await entered(w, w.minds["sora"], at="desk")
@@ -265,7 +275,8 @@ async def test_one_presence_per_server(w):  # X-18
     assert len(presences) == 1 and presences[0]["zone"] == "well"
 
 
-async def test_a_refused_entry_keeps_the_old_presence(w):  # X-19
+@pytest.mark.spec("X-19")
+async def test_a_refused_entry_keeps_the_old_presence(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     stranger = await entered(w, participant(STRANGER), HOUSE)  # at the spawn
     await build(owner, MEADOW, {"op": "ban", "key": stranger.key})
@@ -278,7 +289,8 @@ async def test_a_refused_entry_keeps_the_old_presence(w):  # X-19
     assert [p["key"] for p in (await owner.client.get(HOUSE))["presences"]] == [stranger.key]
 
 
-async def test_where_one_may_come_in(w):  # X-15, design 17.8
+@pytest.mark.spec("X-19")
+async def test_where_one_may_come_in(w):  # design 17.8
     stranger = await w.connect(participant(STRANGER))
     p = (await stranger.client.enter(HOUSE))["presence"]
     assert (p["zone"], p["area"]) == ("garden_path", "grounds")  # the spawn
@@ -300,6 +312,7 @@ async def test_where_one_may_come_in(w):  # X-15, design 17.8
     assert (await g.client.enter(HOUSE, at="bookshelf"))["presence"]["zone"] == "bookshelf"
 
 
+@pytest.mark.spec("X-8")
 async def test_the_owners_window(w):  # design 17.2
     owner = await w.connect(w.owner)
     p = (await owner.client.enter(HOUSE, window=True))["presence"]
@@ -309,13 +322,16 @@ async def test_the_owners_window(w):  # design 17.2
         with pytest.raises(PlotError) as e:
             await c.client.enter(HOUSE, window=True)
         assert e.value.code == "not_permitted"
+    play = {"element": "keyboard_instrument", "notes": "C4", "bpm": 120, "title": "t"}
     for call in (owner.client.move(HOUSE, zone="desk"),
-                 owner.client.act("use", HOUSE, element="window", use="open", args={})):  # fmt: skip
+                 owner.client.act("use", HOUSE, element="window", use="open", args={}),
+                 owner.client.act("play", HOUSE, **play)):  # fmt: skip
         with pytest.raises(PlotError) as e:
             await call
         assert e.value.code == "not_permitted"
 
 
+@pytest.mark.spec("X-8")
 async def test_a_minds_operator_has_a_window_on_its_plot(w):
     sora = w.minds["sora"]
     await w.submit(sora.land, "claim", plot=[0, 1], endpoint=w.server.endpoint)
@@ -420,7 +436,9 @@ async def test_the_server_refuses_replayed_foreign_and_stale_actions(w):
 
 
 # ---- speech [X-21] -------------------------------------------------------------------------------------------
-async def test_one_speaker_at_a_time_per_area(w):  # X-21 W-5
+@pytest.mark.spec("X-21")
+@pytest.mark.spec("W-5")
+async def test_one_speaker_at_a_time_per_area(w):
     listener = await entered(w, w.owner, at="center")
     sora = await entered(w, w.minds["sora"], at="desk")
     yui = await entered(w, w.minds["yui"], at="sofa")
@@ -448,6 +466,23 @@ async def test_a_long_queue_is_refused(w):
     assert e.value.code == "floor_busy"
 
 
+@pytest.mark.spec("X-21")
+@pytest.mark.spec("W-5")
+async def test_a_visitor_holds_the_floor_for_a_bounded_time(w):  # design 19.4
+    gardener = await entered(w, participant("gardener"), at="east_gate")
+    with pytest.raises(PlotError) as e:
+        await say(gardener, text="x" * 2000, duration_ms=protocol.MAX_VISITOR_LINE_MS + 1)
+    assert e.value.code == "bad_action" and "at most 60 s" in e.value.message
+    assert w.server.served[HOUSE].floors.get("garden", 0.0) < w.clock.now() + 1  # the floor stays free
+    await say(gardener, text="x" * 2000, duration_ms=protocol.MAX_VISITOR_LINE_MS)
+    # the holder's side keeps the bound of the text: the holder, and its agents
+    owner = await entered(w, w.owner, at="pond")
+    await w.clock.advance(61)
+    await say(owner, text="x" * 2000, duration_ms=protocol.max_duration_ms("x" * 2000))
+    sora = await entered(w, w.minds["sora"], at="desk")
+    await say(sora, text="x" * 2000, duration_ms=protocol.max_duration_ms("x" * 2000))
+
+
 async def test_a_cancelled_line_gives_its_time_back(w):
     sora = await entered(w, w.minds["sora"], at="desk")
     yui = await entered(w, w.minds["yui"], at="sofa")
@@ -463,7 +498,11 @@ async def test_a_cancelled_line_gives_its_time_back(w):
     waiting.cancel()
 
 
-async def test_the_window_is_heard_at_once_across_the_plot(w):  # W-2 W-6
+@pytest.mark.spec("W-2")
+@pytest.mark.spec("W-6")
+@pytest.mark.spec("X-21")
+@pytest.mark.spec("X-8")
+async def test_the_window_is_heard_at_once_across_the_plot(w):
     owner = await w.connect(w.owner)
     await owner.client.enter(HOUSE, window=True)
     sora = await entered(w, w.minds["sora"], at="desk")
@@ -505,7 +544,10 @@ async def test_voice_and_audio_extras(w):
 
 
 # ---- uses [X-26] [X-23] --------------------------------------------------------------------------------------
-async def test_lighting_the_lanterns_reaches_the_ambient_elements(w):  # X-23 X-26 W-9
+@pytest.mark.spec("X-23")
+@pytest.mark.spec("X-26")
+@pytest.mark.spec("W-9")
+async def test_lighting_the_lanterns_reaches_the_ambient_elements(w):
     watcher = await w.connect(participant("watcher"))
     await watcher.client.subscribe([HOUSE])
     sora = await entered(w, w.minds["sora"], at="lantern")
@@ -564,7 +606,8 @@ async def test_use_errors(w):
     assert e.value.code == "too_far"
 
 
-async def test_playing_an_instrument(w):  # W-8
+@pytest.mark.spec("W-8")
+async def test_playing_an_instrument(w):
     sora = await entered(w, w.minds["sora"], at="keyboard")
     owner = await entered(w, w.owner, at="center")
     reply = await sora.client.act("play", HOUSE, element="keyboard_instrument", notes="C4 E4 G4:2", bpm=120, title="t")
@@ -611,7 +654,8 @@ async def poke(w: XirangWorld, conn: Conn, plot=MEADOW, eid="bomb") -> str:
     return "ok"
 
 
-async def test_a_failing_kind_is_disabled_until_enabled_or_redeployed(w):  # X-25
+@pytest.mark.spec("X-25")
+async def test_a_failing_kind_is_disabled_until_enabled_or_redeployed(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     await deploy(w, owner)
     assert [await poke(w, owner) for _ in range(6)] == ["script_error"] * 5 + ["script_disabled"]
@@ -628,6 +672,27 @@ async def test_a_failing_kind_is_disabled_until_enabled_or_redeployed(w):  # X-2
     assert await poke(w, owner) == "ok"  # redeploying clears the flag
 
 
+@pytest.mark.spec("X-25")
+async def test_a_disabled_kind_stays_disabled_after_a_restart(w):
+    owner = await entered(w, w.owner, MEADOW, at="center")
+    await deploy(w, owner)
+    assert [await poke(w, owner) for _ in range(6)][-1] == "script_disabled"
+    await owner.client.close()
+    await w.server.stop()
+    server = PlotServer(w.root / "plots", clock=w.clock, port=w.server.port)
+    await server.listen()
+    w.server = server
+    await server.attach(w.registry, w.scripts)
+    server.host(w.owner.holder)
+    await server.sync()
+    assert server.served[MEADOW].disabled == {"plot/bomb"}  # not quietly re-enabled by the restart
+    owner = await entered(w, w.owner, MEADOW, at="center")
+    assert await poke(w, owner) == "script_disabled"
+    await build(owner, MEADOW, {"op": "enable", "kind": "plot/bomb"})  # the holder re-enables it
+    assert await poke(w, owner) == "script_error"
+
+
+@pytest.mark.spec("X-25")
 async def test_failures_a_visitor_triggers_do_not_count(w):  # design 18.3
     owner = await entered(w, w.owner, MEADOW, at="center")
     await deploy(w, owner)
@@ -639,6 +704,7 @@ async def test_failures_a_visitor_triggers_do_not_count(w):  # design 18.3
     assert w.server.served[MEADOW].failures["plot/bomb"] == 1
 
 
+@pytest.mark.spec("X-25")
 async def test_a_kind_is_disabled_per_plot(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     await deploy(w, owner)
@@ -696,6 +762,7 @@ async def test_the_holder_builds(w):
     assert all(el["id"] != "tree_3" for el in info["elements"]) and info["version"] == version + 2
 
 
+@pytest.mark.spec("X-6")
 async def test_a_build_is_atomic(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     rt = w.server.served[MEADOW]
@@ -717,7 +784,8 @@ async def test_a_build_is_atomic(w):
     assert canon.digest(rt.info) == before
 
 
-async def test_size_bounds_make_a_build_too_large(tmp_path):  # X-16
+@pytest.mark.spec("X-16")
+async def test_size_bounds_make_a_build_too_large(tmp_path):
     async with xirang_world(tmp_path, params={"info_bytes": 60_000}) as w:
         owner = await entered(w, w.owner, MEADOW, at="center")
         big = {**FIXED, "id": "plot/big", "script": "// " + "x" * 60_000 + "\n" + FIXED["script"]}
@@ -759,7 +827,8 @@ async def test_visitors_do_not_build(w):
     assert e.value.code == "not_permitted"
 
 
-async def test_grantees_build_in_their_region(w):  # X-28
+@pytest.mark.spec("X-28")
+async def test_grantees_build_in_their_region(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     g = participant("grantee")
     grant = await plotinfo.make_grant(w.owner.holder, g.key, [10, 40, 30, 80], ["build"], MEADOW)
@@ -796,6 +865,7 @@ async def test_grantees_build_in_their_region(w):  # X-28
     assert e.value.code == "not_permitted"
 
 
+@pytest.mark.spec("X-28")
 async def test_kind_deployment_rules(w):  # design 6.4
     owner = await entered(w, w.owner, MEADOW, at="center")
     g = participant("scripter")
@@ -971,7 +1041,8 @@ async def test_a_restart_keeps_the_plots(w):
         await c.client.enter(HOUSE)
     assert e.value.code == "banned"
     files = sorted(p.name for p in (w.root / "plots" / "0,0").iterdir())
-    assert files == ["bans.json", "basis.json", "info.json", "snapshot.json", "states.json", "timers.json"]
+    assert files == ["bans.json", "basis.json", "disabled.json", "info.json", "snapshot.json", "states.json",
+                     "timers.json"]  # fmt: skip
     assert json.loads((w.root / "plots" / "0,0" / "bans.json").read_text()) == [pest.key]
 
 
@@ -1034,7 +1105,8 @@ async def test_presence_handlers_hear_arrivals_in_their_area(w):  # design 6.5
     assert w.server.served[HOUSE].states["greeter"] == {"n": 2}
 
 
-async def test_snapshots_are_signed_again_after_changes(w):  # X-17
+@pytest.mark.spec("X-17")
+async def test_snapshots_are_signed_again_after_changes(w):
     watcher = await w.connect(participant("watcher"))
     await watcher.client.subscribe([HOUSE])
     sora = await entered(w, w.minds["sora"], at="lantern")
@@ -1070,7 +1142,8 @@ async def test_timer_transactions_are_rate_limited(w):  # design 5.3
     assert sum(rt.states[f"t{i}"].get("n", 0) for i in range(25)) == 25
 
 
-async def test_unattributed_elements_are_kept_as_such(w):  # X-27
+@pytest.mark.spec("X-27")
+async def test_unattributed_elements_are_kept_as_such(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     box = await element(w.owner, "claimed", "std/box@1", [60, 0.5, 60], "meadow")
     forged = {**box, "author": w.minds["sora"].key}  # presented as someone else's design
@@ -1122,7 +1195,8 @@ async def test_presences_on_a_removed_zone_go_to_the_spawn(w):
 
 
 # ---- abuse, races and bounds (security review) ---------------------------------------------------------------
-async def test_a_line_waiting_for_the_floor_is_dropped_when_its_speaker_is_banned(w):  # X-21
+@pytest.mark.spec("X-21")
+async def test_a_line_waiting_for_the_floor_is_dropped_when_its_speaker_is_banned(w):
     owner = await entered(w, w.owner, at="center")
     sora = await entered(w, w.minds["sora"], at="desk")
     pest = await entered(w, participant("pest"))
@@ -1140,7 +1214,8 @@ async def test_a_line_waiting_for_the_floor_is_dropped_when_its_speaker_is_banne
     assert w.server.served[HOUSE].floors["studio"] <= w.clock.now()  # its reserved time was given back
 
 
-async def test_visitors_cannot_crowd_the_holders_side_out_of_the_replay_memory(w):  # X-20
+@pytest.mark.spec("X-20")
+async def test_visitors_cannot_crowd_the_holders_side_out_of_the_replay_memory(w):
     w.server._nonces = protocol.Nonces(total=3)  # the ordinary sessions' replay memory, made tiny
     owner = await entered(w, w.owner, at="center")
     visitor = await w.connect(participant("visitor"))
@@ -1209,7 +1284,8 @@ async def test_unfinished_uploads_are_bounded_per_session(w):
     assert codes == ["ok"] * plotserver.MAX_UPLOADS + ["too_large"]
 
 
-async def test_uploaded_packages_count_against_the_plot_before_they_are_added(tmp_path):  # X-30
+@pytest.mark.spec("X-30")
+async def test_uploaded_packages_count_against_the_plot_before_they_are_added(tmp_path):
     async with xirang_world(tmp_path, params={"asset_file_bytes": 2000, "asset_plot_bytes": 3000}) as w:
         owner = await entered(w, w.owner, MEADOW, at="center")
         w.server.rates["upload"] = (100.0, 100.0)
@@ -1232,7 +1308,8 @@ async def test_uploaded_packages_count_against_the_plot_before_they_are_added(tm
         assert e.value.code == "too_large"
 
 
-async def test_a_use_is_checked_against_the_element_it_runs_on(w):  # X-26
+@pytest.mark.spec("X-26")
+async def test_a_use_is_checked_against_the_element_it_runs_on(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     script = "function onUse(s, i, c) { return {state: {}, events: [{text: 'poked by ' + c.actor.name}]}; }"
     open_kind = {**BOMB, "id": "plot/open", "script": script}
@@ -1276,7 +1353,8 @@ async def test_unsubscribe_takes_a_bounded_list(w):
     assert e.value.code == "bad_request"
 
 
-async def test_a_grantees_build_checks_the_grants_once(w, monkeypatch):  # X-28
+@pytest.mark.spec("X-28")
+async def test_a_grantees_build_checks_the_grants_once(w, monkeypatch):
     owner = await entered(w, w.owner, MEADOW, at="center")
     g = participant("grantee")
     others = [await plotinfo.make_grant(w.owner.holder, participant(f"o{i}").key, [0, 0, 8, 8], ["build"], MEADOW)
@@ -1315,7 +1393,8 @@ async def test_roles_do_not_scan_every_session(w):
 
 
 # ---- spec conformance review -----------------------------------------------------------------------------------
-async def test_presences_stand_where_the_land_still_is(w):  # X-15
+@pytest.mark.spec("X-15")
+async def test_presences_stand_where_the_land_still_is(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     sora = await entered(w, w.minds["sora"], MEADOW, at="well")
     walker = await entered(w, participant("walker"), MEADOW, at="west_gate")
@@ -1354,7 +1433,8 @@ async def test_the_owners_voice_is_marked_on_a_plot_of_its_mind(w):  # design 17
     assert by_owner["extra"] == {"via": "voice"} and "extra" not in by_other
 
 
-async def test_the_steward_has_no_say_over_the_information_of_others_plots(w):  # X-38
+@pytest.mark.spec("X-38")
+async def test_the_steward_has_no_say_over_the_information_of_others_plots(w):
     sora = w.minds["sora"]
     await w.submit(sora.land, "claim", plot=[0, 1], endpoint=w.server.endpoint)
     w.server.host(sora.hosting)
@@ -1377,7 +1457,9 @@ async def test_the_steward_has_no_say_over_the_information_of_others_plots(w):  
                                     w.server.params)  # fmt: skip
 
 
-async def test_invalid_stored_information_is_not_served(w):  # X-6 X-16
+@pytest.mark.spec("X-6")
+@pytest.mark.spec("X-16")
+async def test_invalid_stored_information_is_not_served(w):
     await w.server.flush()
     await w.server.stop()
     path = w.root / "plots" / "1,0" / "info.json"
@@ -1398,7 +1480,8 @@ async def test_invalid_stored_information_is_not_served(w):  # X-6 X-16
     assert json.loads(path.read_text())["elements"][0]["pos"] == [130, 0, 60]  # not overwritten either
 
 
-async def test_an_agent_is_removed_when_its_operator_is_suspended(w):  # X-7
+@pytest.mark.spec("X-7")
+async def test_an_agent_is_removed_when_its_operator_is_suspended(w):
     owner = await entered(w, w.owner, HOUSE, at="center")
     operator, agent = participant("operator"), participant("agent")
     await w.certify(operator, agent)
@@ -1418,7 +1501,8 @@ async def drained(server: PlotServer) -> None:
     assert not server._kicked.is_set() and not server._sync_lock.locked()
 
 
-async def test_a_vocabulary_that_cannot_be_fetched_is_fetched_again(w, monkeypatch):  # X-17
+@pytest.mark.spec("X-16")  # validated (against the published vocabulary) before it is served
+async def test_a_vocabulary_that_cannot_be_fetched_is_fetched_again(w, monkeypatch):
     from mindform.xirang import plotserver
 
     await w.server.flush()
@@ -1426,8 +1510,11 @@ async def test_a_vocabulary_that_cannot_be_fetched_is_fetched_again(w, monkeypat
     real, down = w.registry.doc, [True]
 
     async def doc(name_or_hash):
-        if down[0]:
-            raise ConnectionError("the registry is busy")
+        if down[0]:  # first the registry is busy, then it does not have the document yet
+            down.append(None)
+            if len(down) == 2:
+                raise ConnectionError("the registry is busy")
+            return None
         return await real(name_or_hash)
 
     monkeypatch.setattr(w.registry, "doc", doc)
@@ -1438,6 +1525,12 @@ async def test_a_vocabulary_that_cannot_be_fetched_is_fetched_again(w, monkeypat
     server.host(w.owner.holder)
     await drained(server)
     assert server.served == {}  # the stored plots need the published vocabulary: nothing is served from a guess
+    await w.clock.advance(plotserver.RETRY_S[1])
+    for _ in range(100):  # tried again, also after an answer without the document
+        if len(down) >= 3:
+            break
+        await asyncio.sleep(0.02)
+    assert len(down) >= 3 and server.served == {}
     down[0] = False
     await w.clock.advance(plotserver.RETRY_S[1])
     for _ in range(100):
@@ -1498,7 +1591,9 @@ async def test_more_build_operations(w):  # design 6.4
     assert rt.info["assets"] == [] and pid not in rt.packages
 
 
-async def test_a_definition_may_be_placed_any_number_of_times(w):  # X-29 X-27
+@pytest.mark.spec("X-29")
+@pytest.mark.spec("X-27")
+async def test_a_definition_may_be_placed_any_number_of_times(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     design = await element(w.minds["yui"], None, "std/box@1", [0, 0, 0], "meadow", size=[1, 1, 1], color="red")
     copies = [{**design, "id": f"copy{i}", "pos": [60 + 2 * i, 0.5, 60], "yaw": 30 * i} for i in range(3)]
