@@ -345,8 +345,8 @@ class Scenario:
         fe = QueueFrontend()
         spec = MindConfig.load(h.config_path).route_backend("interactive", "accept")
         be = make_backend(spec)
-        mind = build_mind(
-            h, backends={"interactive": be, "background": be}, clock=Clock(), heartbeat_seconds=0,
+        mind = build_mind(  # heartbeats on (so their parameters are hers to tune), too slow to fire during the check
+            h, backends={"interactive": be, "background": be}, clock=Clock(), heartbeat_seconds=3600,
             journal=Journal(h.path.name, root=self.runs), ledger=self.ledger, frontends=[fe],
         )  # fmt: skip
         spend = self.ledger.total()
@@ -361,17 +361,19 @@ class Scenario:
             acts = [a["name"] for e in mind.history.all() for a in e["actions"]]
             await mind.replan()
             defn = mind.definition
+            tuned = defn.checked.run.members["time"].args.get("active_every")
             ok = (
                 "design.propose" in acts
                 and "design.commit" in acts
                 and defn.version >= 1
                 and mind.env.get("library") is not None
+                and tuned == 2
             )
             self.check(
                 "9 real: Sora redesigns herself",
                 ok,
                 f"backend {spec}; actions {acts}; trial used: {'design.trial' in acts}; design v{defn.version} "
-                f"({defn.reason!r}): {defn.source.splitlines()[-1].strip()!r}; library "
+                f"({defn.reason!r}): {defn.source.splitlines()[-1].strip()!r}; active_every {tuned}; library "
                 f"{mind.env.get('library') is not None}; reply {reply!r}; spend ${self.ledger.total() - spend:.4f}",
             )
         finally:
