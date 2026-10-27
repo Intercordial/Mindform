@@ -1,4 +1,4 @@
-"""M11 acceptance: the module tool and the module management environment (spec/module.md [S-9..14],
+"""M11 acceptance: the module tool and the module management environment (spec/module.md [S-9..15],
 docs/design/M11.md §8).
 
     uv run python scripts/accept_m11.py                       # fake backend (offline, free)
@@ -28,6 +28,13 @@ Checks:
   6. web: `npm test` (the golden set included) and `npm run build:modules` -> web/dist/modules.html with no
      http(s) URL but the XML namespaces (skipped with a note when web/node_modules is missing)
   7. the full test suite passes and ruff is clean on src, tests and scripts (subprocesses; counts reported)
+  8. the module site (§10, [S-15]): `mindform modules serve` on loopback (a free port, no token) serves
+     /modules.json (schema 2, the mind with source "home", seq, sources) and /api/check (a golden case: the same
+     result as Python's check_plan); a mind.toml edit is pushed on /events as a `report` event and the new report
+     shows it; `mindform modules export` writes index.html, m/<mind>.html and report.json with the report
+     embedded and no http(s) URL but the XML namespaces (the page part is skipped with a note when
+     web/dist/modules.html is not built); `serve --host 127.0.0.2` (not loopback to the guard) refuses a request
+     without the token with 403 and serves it with the token
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import tomli_w
 from nacl.signing import SigningKey
 
@@ -482,6 +490,150 @@ class Scenario:
             f"{page.name} {len(html)} bytes; non-namespace URLs: {external or 'none'}",
         )
 
+    # ---- 8. the module site ---------------------------------------------------------------------------------
+    async def serve(self, *args: str) -> tuple[subprocess.Popen[str], str]:
+        """`mindform modules serve --port 0 <args>` as a subprocess; (the process, the URL it printed)."""
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "mindform.cli", "modules", "serve", "--port", "0", "--profile", "test", *args],
+            cwd=REPO_ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )  # fmt: skip
+        assert proc.stdout is not None
+        line = ""
+        async with asyncio.timeout(60):
+            while "http://" not in line:
+                line = await asyncio.to_thread(proc.stdout.readline)
+                if not line:
+                    raise RuntimeError("the site stopped before it printed its URL")
+        m = URL_RE.search(line)
+        assert m
+        base, _, query = m.group(0).partition("?")  # http://host:port/?token=... beyond loopback
+        return proc, base.rstrip("/") + "/" + (f"?{query}" if query else "")
+
+    @staticmethod
+    def stop(proc: subprocess.Popen[str]) -> None:
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(5)
+        if proc.stdout is not None:
+            proc.stdout.close()
+
+    async def check_site(self) -> None:
+        golden = next(
+            c
+            for c in json.loads((REPO_ROOT / "testdata" / "modules_golden.json").read_text())
+            if c["name"] == "kernel_only"
+        )
+        log: list[str] = []
+        proc, url = await self.serve("--host", "127.0.0.1")
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
+                async with s.get(url + "modules.json") as r:
+                    data = await r.json()
+                m = data.get("minds", {}).get(MIND, {})
+                shape = (
+                    r.status == 200
+                    and data.get("schema") == 2
+                    and m.get("source") == "home"
+                    and isinstance(data.get("seq"), int)
+                    and data.get("sources", {}).get("home", {}).get("ok") is True
+                    and data["sources"].get("house") is None
+                )
+                log.append(f"/modules.json {r.status}: minds {sorted(data.get('minds', {}))}, seq {data.get('seq')}")
+                async with s.post(url + "api/check", json={"plan": golden["plan"]}) as r:
+                    checked = await r.json()
+                agrees = r.status == 200 and checked == golden["expected"]
+                async with s.post(url + "api/check", json={"plan": m.get("plan", {})}) as r:
+                    own = await r.json()
+                agrees = agrees and own.get("ok") is True and "library_remote" in own.get("order", [])
+                log.append(f"/api/check golden {golden['name']} agrees: {agrees}; the mind's plan ok: {own.get('ok')}")
+                async with s.get(url + "events") as stream:
+                    sse_ok = stream.status == 200 and stream.headers.get("Content-Type", "").startswith(
+                        "text/event-stream"
+                    )
+                    await stream.content.readline()  # retry:
+                    edit_config(self.home, lambda d: d["envs"]["enabled"].append("board"))
+                    pushed = None
+                    try:
+                        async with asyncio.timeout(20):
+                            while pushed is None:
+                                line = (await stream.content.readline()).decode().strip()
+                                if line == "event: report":
+                                    pushed = json.loads((await stream.content.readline()).decode()[6:])
+                    except TimeoutError:
+                        pass
+                    edit_config(self.home, lambda d: d["envs"]["enabled"].remove("board"))
+                async with s.get(url + "modules.json", params={"mind": MIND}) as r:
+                    after = await r.json()
+                plan_after = after["minds"][MIND].get("plan", {}).get("instances", {})
+                pushed_ok = (
+                    sse_ok
+                    and pushed is not None
+                    and pushed.get("seq") == data["seq"] + 1
+                    and plan_after.get("board") == "board"
+                )
+                log.append(f"/events after a mind.toml edit: {pushed} (board in the plan: {plan_after.get('board')})")
+        finally:
+            self.stop(proc)
+        # the export
+        page = REPO_ROOT / "web" / "dist" / "modules.html"
+        out = self.runs / "site"
+        if page.exists():
+            r = self.cli("modules", "export", "--out", str(out), MIND, "--profile", "test")
+            files = [out / "index.html", out / "m" / f"{MIND}.html", out / "report.json"]
+            external: set[str] = set()
+            embedded = None
+            if all(f.exists() for f in files):
+                for f in files:
+                    external |= {
+                        u for u in URL_RE.findall(f.read_text(encoding="utf-8")) if not u.startswith(XML_NAMESPACES)
+                    }
+                html = (out / "index.html").read_text(encoding="utf-8")
+                mm = re.search(r'<script id="report" type="application/json">(.*?)</script>', html, re.S)
+                try:
+                    embedded = json.loads(mm.group(1)) if mm else None
+                except ValueError:
+                    embedded = None
+            exported = (
+                r.returncode == 0
+                and all(f.exists() for f in files)
+                and not external
+                and embedded is not None
+                and embedded.get("minds", {}).get(MIND, {}).get("source") == "home"
+            )
+            log.append(f"export exit {r.returncode}: {[f.name for f in files if f.exists()]}, external URLs {external or 'none'}, "
+                       f"embedded report {'parses' if embedded else 'missing'}")  # fmt: skip
+        else:
+            exported = True
+            log.append("export skipped: web/dist/modules.html is not built (cd web && npm run build:modules)")
+        # the guard beyond loopback: 127.0.0.2 is not one of the loopback names, so the site wants its token
+        proc, url = await self.serve("--host", "127.0.0.2")
+        try:
+            token = url.split("?token=", 1)[1] if "?token=" in url else ""
+            base = url.split("?", 1)[0]
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
+                async with s.get(base + "health") as r:
+                    without = r.status
+                async with s.get(base + "health", params={"token": token}) as r:
+                    with_token = r.status
+                async with s.get(
+                    base + "health", params={"token": token}, headers={"Origin": "https://evil.example"}
+                ) as r:
+                    cross = r.status
+            guarded = bool(token) and without == 403 and with_token == 200 and cross == 403
+            log.append(
+                f"127.0.0.2: token printed {bool(token)}; without {without}, with {with_token}, cross-origin {cross}"
+            )
+        finally:
+            self.stop(proc)
+        self.check(
+            "8 the module site: serve (report, check, events on a mind.toml edit), export, the guard beyond loopback",
+            shape and agrees and pushed_ok and exported and guarded,
+            "; ".join(log),
+        )
+
     # ---- 7. the suite and ruff ------------------------------------------------------------------------------
     def check_suite(self) -> None:
         if not self.suite:
@@ -524,6 +676,7 @@ class Scenario:
         await self.check_remote_mind()
         self.check_report()
         self.check_web()
+        await self.check_site()
         self.check_suite()
         spent = self.ledger.total()
         ok = all(r[1] for r in self.results)

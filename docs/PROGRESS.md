@@ -2,6 +2,7 @@
 
 ## 当前：M11 模块工具与模块管理，已合入 main（2026-10-27，分支 `worktree-m11-modtool`）
 
+- 第 5 波（网站工具，设计 §10）服务器端已做：`src/mindform/modsite.py`（`HomeSource` 轮询 + `HouseSource` + `Site` + SSE + Agent API + 静态导出）、`src/mindform/guard.py`（从 Gateway 抽出的 [W-10] 守卫，Gateway 行为不变）、`mindform modules serve|export`（`--open` 是 `serve --open` 的别名）、规范 [S-15]、`tests/test_modsite.py`（11 个）、验收第 8 项。页面端（路由、首页视图、SSE 客户端、导出模式）由另一位 agent 在 `web/` 并行做；服务器与页面的契约见 `modsite.py` 模块文档和 `/api/docs`。决策：DECISIONS "M11 W5 site"。
 - 报告：`docs/reports/M11.md`（末尾一段记录合入 main 时的适配）。验收 `scripts/accept_m11.py` 全过；独立审查的全部问题已修复。
 - 工具已发布：https://claude.ai/artifact/Me7LoaE8WiNepnSTK4KSHs
 - 设计：`docs/design/M11.md`；决策：`docs/DECISIONS.md` 2026-10-27 "M11" 各条，以及 "M11 合入 main：genome → definition"。

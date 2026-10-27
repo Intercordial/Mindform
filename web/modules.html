@@ -7,10 +7,18 @@
     <meta name="description" content="Mindform module analysis: compositions, types, packages, what-if scenarios and diffs of a mind's module system." />
     <meta name="color-scheme" content="light dark" />
     <!--
-      The module analysis tool (docs/design/M11.md §1). Vite entry; `npm run build:modules` produces the
-      single-file web/dist/modules.html (CSS and JS inlined, no external requests), which the house serves at
-      /modules and which can be published as an Artifact. Source: ?src=<same-origin url> (default /modules.json),
-      the file picker or pasted text; report values only ever reach the DOM as text nodes and attributes.
+      The module analysis tool (docs/design/M11.md §1, §10). Vite entry; `npm run build:modules` produces the
+      single-file web/dist/modules.html (CSS and JS inlined, no external requests). One file serves every mode:
+      - served by `mindform modules serve` at `/`, `/m/<mind>` and `/diff`: the report comes from /modules.json,
+        changes arrive over /events (SSE), and the state lives in the pathname + query (route.ts);
+      - the Artifact (scripts/build-artifact.ts): the report is embedded as a script element with id "report"
+        (type application/json) and the state lives in the hash (`#mind=…&view=…`);
+      - a static export (`mindform modules export`): the same embedding plus `data-export="index"` on the root element
+        for the index page (every mind; cards link to m/<mind>.html) or `data-export="mind"` for a mind's page
+        (that mind only; Home and Diff link to ../index.html). Pages link relatively and need no server.
+      The exporter embeds the JSON with every `<` escaped as \u003c, as build-artifact.ts does.
+      Other sources: ?src=<same-origin url>, the file picker or pasted text; report values only ever reach the
+      DOM as text nodes and attributes.
     -->
   </head>
   <body>

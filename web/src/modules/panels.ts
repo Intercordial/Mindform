@@ -3,6 +3,7 @@
 // theme, edges, export). The left panel's contents live in left.ts, the right panel's in detail.ts.
 import { h, clear, replace } from './dom.ts';
 import type { LegendItem } from './export.ts';
+import { connLabel } from './live.ts';
 import { MODES, VIEWS, type Actions, type AppState } from './state.ts';
 
 export interface Chrome {
@@ -13,6 +14,8 @@ export interface Chrome {
   chips: HTMLElement;
   minds: HTMLSelectElement;
   status: HTMLElement;
+  conn: HTMLButtonElement; // the connection dot (served pages)
+  house: HTMLElement; // the house source badge
   left: HTMLElement;
   right: HTMLElement;
   stage: HTMLElement; // holds the board, the cards and the table views
@@ -25,6 +28,10 @@ export interface Chrome {
   notice: HTMLElement;
   paste: HTMLTextAreaElement;
   src: HTMLInputElement;
+  load: HTMLButtonElement;
+  file: HTMLInputElement;
+  fileBtn: HTMLElement;
+  pasteBtn: HTMLButtonElement;
 }
 
 export function buildChrome(root: HTMLElement, actions: Actions): Chrome {
@@ -55,10 +62,17 @@ export function buildChrome(root: HTMLElement, actions: Actions): Chrome {
   const modes = h('div', { class: 'modes', role: 'group', 'aria-label': 'highlight mode' });
   const chips = h('div', { class: 'chips' });
   const status = h('span', { class: 'status' });
+  const conn = h('button', { type: 'button', class: 'conn hidden', 'data-state': 'off', title: 'live updates', onclick: () => actions.toggleLive() }, h('span', { class: 'conn-dot' }), h('span', { class: 'conn-label' }));
+  const house = h('span', { class: 'badge house hidden' });
+  const load = h('button', { type: 'button', class: 'btn', onclick: () => actions.loadUrl(src.value || '/modules.json') }, 'Load');
+  const fileBtn = h('label', { class: 'btn' }, 'File', file);
+  const pasteBtn = h('button', { type: 'button', class: 'btn', onclick: () => paste.classList.toggle('hidden') }, 'Paste');
   const top = h(
     'header',
     { class: 'top' },
     h('h1', { class: 'title' }, 'Mindform Modules'),
+    conn,
+    house,
     tabs,
     modes,
     chips,
@@ -67,9 +81,10 @@ export function buildChrome(root: HTMLElement, actions: Actions): Chrome {
     minds,
     h('div', { class: 'source' },
       src,
-      h('button', { type: 'button', class: 'btn', onclick: () => actions.loadUrl(src.value || '/modules.json') }, 'Load'),
-      h('label', { class: 'btn' }, 'File', file),
-      h('button', { type: 'button', class: 'btn', onclick: () => paste.classList.toggle('hidden') }, 'Paste'),
+      load,
+      fileBtn,
+      pasteBtn,
+      h('button', { type: 'button', class: 'btn copy', title: 'copy a link to this view', onclick: () => actions.copyLink() }, 'Copy link'),
     ),
   );
   const left = h('aside', { class: 'panel left', 'aria-label': 'minds and scenario' });
@@ -100,7 +115,7 @@ export function buildChrome(root: HTMLElement, actions: Actions): Chrome {
   document.addEventListener('click', (e) => {
     if (!menu.classList.contains('hidden') && !controls.contains(e.target as Node)) menu.classList.add('hidden');
   });
-  return { root, top, tabs, modes, chips, minds, status, left, right, stage, boardHost, tableHost, legend, controls, menu, sheetBar, notice, paste, src };
+  return { root, top, tabs, modes, chips, minds, status, conn, house, left, right, stage, boardHost, tableHost, legend, controls, menu, sheetBar, notice, paste, src, load, file, fileBtn, pasteBtn };
 }
 
 export function renderTop(c: Chrome, st: AppState, actions: Actions): void {
@@ -109,6 +124,7 @@ export function renderTop(c: Chrome, st: AppState, actions: Actions): void {
     ...VIEWS.map((v) => h('button', { type: 'button', role: 'tab', class: 'tab', 'aria-selected': String(st.view === v.id), onclick: () => actions.setView(v.id) }, v.label)),
   );
   const modesOn = st.view === 'instances' || st.view === 'types' || st.view === 'diff';
+  c.chips.classList.toggle('hidden', st.view === 'home');
   c.modes.classList.toggle('hidden', !modesOn);
   replace(
     c.modes,
@@ -128,10 +144,30 @@ export function renderTop(c: Chrome, st: AppState, actions: Actions): void {
     for (const n of names) c.minds.append(h('option', { value: n }, n));
   }
   if (st.mind) c.minds.value = st.mind;
-  if (st.report && st.mind) {
+  if (st.report && st.view === 'home') {
+    c.status.textContent = `${names.length} mind${names.length === 1 ? '' : 's'} · ${st.report.catalog.length} functors${st.report.packages.length ? ` · ${st.report.packages.length} packages` : ''}${st.report.seq !== null ? ` · report #${st.report.seq}` : ''}`;
+  } else if (st.report && st.mind) {
     const m = st.report.minds[st.mind];
     c.status.textContent = `${m.instances.length} instances · ${st.report.catalog.length} functors · design v${m.definition.version}${st.report.packages.length ? ` · ${st.report.packages.length} packages` : ''}`;
   } else c.status.textContent = '';
+  // the connection dot and the house badge: only a served page has them
+  const served = st.routing === 'path';
+  c.conn.classList.toggle('hidden', !served);
+  c.conn.dataset.state = st.conn;
+  c.conn.title = st.conn === 'paused' ? 'live updates paused (a report was loaded by hand): click to resume' : st.conn === 'offline' ? 'the site is not answering; retrying' : st.conn === 'reconnecting' ? 'the connection dropped; reconnecting' : st.conn === 'connected' ? 'live: the page follows the site (click to pause)' : 'connecting';
+  c.conn.querySelector('.conn-label')!.textContent = connLabel(st.conn);
+  const house = st.report?.sources?.house ?? null;
+  c.house.classList.toggle('hidden', !served || !house);
+  if (house) {
+    c.house.classList.toggle('down', !house.ok);
+    c.house.textContent = house.ok ? 'house' : 'house down';
+    c.house.title = house.ok ? `running house at ${house.url}` : `${house.url}: ${house.error ?? 'unreachable'}`;
+  }
+  // served: the report comes from the site; loading another by hand lives in the ⋯ menu
+  c.src.classList.toggle('hidden', served);
+  c.load.classList.toggle('hidden', served);
+  c.fileBtn.classList.toggle('hidden', served);
+  c.pasteBtn.classList.toggle('hidden', served);
   c.src.value = st.source;
   c.notice.classList.toggle('hidden', !st.error);
   c.notice.textContent = st.error ?? '';
@@ -169,6 +205,9 @@ export function renderMenu(c: Chrome, st: AppState, actions: Actions): void {
     item('download SVG', null, () => actions.exportSvg()),
     item('download PNG', null, () => actions.exportPng()),
     item('show SVG text', null, () => actions.showSvgText()),
+    ...(st.routing === 'path'
+      ? [h('div', { class: 'menu-title' }, 'another report'), item('open a file…', null, () => c.file.click()), item('paste JSON…', null, () => c.paste.classList.remove('hidden'))]
+      : []),
   );
 }
 

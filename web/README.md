@@ -68,8 +68,16 @@ file, no build, no network beyond the JSON it reads.
   page with the **File** button, paste the JSON, or serve the repo
   (`python -m http.server 8000`) and open
   `http://127.0.0.1:8000/web/modules.html?src=/testdata/modules_sample.json`.
-- URL parameters: `src`, `view=types|instances`, `select=<instance>|f:<functor>|i:<interface>`,
-  `theme=light|dark` (default: the system's).
+- As a site: `uv run mindform modules serve` serves the same file at `/` (home: mind cards, packages,
+  catalog, sources), `/m/<mind>` (the board) and `/diff`; the page follows the server over SSE (`/events`)
+  and shows the connection as the dot by the title (live / reconnecting / offline; click to pause). The state
+  is in the URL (`?view=types&select=harness&mode=rests`, `/diff?a=sora@2&b=yui`); **Copy link** copies it.
+  `mindform modules export --out dir` writes a static site from the same file (`index.html` + `m/<mind>.html`,
+  reports embedded, relative links, state in the hash).
+- URL parameters: `src`, `view=home|instances|types|packages|diff`, `select=<id>[,<id>]`,
+  `mode=selection|rests|used`, `a`/`b` (diff: `<mind>`, `<mind>@<version>`, `<mind>@scenario`),
+  `theme=light|dark` (default: the system's). Embedded pages (the artifact, an export) take the same keys in
+  the hash.
 - `src` must be same-origin (a path or the page's own origin): a report runs in the studio origin with
   the viewer's token, so one from elsewhere is refused with a message. Other sources go through the
   **File** button or paste. Every value of a report, numbers included, is escaped before it is drawn.

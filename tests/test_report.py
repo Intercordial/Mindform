@@ -3,7 +3,6 @@ page's fixture and the golden set of the static resolution."""
 
 import json
 import os
-import re
 import shutil
 import tomllib
 from pathlib import Path
@@ -11,10 +10,9 @@ from pathlib import Path
 import aiohttp
 import pytest
 import tomli_w
-from aiohttp.test_utils import TestClient, TestServer
 
 from mindform.assembly import BUILTINS, build_mind
-from mindform.cli import main, modules_app
+from mindform.cli import main
 from mindform.config import MindConfig
 from mindform.definition.store import INITIAL, INITIAL_REASON
 from mindform.env.base import Env
@@ -26,7 +24,6 @@ from mindform.report import (
     functor_id,
     golden_cases,
     golden_json,
-    modules_page,
     plan_mind,
     plan_minds,
     render_text,
@@ -332,38 +329,6 @@ def test_report_house_isolates_a_failing_mind(home):
     assert data["minds"]["broken"] == {"error": "RuntimeError: no plan"}
     assert set(data["minds"]["testmind"]) == MIND_KEYS
     assert "error: RuntimeError" in render_text(data)
-
-
-async def test_modules_open_serves_the_page_behind_a_token(home, monkeypatch):
-    _configure(home)
-    data = plan_minds([home])
-    async with TestClient(TestServer(modules_app(data, "secret-token"))) as c:
-        assert (await c.get("/modules.json")).status == 403
-        assert (await c.get("/modules.json", params={"token": "wrong"})).status == 403
-        r = await c.get("/modules.json", params={"token": "secret-token"})
-        assert r.status == 200 and (await r.json())["schema"] == 2 and "mindform_modules" in r.cookies
-        assert (await c.get("/modules.json")).status == 200  # the cookie
-        page = await c.get("/modules", params={"token": "secret-token"})
-        text = await page.text()
-        assert page.status == 200 and "<html" in text.lower() and "The module tool is not built" not in text
-        assert not re.search(r'<(script|link)\b[^>]*\b(src|href)="', text)  # a single file: no external requests
-        bad = await c.get("/", headers={"Origin": "https://evil.example"}, params={"token": "secret-token"})
-        assert bad.status == 403
-        # review B6: the Origin is the whole origin, not a suffix of the host
-        here = f"http://{c.host}:{c.port}"
-        assert (await c.get("/", headers={"Origin": here}, params={"token": "secret-token"})).status == 200
-        for origin in (f"http://evil{c.host}:{c.port}", f"https://{c.host}:{c.port}", f"http://{c.host}:{c.port}/x"):
-            assert (await c.get("/", headers={"Origin": origin}, params={"token": "secret-token"})).status == 403, (
-                origin
-            )
-    # review C7: without the build, a note on how to build it (not the unbuilt Vite entry)
-    monkeypatch.setattr("mindform.report.REPO_ROOT", home.path)
-    assert modules_page() is None
-    async with TestClient(TestServer(modules_app(data, "secret-token"))) as c:
-        page = await c.get("/modules", params={"token": "secret-token"})
-        text = await page.text()
-        assert page.status == 200 and "The module tool is not built" in text and "npm run build:modules" in text
-        assert "modules.json" in text
 
 
 # ---- the golden set (design M11 §1.2) ----------------------------------------------------------------------
