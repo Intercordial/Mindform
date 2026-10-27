@@ -422,6 +422,7 @@ client = new WorldClient({
     if (msg.type === 'watching') media.setWatching(msg.enabled);
     else if (msg.type === 'world' && typeof msg.watching === 'boolean') media.setWatching(msg.watching);
     else if (msg.type === 'error') media.serverError(msg.error);
+    else if (msg.type === 'speech_cut') media.speechCut(msg.agent);
     view.handle(msg);
   },
   onState: (s) => {

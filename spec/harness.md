@@ -1,8 +1,13 @@
 # Harness and LLM backends
 
 ```
-LLMBackend.complete(segments, turns, tools, params) -> { text, tool_calls, usage, cost }
+LLMBackend.complete(segments, turns, tools, params) -> { text, tool_calls, thinking, usage, cost }
+turns: assistant turns, tool results, user turns (new context or perceptions), effort changes
 ```
+
+An **activation** (a wake) is one tool loop started by perceptions. On the
+interactive route consecutive activations continue one transcript, a
+**session** (see [O-10]).
 
 - **[H-1]** Backends are replaceable behind one interface; the reference
   implementation has a scripted fake backend (tests), DeepSeek and Anthropic.
@@ -12,11 +17,17 @@ LLMBackend.complete(segments, turns, tools, params) -> { text, tool_calls, usage
 - **[H-3]** Tool definitions are generated from the composed environment's
   actions in sorted order. The tools that a request actually carried are
   recorded in the log, so advertised and actual tools can be compared.
-- **[H-4]** Plain assistant text without a tool call is inner monologue: it is
-  logged and kept in the episode, but never delivered to anyone. Everything
+- **[H-4]** A mind's inner monologue is its thinking (where the raw chain of
+  thought is not available, the provider's summary of it); it is kept in the
+  episode. Plain assistant text without a tool call is no channel: it is
+  logged, but delivered to no one and not kept as a thought. Everything
   outward goes through actions.
-- **[H-5]** A wake ends when the model stops calling tools or when a step limit
-  is reached.
+- **[H-5]** An activation ends when the model stops calling tools, or when a
+  guard stops it: its own cost cap (per route), the same calls with the same
+  results three steps in a row, six steps in a row in which every tool result
+  is an error, the global budget ([H-7]), or yielding to a more urgent
+  activation ([M-8]). There is no fixed step limit unless the operator
+  configures one.
 - **[H-6]** Every LLM call is logged as one JSON line with the segments, the
   exact wire request, the raw response, usage, cost and latency. Known secret
   values are redacted before anything is written.
@@ -28,3 +39,6 @@ LLMBackend.complete(segments, turns, tools, params) -> { text, tool_calls, usage
 - **[H-8]** One wake uses one backend. The backend is chosen per wake by route:
   `interactive` when an owner perception arrived on an interactive stream,
   otherwise `background`.
+- **[H-9]** Perceptions delivered in the middle of an activation are user
+  content that follows the tool_result blocks of the step that just ran; they
+  are never placed inside a tool_result block.

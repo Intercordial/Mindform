@@ -23,6 +23,14 @@ What it does:
   first), and to the primary mind when it names none of the house's minds there. Voice utterances go to the
   addressed minds' voice modules as well, and the say is marked `via: voice` where the server keeps the mark (the
   owner's own side), so a mind does not hear it twice.
+- **Attention** ([V-5], attention.py): an utterance that names none of the house's minds is for the mind in a
+  conversation with the owner, else (push-to-talk) the primary mind, else (hands-free) nobody: then its say names
+  no mind of the house and every mind there overhears it. Typed speech engages the minds it is for; a mind's own
+  line keeps its conversation going. In hands-free speech a short name counts only where it calls someone.
+- **Barge-in** ([V-6]): a viewer that hears the owner start talking over a line (hands-free, with headphones)
+  sends `barge_in`. A line of one of the house's minds that is still on the air is cut: every viewer is told
+  (`speech_cut`, never before the line's `say`), the mind stops speaking and learns of it with the next owner speech
+  that reaches it, and its plot server (`cut`) gives the rest of the floor back and drops the mind's waiting lines.
 - **The primary mind** is the first of the house's minds (in house order) in the focus plot, else the house's first
   mind: it answers when nobody is named, gets the owner's glances and the arrival greeting (not at night by the
   house clock, not after a short absence, at most once per absence window [W-9]). When it travels out of the window,
@@ -58,6 +66,7 @@ import aiohttp
 from aiohttp import web
 
 from mindform import music
+from mindform.attention import BARGE_IN_SLACK_S, ENGAGEMENT_WINDOW_S, Attention, called
 from mindform.clock import Clock
 from mindform.identity import fingerprint
 from mindform.paths import REPO_ROOT
@@ -93,6 +102,8 @@ READY_TIMEOUT_S = 10.0
 ASSET_CACHE_BYTES = 64 * 1024 * 1024
 ASSET_TIMEOUT_S = 30.0
 NAMES_MIN = 2  # a visitor's name shorter than this never addresses anyone (it would match nearly any text)
+MAX_UTTERANCE_PARTS = 40  # recognized segments merged into one utterance; more pending ones are dropped
+FLOOR_GAP_S = 0.4  # the plot server's pause after a line: a line's floor window is its length plus this
 AUDIO_URL_RE = re.compile(r"^/audio/([A-Za-z0-9_-]{1,64})\.mp3\Z")
 PLOT_JSON_RE = re.compile(r"^(-?\d{1,10}),(-?\d{1,10})\.json\Z")
 ASSET_ROUTE = r"/assets/{plot:-?\d{1,10},-?\d{1,10}}/{package:[0-9a-f]{64}}/{path:[a-z0-9][a-z0-9_./-]{0,255}}"
@@ -185,6 +196,20 @@ class _View:
         return self.fact[3]
 
 
+@dataclass(frozen=True)
+class _Line:
+    """A line of one of the house's minds as the window heard it, with its floor window (clock seconds) [V-6]."""
+
+    agent: str  # the speaker as the browser names it
+    mind: str
+    key: str
+    plot: Plot
+    endpoint: str | None
+    text: str
+    start: float
+    until: float  # the end of its floor (the line plus the pause after it)
+
+
 @dataclass(eq=False)
 class _Endpoint:
     url: str
@@ -213,9 +238,11 @@ class Gateway:
         allowed_hosts: tuple[str, ...] = (),
         speech: AzureSpeech | None = None,
         registry: RegistryClient | None = None,
+        attention_window_s: float = ENGAGEMENT_WINDOW_S,
     ) -> None:
         """`owner` is the owner's viewer capability (purposes action and session) of `owner_key`. With `registry`
-        the Gateway follows that replica (shared, not stopped here); otherwise it runs its own on `registry_url`."""
+        the Gateway follows that replica (shared, not stopped here); otherwise it runs its own on `registry_url`.
+        A conversation of the owner with a mind stays engaged `attention_window_s` [V-5]."""
         if owner.public_key != owner_key or not {"action", "session"} <= owner.purposes:
             raise ValueError("the owner's viewer capability must be of owner_key and sign actions and sessions")
         self.viewer = owner
@@ -261,6 +288,9 @@ class Gateway:
         self._local = True
         self._audio: dict[str, tuple[bytes, float]] = {}
         self._ear: Coalescer | None = None
+        self.attention = Attention(clock.now, attention_window_s)  # whom an utterance naming nobody is for [V-5]
+        self._lines: dict[str, _Line] = {}  # the browser's id of a mind -> its last line, until it is cut [V-6]
+        self._on_air: _Line | None = None  # the last line of the house's minds
         self._last_frame: dict[str, float] = {}
         self._watch_owner: web.WebSocketResponse | None = None
         self._viewers_left_at: float | None = None  # when the last viewer left (None: never connected yet)
@@ -906,6 +936,14 @@ class Gateway:
         self.transcript.append({"type": "say", "agent": agent, "name": name, "text": action["text"],
                                 "plot": list(v.plot), "ts": self.clock.now()})  # fmt: skip
         self._broadcast(out)
+        mind = getattr(self._mind_by_key().get(key), "me", None)
+        if isinstance(mind, str):
+            self.attention.spoke(mind)  # her line keeps a conversation with the owner going [V-5]
+            # only a line that went out can be cut: a speech_cut never reaches a viewer before its say [V-6]
+            now = self.clock.now()
+            self._lines = {a: x for a, x in self._lines.items() if x.until + BARGE_IN_SLACK_S > now}
+            until = now + action["duration_ms"] / 1000 + FLOOR_GAP_S
+            self._lines[agent] = self._on_air = _Line(agent, mind, key, v.plot, v.endpoint, action["text"], now, until)
 
     def _on_used(self, v: _View, msg: dict[str, Any]) -> None:
         key = msg["action"]["key"]
@@ -1221,53 +1259,59 @@ class Gateway:
             self._prune_audio()
 
     # ---- owner speech ---------------------------------------------------------------------------------
-    def _addressed(self, text: str, plot: Plot) -> list[str]:
+    @staticmethod
+    def _calls(env: Any, text: str, strict: bool = False) -> bool:
+        """Does `text` call the house's mind `env` by its display name, name or an alias (attention.called: Latin
+        names as whole words; `strict` for hands-free speech, where a short name counts only as a call) [V-5]?"""
+        display = getattr(env, "display", "")
+        names = [n for n in (getattr(env, "me", ""), *(getattr(env, "aliases", ()) or ())) if isinstance(n, str)]
+        return called(text, display if isinstance(display, str) else "", names, strict=strict)
+
+    def _addressed(self, text: str, plot: Plot, strict: bool = False) -> list[str]:
         """Keys of the presences in `plot` that `text` names: the house's minds (by name, display name or alias)
         first, then others by their names."""
         v = self._views.get(plot)
         if v is None:
             return []
-        low = text.lower()
         out: list[str] = []
         for key, env in self._mind_by_key().items():
-            names = (getattr(env, "display", ""), getattr(env, "me", ""), *(getattr(env, "aliases", ()) or ()))
-            if key in v.presences and any(isinstance(n, str) and n and n.lower() in low for n in names):
+            if key in v.presences and self._calls(env, text, strict):
                 out.append(key)
         for key, p in sorted(v.presences.items()):
             name = protocol.clean_name(p.get("name"))
             if key in out or key == self.owner_key or p.get("window") or self._blocked(key):
                 continue
-            if name and len(name) >= NAMES_MIN and name.lower() in low:
+            if name and len(name) >= NAMES_MIN and called(text, name, strict=strict):
                 out.append(key)
         return out[: protocol.MAX_TO]
 
-    def _addressed_minds(self, text: str) -> list[Any]:
-        """The house's minds `text` names (anywhere), else the primary mind."""
-        low = text.lower()
-        named = [
-            env
-            for env in self._ordered()
-            if any(isinstance(n, str) and n and n.lower() in low
-                   for n in (getattr(env, "display", ""), getattr(env, "me", ""), *(getattr(env, "aliases", ()) or ())))
-        ]  # fmt: skip
-        primary = self.primary()
-        return named or ([primary] if primary is not None else [])
+    def _named_minds(self, text: str, strict: bool = False) -> list[Any]:
+        """The house's minds `text` names (anywhere), in house order."""
+        return [env for env in self._ordered() if self._calls(env, text, strict)]
 
-    def _to(self, text: str, plot: Plot) -> list[str]:
+    def _to(self, text: str, plot: Plot, minds: Sequence[Any] | None = None, strict: bool = False) -> list[str]:
         """The `to` of the owner's line in `plot`: the presences it names; when it names none of the house's minds
-        there, the primary mind as well (design 8): a visitor whose name happens to be in the line (a common word,
-        say) does not take the owner's words away from the house's own mind."""
-        to = self._addressed(text, plot)
-        minds = self._mind_by_key()
-        if not any(k in minds for k in to):
-            key = getattr(self.primary(), "key", None)
-            if records.valid_key(key) and key != self.owner_key and key not in to:
-                to = [key, *to][: protocol.MAX_TO]
+        there, `minds` as well, by default the primary mind (design 8): a visitor whose name happens to be in the line
+        (a common word, say) does not take the owner's words away from the house's own mind. For an utterance that
+        names none of the house's minds, attention passes whom it is for ([V-5]: the mind in a conversation, the
+        primary mind, or nobody: then the line names no mind of the house and every mind overhears it)."""
+        to = self._addressed(text, plot, strict)
+        if not any(k in self._mind_by_key() for k in to):
+            keys = [getattr(env, "key", None) for env in ([self.primary()] if minds is None else minds)]
+            keys = [k for k in dict.fromkeys(keys) if records.valid_key(k) and k != self.owner_key and k not in to]
+            to = [*keys, *to][: protocol.MAX_TO]
         return to
 
-    async def _say(self, text: str, via_voice: bool = False, to: list[str] | None = None) -> str | None:
+    async def _say(
+        self,
+        text: str,
+        via_voice: bool = False,
+        to: list[str] | None = None,
+        minds: Sequence[Any] | None = None,
+        strict: bool = False,
+    ) -> str | None:
         """The owner says `text` in the focus plot (signed by the viewer capability), to `to` (by default as
-        `_to` says). None, or why not."""
+        `_to(text, plot, minds, strict)` says). None, or why not."""
         async with self._lock:
             if self._viewers and (self._present is None or self._present[1] != self.focus):
                 await self._open_window()
@@ -1278,7 +1322,7 @@ class Gateway:
         if ep is None or ep.client is None:
             return "the plot server cannot be reached"
         if to is None:
-            to = self._to(text, present[1])
+            to = self._to(text, present[1], minds, strict)
         extra = {"via": "voice"} if via_voice else None
         duration = protocol.speech_duration_ms(text)  # a window is heard at once; a guest waits for the floor
         try:
@@ -1288,9 +1332,13 @@ class Gateway:
         return None
 
     async def user_say(self, text: str, viewer: _Viewer | None = None) -> None:
+        """Typed owner speech: said in the focus plot (to whom `_to` says); it engages the house's minds it names,
+        else the primary mind [V-5]."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
+        minds = self._named_minds(text) or [m for m in (self.primary(),) if m is not None]
+        self.attention.addressed([n for m in minds if isinstance(n := getattr(m, "me", None), str)])
         entry = {"type": "user_said", "text": text, "from": self.owner_name, "plot": list(self.focus)}
         self._broadcast(entry)
         self.transcript.append({**entry, "ts": self.clock.now()})
@@ -1300,28 +1348,40 @@ class Gateway:
         if why is not None and viewer is not None:
             viewer.put(json.dumps({"type": "error", "error": why}, ensure_ascii=False))
 
-    async def voice(self, text: str) -> None:
-        """A recognized speech segment from the owner's microphone; merged into utterances by pauses."""
+    async def voice(self, text: str, mode: str = "ptt") -> None:
+        """A recognized speech segment from the owner's microphone; merged into utterances by pauses. `mode` is how
+        the microphone was used: "ptt" (push-to-talk, the default) or "handsfree" (always on) [V-5]."""
         text = text.strip()[:MAX_VIEWER_TEXT]
         if not text:
             return
         if self._ear is None:
             # browser recognition already ends a segment at a pause; this only joins segments said in one go
             self._ear = Coalescer(self._utterance, quiet_s=0.7, max_wait_s=8.0)
-        self._ear.push(text)
+        if len(self._ear) < MAX_UTTERANCE_PARTS:  # a flood of segments cannot grow it without limit
+            self._ear.push((text, mode == "handsfree"))
 
-    def _utterance(self, parts: list[str]) -> None:
-        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in parts[:40]).rstrip("，,")
-        self._spawn(self.dispatch_utterance(text[:MAX_VIEWER_TEXT]))
+    def _utterance(self, parts: list[tuple[str, bool]]) -> None:
+        texts = [t for t, _ in parts[:MAX_UTTERANCE_PARTS]]
+        text = "".join(p if p[-1:] in "，。！？,.!?；;…" else p + "，" for p in texts).rstrip("，,")
+        # hands-free only if every segment was: a push-to-talk segment makes the whole utterance deliberate
+        hands_free = all(h for _, h in parts)
+        self._spawn(self.dispatch_utterance(text[:MAX_VIEWER_TEXT], hands_free))
 
-    async def dispatch_utterance(self, text: str) -> None:
-        """One utterance of the owner: to the addressed minds' voice modules, and said in the focus plot (marked
-        `via: voice` where the mark is kept, so the minds there do not hear it twice) [V-1]."""
+    async def dispatch_utterance(self, text: str, hands_free: bool = False) -> None:
+        """One utterance of the owner: to the voice modules of the minds it is for ([V-5]: those it names, else the
+        mind in a conversation, else with push-to-talk the primary mind, else nobody), and said in the focus plot
+        (marked `via: voice` where the mark is kept, so the minds there do not hear it twice) [V-1]."""
         entry = {"type": "heard", "text": text, "from": self.owner_name, "plot": list(self.focus)}
         self._broadcast(entry)
         self.transcript.append({**entry, "ts": self.clock.now()})
+        named = self._named_minds(text, strict=hands_free)
+        host = getattr(self.primary(), "me", None)
+        routed = self.attention.route(addressed=[n for m in named if isinstance(n := getattr(m, "me", None), str)],
+                                      host=host if isinstance(host, str) else None, hands_free=hands_free)  # fmt: skip
+        minds = [self._minds[n] for n in routed if n in self._minds]
+        default = None if named else list(minds)  # naming nobody: the line is for whom attention chose
         if not self.voices:  # no voice module: still let the owner be heard, as speech in the plot
-            await self._say(text)
+            await self._say(text, minds=default, strict=hands_free)
             return
         async with self._lock:
             if self._viewers and (self._present is None or self._present[1] != self.focus):
@@ -1329,9 +1389,8 @@ class Gateway:
         present = self._present
         here_now = present is not None and present[1] == self.focus
         marked = here_now and self._present_window
-        to = self._to(text, self.focus) if here_now else None
+        to = self._to(text, self.focus, default, hands_free) if here_now else None
         here = self._views.get(self.focus)
-        minds = self._addressed_minds(text)
         by_key = self._mind_by_key()
         for key in to or ():  # a mind the say is addressed to ignores it when marked: it must get the voice
             env = by_key.get(key)
@@ -1341,8 +1400,42 @@ class Gateway:
             voice = self.voices.get(getattr(env, "me", ""))
             # where the mark is stripped (someone else's plot) a mind present there hears the say instead
             if voice is not None and (marked or here is None or getattr(env, "key", None) not in here.presences):
-                voice.utterance(text, addressed=True)
-        await self._say(text, via_voice=marked, to=to)
+                take_note = getattr(env, "take_note", None)  # a line of hers the owner just talked over [V-6]
+                voice.utterance(text, addressed=True, note=take_note() if callable(take_note) else None)
+        await self._say(text, via_voice=marked, to=to, minds=default, strict=hands_free)
+
+    async def barge_in(self, agent: str | None = None) -> str | None:
+        """The owner started talking over a line being played (hands-free, wearing headphones) [V-6]. `agent` is the
+        character the viewer was playing (as the browser names it): its last line is cut up to BARGE_IN_SLACK_S after
+        its floor window (the viewer plays behind the plot server); without it, the line whose floor window holds the
+        present. Only lines of the house's minds are cut: every viewer is told (`speech_cut`), the mind stops
+        speaking and is told with the next owner speech that reaches it, and its plot server gives the rest of the
+        floor back (unless someone queued behind it) and drops the mind's lines still waiting for the floor there.
+        Returns the mind that was cut off, if any."""
+        now = self.clock.now()
+        if agent is not None:
+            line = self._lines.get(agent)
+            if line is None or not line.start <= now < line.until + BARGE_IN_SLACK_S:
+                return None
+        else:
+            line = self._on_air
+            if line is None or not line.start <= now < line.until:
+                return None
+        if self._lines.get(line.agent) is line:
+            del self._lines[line.agent]
+        if self._on_air is line:
+            self._on_air = None
+        self._broadcast({"type": "speech_cut", "plot": list(line.plot), "agent": line.agent})
+        cut_off = getattr(self._minds.get(line.mind), "cut_off", None)
+        if callable(cut_off):
+            cut_off(line.text)  # no longer speaking; the note for the next owner speech
+        ep = self._endpoints.get(line.endpoint) if line.endpoint else None
+        if ep is not None and ep.client is not None:
+            try:
+                await ep.client.cut(line.plot, line.key)
+            except PlotError as e:  # the viewers stopped it anyway; only the floor is not given back
+                log.info("the plot server did not cut %s's line: %s", line.mind, e)
+        return line.mind
 
     # ---- vision ---------------------------------------------------------------------------------------
     def frame(self, kind: str, source: str, image: str) -> bool:
@@ -1505,7 +1598,11 @@ class Gateway:
         if kind == "user_say" and isinstance(msg.get("text"), str):
             self._spawn(self.user_say(msg["text"], viewer))  # a guest's line may wait for the floor
         elif kind == "voice" and isinstance(msg.get("text"), str):
-            await self.voice(msg["text"])
+            await self.voice(msg["text"], mode="handsfree" if msg.get("mode") == "handsfree" else "ptt")
+        elif kind == "barge_in":
+            agent = msg.get("agent")
+            mine = {fingerprint(k) for k in self._mind_by_key()}
+            self._spawn(self.barge_in(agent if isinstance(agent, str) and agent in mine else None))
         elif kind == "audio_on":
             viewer.audio = bool(msg.get("enabled"))
         elif kind in ("glance", "watch_frame") and isinstance(msg.get("image"), str):

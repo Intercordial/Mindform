@@ -1,11 +1,13 @@
 """Voice environment: the owner talking to the minds through a microphone.
 
 A functor over the house's `Gateway` (the owner's window): the Gateway merges
-recognized speech segments into utterances (rx.Coalescer) and hands each
-utterance to the addressed mind's voice module (or the primary mind's), which
-pushes it as a `voice.utterance` perception. Speech output is the Xirang
-environment's job: `xirang__say` is synthesized with this mind's voice whenever
-a viewer has audio on.
+recognized speech segments into utterances (rx.Coalescer), decides whom each one
+is for (attention.py: the minds named, the one in an ongoing conversation, or
+with push-to-talk the primary mind) and hands it to that mind's voice module,
+which pushes it as a `voice.utterance` perception; what is not for it reaches it
+through the plot as overheard speech. Speech output is the Xirang environment's
+job: `xirang__say` is synthesized with this mind's voice whenever a viewer has
+audio on.
 """
 
 from __future__ import annotations
@@ -55,8 +57,12 @@ class VoiceEnv(Env):
         if self.gateway.voices.get(self.agent_id) is self:  # a successor started by hot-plug stays registered
             del self.gateway.voices[self.agent_id]
 
-    def utterance(self, text: str, addressed: bool) -> None:
+    def utterance(self, text: str, addressed: bool, note: str | None = None) -> None:
+        """Something the owner said to this mind; `note` is a remark shown with it (e.g. that the mind's own line
+        was just cut off by the owner talking, [V-6])."""
         if self.ctx is None or not addressed:
             return
-        self.emit("utterance", "speech", {"text": text, "sender": "owner", "sender_name": self.gateway.owner_name},
-                  trust=Trust.OWNER, modality=Modality.AUDIO)  # fmt: skip
+        payload = {"text": text, "sender": "owner", "sender_name": self.gateway.owner_name}
+        if note:
+            payload["note_for_mind"] = note
+        self.emit("utterance", "speech", payload, trust=Trust.OWNER, modality=Modality.AUDIO)

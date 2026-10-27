@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from mindform.env.base import ActionResult, ActionSpec, Env, EnvContext, Interface, Requirement
+from mindform.env.base import ActionResult, ActionSpec, Env, EnvContext, Interface, Requirement, SegmentDecl
 from mindform.module import Module, Signature, bound_members, check_name, reserved_kind
 from mindform.perception import StreamSpec
 
@@ -172,6 +172,7 @@ class Composite:
             _check_reserved(m.name, m.kind)
             names[m.name] = m
         self.modules: list[Module] = list(names.values())
+        self.segments()  # segment names must be unique within each module
         self.binds: Binds = dict(binds or {})
         bindings = resolve(self.modules, self.binds)
         self._check_deps(bindings)
@@ -308,6 +309,17 @@ class Composite:
 
     def observe(self) -> list[tuple[str, str]]:
         return [(m.name, t) for m in self.envs() if (t := m.observe())]
+
+    def segments(self) -> dict[str, tuple[Env, SegmentDecl]]:
+        """Context segments the environments offer: "module/segment" -> (module, declaration), sorted by key."""
+        out: dict[str, tuple[Env, SegmentDecl]] = {}
+        for m in self.envs():
+            for d in m.segments():
+                q = f"{m.name}/{d.name}"
+                if q in out:
+                    raise CompositionError(f"segment name conflict: {q}")
+                out[q] = (m, d)
+        return dict(sorted(out.items()))
 
     # ---- lifecycle -------------------------------------------------------------
     async def start(self, make_ctx: Any) -> None:

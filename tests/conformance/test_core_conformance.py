@@ -8,7 +8,7 @@ import pytest
 from mindform.assembly import build_mind
 from mindform.budget import BudgetExceeded, Ledger
 from mindform.clock import Clock, ScaledClock
-from mindform.env.base import ActionSpec, Env, EnvContext, schema
+from mindform.env.base import ActionResult, ActionSpec, Env, ModuleContext, schema
 from mindform.env.compose import compose
 from mindform.env.time import TimeEnv
 from mindform.env.user import QueueFrontend, UserEnv
@@ -18,13 +18,14 @@ from mindform.llm.base import LLMParams, Segment, Tier
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import Decision
 from mindform.ontology import Ontology, OntologyError, birth
+from mindform.organizer import render_episode
 from mindform.perception import Perception, StreamSpec, Trust
 
 from ..conftest import TESTDATA
 
 
 def _ctx(tmp_path, emit=lambda p: None, clock=None):
-    return EnvContext(mind="t", emit=emit, clock=clock or Clock(), state_dir=tmp_path)
+    return ModuleContext(mind="t", emit=emit, clock=clock or Clock(), state_dir=tmp_path)
 
 
 async def _wait(cond, timeout=5.0):
@@ -95,8 +96,8 @@ async def test_non_waking_stream_is_delivered_with_next_wake(home, journal, ledg
     seen = []
 
     def policy(req):
-        if not req.turns:
-            seen.append(req.segments[-1].content)
+        if req.first_step:
+            seen.append(req.latest("perceptions").content)
         return FakeReply()
 
     be = FakeBackend(policy)
@@ -140,7 +141,7 @@ async def test_drops_are_reported_not_silent(home, journal, ledger):
 @pytest.mark.spec("E-5")
 async def test_mind_runs_with_a_reduced_environment(home, journal, ledger):
     def policy(req):
-        return FakeReply() if req.turns else FakeReply(calls=[("user__say", {"text": "ok"})])
+        return FakeReply() if not req.first_step else FakeReply(calls=[("user__say", {"text": "ok"})])
 
     mind, fe, be = _mind(home, journal, ledger, policy=policy, without=["self"])
     assert [m.name for m in mind.env.modules] == ["time", "user"]
@@ -178,7 +179,7 @@ async def test_handler_crash_becomes_error_result(journal):
             return [ActionSpec("go", "explode", schema({}), explode)]
 
     env = compose(Boom())
-    be = FakeBackend(lambda req: FakeReply() if req.turns else FakeReply(calls=[("boom__go", {})]))
+    be = FakeBackend(lambda req: FakeReply() if not req.first_step else FakeReply(calls=[("boom__go", {})]))
     out = await run_wake(
         backend=be,
         segments=[Segment(Tier.DYNAMIC, "p", "x")],
@@ -241,7 +242,7 @@ async def test_soul_edit_is_visible_at_the_next_wake(home, journal, ledger):
     seen = []
 
     def policy(req):
-        if not req.turns:
+        if req.first_step:
             seen.append("\n".join(s.content for s in req.segments))
         return FakeReply()
 
@@ -320,8 +321,11 @@ async def test_transcript_is_append_only_within_a_wake(journal):
 
 
 @pytest.mark.spec("H-4")
-async def test_plain_text_is_monologue_not_speech(home, journal, ledger):
-    mind, fe, be = _mind(home, journal, ledger, policy=lambda req: FakeReply(text="我在心里想想就好"))
+async def test_thinking_is_the_monologue_and_plain_text_goes_nowhere(home, journal, ledger):
+    policy = lambda req: FakeReply(text="我在心里想想就好", thinking="主人只是打个招呼，不必回应")  # noqa: E731
+    mind, fe, be = _mind(home, journal, ledger, policy=policy)
+    events = []
+    mind.events.subscribe(lambda ev: events.append((ev["type"], ev.get("data"))))
     await mind.start()
     try:
         await _wait(lambda: fe._on_message is not None)
@@ -329,33 +333,110 @@ async def test_plain_text_is_monologue_not_speech(home, journal, ledger):
         await _wait(lambda: mind.wakes == 1)
     finally:
         await mind.stop()
-    assert fe.said == []
-    assert mind.history.recent(1)[0]["thoughts"] == ["我在心里想想就好"]
+    assert fe.said == []  # plain text is delivered to no one
+    ep = mind.history.recent(1)[0]
+    assert ep["thoughts"] == ["主人只是打个招呼，不必回应"]  # the monologue is the thinking
+    assert ep["texts"] == ["我在心里想想就好"]  # plain text is only logged
+    assert ("thought", "主人只是打个招呼，不必回应") in events and ("text", "我在心里想想就好") in events
+    assert "I thought: 主人只是打个招呼" in render_episode(ep, mind.clock)
+    old = {**ep, "thoughts": ["an old plain-text thought"]}  # episodes from before R1 still render
+    assert "I thought: an old plain-text thought" in render_episode(old, mind.clock)
 
 
-@pytest.mark.spec("H-5")
-async def test_step_limit_ends_the_wake(journal):
-    class T(Env):
-        name = "t"
+class Repeat(Env):
+    name = "t"
 
-        def actions(self):
-            return [ActionSpec("a", "a", schema({}), lambda args: "again")]
+    def __init__(self, fail=False, vary=False):
+        super().__init__()
+        self.fail, self.vary, self.n = fail, vary, 0
 
-    env = compose(T())
-    be = FakeBackend(lambda req: FakeReply(calls=[("t__a", {})]))
+    def actions(self):
+        async def a(args):
+            self.n += 1
+            if self.fail:
+                return ActionResult(f"failed #{self.n}", is_error=True)
+            return f"result {self.n}" if self.vary else "again"
+
+        return [ActionSpec("a", "a", schema({}), a)]
+
+
+async def _loop(journal, module, steps=None, **kw):
+    """A model that calls t.a every step (for `steps` steps, then stops; forever if None)."""
+    be = FakeBackend(lambda req: FakeReply(calls=[("t__a", {})] if steps is None or len(req.turns) < 2 * steps else []))
     out = await run_wake(
         backend=be,
         segments=[Segment(Tier.DYNAMIC, "p", "x")],
         tools=[],
-        act=env.act,
+        act=compose(module).act,
         params=LLMParams(),
         journal=journal,
         ledger=None,
         wake_id="w",
         mind="t",
-        max_steps=4,
+        **kw,
     )
-    assert out.steps == 4 and "step limit" in out.error and len(be.requests) == 4
+    return out, be
+
+
+@pytest.mark.spec("H-5")
+async def test_no_fixed_step_limit_by_default(journal):
+    out, be = await _loop(journal, Repeat(vary=True), steps=30)
+    assert out.error is None and out.steps == 31  # 30 steps with tools, then the model stops
+
+
+@pytest.mark.spec("H-5")
+async def test_an_operator_step_limit_still_applies(journal):
+    out, be = await _loop(journal, Repeat(vary=True), max_steps=4)
+    assert out.steps == 4 and out.error == "step limit (4) reached" and len(be.requests) == 4
+
+
+@pytest.mark.spec("H-5")
+async def test_the_activation_budget_is_checked_before_every_call_after_the_first(journal):
+    be = FakeBackend(lambda req: FakeReply(calls=[("t__a", {})], cost_usd=0.04))
+    out = await run_wake(
+        backend=be,
+        segments=[Segment(Tier.DYNAMIC, "p", "x")],
+        tools=[],
+        act=compose(Repeat(vary=True)).act,
+        params=LLMParams(),
+        journal=journal,
+        ledger=None,
+        wake_id="w",
+        mind="t",
+        budget_usd=0.1,
+    )
+    assert out.error == "activation budget ($0.1) reached" and out.steps == 3 and abs(out.cost_usd - 0.12) < 1e-9
+    assert not out.budget_exceeded  # not the global budget: the mind is not paused
+    first = await run_wake(
+        backend=FakeBackend(lambda req: FakeReply()),
+        segments=[Segment(Tier.DYNAMIC, "p", "x")],
+        tools=[],
+        params=LLMParams(),
+        journal=journal,
+        ledger=None,
+        wake_id="w",
+        mind="t",
+        budget_usd=0.0,
+    )
+    assert first.steps == 1 and first.error is None  # the first call is always made
+
+
+@pytest.mark.spec("H-5")
+async def test_the_same_actions_with_the_same_results_three_times_stop(journal):
+    module = Repeat()
+    out, be = await _loop(journal, module)
+    assert out.error == "stopped: the same actions with the same results three times in a row"
+    assert out.steps == 3 and module.n == 3
+    varying = Repeat(vary=True)  # the same calls with changing results are progress, not a loop
+    out, _ = await _loop(journal, varying, steps=5)
+    assert out.error is None and varying.n == 5
+
+
+@pytest.mark.spec("H-5")
+async def test_six_failed_steps_in_a_row_stop(journal):
+    module = Repeat(fail=True)  # the error text changes every time, so the repetition guard does not fire
+    out, _ = await _loop(journal, module)
+    assert out.error == "stopped: six steps in a row failed" and out.steps == 6 and module.n == 6
 
 
 @pytest.mark.spec("H-6")

@@ -464,6 +464,10 @@ class PlotClient:
     async def status(self, plot: Sequence[int], status: str) -> dict:
         return await self.request("status", plot=list(plot), status=status)
 
+    async def cut(self, plot: Sequence[int], key: str) -> bool:
+        """Barge-in [V-6]: cut off the last line of an agent this client's key operates. Whether it was cut."""
+        return (await self.request("cut", plot=list(plot), key=key)).get("cut") is True
+
     async def upload(
         self, package: str, manifest: dict[str, Any], files: Mapping[str, bytes], *, plot: Sequence[int]
     ) -> None:

@@ -348,6 +348,41 @@ async def test_the_owners_words_wake_the_mind_they_address(w, make):  # W-2
     assert len(b.on("speech")) == 2
 
 
+@pytest.mark.spec("V-5")
+async def test_owner_speech_is_for_the_minds_its_to_names(w, make):
+    """The owner's window decided whom its line is for (attention): with `to`, the mind's own name in the text does
+    not make it addressed, and a `to` that names nobody of the house is overheard even by the main mind."""
+    gateway = FakeGateway()
+    b = await make(gateway=gateway, main=lambda: True, aliases=("空",))
+    yui = await entered(w, w.minds["yui"], HOUSE, at="sofa")
+    owner = await w.connect(w.owner, name=OWNER_NAME)
+    await owner.client.enter(HOUSE, window=True)
+    await owner.client.act("say", HOUSE, text="未来几天会下雨吗", duration_ms=1800, to=[])  # hands-free, to nobody
+    await until(lambda: b.on("overheard", Trust.OWNER))
+    await owner.client.act("say", HOUSE, text="未来几天呢", duration_ms=1800)  # no `to`: by name, else the main mind
+    assert (await until(lambda: b.on("speech", Trust.OWNER)))[0].text == "未来几天呢"
+
+    def yui_said() -> list[str]:
+        return [p.stream for p in b.on(trust=Trust.KNOWN) if p.kind == "speech"]
+
+    for i in range(5):  # Yui talks to her until the cooldown holds
+        await yui.client.act("say", HOUSE, text=f"Sora, look {i}", duration_ms=1800)
+        await until(lambda n=i + 1: len(yui_said()) == n)
+        await floor_free(w)
+    assert yui_said()[-1] == "overheard"
+    await owner.client.act("say", HOUSE, text="自言自语", duration_ms=1800, to=[])
+    await until(lambda: len(b.on("overheard", Trust.OWNER)) == 2)
+    await yui.client.act("say", HOUSE, text="Sora, again", duration_ms=1800)
+    await until(lambda: len(yui_said()) == 6)
+    assert yui_said()[-1] == "overheard"  # owner speech to nobody does not reset it
+    await floor_free(w)
+    await owner.client.act("say", HOUSE, text="Yui, 你好", duration_ms=1800, to=[yui.key])
+    await until(lambda: len(b.on("overheard", Trust.OWNER)) == 3)
+    await yui.client.act("say", HOUSE, text="Sora, and now?", duration_ms=1800)
+    await until(lambda: len(yui_said()) == 7)
+    assert yui_said()[-1] == "speech"  # the owner talking to her contact resets it
+
+
 async def test_a_voice_line_is_not_delivered_twice(w, make):
     gateway = FakeGateway()
     b = await make(gateway=gateway)

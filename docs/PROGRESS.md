@@ -24,6 +24,28 @@
 - 种子 `docs/SPEC-SEED/Module.md`，设计 `docs/design/M8.md`，报告 `docs/reports/M8.md`。
 - 真实验收 ALL PASS（$0.0463）。
 
+## R1 运行时：已合入 main（2026-10-27，分支 `r1-into-main` 上的合并提交，`r1-m8` → main）
+
+- 设计：`docs/design/R1.md`（移植到 M8 见 §12.1，搬到 Gateway 见 §8.4.1）；报告：`docs/reports/R1.md`；决定：`docs/DECISIONS.md` 2026-10-26/27 的 R1 各条，以及"R1 合入 main"。
+- 内容：
+  - 对话会话（跨唤醒复用上下文，按策略重组，长度触发前 flush）；
+  - 可打断的激活与后台让出；
+  - 用保护条件代替步数上限；
+  - 思维即独白；
+  - 内核提供 `context@1`；
+  - 模块上下文段（`module:<m>/<s>`）；
+  - 免提注意力与打断（假设戴耳机）。
+- M7 第 3 波删掉了 `World`，R1 在 `world.py` / `env/world.py` 里的改动搬到了：
+  - 注意力：`Gateway.attention`，`Gateway.dispatch_utterance(text, hands_free)`、`voice(text, mode)`、`user_say`、`_on_said`（`spoke`）；`user_say(..., to=)` 变成 `Gateway._to(text, plot, minds, strict)`；
+  - 名字匹配：`Gateway._calls` / `_addressed(strict)` / `_named_minds(strict)`，心智体一侧 `XirangEnv._named`、`_addressees`；
+  - 打断：`Gateway.barge_in`（`_lines` / `_on_air` 在 say 广播之后登记），地块服务器新的会话请求 `cut`（`PlotServer._rq_cut`，只有 operator 能发；排队的话返回 `speech_cut`），`PlotClient.cut`；
+  - 被打断的提示：`XirangEnv.cut_off` / `take_note`（格式在 `attention.interrupted_note`），由语音模块或 `_on_said` 带给心智体；
+  - 主人的 say 带 `to` 时心智体只看 `to`；`to: []` 表示对谁都不说。
+- 验收：`scripts/accept_r1.py` fake 10/10（第 10 项改用 house 的 Gateway）；`accept_m0`…`m6`、`accept_m8` fake 全部通过；网页类型检查、构建和单元测试通过。
+- 已知问题：别的 house 的观看者收不到 `speech_cut`（地块服务器不推送打断）；地块服务器不支持 `cut` 时，观看者照样停下，但发言权不归还。
+- `XirangEnv` 如果想在换地块后让对话重新组织，可选依赖 `context@1`（`NEEDS_CONTEXT` + `ask_reorganize`），还没做。
+- 需要主人做的：按 R1.md §9 更新宪章的措辞（宪章由主人手写）。
+
 ## 上一个状态：M6 完成（2026-10-26），已交付
 
 - M0–M5：2026-10-25 交付，报告在 `docs/reports/`，总结在 `docs/reports/FINAL.md`。

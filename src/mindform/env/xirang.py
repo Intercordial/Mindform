@@ -22,6 +22,11 @@ mind (identity.sign_request), and the outcome arrives on the `land` stream. Land
 
 The mind's activity is mirrored into the plot through `kernel.events` [W-3]: its status, and its computer use at
 home (walk to the desk, then `use computer show`, the same script anyone's use runs).
+
+Owner speech is for the minds its `to` names: the owner's window decided (attention, [V-5]); a say of the owner
+without `to` is for the minds it names, else the main mind. When the owner talks over the mind's line, the window
+cuts it (`cut_off`, [V-6]): the mind stops speaking, its waiting lines are not said, and the next owner speech that
+reaches it carries a note (`take_note`).
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from mindform import music
+from mindform.attention import INTERRUPTED_NOTE_S, called, interrupted_note
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Module, Requirement, schema
 from mindform.env.compose import CompositionError
 from mindform.identity import SignatureDenied, fingerprint, mind_initiated
@@ -286,6 +292,8 @@ class XirangEnv(Env):
         self._expression = "neutral"
         self.mind_status = "idle"
         self._speech_end: asyncio.Task | None = None
+        self._interrupted: tuple[str, float] | None = None  # (the line the owner talked over, when) [V-6]
+        self._cuts = 0  # lines cut off so far
         self._screen: tuple[str, str] | None = None  # the newest computer use to show
         self._screen_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
@@ -946,8 +954,8 @@ class XirangEnv(Env):
         return reg.state.agent_operator(key, self._now()) if reg is not None and reg.state is not None else None
 
     def _named(self, text: str) -> bool:
-        low = text.lower()
-        return any(n and n.lower() in low for n in (self.me, self.display, *self.aliases))
+        """Is the mind called by name in `text` (Latin names as whole words, [V-5])?"""
+        return called(text, self.display, (self.me, *self.aliases))
 
     def _is_main(self) -> bool:
         if self._main is None:
@@ -1198,17 +1206,22 @@ class XirangEnv(Env):
         area = msg.get("area")
         if area is not None and area != self.area:
             return
-        text, to = str(action["text"]), action.get("to") or []
+        text, to = str(action["text"]), action.get("to")
         trust = self._key_trust(key)
-        named = self._named(text)
-        addressed = self.key in to or named
+        note = None
         if trust == Trust.OWNER:
-            self._wakes.clear()  # the owner speaking resets the cooldown between minds
-            if not to and not named and self._is_main():
-                addressed = True
+            # the owner's window says whom its line is for (attention, [V-5]): hands-free, a line that merely
+            # contains the mind's name ("未来几天") is not for it; a line without `to` is for whom it names, else the
+            # main mind
+            addressed = self.key in to if to is not None else self._named(text) or self._is_main()
+            if to is None or any(k == self.key or k in self.known for k in to):
+                self._wakes.clear()  # the owner talking to the minds resets the cooldown between them
             extra = msg.get("extra") if isinstance(msg.get("extra"), dict) else {}
             if extra.get("via") == "voice" and addressed and self._has_voice():
                 return  # the voice environment delivered it already
+            note = self.take_note()
+        else:
+            addressed = self.key in (to or []) or self._named(text)
         stream = "speech" if addressed else "overheard"
         if addressed and trust == Trust.KNOWN and not self._may_wake():
             stream = "overheard"
@@ -1217,6 +1230,8 @@ class XirangEnv(Env):
                                    **self._sender(key, presence)}  # fmt: skip
         if action.get("tone"):
             payload["tone"] = action["tone"]
+        if note:
+            payload["note_for_mind"] = note
         if trust == Trust.STRANGER:
             claimed = payload.get("claimed_name", "")
             lines = self._stranger_lines.setdefault(view.plot, deque(maxlen=STRANGER_LINES))
@@ -1408,6 +1423,24 @@ class XirangEnv(Env):
         await self._send_status("speaking")
         await self.ctx.clock.sleep(seconds)
         await self._send_status(self.mind_status)
+
+    def cut_off(self, line: str) -> None:
+        """The owner talked over `line`, the mind's last line, and the owner's window cut it (barge-in, [V-6]): no
+        longer speaking; the next owner speech that reaches the mind says so (`take_note`)."""
+        if self.ctx is None or self._stopping:
+            return
+        self._cuts += 1
+        self._interrupted = (line, self.ctx.clock.now())
+        if self._speech_end is not None and not self._speech_end.done():
+            self._speech_end.cancel()
+        self._spawn(self._send_status(self.mind_status))
+
+    def take_note(self) -> str | None:
+        """Once: the note for owner speech reaching the mind within INTERRUPTED_NOTE_S of a cut [V-6]."""
+        cut, self._interrupted = self._interrupted, None
+        if cut is None or self.ctx is None or self.ctx.clock.now() - cut[1] > INTERRUPTED_NOTE_S:
+            return None
+        return interrupted_note(cut[0])
 
     # ---- context ---------------------------------------------------------------------------------------
     def _current(self) -> PlotView | None:
@@ -1612,6 +1645,8 @@ class XirangEnv(Env):
         text, quoted as third-party data (a stranger's server could word it as an order) [X-42]."""
         if isinstance(e, PlotError):
             code = _code(e.code)
+            if code == "speech_cut":  # (only the mind's operator, the owner, cuts its lines)
+                return "not said: your owner started talking while you were speaking, so you stopped"
             hint = {"rate_limited": " (too fast: wait a moment)", "floor_busy": " (wait until the others finish)",
                     "unavailable": " (the connection to the plot server was lost)",
                     "timeout": " (no answer in time)"}.get(code, "")  # fmt: skip
@@ -1751,9 +1786,11 @@ class XirangEnv(Env):
                 extra["audio"], duration = spoken[0], int(spoken[1])
         duration = max(protocol.MIN_DURATION_MS, min(int(duration), protocol.max_duration_ms(text)))
         to = self._addressees(view, text)
+        cuts = self._cuts
         reply = await client.act("say", view.plot, extra=extra or None, text=text, duration_ms=duration,
                                  to=to or None, tone=tone)  # fmt: skip
-        self._speaking(duration)
+        if self._cuts == cuts:  # (the owner may cut a line off before its reply arrives)
+            self._speaking(duration)
         heard_by = reply.get("heard_by")
         heard = [self._name_of(k) for k in (heard_by if isinstance(heard_by, list) else []) if isinstance(k, str)]
         if len(heard) > 12:  # (at most what the plot holds; a server's list is not repeated at any length)
@@ -1765,8 +1802,7 @@ class XirangEnv(Env):
         return f"said (heard by {', '.join(heard) or 'nobody nearby'}{named})"
 
     def _addressees(self, view: PlotView, text: str) -> list[str]:
-        """The keys of the people in your area that the text names."""
-        low = text.lower()
+        """The keys of the people in your area that the text names (Latin names as whole words, [V-5])."""
         reverse = {display: name for name, display in self.contacts.items()}
         out = []
         for key, p in sorted(view.presences.items()):
@@ -1777,7 +1813,7 @@ class XirangEnv(Env):
                 names |= {self.known[key], reverse.get(self.known[key], "")}
             if key == self.owner_key:
                 names.add(self.owner_name)
-            if any(len(n) >= 2 and n.lower() in low for n in names):
+            if any(len(n) >= 2 and called(text, n) for n in names):
                 out.append(key)
         return out[: protocol.MAX_TO]
 

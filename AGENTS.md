@@ -3,10 +3,10 @@
 Mindform is a specification plus a reference implementation for persistent LLM
 "minds" (心智体): an internal layer (ontology files, a data-driven context
 organizer, a self-written tool loop over replaceable LLM backends), an external
-layer (composable environment modules that push perceptions and expose
-actions), and an interaction layer (a three.js world view and a desktop pet).
-The demo embodies Sora Amano and partner characters (the character license Character
-License, non-commercial fan work).
+layer (composable modules that push perceptions and expose actions), and an
+interaction layer (a three.js world view and a desktop pet). The demo embodies
+Sora Amano and partner characters (the characters' license, non-commercial
+fan work).
 
 Spec seeds (the user's own documents the spec grows from: product intent, Xirang, XR support, art style):
 `docs/SPEC-SEED/`, starting with `docs/SPEC-SEED/PRODUCT.md`. The normative spec in `spec/` wins where they
@@ -19,8 +19,8 @@ spec/                 normative spec; every [X-n] statement has a conformance te
 src/mindform/
   rx.py               asyncio reactive core (overflow buffers, streams, Coalescer)
   perception.py       Perception, Trust, Modality, StreamSpec
-  env/                environment modules:
-    base.py compose.py   Env, ActionSpec, EnvContext; parallel composition and functor dependencies
+  env/                modules (the package keeps its name `env/` until M7 lands):
+    base.py compose.py   Module, ActionSpec, ModuleContext (legacy aliases Env, EnvContext); parallel composition and functor dependencies
     time.py user.py self.py   heartbeat/alarms; owner chat (CLI); the mind's own files
     identity.py social.py     key capabilities (Signer handles); signed+encrypted messaging via the relay
     computer.py               Docker sandbox (all file ops inside the container)
@@ -31,7 +31,7 @@ src/mindform/
   organizer.py        context organizer (policy = ontology/organizer.toml)
   harness.py          tool-calling loop of one wake
   codec.py schema_check.py  action encodings (native tools / one "meta" call tool) and the shared schema checker
-  genome.py           the mind-changeable, versioned design (envs, tunables, codec, organizer); kernel bounds
+  genome.py           the mind-changeable, versioned design (modules, tunables, codec, organizer); kernel bounds
   music.py            melody notation for world.play
   mind.py             trust gate, inbox, wake scheduling, episodes, hot-plug at wake boundaries
   llm/                backends: fake (tests), anthropic, deepseek; pricing
@@ -75,7 +75,7 @@ cd web && npm install && npm run build   # world view
 
 - Python 3.12, asyncio only (no threads except to wrap blocking SDKs), type hints, small modules, KISS.
   Code, comments, README and spec in English; design docs, decisions and reports may be in Chinese.
-- Environments never call `time.time()` / `asyncio.sleep` directly: use `ctx.clock` (tests use `ScaledClock`).
+- Modules never call `time.time()` / `asyncio.sleep` directly: use `ctx.clock` (tests use `ScaledClock`).
 - Anything that ends up in a stable/semi segment must be deterministic (no timestamps, ids, unordered sets;
   `json.dumps(..., sort_keys=True)`); tools are sorted by name.
 - Within a wake the transcript is append-only; assistant turns are replayed verbatim (thinking blocks).
