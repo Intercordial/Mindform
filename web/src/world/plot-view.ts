@@ -876,12 +876,16 @@ export class PlotView {
   }
 
   private applyMode(): void {
-    this.picks = null; // which areas are drawn may change
     const wide = this.wide > 0.02;
     this.group.visible = this.focus || wide;
     this.board.visible = this.map > 0.02;
     this.grounds.visible = wide;
-    for (const [area, b] of this.areas) b.group.visible = !this.site || wide || this.siteAreas.has(area);
+    for (const [area, b] of this.areas) {
+      const shown = !this.site || wide || this.siteAreas.has(area);
+      // the pick list holds the areas drawn: built again only when that changes (not every frame of an ease)
+      if (b.group.visible !== shown) this.picks = null;
+      b.group.visible = shown;
+    }
     if (!this.focus) for (const l of this.labels) l.sprite.visible = false;
   }
 

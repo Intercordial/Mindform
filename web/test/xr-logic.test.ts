@@ -3,7 +3,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { XRPoseMsg } from '../src/protocol.ts';
-import { FACING, FacingHistory, FacingTracker, POSE, PosePump, WaveTracker, angleDiff, round2, type PoseSample } from '../src/xr/logic.ts';
+import {
+  FACING,
+  FacingHistory,
+  FacingTracker,
+  POINT_GAP_MS,
+  POSE,
+  PointGate,
+  PosePump,
+  WaveTracker,
+  angleDiff,
+  mergeRecent,
+  overlapsHold,
+  round2,
+  type PoseSample,
+} from '../src/xr/logic.ts';
 
 const DEG = Math.PI / 180;
 
@@ -89,6 +103,58 @@ test('the facing history adds up repeated faces and forgets beyond its window', 
 });
 
 const sample = (x: number, yaw = 0, facing: string | null = null, plot: [number, number] = [0, 0]): PoseSample => ({ plot, pos: [x, 1.6, 64], yaw, facing });
+
+test('hands-free, a pinch claims only the phrases that overlapped its hold', () => {
+  // held from 1000 to 3000
+  assert.equal(overlapsHold(1500, 2500, 1000, 3000), true); // said while held
+  assert.equal(overlapsHold(500, 1800, 1000, 3000), true); // begun before the pinch, still going when it began
+  assert.equal(overlapsHold(2800, 4200, 1000, 3000), true); // begun before the release
+  assert.equal(overlapsHold(3000, 3500, 1000, 3000), true); // (the bounds count)
+  assert.equal(overlapsHold(500, 1000, 1000, 3000), true);
+  // begun after the release (review: pinch Sora, release, turn to Yui and speak: not Sora's)
+  assert.equal(overlapsHold(7000, 8200, 1000, 3000), false);
+  assert.equal(overlapsHold(3001, 3500, 1000, 3000), false);
+  // over before the pinch began (its final may still arrive during the hold)
+  assert.equal(overlapsHold(200, 900, 1000, 3000), false);
+  // still held: anything still going after the pinch began
+  assert.equal(overlapsHold(9000, 9500, 1000, null), true);
+  assert.equal(overlapsHold(200, 900, 1000, null), false);
+});
+
+test('one point per tap: a quick repeat on the same target is dropped, another target is not', () => {
+  const g = new PointGate();
+  assert.equal(g.pass(0, '0,0:lanterns'), true);
+  assert.equal(g.pass(200, '0,0:koto'), true); // review: the lanterns, then the koto 200 ms later
+  assert.equal(g.pass(300, '0,0:koto'), false);
+  assert.equal(g.pass(200 + POINT_GAP_MS, '0,0:koto'), true);
+  assert.equal(g.pass(250 + POINT_GAP_MS, '0,0:lanterns'), true);
+  // the same element id in another plot is another target
+  assert.equal(g.pass(260 + POINT_GAP_MS, '1,0:lanterns'), true);
+});
+
+test('the notebook keeps what was said while disconnected when a snapshot comes', () => {
+  type Line = { text: string; key?: string };
+  const say = (i: number): Line => ({ text: `line ${i}`, key: `say|sora|line ${i}` });
+  const texts = (l: Line[]) => l.map((e) => e.text.replace('line ', ''));
+  const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => say(a + i));
+  // shown 1..8 live; the snapshot has 3..10 (9 and 10 said while disconnected): appended, the last 8 kept
+  assert.deepEqual(texts(mergeRecent(range(1, 8), range(3, 10), 8)), ['3', '4', '5', '6', '7', '8', '9', '10']);
+  // nothing new: unchanged
+  assert.deepEqual(texts(mergeRecent(range(1, 8), range(1, 8), 8)), ['1', '2', '3', '4', '5', '6', '7', '8']);
+  // a few lines shown (and a note): the snapshot's older lines go before them, its newer ones after
+  const note: Line = { text: 'note' };
+  assert.deepEqual(texts(mergeRecent([note, say(7), say(8)], range(1, 10), 8)), ['4', '5', '6', 'note', '7', '8', '9', '10']);
+  // nothing keyed shown yet (the first snapshot): it is all older than the notes
+  assert.deepEqual(texts(mergeRecent([note], range(1, 3), 8)), ['1', '2', '3', 'note']);
+  assert.deepEqual(texts(mergeRecent([], range(1, 10), 8)), ['3', '4', '5', '6', '7', '8', '9', '10']);
+  // nothing to align on (disconnected longer than the snapshot reaches): all of it is newer
+  assert.deepEqual(texts(mergeRecent(range(1, 2), range(20, 23), 8)), ['1', '2', '20', '21', '22', '23']);
+  // the same words said again later (keys repeat): aligned on the last run of shown lines
+  const again = [say(1), say(2), say(1), say(2)];
+  assert.deepEqual(texts(mergeRecent(again, [...again, say(5)], 8)), ['1', '2', '1', '2', '5']);
+  // an empty snapshot keeps what is shown
+  assert.deepEqual(texts(mergeRecent(range(1, 3), [], 8)), ['1', '2', '3']);
+});
 
 test('xr_pose: rounded, plot-local, on change at most 4 per second, a keepalive every 5 s', () => {
   const sent: XRPoseMsg[] = [];

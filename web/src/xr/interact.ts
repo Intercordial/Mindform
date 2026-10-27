@@ -53,6 +53,8 @@ export class Interact implements XRModule {
   private readonly root = new THREE.Group();
   private readonly talkRing: THREE.Mesh;
   private talkAgent: string | null = null;
+  /** The pointer whose hold is the push-to-talk now (a second hand's pinch takes it over). */
+  private talkPointer: number | null = null;
   private readonly pulses = new Map<string, Pulse>();
   /** The same pulses as a list (iterated every frame). */
   private readonly pulseList: Pulse[] = [];
@@ -137,7 +139,7 @@ export class Interact implements XRModule {
         const h = this.holds.get(e.pointerId);
         if (!h) return;
         if (h.surface) h.surface.pointer(h.uv, 'cancel');
-        if (h.talking) this.stopTalk();
+        if (h.talking) this.stopTalk(h.pointerId);
         this.release(h);
         break;
       }
@@ -180,7 +182,7 @@ export class Interact implements XRModule {
     } else if (h.kind === 'agent') {
       if (!h.talking && e.holdMs >= HOLD_MS && hit.kind === 'agent' && hit.id === h.id && h.id) {
         h.talking = true;
-        this.startTalk(h.id);
+        this.startTalk(h.id, h.pointerId);
       }
     } else if (h.kind === 'floor') {
       this.aimFloor(h, e);
@@ -199,7 +201,7 @@ export class Interact implements XRModule {
         }
         break;
       case 'agent':
-        if (h.talking) this.stopTalk();
+        if (h.talking) this.stopTalk(h.pointerId);
         else if (e.holdMs < HOLD_MS && h.id && h.plot) this.ctx.presence.pointAt(h.plot, h.id);
         break;
       case 'object':
@@ -272,16 +274,19 @@ export class Interact implements XRModule {
     this.free.push(h);
   }
 
-  private startTalk(agentId: string): void {
+  private startTalk(agentId: string, pointerId: number): void {
     if (this.talkAgent) this.ctx.presence.endTalk();
     this.talkAgent = agentId;
+    this.talkPointer = pointerId;
     this.talkRing.visible = true;
     this.ctx.presence.beginTalk(agentId);
   }
 
-  private stopTalk(): void {
-    if (!this.talkAgent) return;
+  /** End the push-to-talk (only if `pointerId`'s hold is the one talking now; none given: whichever). */
+  private stopTalk(pointerId?: number): void {
+    if (!this.talkAgent || (pointerId !== undefined && pointerId !== this.talkPointer)) return;
     this.talkAgent = null;
+    this.talkPointer = null;
     this.talkRing.visible = false;
     this.ctx.presence.endTalk();
   }

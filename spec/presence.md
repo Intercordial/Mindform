@@ -19,11 +19,11 @@ of the plot's information that does), and "a place" is a zone of that area.
   `keep_all` buffer), as text without coordinates. Arrivals, area changes and
   its observation name the owner's area and the nearest place of that area
   (the owner is near it within 2 m, else a few metres from it), in the
-  holder's words only on the plots of the owner and of its minds (elsewhere by
-  their ids); the observation also gives a rounded distance (house minds in
-  the owner's area) and whom the owner faces. The module yields nothing
-  without the owner's window or without the mind's body in its plan, and
-  perceives nothing while that body is not attached to the window.
+  holder's words only on the plots of the owner (elsewhere, its minds' plots
+  included, by their ids); the observation also gives a rounded distance
+  (house minds in the owner's area) and whom the owner faces. The module
+  yields nothing without the owner's window or without the mind's body in its
+  plan, and perceives nothing while that body is not attached to the window.
 - **[R-2]** The owner's body exists only in the owner's window: the owner's
   presence in the plot is unchanged ([X-8], [W-2], [W-6]), nothing of the body
   is sent to a plot server, and other houses and visitors perceive nothing of
@@ -40,16 +40,19 @@ of the plot's information that does), and "a place" is a zone of that area.
   rate-limited per connection (token buckets per message type).
 - **[R-3]** The owner's speech is for, in this order: (1) when the owner
   pinched a house mind present in the focus plot while saying it, that mind
-  together with every mind named in it; (2) else every mind named ([V-5]);
-  (3) else the house mind the owner was facing while saying it; (4) else, for
-  spoken words, the mind engaged in a conversation with the owner ([V-5]);
-  (5) else, with push-to-talk or typed, while the owner has a body, the house
-  mind in the owner's area nearest to the owner (ties by name), and without a
-  body (or nobody in that area) the primary mind; hands-free, nobody. Typed speech has no hints. Hints
-  come only from the viewer owning the body; an utterance takes its strongest
-  hint (a pinch over facing, the latest of a kind). The minds chosen by (1),
-  (3) or (5) with a body become engaged ([V-5]) and are told why, in a note on
-  the perception. Every mind still hears the owner ([W-6]): the others
+  together with every mind named in it; (2) else every mind named ([V-5]); (3)
+  else the house mind the owner was facing while saying it; (4) else, for
+  spoken words, the mind engaged in a conversation with the owner ([V-5]); (5)
+  else, with push-to-talk or typed, while the owner has a body, the house mind
+  in the owner's area nearest to the owner (ties by name), and without a body
+  (or nobody in that area) the primary mind; hands-free, nobody. Where the
+  owner is a guest (someone else's plot: heard only in the area of the owner's
+  presence there, [W-6]), (1), (3) and (5) count only the house minds in that
+  area: a hint at a mind elsewhere is ignored. Typed speech has no hints.
+  Hints come only from the viewer owning the body; an utterance takes its
+  strongest hint (a pinch over facing, the latest of a kind). The minds chosen
+  by (1), (3) or (5) with a body become engaged ([V-5]) and are told why, in a
+  note on the perception. Every mind still hears the owner ([W-6]): the others
   overhear it.
 - **[R-4]** On the plots of the owner and of its minds, a referent the owner
   pointed at (an element of the plot, or someone present there) at most 10 s

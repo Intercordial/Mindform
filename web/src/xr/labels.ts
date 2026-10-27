@@ -280,6 +280,8 @@ const MAX_LINES = 7;
 const REPAINT_MS = 1000 / 15;
 const POP_MS = 240;
 const FADE_MS = 320;
+/** How often a tag looks whether her name changed (a presence update renames her; no event reaches the label). */
+const NAME_CHECK_MS = 1000;
 
 /** Bubble looks per tone, after ui/tones.css. */
 const TONES: Record<string, { paper?: string; ink?: string; border?: string; radius?: number; bold?: boolean; dashed?: boolean; scale?: number }> = {
@@ -339,8 +341,9 @@ class Label implements OverlayMirror {
   k = 1;
   lift = 0;
 
-  /** The name the tag shows now (repainted when the presence's name changes). */
+  /** The name the tag shows now (repainted when the presence's name changes), and when that was last checked. */
   private painted = '';
+  private nameCheckedAt = -Infinity;
 
   constructor(
     readonly id: string,
@@ -420,7 +423,10 @@ class Label implements OverlayMirror {
 
   /** Advance the bubble (reveal, repaint, pop and fade); `t` on the performance.now() clock. */
   tick(t: number, away: boolean): void {
-    if (!this.tagDirty && this.style().name !== this.painted) this.tagDirty = true;
+    if (!this.tagDirty && t - this.nameCheckedAt >= NAME_CHECK_MS) {
+      this.nameCheckedAt = t;
+      if (this.style().name !== this.painted) this.tagDirty = true;
+    }
     if (this.tagDirty && this.fontsReady()) this.paintTag();
     const tagOpacity = away ? 0.5 : 1;
     this.tag.material.opacity = tagOpacity;

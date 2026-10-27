@@ -1,11 +1,10 @@
 import * as THREE from 'three';
 import type { PlotId, Vec3 } from '../protocol';
-import { FACING, FacingHistory, FacingTracker, PosePump, type PoseSample } from './logic';
+import { FACING, FacingHistory, FacingTracker, PointGate, PosePump, type PoseSample } from './logic';
 import type { PresenceApi, XRContext, XRModule } from './types';
 
 /** Only characters in the owner's area of the focus plot within this distance can be faced. */
 const FACE_RANGE = 6;
-const POINT_GAP_MS = 500;
 /** Characters glance back when faced this long within this distance, at most once per cooldown each. */
 const GLANCE_AFTER_MS = 1000;
 const GLANCE_RANGE = 4;
@@ -32,7 +31,8 @@ export class Presence implements PresenceApi, XRModule {
   private readonly glancedAt = new Map<string, number>();
   private ids: string[] = [];
   private version = -1;
-  private lastPoint = -Infinity;
+  /** One `point` per tap: a quick repeat on the same object is dropped (a tap on another one is not). */
+  private readonly points = new PointGate();
 
   private readonly head = new THREE.Vector3();
   private readonly fwd = new THREE.Vector3();
@@ -55,9 +55,7 @@ export class Presence implements PresenceApi, XRModule {
   // ---- PresenceApi ---------------------------------------------------------------
 
   pointAt(plot: PlotId, target: string): void {
-    const t = performance.now();
-    if (t - this.lastPoint < POINT_GAP_MS) return;
-    this.lastPoint = t;
+    if (!this.points.pass(performance.now(), `${plot[0]},${plot[1]}:${target}`)) return;
     this.ctx.send({ type: 'point', plot: [plot[0], plot[1]], target });
   }
 

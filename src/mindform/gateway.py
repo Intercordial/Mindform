@@ -1220,10 +1220,12 @@ class Gateway:
         old, self._present, self._present_window = self._present, (endpoint, plot), window
         if old is not None and old[0] != endpoint:
             await self._leave(old)
-        if not window:  # a guest stands next to the primary mind, if it is there
-            mind = self.primary()
+        if not window:
+            # a guest stands next to the primary mind there, if one is there (not `primary()`: set_focus enters `plot`
+            # before it is the focus)
+            mind = next((e for e in self._ordered() if _plot_of(e) == plot), None)
             zone = getattr(mind, "zone", None)
-            if mind is not None and _plot_of(mind) == plot and protocol.valid_id(zone):
+            if mind is not None and protocol.valid_id(zone):
                 with contextlib.suppress(PlotError):
                     await client.move(plot, zone=zone)
         return None
@@ -1473,31 +1475,32 @@ class Gateway:
         """One utterance of the owner: to the voice modules of the minds it is for ([V-5]: those it names, else the
         mind in a conversation, else with push-to-talk the primary mind, else nobody; with the owner there in person
         R-3: a pinch, the names, facing, the conversation, the nearest mind), and said in the focus plot (marked
-        `via: voice` where the mark is kept, so the minds there do not hear it twice) [V-1]. `heard` names them."""
+        `via: voice` where the mark is kept, so the minds there do not hear it twice) [V-1]. `heard` names them, those
+        the say is addressed to included, before it is said."""
         named = self._named_minds(text, strict=hands_free)
         names = [n for m in named if isinstance(n := getattr(m, "me", None), str)]
         routed = self.xr.route(text, names, self.main_mind(), hands_free=hands_free, hint=hint)
         minds = [self._minds[n] for n in routed if n in self._minds]
-        ids = [fingerprint(k) for env in minds if records.valid_key(k := getattr(env, "key", None))]
-        entry = {"type": "heard", "text": text, "from": self.owner_name, "plot": list(self.focus), "to": ids}
-        self._broadcast(entry)
-        self.transcript.append({**entry, "ts": self.clock.now()})
         default = None if named else list(minds)  # naming nobody: the line is for whom attention chose
         chosen = list(minds)  # (a mind pinched is addressed beside those named)
-        if not self.voices:  # no voice module: still let the owner be heard, as speech in the plot
-            await self._say(text, minds=default, strict=hands_free, aside=hands_free, also=chosen)
-            return
         await self._present_here()
         present = self._present
         here_now = present is not None and present[1] == self.focus
         marked = here_now and self._present_window
         to = self._to(text, self.focus, default, hands_free, chosen) if here_now else None
-        here = self._views.get(self.focus)
         by_key = self._mind_by_key()
-        for key in to or ():  # a mind the say is addressed to ignores it when marked: it must get the voice
+        for key in to or ():  # a mind the say is addressed to gets it too (when marked it ignores the say: by voice)
             env = by_key.get(key)
             if env is not None and all(env is not m for m in minds):
                 minds.append(env)
+        ids = [fingerprint(k) for env in minds if records.valid_key(k := getattr(env, "key", None))]
+        entry = {"type": "heard", "text": text, "from": self.owner_name, "plot": list(self.focus), "to": ids}
+        self._broadcast(entry)
+        self.transcript.append({**entry, "ts": self.clock.now()})
+        if not self.voices:  # no voice module: still let the owner be heard, as speech in the plot
+            await self._say(text, to=to, minds=default, strict=hands_free, aside=hands_free, also=chosen)
+            return
+        here = self._views.get(self.focus)
         for env in minds:
             voice = self.voices.get(getattr(env, "me", ""))
             # where the mark is stripped (someone else's plot) a mind present there hears the say instead

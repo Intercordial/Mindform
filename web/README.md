@@ -110,8 +110,8 @@ cd web && npm run dev                       # http://127.0.0.1:5173
 Vite serves `/models/*` from `assets/models` and proxies `/ws`, `/voice`,
 `/audio`, `/world/plot` and the asset packages (`/assets/<i,j>/...`) to
 `MINDFORM_WORLD` (default `http://127.0.0.1:8770`). `npm run build` type-checks,
-then bundles; `npm run preview` serves the build; `npm test` runs the unit
-tests.
+then bundles; `npm run preview` serves the build; `npm test` type-checks the
+unit tests (`test/tsconfig.json`), then runs them.
 
 ## URL parameters
 
@@ -213,8 +213,9 @@ devDependencies used only there (never imported from `src/`).
 - `../world/plots/*.json`: the plot templates (offline mode, the mock).
 - `test/`: unit tests for the protocol validation and the plot view's pure
   helpers (`src/world/plot-math.ts`: the plot grid, floors, generic shapes,
-  the detail budget), run by `npm test` (Node's test runner with type
-  stripping; modules that import three.js are checked in the browser).
+  the detail budget), run by `npm test` (type-checked first: Node's test
+  runner only strips the types; modules that import three.js are checked in
+  the browser).
 
 Characters are © the rights holder, used under the characters' license;
 the page shows the required credit.

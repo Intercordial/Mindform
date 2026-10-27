@@ -359,14 +359,16 @@ rig.onBlend = (k, wide, map) => view.setViewBlend(k, wide, map);
 resize();
 window.addEventListener('resize', resize);
 // the notebook grows and shrinks (transcript opened, tools wrapping, keyboard), and so does the HUD
-// (the VR button appearing, the web font arriving, a second row on narrow screens): re-fit the scene
+// (the VR button appearing, the web font arriving, a second row on narrow screens): re-fit the scene when
+// that moved the safe area (a re-fit puts the camera back in its solved place: an owner who orbited or
+// zoomed is not snapped back for a resize that changes nothing, e.g. the HUD's model note on a wide screen)
 let reframeQueued = false;
 const reframeOnResize = new ResizeObserver(() => {
   if (reframeQueued || document.body.classList.contains('kb-open') || renderer.xr.isPresenting) return;
   reframeQueued = true;
   requestAnimationFrame(() => {
     reframeQueued = false;
-    if (!renderer.xr.isPresenting) rig.reframe();
+    if (!renderer.xr.isPresenting) rig.refit();
   });
 });
 reframeOnResize.observe(document.querySelector('.chat')!);

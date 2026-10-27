@@ -1,5 +1,6 @@
 import type { AddressedBy, ClientMsg, VisionSource, VoiceMsg } from '../protocol';
 import type { TranscriptEntry } from '../world/world-view';
+import { overlapsHold } from '../xr/logic';
 import { ICONS } from './icons';
 import { SpeechPlayer } from './speech-player';
 import { CaptureCancelled, cancelOneShotCaptures, captureOnce, visionSupport, Watcher } from './vision';
@@ -24,7 +25,9 @@ export type AddresseeProvider = (startedAt: number, endedAt: number) => { to: st
 /** One pinch-and-hold on a character (`talkTo` .. `endTalk`, then until its finals have gone out). */
 interface Talk {
   to: string;
-  released: boolean;
+  /** When the pinch began and was released (performance.now() clock); null while held. */
+  since: number;
+  releasedAt: number | null;
   timer: number | undefined;
 }
 
@@ -62,8 +65,9 @@ const ECHO_MARGIN_MS = 800;
 /** localStorage: 'off' when the owner listens on speakers (default: headphones, so no echo and barge-in works). */
 const HEADPHONES_KEY = 'mf.headphones';
 /**
- * Pinch-to-talk: the addressee still applies to finals arriving this long after
- * the release (hands-free); a push-to-talk session keeps it until it ends.
+ * Pinch-to-talk: a push-to-talk session's finals are the pinched character's
+ * until it ends; hands-free, so is a phrase that overlapped the hold, if its
+ * final arrives within this time after the release.
  */
 const TALK_KEEP_MS = 6000;
 /** A microphone warmed for VR is closed again if no immersive session starts within this time. */
@@ -358,14 +362,11 @@ export class MediaControls {
 
   private renderVoice(state: VoiceState): void {
     this.voiceState = state;
-    // the push-to-talk session of a pinch ended: all its finals have been delivered
+    // the push-to-talk session of a pinch ended: all its finals have been delivered (a hands-free session
+    // starting after it hears phrases begun after the release: never the pinch's)
     if (state === 'idle' && !this.voice.active) {
       this.forget(this.prevTalk);
-      const t = this.talk;
-      if (t?.released) {
-        if (!this.voice.handsFreeOn) this.forget(t);
-        else t.timer ??= window.setTimeout(() => this.forget(t), TALK_KEEP_MS); // hands-free took over: its next final
-      }
+      if (this.talk && this.talk.releasedAt !== null) this.forget(this.talk);
     }
     this.emitChange();
     const hf = this.voice.handsFreeOn;
@@ -391,14 +392,14 @@ export class MediaControls {
     }
   }
 
-  private sendVoice(text: string, info: { offsetMs: number; startedAt: number; lang: string; mode: VoiceMode }): void {
+  private sendVoice(text: string, info: { offsetMs: number; startedAt: number; endedAt?: number; lang: string; mode: VoiceMode }): void {
     if (info.mode === 'handsfree' && !this.headphonesNow && this.player.playedSince(info.startedAt - ECHO_MARGIN_MS)) {
       // probably her own voice from the speakers
       this.flash({ kind: 'error', text: '她说话时听到的声音没有发送' }, 2500);
       return;
     }
     const msg: VoiceMsg = { type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs, mode: info.mode };
-    const to = this.addresseeOf(info.startedAt);
+    const to = this.addresseeOf(info.startedAt, info.endedAt ?? performance.now(), info.mode);
     if (to) {
       msg.to = to.to;
       msg.by = to.by;
@@ -408,16 +409,24 @@ export class MediaControls {
     this.flash(ok ? { kind: 'sent', text } : { kind: 'error', text: '还没连上房间，这句话没有发出去' }, 2500);
   }
 
-  /** The addressee of a final that started at `startedAt`: the pinched character, else the faced one (hands-free). */
-  private addresseeOf(startedAt: number): Addressee | null {
-    // while an earlier push-to-talk winds down, the next one has not started: every final is still the earlier pinch's
-    const t = this.prevTalk ?? this.talk;
-    if (t) {
-      // hands-free keeps listening: the first final after the release is the last one of the pinch
-      if (t.released && this.voice.handsFreeOn) this.forget(t);
-      return { to: t.to, by: 'pinch' };
+  /**
+   * The addressee of a final spoken from `startedAt` to `endedAt`: the pinched
+   * character (all of her push-to-talk session; hands-free, a phrase that
+   * overlapped the hold), else the faced one (hands-free).
+   */
+  private addresseeOf(startedAt: number, endedAt: number, mode: VoiceMode): Addressee | null {
+    if (mode === 'ptt') {
+      // while an earlier push-to-talk winds down, the next one has not started: every final is still the earlier pinch's
+      const t = this.prevTalk ?? this.talk;
+      if (t) return { to: t.to, by: 'pinch' };
+    } else if (this.talk) {
+      const t = this.talk;
+      const held = overlapsHold(startedAt, endedAt, t.since, t.releasedAt);
+      // after the release, the first final is the last the pinch can have (the next phrase begins after it)
+      if (t.releasedAt !== null) this.forget(t);
+      if (held) return { to: t.to, by: 'pinch' };
     }
-    if (this.voice.handsFreeOn && this.addressee) return this.addressee(startedAt, performance.now());
+    if (this.voice.handsFreeOn && this.addressee) return this.addressee(startedAt, endedAt);
     return null;
   }
 
@@ -463,7 +472,7 @@ export class MediaControls {
     this.prepared = false;
     this.immersiveHeadphones = null;
     window.clearTimeout(this.warmTimer);
-    if (this.talk && !this.talk.released) this.endTalk();
+    if (this.talk && this.talk.releasedAt === null) this.endTalk();
     this.voice.releaseWarm();
     this.emitChange();
   }
@@ -514,24 +523,25 @@ export class MediaControls {
 
   /** The character a pinch-to-talk is addressed to, while it is held. */
   get talkingTo(): string | null {
-    return this.talk && !this.talk.released ? this.talk.to : null;
+    return this.talk && this.talk.releasedAt === null ? this.talk.to : null;
   }
 
   /**
    * Push-to-talk to one character (pinch-and-hold on her while immersed): the
    * finals of this push-to-talk carry `to` and `by: 'pinch'`. With hands-free
-   * on, the lines said while holding (and the first one after) carry it.
+   * on, the phrases said while holding carry it (begun before the release and
+   * still going when the pinch began).
    */
   talkTo(agentId: string): void {
     const t = this.talk;
-    if (t?.released && this.voice.mode === 'ptt') {
+    if (t && t.releasedAt !== null && this.voice.mode === 'ptt') {
       // its push-to-talk still winds down (this press starts after it ends): what it still delivers is for her
       this.forget(this.prevTalk);
       this.prevTalk = t;
     } else {
       this.forget(t);
     }
-    this.talk = { to: agentId, released: false, timer: undefined };
+    this.talk = { to: agentId, since: performance.now(), releasedAt: null, timer: undefined };
     this.voice.press();
     this.emitChange();
   }
@@ -540,8 +550,8 @@ export class MediaControls {
   endTalk(): void {
     this.voice.release();
     const t = this.talk;
-    if (!t || t.released) return;
-    t.released = true;
+    if (!t || t.releasedAt !== null) return;
+    t.releasedAt = performance.now();
     // a push-to-talk session delivers its last finals when it ends, however long its stop takes (renderVoice)
     if (this.voice.mode !== 'ptt') t.timer = window.setTimeout(() => this.forget(t), TALK_KEEP_MS);
     this.emitChange();

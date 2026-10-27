@@ -3,6 +3,7 @@ import type { Caption } from '../media/media-controls';
 import type { ConnectionState } from '../net/world-client';
 import type { TranscriptEntry } from '../world/world-view';
 import { CanvasSurface, INK, YOU, breakLines, charWidth, ensureFont, font, mixColor, roundRect } from './labels';
+import { mergeRecent } from './logic';
 import type { Telemetry } from './telemetry';
 import type { PointerPhase, XRContext, XRModule, XRSurface } from './types';
 
@@ -280,13 +281,15 @@ export class XRPanel implements XRModule, XRSurface {
     });
   }
 
-  /** A snapshot's recent talk: lines not shown yet go before the live ones (they are older). */
+  /**
+   * A snapshot's recent talk (every (re)connect), aligned on the lines shown:
+   * what it has after them was said while disconnected and comes after them,
+   * unseen lines before them are older and come before (see `mergeRecent`).
+   */
   private mergeHistory(list: TranscriptEntry[]): void {
-    const have = new Set(this.entries.map((e) => e.key).filter((k): k is string => !!k));
-    const older = list.filter((e) => !e.key || !have.has(e.key)).slice(-KEEP_ENTRIES);
-    const live = this.entries;
+    const merged = mergeRecent(this.entries, list, KEEP_ENTRIES);
     this.entries = [];
-    this.addEntries([...older, ...live]);
+    this.addEntries(merged);
   }
 
   /** Things without events: the facing, a pending reload, the audio context, the reconnect countdown. */

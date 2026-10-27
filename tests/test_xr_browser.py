@@ -6,8 +6,11 @@ Xirang, voice and presence modules.
 web/e2e/xr.mjs drives the page (enter VR through the button, teleport by a floor pinch, ask for another plot, face
 Sora and speak, pinch-to-talk to Sora and then quickly to Yui, go to the garden, try a teleport under the hanging
 blossom, point at the lanterns and speak, leave through the panel, enter again) and prints what it saw; this test
-asserts on that, on what the Gateway's XR hub accepted and on what the minds perceived. Screenshots go to
-runs/xr/shots (MINDFORM_XR_SHOTS).
+asserts on that, on what the Gateway's XR hub accepted and on what the minds perceived. Then it runs the script's
+short offline flow on the same page (`--offline --quick`: the plot templates, no server; enter, whom hands-free
+lines are for around a pinch, leave through the panel, enter in the meadow east of the house and teleport there).
+Screenshots go to runs/xr/shots
+(MINDFORM_XR_SHOTS; the offline flow's to its `offline` subdirectory).
 
 The deployment runs on the real clock: the page lives in real time, and the hub's dwell (attention after 2 s of
 facing), keep-alive staleness and rate limits, the window's joining of speech segments and the conversation window
@@ -19,7 +22,7 @@ Opt-in (tests/conftest.py): `MINDFORM_BROWSER=1 uv run pytest -q tests/test_xr_b
 it is skipped unless node 20+, the web build, playwright-core with its cached Chromium, IWER and a VRM model are all
 there (`cd web && npm install && npm run build`; the browser comes from `npx playwright-core install chromium` or
 an existing cache), and it fails when web/dist is older than its sources (the same check as scripts/up.sh). Slow
-(about two and a half minutes): SwiftShader renders two or three frames per second.
+(a little over three minutes): SwiftShader renders two or three frames per second.
 """
 
 from __future__ import annotations
@@ -213,10 +216,12 @@ def _shots_dir() -> Path:
     return Path(os.environ.get("MINDFORM_XR_SHOTS") or ROOT / "runs" / "xr" / "shots")
 
 
-async def _browse(port: int) -> dict[str, Any]:
-    """Run web/e2e/xr.mjs against the window; its result (asserted ok)."""
+async def _browse(port: int, *, offline: bool = False) -> dict[str, Any]:
+    """Run web/e2e/xr.mjs against the window; its result (asserted ok). `offline`: its short offline flow (the page
+    alone on the plot templates: enter, leave, then the meadow), screenshots in an `offline` subdirectory."""
+    shots, extra = (_shots_dir() / "offline", ["--offline", "--quick"]) if offline else (_shots_dir(), [])
     proc = await asyncio.create_subprocess_exec(
-        "node", str(SCRIPT), "--base", f"http://127.0.0.1:{port}/?token={TOKEN}", "--out", str(_shots_dir()),
+        "node", str(SCRIPT), "--base", f"http://127.0.0.1:{port}/?token={TOKEN}", "--out", str(shots), *extra,
         cwd=WEB, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )  # fmt: skip
     try:
@@ -229,6 +234,12 @@ async def _browse(port: int) -> dict[str, Any]:
     r = json.loads(lines[-1])
     assert r["ok"], f"{r.get('error')}\n{stderr.decode()[-3000:]}"
     return r
+
+
+def _restored(exit_: dict[str, Any]) -> bool:
+    """After leaving VR the 2D window is as it was before entering: the same view, clip planes and camera place."""
+    before, after = exit_["cameraBefore"], exit_["camera"]
+    return exit_["restored"] and after["position"] == pytest.approx(before["position"], abs=0.01)
 
 
 async def test_immersive_session_end_to_end(tmp_path):
@@ -244,6 +255,10 @@ async def test_immersive_session_end_to_end(tmp_path):
         transcript = list(gw.transcript)
         here = gw._views[HOUSE].presences
         zones = {n: here[m.body.key].get("zone") for n, m in minds.items() if m.body.key in here}
+        n_received = len(rec.received)
+        # the same page offline (the Gateway only serves it): enter, leave through the panel, the meadow
+        q = await _browse(gw.port, offline=True)
+        assert len(rec.received) == n_received  # offline the page talks to no server
     steps, received = r["steps"], rec.received
 
     def note(p: Perception) -> str:
@@ -351,6 +366,7 @@ async def test_immersive_session_end_to_end(tmp_path):
     # leaving through the panel sends xr:false and the hub ends the body then, not only when the page disconnects
     assert steps["exit"]["exitedBy"] == "panel" and not steps["exit"]["presenting"], steps["exit"]
     assert steps["exit"]["label"] == "进入 VR" and not steps["exit"]["voice"]["warmed"], steps["exit"]
+    assert _restored(steps["exit"]), steps["exit"]
     assert steps["exit"]["lastPose"] == {"type": "xr_pose", "xr": False}, steps["exit"]
     leaving = [i for i, (k, m, b, _) in enumerate(received) if k == "xr_pose" and m.get("xr") is False]
     assert len(leaving) == 2 and all(received[i][2] is None for i in leaving), leaving  # the panel's, the second's
@@ -377,3 +393,22 @@ async def test_immersive_session_end_to_end(tmp_path):
     # (h) no page errors, console errors or WebGL warnings (the expected noise is listed in the result)
     assert r["errors"] == [], r["errors"]
     assert all(Path(s).exists() for s in r["shots"])
+
+    # (i) offline (the plot templates, no server, no voice: one click): in and out through the panel, the 2D view
+    # restored; then the window moves to the meadow east of the house, and immersed there the owner spawns in it,
+    # teleports over its floor and the pose names that plot
+    assert q["offline"] and q["quick"] and q["sent"] == [] and q["errors"] == [], (q["sent"], q["errors"])
+    session, exit_, meadow = q["steps"]["session"], q["steps"]["exit"], q["steps"]["meadow"]
+    assert session["presenting"] and session["clicks"] == 1 and session["pose"]["plot"] == [0, 0], session
+    # hands-free around a pinch on Sora: the phrase said during the hold is hers by pinch; the one begun after the
+    # release is not the pinch's (the faced one's, if anyone's)
+    hf = q["steps"]["handsfree"]
+    assert hf["during"] == {"to": q["ids"]["sora"], "by": "pinch"} and hf["talkingTo"] is None, hf
+    assert hf["after"] is not None and hf["after"]["by"] != "pinch", hf
+    assert exit_["exitedBy"] == "panel" and not exit_["presenting"] and exit_["label"] == "进入 VR", exit_
+    assert _restored(exit_), exit_
+    assert meadow["clicks"] == 1 and meadow["spawn"]["plot"] == [1, 0] and meadow["spawn"]["area"] == "meadow", meadow
+    assert meadow["target"] is not None and meadow["offset"] < 0.1, meadow
+    assert meadow["pointer"]["startHit"]["kind"] == "floor", meadow
+    assert meadow["sent"] and meadow["sent"]["xr"] and meadow["sent"]["plot"] == [1, 0], meadow
+    assert meadow["camera"]["view"] == "meadow" and {"type": "xr_pose", "xr": False} in q["xrSent"], meadow

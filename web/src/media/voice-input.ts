@@ -12,8 +12,12 @@ export interface VoiceInputOptions {
   onState(state: VoiceState, mode: VoiceMode | null): void;
   /** Live (interim) text of the phrase being spoken; '' when a phrase ends. */
   onInterim(text: string): void;
-  /** One final segment. `startedAt` is when its first interim arrived (performance.now()). */
-  onFinal(text: string, info: { offsetMs: number; startedAt: number; lang: string; mode: VoiceMode }): void;
+  /**
+   * One final segment. `startedAt` and `endedAt` are when its first and last
+   * interim arrived (performance.now()): about when the owner began and
+   * stopped saying it (the final comes a little after).
+   */
+  onFinal(text: string, info: { offsetMs: number; startedAt: number; endedAt: number; lang: string; mode: VoiceMode }): void;
   /** The owner started a phrase (the first interim result after silence), e.g. to interrupt her speech. */
   onSpeechStart?(mode: VoiceMode): void;
   /** Something went wrong; a short message for the owner. */
@@ -30,6 +34,7 @@ interface Session {
   stream: MediaStream | null;
   pending: string;
   phraseStart: number;
+  phraseEnd: number;
   finished: boolean;
 }
 
@@ -247,6 +252,7 @@ export class VoiceInput {
       stream: null,
       pending: '',
       phraseStart: 0,
+      phraseEnd: 0,
       finished: false,
     };
     this.session = s;
@@ -272,8 +278,9 @@ export class VoiceInput {
       const phrases = (this.config.phrases ?? []).filter((x) => typeof x === 'string' && x.trim());
       if (phrases.length) sdk.PhraseListGrammar.fromRecognizer(rec).addPhrases(phrases);
       rec.recognizing = (_r, e) => {
+        s.phraseEnd = performance.now();
         if (!s.phraseStart) {
-          s.phraseStart = performance.now();
+          s.phraseStart = s.phraseEnd;
           this.opts.onSpeechStart?.(s.mode);
         }
         s.pending = e.result.text;
@@ -282,12 +289,13 @@ export class VoiceInput {
       rec.recognized = (_r, e) => {
         const text = e.result.text?.trim() ?? '';
         const startedAt = s.phraseStart || performance.now();
+        const endedAt = s.phraseEnd || performance.now();
         s.pending = '';
-        s.phraseStart = 0;
+        s.phraseStart = s.phraseEnd = 0;
         this.opts.onInterim('');
         if (e.result.reason === sdk.ResultReason.RecognizedSpeech && text) {
           this.failures = 0;
-          this.opts.onFinal(text, { offsetMs: Math.round(e.result.offset / 10_000), startedAt, lang: this.lang, mode: s.mode });
+          this.opts.onFinal(text, { offsetMs: Math.round(e.result.offset / 10_000), startedAt, endedAt, lang: this.lang, mode: s.mode });
         }
       };
       rec.canceled = (_r, e) => {
@@ -347,7 +355,8 @@ export class VoiceInput {
     const pending = flush ? s.pending.trim() : '';
     if (pending) {
       this.opts.onInterim('');
-      this.opts.onFinal(pending, { offsetMs: 0, startedAt: s.phraseStart || performance.now(), lang: this.lang, mode: s.mode });
+      const now = performance.now();
+      this.opts.onFinal(pending, { offsetMs: 0, startedAt: s.phraseStart || now, endedAt: s.phraseEnd || now, lang: this.lang, mode: s.mode });
     }
     s.pending = '';
     const rec = s.recognizer;

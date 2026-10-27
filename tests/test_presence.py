@@ -31,6 +31,8 @@ from mindform.organizer import render_episode, render_perception
 from mindform.paths import REPO_ROOT
 from mindform.perception import Modality, Perception, Trust
 from mindform.rx import Coalescer
+from mindform.xirang import seed
+from mindform.xirang.vocab import Denied
 from tests.test_world import viewer
 from tests.xirang.fixtures import HOUSE, MEADOW, Body, bodies, participant
 from tests.xirang.test_gateway import OWNER, Window, claimed, recv, started, until, window
@@ -47,6 +49,7 @@ BY_SORA = (62.6, 63.0)  # 0.5 m from Sora at the desk, 2.2 m from Yui
 BY_YUI = (62.6, 65.0)  # 0.7 m from Yui on the sofa, 2.3 m from Sora
 MIDDLE = (64.35, 64.55)  # the middle of the studio: more than 1.8 m from everyone
 NEAREST_NOTE = "Yingte is here in person and you were the nearest (no name was heard)."
+NEXT_DOOR = (0, 1)  # a plot `visit` gives to someone, laid out as the house
 
 
 def body(area="studio", x=63.0, z=63.0, facing=None, where="in the studio"):
@@ -124,6 +127,27 @@ class House:
         """Time passes (the rate limits refill, attention runs out); a keep-alive pose after it."""
         await self.clock.advance(seconds)
         await self.pose(at, facing)
+
+
+async def visit(h: House, holder: Any, **at: str) -> Any:
+    """The window's focus moves to NEXT_DOOR, claimed by `holder` (a participant) and laid out as the house, with
+    the minds `at` their zones there (they went first); -> its view in the Gateway."""
+    await claimed(h.x.w, holder, NEXT_DOOR)
+    assert await h.x.w.server.seed(NEXT_DOOR, seed.load_template("house"), holder.holder)
+    for name, zone in at.items():
+        await h[name].body.act("travel", plot="0,1")
+        await h[name].body.act("move_to", zone=zone)
+    assert await h.gw.set_focus(NEXT_DOOR) is None
+    await until(lambda: h.gw._present is not None and h.gw._present[1] == NEXT_DOOR)
+    v = h.gw._views[NEXT_DOOR]
+    zones = {h[name].body.key: zone for name, zone in at.items()}
+    await until(lambda: v.info is not None and all(v.presences.get(k, {}).get("zone") == z for k, z in zones.items()))
+    return v
+
+
+def last_heard(h: House, text: str) -> list[str]:
+    """The `to` of the last `heard` of `text` (fingerprints)."""
+    return [t for t in h.gw.transcript if t["type"] == "heard" and t["text"] == text][-1]["to"]
 
 
 def heard_by(m: Mind, text: str) -> list[tuple[str, Perception]]:
@@ -429,6 +453,25 @@ async def test_the_nearest_place_is_named_even_far_from_every_place(tmp_path):
         assert nana.module.observe().endswith(", near bridge (On the arched bridge), about 2 m from you.")
 
 
+@pytest.mark.spec("R-1")
+@pytest.mark.spec("X-42")
+async def test_on_a_minds_plot_places_are_named_by_their_ids(tmp_path):
+    async with house(tmp_path) as h:
+        sora, yui = h["sora"], h["yui"]
+        await visit(h, h.x.w.minds["sora"], sora="desk")  # her plot: the owner (her operator) is a window there
+        assert h.gw._present_window
+        await h.pose(BY_SORA, plot=NEXT_DOOR)
+        where = "in the studio area, near desk"  # her words are not the owner's: never at owner trust
+        assert h.hub.body.where == where
+        assert sora.texts() == [f"Yingte stepped into the world in person (VR headset), {where}.",
+                                "Yingte came up close to you (in person)."]  # fmt: skip
+        observed = f"Your owner Yingte is here in person (VR headset), {where}, about 0.5 m from you."
+        assert sora.module.observe() == observed
+        assert yui.texts()[-1].endswith("in a plot other than yours.")
+        await h.point("lanterns", plot=NEXT_DOOR)  # what is pointed at is named from trusted data there (R-4)
+        assert h.hub._point is not None and h.hub._point[0] == "the stone lantern (lanterns)"
+
+
 async def test_instructions_are_identical_whatever_the_body_state(tmp_path):
     async with house(tmp_path) as h:
         sora = h["sora"].module
@@ -643,12 +686,21 @@ async def test_rate_limits_hold_per_connection_and_per_kind(tmp_path):
         assert h.hub.owner is h.v and h.hub._point is not None
 
 
+@pytest.mark.spec("R-2")
 async def test_the_body_ends_when_the_window_stops(tmp_path):
     async with house(tmp_path) as h:
+        sora = h["sora"]
         await h.pose(BY_SORA)
-        assert h.hub._ticker is not None
+        ticker = h.hub._ticker
+        assert ticker is not None
+        h.hub.stop()  # what the window's stop does first, while its viewers are still connected
+        assert h.hub.body is None and h.hub.owner is None and h.hub.conns == {}
+        assert sora.texts()[-1].startswith("Yingte took off the headset")
+        await until(ticker.done)
+        await h.pose(BY_SORA)
+        assert h.hub.body is not None
         await h.gw.stop()
-        assert h.hub.body is None and h["sora"].texts()[-1].startswith("Yingte took off the headset")
+        assert h.hub.body is None and sora.texts()[-1].startswith("Yingte took off the headset")
 
 
 # ---- addressing through the window (R-3 with [V-5]) ------------------------------------------------------------------
@@ -731,6 +783,55 @@ async def test_heard_names_the_addressees(tmp_path):
             assert [t["to"] for t in world["transcript"] if t["type"] == "heard"][-1] == [yui.fp]
 
 
+@pytest.mark.spec("R-3")
+async def test_heard_names_the_minds_the_say_is_addressed_to_as_well(tmp_path):
+    async with house(tmp_path) as h:
+        sora, yui = h["sora"], h["yui"]
+        await yui.body.act("travel", plot="1,0")
+        await until(lambda: yui.body.key not in h.gw._views[HOUSE].presences)
+        got = await said(h, "小铃，你在哪")  # Yui, elsewhere, by voice; the say in the house is for the primary mind
+        assert addressed(got) == {"yui": None, "sora": None} and got["yui"][0] == got["sora"][0] == "voice"
+        assert last_heard(h, "小铃，你在哪") == [yui.fp, sora.fp]
+
+
+@pytest.mark.spec("R-3")
+async def test_as_a_guest_only_the_minds_in_the_owners_area_count(tmp_path):
+    async with house(tmp_path) as h:
+        sora, yui = h["sora"], h["yui"]
+        v = await visit(h, participant("guest"), sora="desk", yui="pond")  # Sora in the studio, Yui in the garden
+        owner = h.x.w.owner.key
+        await until(lambda: v.presences.get(owner, {}).get("area") == "studio")  # a guest, entered by the primary mind
+        assert not h.gw._present_window
+
+        async def says(text: str, **hint: str) -> dict[str, list[tuple[str, str | None]]]:
+            """The owner says `text` by voice; -> how each mind got it (heard in the guest's area only)."""
+            await h.clock.advance(5)  # a guest's line waits for the floor of its area: the last one is over
+            if "to" in hint:
+                hint["to"] = h[hint["to"]].fp
+            await h.send({"type": "voice", "text": text, "final": True, **hint})
+            await until(lambda: heard_by(sora, text))
+            await asyncio.sleep(0.2)
+            return {n: [(how, p.payload.get("note_for_mind")) for how, p in heard_by(m, text)]
+                    for n, m in h.minds.items()}  # fmt: skip
+
+        nobody = {"yui": [], "nana": []}
+        assert await says("早上好") == {"sora": [("speech", None)], **nobody}  # no body: the primary mind
+        await h.clock.advance(80)  # the conversation runs out
+        await h.pose(POND[::2], plot=NEXT_DOOR)  # in VR the owner walks over to Yui by the pond
+        assert h.hub.body.area == "garden" and h.hub.body.where == "in the garden area, near pond"
+        # Yui is the nearest in the owner's area but cannot hear the guest: the primary mind, as without a body
+        assert await says("你好呀") == {"sora": [("speech", None)], **nobody}
+        assert last_heard(h, "你好呀") == [sora.fp] and not yui.body.env._owner_notes
+        # a pinch at a mind that cannot hear it is ignored (Sora: the conversation)
+        assert await says("看这边", to="yui", by="pinch") == {"sora": [("speech", None)], **nobody}
+        assert not yui.body.env._owner_notes
+        await h.clock.advance(80)
+        await h.pose(BY_SORA, plot=NEXT_DOOR)  # back in the studio, by Sora
+        assert await says("嗯嗯") == {"sora": [("speech", NEAREST_NOTE)], **nobody}
+        pinched = "Yingte looked at you and pinched while saying this, so it is meant for you."
+        assert await says("这首歌", to="sora", by="pinch") == {"sora": [("speech", pinched)], **nobody}
+
+
 @pytest.mark.spec("R-6")
 async def test_without_a_body_or_presence_module_addressing_is_unchanged(tmp_path):
     async with house(tmp_path) as h:
@@ -761,6 +862,13 @@ async def test_without_voice_modules_the_notes_come_through_the_plot(tmp_path):
             "yui": "Yingte looked at you and pinched while saying this, so it is meant for you.",
             "nana": None,
         }
+        sora, yui = h["sora"], h["yui"]
+        await yui.body.act("travel", plot="1,0")
+        await until(lambda: yui.body.key not in h.gw._views[HOUSE].presences)
+        await h.send({"type": "voice", "text": "小铃，你在哪", "final": True})
+        await until(lambda: heard_by(sora, "小铃，你在哪"))
+        assert heard_by(sora, "小铃，你在哪")[0][0] == "speech"  # the say is for the primary mind
+        assert last_heard(h, "小铃，你在哪") == [yui.fp, sora.fp]  # named, and the one the say is addressed to
 
 
 # ---- pointing (R-4) -------------------------------------------------------------------------------------------------
@@ -824,6 +932,37 @@ async def test_pointing_names_nothing_outside_the_houses_plots(tmp_path):
 
 
 @pytest.mark.spec("R-4")
+async def test_a_visitor_pointed_at_is_named_by_its_fingerprint_only(tmp_path):
+    async with house(tmp_path) as h:
+        guest = participant("guest")
+        conn = await h.x.w.connect(guest, name="天野空")  # claims the name of a house mind
+        await conn.client.enter(HOUSE)
+        v = h.gw._views[HOUSE]
+        await until(lambda: guest.key in v.presences)
+        fp = fingerprint(guest.key)
+        await h.pose(BY_SORA)
+        await h.point(fp)
+        got = await said(h, "那是谁")
+        assert addressed(got) == {"sora": f"{NEAREST_NOTE} While saying this, Yingte pointed at a visitor ({fp[:8]})."}
+        # someone the window no longer shows or hears (denylisted, suspended) is not named, even before the view
+        # leaves it out
+        h.gw._denied = Denied(keys=frozenset({guest.key}))
+        assert guest.key in v.presences
+        await h.point(fp)
+        assert h.hub._point is None and h.hub.referent(v, fp) is None
+
+
+@pytest.mark.spec("R-4")
+async def test_a_note_whose_words_never_came_does_not_ride_on_the_same_words_later(tmp_path):
+    async with house(tmp_path) as h:
+        await h.pose(BY_SORA)
+        await h.point("lanterns")
+        assert h.hub.route("把这个点亮", [], "sora") == ["sora"]  # a note is left for her; the words never come
+        await h.later(30)  # the point is long past; she is in a conversation with the owner now
+        assert addressed(await said(h, "把这个点亮")) == {"sora": None}  # the same words: no reason, nothing pointed at
+
+
+@pytest.mark.spec("R-4")
 async def test_a_note_rides_only_on_its_utterance(tmp_path):
     async with house(tmp_path) as h:
         env = h["sora"].body.env
@@ -837,6 +976,13 @@ async def test_a_note_rides_only_on_its_utterance(tmp_path):
         env.note_for("后来", "note C")
         await h.clock.advance(OWNER_NOTE_S + 1)
         assert env.take_note("后来") is None  # its utterance never came
+        env.note_for("这个", "note D")  # its utterance never came either...
+        await h.clock.advance(OWNER_NOTE_S / 2)
+        env.note_for("这个", "note E")  # ...and the same words are said again: only their note rides on them
+        assert env.take_note("这个") == "note E" and env.take_note("这个") is None
+        env.note_for("那个", "note F")
+        env.note_for("那个", None)  # the same words again, with nothing for this mind
+        assert env.take_note("那个") is None
 
 
 # ---- gestures (R-5) ---------------------------------------------------------------------------------------------
@@ -972,6 +1118,24 @@ async def test_telemetry_is_written_bounded_and_redacted_under_runs_xr(tmp_path,
     monkeypatch.setattr(xr_mod, "MAX_DAY_BYTES", len(raw.encode()) + 10)
     assert not x.gw.xr.telemetry.write(x.w.clock.now(), files[0].stem, "abc", "late", {"x": 1})
     assert files[0].read_text(encoding="utf-8") == raw  # the day's file is full
+
+
+@pytest.mark.spec("R-7")
+def test_telemetry_is_redacted_before_it_is_clipped(tmp_path):
+    t = xr_mod.XRTelemetry(tmp_path / "xr", hidden=lambda: (TOKEN,))
+    at = xr_mod.CLIP_CHARS[0] - len("?token=") - len(TOKEN) // 2  # the token straddles the first clip
+    url = "x" * at + f"?token={TOKEN}&debug=1 " + "y" * 20_000  # over 16 KB: its long strings are clipped
+    assert t.write(0.0, "2026-10-27", "aaaaaa", "console", {"logs": [url], "page": f"/?token={TOKEN}"})
+    raw = (tmp_path / "xr" / "2026-10-27.jsonl").read_text(encoding="utf-8")
+    assert TOKEN[:6] not in raw and raw.count("[REDACTED]") == 2
+    logged = json.loads(raw)["data"]
+    assert logged["logs"][0].startswith("x" * at + "?token=[REDACTED]&debug") and "(clipped" in logged["logs"][0]
+    deep: list[Any] = []
+    for _ in range(5000):  # deeper than anything can walk
+        deep = [deep]
+    assert t.write(0.0, "2026-10-27", "aaaaaa", "deep", deep)
+    lines = (tmp_path / "xr" / "2026-10-27.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[-1])["data"] == {"truncated": True, "bytes": None}
 
 
 @pytest.mark.spec("R-7")

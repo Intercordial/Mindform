@@ -131,6 +131,58 @@ export class FacingHistory {
   }
 }
 
+/**
+ * Whether a hands-free phrase spoken from `startedAt` to `endedAt` overlapped
+ * a pinch held from `since` until `releasedAt` (null: still held): only then
+ * is it for the pinched character. A phrase begun after the release, or over
+ * before the pinch began, is not (it goes to the faced one).
+ */
+export function overlapsHold(startedAt: number, endedAt: number, since: number, releasedAt: number | null): boolean {
+  return startedAt <= (releasedAt ?? Infinity) && endedAt >= since;
+}
+
+/** A tap on the same target again within this time sends no second `point`. */
+export const POINT_GAP_MS = 500;
+
+/** Lets one `point` per tap through: a quick repeat on the same target is dropped, another target is not. */
+export class PointGate {
+  private target = '';
+  private at = -Infinity;
+
+  /** Whether a point at `target` (plot and id) at `t` goes out. */
+  pass(t: number, target: string): boolean {
+    if (target === this.target && t - this.at < POINT_GAP_MS) return false;
+    this.target = target;
+    this.at = t;
+    return true;
+  }
+}
+
+/**
+ * The notebook's recent talk after a snapshot (a (re)connect), as the 2D
+ * transcript merges one (Chat.mergeHistory): aligned on the last lines shown
+ * (by key, up to four in a row), the snapshot's lines after them are new (said
+ * while disconnected) and come after the shown ones; its unseen lines before
+ * them are older and come before. With nothing keyed shown yet the snapshot is
+ * all older; with nothing to align on it is all newer (a long gap). The last
+ * `keep` lines stay.
+ */
+export function mergeRecent<T extends { key?: string }>(shown: readonly T[], snapshot: readonly T[], keep: number): T[] {
+  const keys = shown.map((e) => e.key).filter((k): k is string => !!k);
+  const have = new Set(keys);
+  const unseen = (e: T) => !e.key || !have.has(e.key);
+  let start = keys.length ? -1 : snapshot.length;
+  for (let j = snapshot.length; j > 0 && start < 0; j--) {
+    const need = Math.min(j, keys.length, 4);
+    let n = 0;
+    while (n < need && snapshot[j - 1 - n].key === keys[keys.length - 1 - n]) n++;
+    if (n === need) start = j;
+  }
+  if (start < 0) start = 0;
+  const merged = [...snapshot.slice(0, start).filter(unseen), ...shown, ...snapshot.slice(start).filter(unseen)];
+  return merged.slice(Math.max(0, merged.length - keep));
+}
+
 /** `xr_pose` messages: on change (0.25 m, 15 degrees, facing, plot), at most 4/s, a keepalive every 5 s. */
 export const POSE = { moveM: 0.25, turnRad: 15 * DEG, minGapMs: 250, keepaliveMs: 5000 } as const;
 

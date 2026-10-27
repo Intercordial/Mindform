@@ -23,6 +23,9 @@ interface Solved {
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
+/** What a solved view depends on besides the view itself: the window size and the safe area, in whole pixels. */
+const fitKey = (w: number, h: number, s: SafeArea) => `${w}x${h}:${[s.x0, s.y0, s.x1, s.y1].map(Math.round).join(',')}:${s.spill ?? 1}`;
+
 const DEFAULT_NEAR = 0.1;
 const DEFAULT_FAR = 80;
 
@@ -56,6 +59,8 @@ export class CameraRig {
   private mapTo = 0;
   private clipFrom: [number, number] = [DEFAULT_NEAR, DEFAULT_FAR];
   private clipTo: [number, number] = [DEFAULT_NEAR, DEFAULT_FAR];
+  /** The window size and safe area (whole pixels) the last view was solved for (see `refit`). */
+  private solvedFor = '';
   private readonly tmp = new THREE.Vector3();
   private readonly dir = new THREE.Vector3();
 
@@ -126,6 +131,17 @@ export class CameraRig {
     }
     this.apply(to);
     this.finish(to, view);
+  }
+
+  /**
+   * Re-solve the current view only if the window or the safe area changed
+   * since it was solved (the UI changed size): a re-solve puts the camera
+   * back in its solved place, undoing the owner's orbit and zoom.
+   */
+  refit(): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (fitKey(w, h, this.safeArea(w, h)) !== this.solvedFor) this.reframe();
   }
 
   update(dt: number): void {
@@ -210,6 +226,7 @@ export class CameraRig {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const safe = this.safeArea(w, h);
+    this.solvedFor = fitKey(w, h, safe);
     const t = view.focus;
     const dir = new THREE.Vector3(Math.sin(view.az) * Math.cos(view.el), Math.sin(view.el), Math.cos(view.az) * Math.cos(view.el));
     cam.clearViewOffset();

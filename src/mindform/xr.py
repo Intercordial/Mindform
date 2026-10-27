@@ -120,11 +120,26 @@ class XRTelemetry:
                 text = text.replace(s, "[REDACTED]")
         return text
 
+    def _scrub(self, data: Any) -> Any:
+        """`data` with every string redacted, before `fit` clips it: a clip must not cut a secret into a prefix
+        that no longer matches it (the written line is redacted again, keys included)."""
+        if isinstance(data, str):
+            return self._redact(data)
+        if isinstance(data, dict):
+            return {k: self._scrub(v) for k, v in data.items()}
+        if isinstance(data, list):
+            return [self._scrub(v) for v in data]
+        return data
+
     def write(self, ts: float, day: str, viewer: str, event: str, data: Any) -> bool:
         if day != self._day:
             self._day, self._spent, self._warned = day, {}, set()
             self._prune(day)
-        entry = {"ts": ts, "viewer": viewer, "event": event, "data": fit(data)}
+        try:
+            data = fit(self._scrub(data))
+        except RecursionError:  # (nested too deep to walk: as fit() says of what it cannot measure)
+            data = {"truncated": True, "bytes": None}
+        entry = {"ts": ts, "viewer": viewer, "event": event, "data": data}
         line = (self._redact(json.dumps(entry, ensure_ascii=False, sort_keys=True)) + "\n").encode()
         spent = self._spent.get(viewer, 0)
         if spent + len(line) > MAX_VIEWER_BYTES:
@@ -200,11 +215,12 @@ class XRHub:
         return v is not None and self.gateway._may_window(v.holder)
 
     def places(self) -> pr.Places | None:
-        """The focus plot's places (None while its information is not known)."""
+        """The focus plot's places (None while its information is not known), named in the holder's words only on a
+        plot the owner holds: a mind's words must not reach the other minds as the owner's ([X-42])."""
         v = self._view()
         if v is None or v.info is None:
             return None
-        labels = self._house_plot(v)
+        labels = v.holder == self.gateway.owner_key
         made_of = (v.plot, v.snap_hash, id(v.info), labels)
         if self._places is None or self._places[0] != made_of:
             self._places = (made_of, pr.Places(v.info, labels=labels))
@@ -224,6 +240,19 @@ class XRHub:
             area = p.get("area") if protocol.valid_id(p.get("area")) else None
             out[name] = pr.Spot(area, pr.plot_pos(p.get("pos")))
         return out
+
+    def audible(self, spots: Mapping[str, pr.Spot]) -> dict[str, pr.Spot]:
+        """The minds of `spots` that hear the owner's speech in the focus plot: all of them where the owner is a
+        window (heard plot-wide, [W-2]); where the owner is a guest (someone else's plot) only those in the area of
+        the owner's presence there ([W-6]), so that XR never addresses speech to a mind that cannot hear it (R-3)."""
+        g, v = self.gateway, self._view()
+        here = g._present is not None and g._present[1] == g.focus
+        window = g._present_window if here else self._house_plot(v)  # (not there yet: as the say will enter)
+        if window:
+            return dict(spots)
+        p = v.presences.get(g.owner_key) if here and v is not None else None
+        area = p.get("area") if isinstance(p, dict) else None
+        return {n: s for n, s in spots.items() if area is not None and s.area == area}
 
     def ids(self) -> dict[str, str]:
         """The browser's ids (fingerprints) of the house's minds present in the focus plot -> their names."""
@@ -403,12 +432,14 @@ class XRHub:
         typed: bool = False,
     ) -> list[str]:
         """Whom owner speech is for (names of the house's minds, in order; R-3 with [V-5]); the minds it chose by a
-        pinch, by facing or as the nearest (and every mind named, typed or spoken) become engaged. Without a body or
-        without any presence module this is exactly the attention rule of [V-5] (R-6). The notes (why, and a point
-        of the last POINT_WINDOW_S, consumed) are left on the chosen minds' Xirang environments for this `text`."""
+        pinch, by facing or as the nearest (and every mind named, typed or spoken) become engaged. A hint and the
+        nearest mind count only among the minds that hear the owner there (`audible`). Without a body or without any
+        presence module this is exactly the attention rule of [V-5] (R-6). The notes (why, and a point of the last
+        POINT_WINDOW_S, consumed) are left on the chosen minds' Xirang environments for this `text`, and on every mind
+        they replace a note left for the same words before (whose utterance never reached it)."""
         attention = self.gateway.attention
         body = self.body if self.gateway.presences else None
-        spots = self.spots() if body is not None else {}
+        spots = self.audible(self.spots()) if body is not None else {}
         picks = pr.choose_addressees(named, *hint, body, spots, engaged=attention.engaged(), host=host,
                                      hands_free=hands_free, typed=typed)  # fmt: skip
         minds = list(picks)
@@ -416,11 +447,12 @@ class XRHub:
             attention.addressed(minds)  # the conversation is with them now (an unnamed follow-up does not extend it)
         point = self._take_point() if body is not None else None
         owner = self.gateway.owner_name
-        for mind, reason in picks.items():
-            note = " ".join(n for n in (pr.reason_note(reason, owner, heard=not typed), point) if n)
-            leave = getattr(self.gateway.minds.get(mind), "note_for", None)
-            if note and callable(leave):
-                leave(text, note)
+        notes = {mind: " ".join(n for n in (pr.reason_note(reason, owner, heard=not typed), point) if n)
+                 for mind, reason in picks.items()}  # fmt: skip
+        for mind, env in self.gateway.minds.items():
+            leave = getattr(env, "note_for", None)
+            if callable(leave):
+                leave(text, notes.get(mind) or None)
         return minds
 
     def _take_point(self) -> str | None:

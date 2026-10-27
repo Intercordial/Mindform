@@ -50,7 +50,7 @@ test('reload is a bare message', () => {
 });
 
 test('the XR client messages have the agreed shapes', () => {
-  // (compile-time: these must type-check as ClientMsg)
+  // (compile-time: these must type-check as ClientMsg; `npm test` type-checks the tests first, test/tsconfig.json)
   const msgs: ClientMsg[] = [
     { type: 'xr_pose', plot: [0, 0], xr: true, pos: [65.18, 1.6, 65.75], yaw: -2.51, facing: FP },
     { type: 'xr_pose', xr: false },

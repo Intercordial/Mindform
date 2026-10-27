@@ -184,7 +184,7 @@ test('closures', () => {
 
 test('diff: added, removed, replaced, rebound', () => {
   const a = { instances: { ...BASE }, binds: {} };
-  const b = { instances: { ...BASE, codec: 'native', board: 'time', id2: 'identity' }, binds: { 'social.identity': 'id2' } };
+  const b: { instances: Plan; binds: Binds } = { instances: { ...BASE, codec: 'native', board: 'time', id2: 'identity' }, binds: { 'social.identity': 'id2' } };
   delete b.instances.time;
   b.instances.llm = 'fake';
   const d = diffPlans(CATALOG, a, b);
@@ -210,7 +210,7 @@ test('the sample report resolves to its own composition (schema 1 or 2)', () => 
     const plan: Plan = {};
     for (const inst of comp.instances) plan[inst.name] = inst.functor;
     const r = resolve(report.catalog, plan);
-    assert.ok(r.ok, (r as { message?: string }).message);
+    assert.ok(r.ok, (r as { message?: string }).message ?? 'not resolved');
     assert.deepEqual(r.order, comp.order);
     const expected: Record<string, unknown> = {};
     for (const b of comp.bindings) expected[`${b.instance}.${b.interface}`] = b.to;

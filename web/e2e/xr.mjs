@@ -1,6 +1,6 @@
 // End-to-end run of the WebXR mode in headless Chromium (docs/design/XR.md §8), on the viewer protocol v2.
 //
-//   node e2e/xr.mjs --base <url of a world started for this test> [--out ../runs/xr/shots] [--query 'k=v&...'] [--offline]
+//   node e2e/xr.mjs --base <url of a world started for this test> [--out ../runs/xr/shots] [--query 'k=v&...'] [--offline [--quick]]
 //
 // Normally run by the Python test, which starts an in-process house (its Gateway serves web/dist) on a free
 // port. The script acts as the owner in person: it speaks, points and pinches characters, so never point it at
@@ -10,7 +10,9 @@
 // `--offline` adds `?offline` (the page shows the plot templates and talks to no server: nothing is sent at
 // all). Then --base only has to serve the built page and the models, and the voice steps are skipped (voice
 // input needs the server's /voice/config); what the XR mode would have sent is read from the page
-// (`__mindformXR.sent()`, debug pages only).
+// (`__mindformXR.sent()`, debug pages only). `--quick` (offline only) runs a short flow: enter, whom hands-free
+// lines are for around a pinch (caught in the page), leave through the panel (the 2D view comes back), then
+// another plot (the meadow).
 //
 // IWER (the Immersive Web Emulation Runtime) is injected by an init script as a Vision-Pro-like headset:
 // immersive-vr only, local-floor, hand tracking, no controllers. A Vision Pro pinch (a transient pointer that
@@ -35,13 +37,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
 if (typeof args.base !== 'string') {
   process.stderr.write(
-    'usage: node e2e/xr.mjs --base <url of a world started for this test> [--out <dir>] [--query <k=v&...>] [--offline]\n' +
+    'usage: node e2e/xr.mjs --base <url of a world started for this test> [--out <dir>] [--query <k=v&...>] [--offline [--quick]]\n' +
       'It speaks and points as the owner: never run it against the live world.\n',
   );
   process.exit(2);
 }
 const base = args.base;
 const offline = args.offline === true;
+/** The short offline flow: enter, leave through the panel, the meadow (the Python test runs it after the online one). */
+const quick = offline && args.quick === true;
 const out = path.resolve(args.out ?? path.join(here, '../../runs/xr/shots'));
 const extra = typeof args.query === 'string' ? args.query : '';
 fs.mkdirSync(out, { recursive: true });
@@ -82,7 +86,7 @@ const IWER_SETUP = `
 /** Voice input "configured" (the world under test has no speech key): the page asks for a token here. */
 const VOICE_CONFIG = { enabled: true, token: 'e2e-speech-token_test_only', region: 'e2e', expires_in: 600, lang: 'zh-CN' };
 
-const result = { ok: false, offline, ids: {}, steps: {}, shots: [], eyes: {}, sent: [], received: [], xrSent: [], poses: [], hits: [], errors: [], ignored: [] };
+const result = { ok: false, offline, quick, ids: {}, steps: {}, shots: [], eyes: {}, sent: [], received: [], xrSent: [], poses: [], hits: [], errors: [], ignored: [] };
 const step = (name, data) => {
   data.frames = framesSeen;
   result.steps[name] = data;
@@ -614,184 +618,223 @@ try {
   await waitFrames(2);
   await shot('xr-spawn');
 
-  // (b) a floor pinch toward Sora teleports into a walkable cell (the ring shows while held)
-  const soraHead = await ev((id) => window.__e2e.agentHead(id), ids.sora);
-  const target = (await ev((g) => window.__e2e.floorToward(g, 1.7), soraHead)) ?? (await ev(() => window.__e2e.floorAhead()));
-  const before = await ev(() => window.__e2e.head());
-  const tp = target ? await pinch(target, { hold: 1.2, shotName: 'xr-teleport-ring', during: () => ev(() => window.__e2e.marker()) }) : null;
-  await waitFrames(2);
-  const after = await ev(() => window.__e2e.head());
-  step('teleport', {
-    t: Date.now() - t0,
-    target,
-    before,
-    after,
-    markerWhileHeld: tp?.seen ?? 0,
-    offset: target ? Number(Math.hypot(after[0] - target[0], after[2] - target[2]).toFixed(3)) : null,
-    here: await ev(() => window.__e2e.walkableHere()),
-    headAboveFloor: await ev(() => window.__e2e.headAboveFloor()),
-    pose: await pose('teleport'),
-    // the notebook is placed again at once after a teleport
-    panel: await ev(() => window.__e2e.panelPlacement()),
-    pointer: tp?.last ?? null,
-    aimed: tp?.aimed ?? null,
-  });
-  // the notebook, read with a glance down-left
-  const panelAt = await ev(() => window.__e2e.panelCentre());
-  if (panelAt) {
-    await look(panelAt);
-    await waitFrames(3);
-    await sleep(600);
-    await shot('xr-panel');
-  }
-
-  // (d) face Sora for a while: the head's facing settles on her (and she glances back); online a hands-free line is for her
-  await look(await ev((id) => window.__e2e.agentHead(id), ids.sora));
-  const facingSince = Date.now();
-  await until((id) => window.__mindform.xr.presence.facing === id, ids.sora, T.long);
-  const facingAfterMs = Date.now() - facingSince;
-  // the server needs 2 s of facing for attention (its ticker runs every 0.5 s)
-  await sleep(3000);
-  const voiceText = '这首歌真好听';
-  const addressee = offline
-    ? await ev(() => window.__mindform.xr.presence.addresseeFor(performance.now() - 1500, performance.now()))
-    : await sayHandsFree(voiceText);
-  await ev(() => window.__e2e.panelFollow());
-  // her answer as a bubble over her head (a v2 `say` of the focus plot)
-  await ev(
-    ([id, plot]) => window.__mindform.view.handle({ type: 'say', plot, area: 'studio', agent: id, text: '谢谢！这是我最喜欢的一首，要不要一起唱？', tone: 'cheerful' }),
-    [ids.sora, p0.plot ?? [0, 0]],
-  );
-  await until((id) => window.__e2e.bubble(id), ids.sora, T.short).catch(() => undefined);
-  await waitFrames(3); // a few characters revealed
-  const bubble = await ev((id) => window.__e2e.bubble(id), ids.sora);
-  await shot('xr-bubble');
-  step('facing', { t: Date.now() - t0, facing: await ev(() => window.__mindform.xr.presence.facing), facingAfterMs, addressee, voiceText: offline ? null : voiceText, bubble, poseSent: (await xrSent('xr_pose')).at(-1) ?? null });
-
-  if (!offline) {
-    // (h) pinch and hold on Sora: push-to-talk to her; a line recognised during the hold is hers (by pinch)
-    const talkText = '这段旋律再唱一次好吗';
-    const talk = await pinch(await ev((id) => window.__e2e.agentHead(id), ids.sora), {
-      hold: 2.0,
-      shotName: 'xr-talk',
-      during: async () => {
-        await until((id) => window.__mindform.media.talkingTo === id && window.__mindform.media.micState === 'listening', ids.sora);
-        await ev((t) => window.__recs.at(-1).final(t), talkText);
-        return ev(() => window.__e2e.voice());
-      },
+  // (--quick skips the studio and the garden: entered, the owner checks whom hands-free lines are for around a
+  // pinch, leaves, then goes to the meadow)
+  if (!quick) {
+    // (b) a floor pinch toward Sora teleports into a walkable cell (the ring shows while held)
+    const soraHead = await ev((id) => window.__e2e.agentHead(id), ids.sora);
+    const target = (await ev((g) => window.__e2e.floorToward(g, 1.7), soraHead)) ?? (await ev(() => window.__e2e.floorAhead()));
+    const before = await ev(() => window.__e2e.head());
+    const tp = target ? await pinch(target, { hold: 1.2, shotName: 'xr-teleport-ring', during: () => ev(() => window.__e2e.marker()) }) : null;
+    await waitFrames(2);
+    const after = await ev(() => window.__e2e.head());
+    step('teleport', {
+      t: Date.now() - t0,
+      target,
+      before,
+      after,
+      markerWhileHeld: tp?.seen ?? 0,
+      offset: target ? Number(Math.hypot(after[0] - target[0], after[2] - target[2]).toFixed(3)) : null,
+      here: await ev(() => window.__e2e.walkableHere()),
+      headAboveFloor: await ev(() => window.__e2e.headAboveFloor()),
+      pose: await pose('teleport'),
+      // the notebook is placed again at once after a teleport
+      panel: await ev(() => window.__e2e.panelPlacement()),
+      pointer: tp?.last ?? null,
+      aimed: tp?.aimed ?? null,
     });
-    await until(() => window.__mindform.media.micState === 'idle' && window.__mindform.media.talkingTo === null, null);
-    step('talk', { t: Date.now() - t0, aimed: talk.aimed, during: talk.seen, text: talkText, sent: voiceSent().find((v) => v.text === talkText) ?? null });
+    // the notebook, read with a glance down-left
+    const panelAt = await ev(() => window.__e2e.panelCentre());
+    if (panelAt) {
+      await look(panelAt);
+      await waitFrames(3);
+      await sleep(600);
+      await shot('xr-panel');
+    }
 
-    // (i) a quick second pinch-to-talk: Sora, released, then Yui while Sora's recogniser is still stopping;
-    // Yui's push-to-talk starts once Sora's ends, and each line goes to the one pinched for it
-    const quick = { soraText: '待会儿一起练习吧', rinText: '你也来一起唱吧' };
-    result.steps.quick = quick; // filled in as it goes (what was aimed at, if a wait times out)
-    await ev((t) => {
-      window.__holdStops = true;
-      window.__say = t;
-    }, quick.soraText);
-    quick.aimSora = await pinchStart(await ev((id) => window.__e2e.agentHead(id), ids.sora));
-    await until((id) => window.__mindform.media.talkingTo === id && (window.__recs.at(-1)?.emitted ?? 0) >= 2, ids.sora);
-    const firstRec = await ev(() => window.__recs.length - 1);
-    await pinchEnd();
-    await until((k) => window.__recs[k].stopping, firstRec); // after the 450 ms tail
-    await ev(() => (window.__say = ''));
-    quick.rinArea = await ev((id) => window.__mindform.view.agentArea(id), ids.yui);
-    quick.aimRin = await pinchStart(await ev((id) => window.__e2e.agentHead(id), ids.yui));
-    await until((id) => window.__mindform.media.talkingTo === id, ids.yui);
-    quick.whileStopping = await ev(() => window.__e2e.voice());
-    await ev((t) => (window.__say = t), quick.rinText);
-    await ev((k) => window.__recs[k].finishStop(), firstRec); // Sora's ends: her last words go out, Yui's starts
-    await until((k) => window.__recs.length > k + 1 && window.__recs[k + 1].emitted >= 2, firstRec);
-    await ev(() => (window.__holdStops = false));
-    await sleep(1000); // apart from Sora's line (the server joins segments less than 0.7 s apart)
-    await pinchEnd();
-    await until(() => window.__mindform.media.micState === 'idle' && window.__mindform.media.talkingTo === null, null);
-    await ev(() => (window.__say = ''));
-    await sleep(300);
-    quick.recognisers = (await ev(() => window.__recs.length)) - firstRec;
-    quick.sent = voiceSent().filter((v) => v.text === quick.soraText || v.text === quick.rinText);
-    step('quick', { t: Date.now() - t0, ...quick });
-  }
+    // (d) face Sora for a while: the head's facing settles on her (and she glances back); online a hands-free line is for her
+    await look(await ev((id) => window.__e2e.agentHead(id), ids.sora));
+    const facingSince = Date.now();
+    await until((id) => window.__mindform.xr.presence.facing === id, ids.sora, T.long);
+    const facingAfterMs = Date.now() - facingSince;
+    // the server needs 2 s of facing for attention (its ticker runs every 0.5 s)
+    await sleep(3000);
+    const voiceText = '这首歌真好听';
+    const addressee = offline
+      ? await ev(() => window.__mindform.xr.presence.addresseeFor(performance.now() - 1500, performance.now()))
+      : await sayHandsFree(voiceText);
+    await ev(() => window.__e2e.panelFollow());
+    // her answer as a bubble over her head (a v2 `say` of the focus plot)
+    await ev(
+      ([id, plot]) => window.__mindform.view.handle({ type: 'say', plot, area: 'studio', agent: id, text: '谢谢！这是我最喜欢的一首，要不要一起唱？', tone: 'cheerful' }),
+      [ids.sora, p0.plot ?? [0, 0]],
+    );
+    await until((id) => window.__e2e.bubble(id), ids.sora, T.short).catch(() => undefined);
+    await waitFrames(3); // a few characters revealed
+    const bubble = await ev((id) => window.__e2e.bubble(id), ids.sora);
+    await shot('xr-bubble');
+    step('facing', { t: Date.now() - t0, facing: await ev(() => window.__mindform.xr.presence.facing), facingAfterMs, addressee, voiceText: offline ? null : voiceText, bubble, poseSent: (await xrSent('xr_pose')).at(-1) ?? null });
 
-  // to the garden: the area's start point (on the bridge, as 回到起点 does there), then a floor pinch there
-  await ev(() => window.__mindform.xr.rig.spawn('garden'));
-  await waitFrames(3);
-  const spawnAt = await ev(() => window.__e2e.head());
-  const spawnAboveFloor = await ev(() => window.__e2e.headAboveFloor());
-  const cherry = await ev(() => window.__e2e.anchor('cherry_tree'));
-  const gTarget = (cherry && (await ev((g) => window.__e2e.floorToward(g, 2.6), cherry))) ?? (await ev(() => window.__e2e.floorAhead()));
-  const gtp = gTarget ? await pinch(gTarget, { hold: 0.8 }) : null;
-  await waitFrames(2);
-  const gAfter = await ev(() => window.__e2e.head());
-  const gAboveFloor = await ev(() => window.__e2e.headAboveFloor());
-  const gFloor = await ev(() => {
-    const h = window.__e2e.head();
-    return window.__mindform.view.floorY(h[0], h[2]);
-  });
-  // the view across the garden, a little above eye height: sky, cherry, pond
-  const pond = await ev(() => window.__e2e.anchor('pond'));
-  if (pond) await look([pond[0], gAfter[1] + 0.2, pond[2]]);
-  await ev(() => window.__e2e.panelFollow());
-  await waitFrames(3);
-  await sleep(800);
-  await shot('xr-garden');
-  step('garden', {
-    t: Date.now() - t0,
-    spawnAt,
-    spawnAboveFloor,
-    target: gTarget,
-    after: gAfter,
-    floor: gFloor,
-    headAboveFloor: gAboveFloor,
-    offset: gTarget ? Number(Math.hypot(gAfter[0] - gTarget[0], gAfter[2] - gTarget[2]).toFixed(3)) : null,
-    here: await ev(() => window.__e2e.walkableHere()),
-    pose: await pose('garden'),
-    pointer: gtp?.last ?? null,
-    aimed: gtp?.aimed ?? null,
-    sky: await ev(() => window.__mindformXR.sky()),
-  });
+    if (!offline) {
+      // (h) pinch and hold on Sora: push-to-talk to her; a line recognised during the hold is hers (by pinch)
+      const talkText = '这段旋律再唱一次好吗';
+      const talk = await pinch(await ev((id) => window.__e2e.agentHead(id), ids.sora), {
+        hold: 2.0,
+        shotName: 'xr-talk',
+        during: async () => {
+          await until((id) => window.__mindform.media.talkingTo === id && window.__mindform.media.micState === 'listening', ids.sora);
+          await ev((t) => window.__recs.at(-1).final(t), talkText);
+          return ev(() => window.__e2e.voice());
+        },
+      });
+      await until(() => window.__mindform.media.micState === 'idle' && window.__mindform.media.talkingTo === null, null);
+      step('talk', { t: Date.now() - t0, aimed: talk.aimed, during: talk.seen, text: talkText, sent: voiceSent().find((v) => v.text === talkText) ?? null });
 
-  // a floor pinch into the cherry's hanging blossom: a red ring, no teleport
-  const refused = cherry ? await ev((c) => window.__e2e.refusedFloorAround(c), cherry) : null;
-  let canopy = { target: refused?.p ?? null, under: refused?.under ?? null };
-  if (refused) {
-    const from = await ev(() => window.__e2e.head());
-    const rp = await pinch(refused.p, { hold: 1.0, shotName: 'xr-canopy-refused', during: () => ev(() => window.__e2e.markerColours()) });
+      // (i) a quick second pinch-to-talk: Sora, released, then Yui while Sora's recogniser is still stopping;
+      // Yui's push-to-talk starts once Sora's ends, and each line goes to the one pinched for it
+      const quick = { soraText: '待会儿一起练习吧', rinText: '你也来一起唱吧' };
+      result.steps.quick = quick; // filled in as it goes (what was aimed at, if a wait times out)
+      await ev((t) => {
+        window.__holdStops = true;
+        window.__say = t;
+      }, quick.soraText);
+      quick.aimSora = await pinchStart(await ev((id) => window.__e2e.agentHead(id), ids.sora));
+      await until((id) => window.__mindform.media.talkingTo === id && (window.__recs.at(-1)?.emitted ?? 0) >= 2, ids.sora);
+      const firstRec = await ev(() => window.__recs.length - 1);
+      await pinchEnd();
+      await until((k) => window.__recs[k].stopping, firstRec); // after the 450 ms tail
+      await ev(() => (window.__say = ''));
+      quick.rinArea = await ev((id) => window.__mindform.view.agentArea(id), ids.yui);
+      quick.aimRin = await pinchStart(await ev((id) => window.__e2e.agentHead(id), ids.yui));
+      await until((id) => window.__mindform.media.talkingTo === id, ids.yui);
+      quick.whileStopping = await ev(() => window.__e2e.voice());
+      await ev((t) => (window.__say = t), quick.rinText);
+      await ev((k) => window.__recs[k].finishStop(), firstRec); // Sora's ends: her last words go out, Yui's starts
+      await until((k) => window.__recs.length > k + 1 && window.__recs[k + 1].emitted >= 2, firstRec);
+      await ev(() => (window.__holdStops = false));
+      await sleep(1000); // apart from Sora's line (the server joins segments less than 0.7 s apart)
+      await pinchEnd();
+      await until(() => window.__mindform.media.micState === 'idle' && window.__mindform.media.talkingTo === null, null);
+      await ev(() => (window.__say = ''));
+      await sleep(300);
+      quick.recognisers = (await ev(() => window.__recs.length)) - firstRec;
+      quick.sent = voiceSent().filter((v) => v.text === quick.soraText || v.text === quick.rinText);
+      step('quick', { t: Date.now() - t0, ...quick });
+    }
+
+    // to the garden: the area's start point (on the bridge, as 回到起点 does there), then a floor pinch there
+    await ev(() => window.__mindform.xr.rig.spawn('garden'));
+    await waitFrames(3);
+    const spawnAt = await ev(() => window.__e2e.head());
+    const spawnAboveFloor = await ev(() => window.__e2e.headAboveFloor());
+    const cherry = await ev(() => window.__e2e.anchor('cherry_tree'));
+    const gTarget = (cherry && (await ev((g) => window.__e2e.floorToward(g, 2.6), cherry))) ?? (await ev(() => window.__e2e.floorAhead()));
+    const gtp = gTarget ? await pinch(gTarget, { hold: 0.8 }) : null;
     await waitFrames(2);
-    const to = await ev(() => window.__e2e.head());
-    canopy = { ...canopy, aimed: rp.aimed, colours: rp.seen, moved: Number(Math.hypot(to[0] - from[0], to[2] - from[2]).toFixed(3)) };
-  }
-  step('canopy', { t: Date.now() - t0, ...canopy });
+    const gAfter = await ev(() => window.__e2e.head());
+    const gAboveFloor = await ev(() => window.__e2e.headAboveFloor());
+    const gFloor = await ev(() => {
+      const h = window.__e2e.head();
+      return window.__mindform.view.floorY(h[0], h[2]);
+    });
+    // the view across the garden, a little above eye height: sky, cherry, pond
+    const pond = await ev(() => window.__e2e.anchor('pond'));
+    if (pond) await look([pond[0], gAfter[1] + 0.2, pond[2]]);
+    await ev(() => window.__e2e.panelFollow());
+    await waitFrames(3);
+    await sleep(800);
+    await shot('xr-garden');
+    step('garden', {
+      t: Date.now() - t0,
+      spawnAt,
+      spawnAboveFloor,
+      target: gTarget,
+      after: gAfter,
+      floor: gFloor,
+      headAboveFloor: gAboveFloor,
+      offset: gTarget ? Number(Math.hypot(gAfter[0] - gTarget[0], gAfter[2] - gTarget[2]).toFixed(3)) : null,
+      here: await ev(() => window.__e2e.walkableHere()),
+      pose: await pose('garden'),
+      pointer: gtp?.last ?? null,
+      aimed: gtp?.aimed ?? null,
+      sky: await ev(() => window.__mindformXR.sky()),
+    });
 
-  // (c) a pinch on the lanterns points at them (`point {plot, target: 'lanterns'}`); online the next line carries the reference
-  let lantern = await ev(() => window.__e2e.objectTarget('lanterns'));
-  if (!lantern) {
-    const a = await ev(() => window.__e2e.anchor('lanterns'));
-    if (a) await look(a);
-    await waitFrames(2);
-    lantern = await ev(() => window.__e2e.objectTarget('lanterns'));
-  }
-  const lp = lantern ? await pinch(lantern, { hold: 0.4 }) : null;
-  const pointText = '这个是什么时候做的';
-  const pointAddressee = lp && !offline ? await sayHandsFree(pointText) : null;
-  step('point', { t: Date.now() - t0, lantern, pointer: lp?.last ?? null, aimed: lp?.aimed ?? null, text: offline ? null : pointText, addressee: pointAddressee, sent: (await xrSent('point')).at(-1) ?? null });
+    // a floor pinch into the cherry's hanging blossom: a red ring, no teleport
+    const refused = cherry ? await ev((c) => window.__e2e.refusedFloorAround(c), cherry) : null;
+    let canopy = { target: refused?.p ?? null, under: refused?.under ?? null };
+    if (refused) {
+      const from = await ev(() => window.__e2e.head());
+      const rp = await pinch(refused.p, { hold: 1.0, shotName: 'xr-canopy-refused', during: () => ev(() => window.__e2e.markerColours()) });
+      await waitFrames(2);
+      const to = await ev(() => window.__e2e.head());
+      canopy = { ...canopy, aimed: rp.aimed, colours: rp.seen, moved: Number(Math.hypot(to[0] - from[0], to[2] - from[2]).toFixed(3)) };
+    }
+    step('canopy', { t: Date.now() - t0, ...canopy });
 
-  // the owner's body as sent: plot-local metres in the focus plot (render = local - 64 + 128 (plot - home))
-  const lastPose = await pose('before-exit');
-  const poses = await xrSent('xr_pose');
-  step('poses', { t: Date.now() - t0, count: poses.length, first: poses[0] ?? null, last: poses.at(-1) ?? null, page: lastPose });
+    // (c) a pinch on the lanterns points at them (`point {plot, target: 'lanterns'}`); online the next line carries the reference
+    let lantern = await ev(() => window.__e2e.objectTarget('lanterns'));
+    if (!lantern) {
+      const a = await ev(() => window.__e2e.anchor('lanterns'));
+      if (a) await look(a);
+      await waitFrames(2);
+      lantern = await ev(() => window.__e2e.objectTarget('lanterns'));
+    }
+    const lp = lantern ? await pinch(lantern, { hold: 0.4 }) : null;
+    const pointText = '这个是什么时候做的';
+    const pointAddressee = lp && !offline ? await sayHandsFree(pointText) : null;
+    step('point', { t: Date.now() - t0, lantern, pointer: lp?.last ?? null, aimed: lp?.aimed ?? null, text: offline ? null : pointText, addressee: pointAddressee, sent: (await xrSent('point')).at(-1) ?? null });
 
-  if (!offline) {
-    // asking the window for another plot while immersed is refused (the owner stands in this one): an `error`
-    // (sent as the 2D page would; it is the last thing before leaving, so the notebook in the shots shows no refusal)
-    const errors = () => result.received.filter((m) => m.type === 'error');
-    const n = errors().length;
-    await ev(() => window.__mindform.client.send({ type: 'focus', plot: [1, 0] }));
-    for (const until = Date.now() + T.short; errors().length === n && Date.now() < until; ) await sleep(100);
-    await sleep(500); // (a focus change would have followed at once)
-    step('focus', { t: Date.now() - t0, error: errors()[n]?.error ?? null, focus: await ev(() => window.__mindform.view.focusKey), presenting: await presenting() });
+    // the owner's body as sent: plot-local metres in the focus plot (render = local - 64 + 128 (plot - home))
+    const lastPose = await pose('before-exit');
+    const poses = await xrSent('xr_pose');
+    step('poses', { t: Date.now() - t0, count: poses.length, first: poses[0] ?? null, last: poses.at(-1) ?? null, page: lastPose });
+
+    if (!offline) {
+      // asking the window for another plot while immersed is refused (the owner stands in this one): an `error`
+      // (sent as the 2D page would; it is the last thing before leaving, so the notebook in the shots shows no refusal)
+      const errors = () => result.received.filter((m) => m.type === 'error');
+      const n = errors().length;
+      await ev(() => window.__mindform.client.send({ type: 'focus', plot: [1, 0] }));
+      for (const until = Date.now() + T.short; errors().length === n && Date.now() < until; ) await sleep(100);
+      await sleep(500); // (a focus change would have followed at once)
+      step('focus', { t: Date.now() - t0, error: errors()[n]?.error ?? null, focus: await ev(() => window.__mindform.view.focusKey), presenting: await presenting() });
+    }
+  } else {
+    // hands-free around a pinch on Sora (what the page would send is caught here: offline nothing goes out): a
+    // phrase said during the hold is hers by pinch; one begun after the release is not (it goes to the faced one)
+    const handsFree = await ev(async (id) => {
+      const media = window.__mindform.media;
+      const voice = media.voice;
+      const saved = { send: media.opts.send, connected: media.connected, handsFree: voice.handsFree };
+      const sent = [];
+      media.opts.send = (msg) => (sent.push(msg), true);
+      media.connected = true;
+      voice.handsFree = true; // the flag only: no recognition session starts
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const say = (text, startedAt) => voice.opts.onFinal(text, { offsetMs: 0, startedAt, endedAt: performance.now(), lang: 'zh-CN', mode: 'handsfree' });
+      const to = (text) => {
+        const m = sent.find((x) => x.type === 'voice' && x.text === text);
+        return m ? { to: m.to ?? null, by: m.by ?? null } : null;
+      };
+      try {
+        media.talkTo(id);
+        const held = performance.now();
+        await wait(300);
+        say('during', held + 50);
+        media.endTalk();
+        await wait(300);
+        const begun = performance.now();
+        await wait(200);
+        say('after', begun);
+        return { during: to('during'), after: to('after'), talkingTo: media.talkingTo };
+      } finally {
+        media.connected = saved.connected;
+        media.opts.send = saved.send;
+        voice.handsFree = saved.handsFree;
+      }
+    }, ids.sora);
+    step('handsfree', { t: Date.now() - t0, ...handsFree });
   }
 
   // (e) leave through the panel's 退出 VR (a pinch on the button)

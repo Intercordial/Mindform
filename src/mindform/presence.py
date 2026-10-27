@@ -164,9 +164,9 @@ def clean_label(v: Any) -> str | None:
 class Places:
     """What presence needs of a plot's information (the Gateway's verified, filtered PlotInfo): which area a point
     is in (the first floor polygon containing it), the zones of each area (positions, labels) and the area labels.
-    With `labels` (the plots of the owner and of its minds) the holder's words name the places; elsewhere, or for an
-    area or zone someone else wrote (`by`), only the ids do, so another holder's text never reaches a mind as the
-    owner's words."""
+    With `labels` (the plots the owner holds) the holder's words name the places; elsewhere (the minds' plots
+    included), or for an area or zone someone else wrote (`by`), only the ids do, so nobody else's text (another
+    holder's, a mind's) reaches a mind as the owner's words."""
 
     def __init__(self, info: Mapping[str, Any], *, labels: bool = True) -> None:
         self.labels = labels

@@ -1531,13 +1531,18 @@ class XirangEnv(Env):
             self._speech_end.cancel()
         self._spawn(self._send_status(self.mind_status))
 
-    def note_for(self, text: str, note: str) -> None:
+    def note_for(self, text: str, note: str | None) -> None:
         """A note for the owner's utterance `text` from the owner's window (why it is meant for the mind, what the
         owner pointed at; spec R-3, R-4): it rides only on that utterance, whichever path brings it (the voice module
-        or the plot's say), if that comes within OWNER_NOTE_S."""
+        or the plot's say), if that comes within OWNER_NOTE_S. The window calls this for every utterance (`note`
+        None: none for this mind), so a note left for the same words before, whose utterance never reached the mind,
+        is dropped instead of riding on a later one."""
         if self.ctx is None or self._stopping:
             return
-        self._owner_notes.append((text, note, self.ctx.clock.now()))
+        for item in [item for item in self._owner_notes if item[0] == text]:
+            self._owner_notes.remove(item)
+        if note:
+            self._owner_notes.append((text, note, self.ctx.clock.now()))
 
     def take_note(self, text: str | None = None) -> str | None:
         """Once: the notes for owner speech `text` reaching the mind: the one the window left for it (`note_for`),

@@ -10,8 +10,9 @@
     "build:modules": "vite build --config vite.modules.config.ts",
     "build:artifact": "vite build --config vite.modules.config.ts && node scripts/build-artifact.ts",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
+    "typecheck:test": "tsc --noEmit -p test",
+    "test": "tsc --noEmit -p test && node --test 'test/*.test.ts'",
     "fetch-placeholder": "bash scripts/fetch-placeholder.sh"
   },
   "dependencies": {

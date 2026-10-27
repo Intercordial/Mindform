@@ -245,10 +245,10 @@ Rules on the server:
 - **Presence perceptions** (`presence.near`, `presence.attention`,
   `presence.gesture`) carry no coordinates: arrival, leaving and area changes
   (stable for 1 s, naming the area and the nearest zone of the area: "near" it
-  within 2 m, else "a few metres from" it; labels only on the plots of the
-  owner and of its minds, ids elsewhere) go to every house mind; close
-  (≤ 1.8 m) / away (> 2.6 m), looking at a mind (facing it ≥ 2 s, at most
-  every 30 s) and gestures (at most every 20 s per mind; the only ones that
+  within 2 m, else "a few metres from" it; labels only on the plots the
+  owner holds, ids elsewhere, its minds' plots included) go to every house
+  mind; close (≤ 1.8 m) / away (> 2.6 m), looking at a mind (facing it ≥ 2 s,
+  at most every 30 s) and gestures (at most every 20 s per mind; the only ones that
   wake) go to the mind concerned.
 - **Telemetry** is appended to `runs/xr/<YYYY-MM-DD>.jsonl` as
   `{ts, viewer, event, data}` (`viewer`: a short random id per connection;

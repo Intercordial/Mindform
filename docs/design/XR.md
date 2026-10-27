@@ -40,7 +40,7 @@
 | 捏合（或扳机）落在 | 轻点（< 0.3 s） | 按住 |
 |---|---|---|
 | 面板按钮 | 按下按钮 | 同轻点 |
-| 角色 | 指着她（`point`，不唤醒） | **按住说话，对象就是她**（`voice` 带 `to`、`by: 'pinch'`），松开结束 |
+| 角色 | 指着她（`point`，不唤醒） | **按住说话，对象就是她**（`voice` 带 `to`、`by: 'pinch'`），松开结束。免提开着时，只有和捏住重叠的那句（松开前开始说、捏住后还在说）归她；松开以后才开口的话按朝向判断 |
 | 物体（灯笼、池塘、键盘……） | 指着它（`point`，下一句话带上指代） | 同轻点 |
 | 可走的地面 | 传送到那里 | 显示落点，松开时按当前射线传送（Vision Pro 上射线跟手移动，可以微调） |
 | 其他 | 无 | 无 |
@@ -160,7 +160,9 @@ xr_debug  {type:"xr_debug", event, data}                                遥测�
     - `xr-canopy-refused`：樱花垂枝下面的红圈；
     - `2d-before`、`2d-after`：进入前和退出后的普通页面。
   - 缺 node、`web/dist`、`web/node_modules` 里的 playwright-core 或 IWER、playwright 缓存里对应版本的 Chromium、或者 `assets/models` 里没有 VRM 时跳过。`web/dist` 比源文件旧时失败（和 `scripts/up.sh` 判断要不要重新构建用的是同一组文件），免得测的是旧的构建。
-  - SwiftShader 每秒只能画两三帧，一次大约两分半钟。
+  - 随后同一个测试再跑一遍离线短流程（`--offline --quick`）：进入、捏住前后免提的话归谁、从面板退出（2D 视角复原）、到东边草地的地块进入并传送。
+  - SwiftShader 每秒只能画两三帧，整个浏览器测试大约 3 分 20 秒。
+  - `npm test` 先对 `web/test/` 做类型检查（`web/test/tsconfig.json`），再跑 node 测试。
 - `scripts/accept_xr.py`：验收脚本，默认用假后端。进程内的 House 加上三个心智体，通过真实的 WebSocket（不用浏览器）扮演戴着头显的主人：进入春庭、对着 Yui 指着灯笼说“把这盏点亮吧”、捏住奈奈说“小空，你听到了吗”、看着 Sora 3 秒、对她挥手；最后跑上面的浏览器测试（`--no-browser` 可跳过）。`--real` 用真模型，要花钱，由你决定。
 - IWER（2.6.0）和 playwright-core（1.64.1，对应缓存的 chromium-1248）是 `web/package.json` 里锁定版本的 devDependencies，只在测试脚本里通过 init script 注入，不进构建产物。
 
