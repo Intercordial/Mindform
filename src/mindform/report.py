@@ -2,8 +2,8 @@
 
 Two levels: the catalog (functors with their types `requires -> provides`,
 plus the kernel's static type) and the composition (instances in start order
-with their full signatures, the resolved bindings and the genome version). The
-same configuration and genome give byte-identical output: everything is
+with their full signatures, the resolved bindings and the design in effect). The
+same configuration and stored versions give byte-identical output: everything is
 sorted, nothing carries a timestamp or an id. `mindform modules <mind>
 [--json]` prints it for a mind that is not running; the house serves it live
 at `/modules.json`.
@@ -17,7 +17,6 @@ from typing import Any
 from mindform.catalog import Catalog, Functor, Services
 from mindform.env.base import Env
 from mindform.env.compose import Composite
-from mindform.genome import Genome
 from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Module
 from mindform.ontology import MindHome
@@ -30,7 +29,7 @@ def report(
     catalog: Catalog,
     composite: Composite,
     *,
-    genome: Genome,
+    definition: dict[str, Any],
     services: Services | None = None,
     plan: dict[str, str] | None = None,
     name: str | None = None,
@@ -55,14 +54,7 @@ def report(
             "absent": sorted(n for n in (plan or {}) if n not in members),
             "services": service_names(services),
         },
-        "genome": {
-            "version": genome.version,
-            "codec": genome.codec,
-            "envs_added": sorted(genome.envs_added),
-            "envs_removed": sorted(genome.envs_removed),
-            "tunables": dict(sorted(genome.tunables.items())),
-            "reason": genome.reason,
-        },
+        "definition": definition,
     }
     if name is not None:
         out["mind"] = name
@@ -139,8 +131,32 @@ def report_mind(mind: Any) -> dict[str, Any]:
     """The report of a mind, running or not: the composition it holds at this moment, its catalog, services and
     genome, and its plan (what is absent)."""
     return report(
-        mind.catalog, mind.composition, genome=mind.genome, services=mind.services, plan=mind.plan(), name=mind.name
-    )
+        mind.catalog, mind.composition, definition=definition_of(mind), services=mind.services, plan=mind.plan(),
+        name=mind.name,
+    )  # fmt: skip
+
+
+def definition_of(mind: Any) -> dict[str, Any]:
+    """The stage in effect (version, reason, canonical program), the version pending, and the tunable values the
+    program sets (`instance.parameter`): deterministic for the same configuration and stored versions."""
+    d = mind.designer
+    applied = d.applied.definition
+    space = d.space()
+    tunables = {
+        f"{name}.{key}": value
+        for name, m in sorted(applied.checked.run.members.items())
+        for key, value in sorted(m.args.items())
+        if key in space.tunable(m.functor) and key != "policy"
+    }
+    pending = d.pending
+    return {
+        "version": applied.version,
+        "reason": applied.reason,
+        "source": applied.source,
+        "pending": pending.version if pending is not None else None,
+        "tunables": tunables,
+        "codec": "meta",
+    }
 
 
 def plan_mind(home: MindHome, *, profile: str | None = None, xirang: XirangDeps | None = None) -> dict[str, Any]:
@@ -192,7 +208,9 @@ def render_text(data: dict[str, Any]) -> str:
             shown = "(none)" if to is None else ", ".join(to) if isinstance(to, list) else to
             reqs.append(f"{_mark(r)} -> {shown}")
         rows.append((inst["name"], inst["kind"], inst.get("functor") or inst["cls"], "; ".join(reqs) or "-"))
-    lines = [f"mind: {data.get('mind', '?')}  genome v{data['genome']['version']}  codec {data['genome']['codec']}"]
+    d = data["definition"]
+    pending = f" (v{d['pending']} pending)" if d.get("pending") else ""
+    lines = [f"mind: {data.get('mind', '?')}  design v{d['version']}{pending}  codec {d['codec']}"]
     lines.append(f"services: {', '.join(comp['services']) or 'none'}")
     if comp["absent"]:
         lines.append(f"absent (planned, not built in this run): {', '.join(comp['absent'])}")

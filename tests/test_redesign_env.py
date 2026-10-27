@@ -13,7 +13,7 @@ from mindform.definition.runtime import Checked
 from mindform.definition.store import INITIAL, blob_ref
 from mindform.definition.syntax import DefinitionError, parse
 from mindform.env.base import EnvContext
-from mindform.env.redesign import DesignEnv
+from mindform.env.design import DesignEnv
 from mindform.organizer import WakeInput
 from mindform.perception import Perception, Trust
 from tests.test_definition import OP, OPERATOR, B, G
@@ -41,7 +41,7 @@ class StubSelf:
     def pending(self) -> Definition | None:
         return self.versions[-1] if len(self.versions) - 1 > self.applied else None
 
-    def history(self):
+    def design_history(self):
         return [(d.version, d.reason) for d in self.versions[1:]]
 
     def version(self, n: int) -> Definition:

@@ -136,15 +136,20 @@ class DefinitionStore:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except tomllib.TOMLDecodeError as exc:
             raise DefinitionError(f"design version {n} (an old genome) is not valid TOML: {exc}") from None
+        from mindform.genome import env_name, env_names  # old environment names (`world` is `xirang` since M7)
+
         envs = data.get("envs", {})
         parts = []
-        added = [str(e) for e in envs.get("added", [])]
+        added = [str(e) for e in env_names(list(envs.get("added", [])))]
         if added:
             parts.append("add=[" + ", ".join(self._application(e) for e in added) + "]")
-        removed = [str(e) for e in envs.get("removed", [])]
+        removed = [str(e) for e in env_names(list(envs.get("removed", [])))]
         if removed:
             parts.append("remove=" + repr(removed))
-        tunables = data.get("tunables", {})
+        tunables = {}
+        for key, value in data.get("tunables", {}).items():
+            inst, dot, param = str(key).partition(".")
+            tunables.setdefault(f"{env_name(inst)}{dot}{param}", value)
         if tunables:
             parts.append("tune=" + repr(dict(sorted(tunables.items()))))
         org = self.dir / f"v{n}.organizer.toml"

@@ -67,7 +67,7 @@ class MindSelf(Protocol):
     @property
     def pending(self) -> Definition | None: ...  # committed, in effect from the next wake boundary
 
-    def history(self) -> list[tuple[int, str]]: ...  # (version, reason) of the stored versions
+    def design_history(self) -> list[tuple[int, str]]: ...  # (version, reason) of the stored versions
 
     def version(self, n: int) -> Definition: ...
 
