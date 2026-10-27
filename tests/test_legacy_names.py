@@ -114,7 +114,8 @@ def test_stored_genomes_are_migrated_when_read(tmp_path):
     assert store.current().envs_added == ("xirang",)
 
 
-async def test_a_legacy_config_replans_as_a_no_op_without_a_deployment(home, journal, ledger):  # X-43
+@pytest.mark.spec("X-43")
+async def test_a_legacy_config_replans_as_a_no_op_without_a_deployment(home, journal, ledger):
     edit_config(home, legacy)
     mind = make(home, journal, ledger)
     assert mind.plan()["xirang"] == "xirang" and "world" not in mind.plan()
@@ -130,7 +131,9 @@ async def test_a_legacy_config_replans_as_a_no_op_without_a_deployment(home, jou
     assert "xirang" not in without.plan()
 
 
-async def test_a_legacy_config_and_genome_do_not_churn_a_running_body(home, journal, ledger, tmp_path):  # E-9 S-7
+@pytest.mark.spec("E-9")
+@pytest.mark.spec("S-7")
+async def test_a_legacy_config_and_genome_do_not_churn_a_running_body(home, journal, ledger, tmp_path):
     edit_config(home, legacy)
     store = GenomeStore(home.ontology.root)  # a design stored before M7
     store.dir.mkdir(parents=True, exist_ok=True)

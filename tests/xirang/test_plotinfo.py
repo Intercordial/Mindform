@@ -53,7 +53,10 @@ def zone(info: dict, zid: str) -> dict:
 
 
 # ---- templates and blank plots ---------------------------------------------------------------------------------
-async def test_templates_are_valid_signed_plots(house, meadow, holder):  # X-6, X-15, X-27
+@pytest.mark.spec("X-6")
+@pytest.mark.spec("X-15")
+@pytest.mark.spec("X-27")
+async def test_templates_are_valid_signed_plots(house, meadow, holder):
     for info, plot in ((house, [0, 0]), (meadow, [1, 0])):
         plotinfo.validate(info, STD)
         assert info["plot"] == plot and info["holder"] == holder.public_key and info["version"] == 0
@@ -95,12 +98,14 @@ def test_blank_plot(holder):
         ("zone outside", lambda i: zone(i, "east_gate").update(pos=[128.0, 0, 58])),
     ],
 )
-def test_everything_lies_inside_the_column(house, why, fn):  # X-6
+@pytest.mark.spec("X-6")
+def test_everything_lies_inside_the_column(house, why, fn):
     with pytest.raises(PlotError):
         plotinfo.validate(changed(house, fn), STD)
 
 
-def test_column_edges(house):  # X-6
+@pytest.mark.spec("X-6")
+def test_column_edges(house):
     plotinfo.validate(changed(house, lambda i: element(i, "rug").update(pos=[1.15, 0, 60], yaw=0)), STD)
     plotinfo.validate(changed(house, lambda i: element(i, "rug").update(pos=[1.15, 0, 60], yaw=360)), STD)
     plotinfo.validate(changed(house, lambda i: i["floors"][2].update(y=-3.5)), STD)
@@ -121,12 +126,14 @@ def test_column_edges(house):  # X-6
         ("bad gate", lambda i: zone(i, "east_gate").update(gate="up")),
     ],
 )
-def test_zones_are_on_floors_and_linked_both_ways(house, why, fn):  # X-15
+@pytest.mark.spec("X-15")
+def test_zones_are_on_floors_and_linked_both_ways(house, why, fn):
     with pytest.raises(PlotError):
         plotinfo.validate(changed(house, fn), STD)
 
 
-def test_gate_within_a_metre(meadow):  # X-15
+@pytest.mark.spec("X-15")
+def test_gate_within_a_metre(meadow):
     plotinfo.validate(changed(meadow, lambda i: zone(i, "west_gate").update(pos=[1.0, 0, 58])), STD)
     with pytest.raises(PlotError, match="within 1 m"):
         plotinfo.validate(changed(meadow, lambda i: zone(i, "west_gate").update(pos=[1.01, 0, 58])), STD)
@@ -166,16 +173,19 @@ def test_gate_within_a_metre(meadow):  # X-15
         ("long title", lambda i: i.update(title="x" * 81)),
     ],
 )
-def test_invalid_information(house, why, fn):  # X-16
+@pytest.mark.spec("X-16")
+def test_invalid_information(house, why, fn):
     with pytest.raises(PlotError):
         plotinfo.validate(changed(house, fn), STD)
 
 
-def test_values_are_checked_in_canonical_form(house):  # X-4
+@pytest.mark.spec("X-4")
+def test_values_are_checked_in_canonical_form(house):
     plotinfo.validate(changed(house, lambda i: element(i, "poster_1")["params"].update(variant=1.0)), STD)
 
 
-def test_size_bounds(house):  # X-16
+@pytest.mark.spec("X-16")
+def test_size_bounds(house):
     n = len(house["elements"])
     plotinfo.validate(house, STD, {"elements": n})
     with pytest.raises(TooLarge):
@@ -186,7 +196,8 @@ def test_size_bounds(house):  # X-16
         plotinfo.validate(house, STD, {"info_bytes": size - 1})
 
 
-async def test_plot_kinds(house, holder):  # X-22
+@pytest.mark.spec("X-22")
+async def test_plot_kinds(house, holder):
     lamp = {
         "id": "plot/lamp",
         "label": "Paper lamp",
@@ -214,7 +225,8 @@ async def test_plot_kinds(house, holder):  # X-22
         plotinfo.validate(changed(info, lambda i: i["kinds"].append(copy.deepcopy(signed))), STD)
 
 
-async def test_asset_references(house, holder):  # X-30
+@pytest.mark.spec("X-30")
+async def test_asset_references(house, holder):
     data = png(64, 64)
     m = await assets.sign_manifest(holder, [assets.file_entry("tex/sofa.png", "image/png", data)], "CC0-1.0")
     pid = assets.package_id(m)
@@ -240,7 +252,8 @@ def png(width: int, height: int) -> bytes:
 
 
 # ---- [X-27] element definitions --------------------------------------------------------------------------------
-async def test_element_signatures_cover_the_definition_only(house):  # X-27
+@pytest.mark.spec("X-27")
+async def test_element_signatures_cover_the_definition_only(house):
     sofa = element(house, "sofa")
     assert plotinfo.attributed(sofa)
     assert set(plotinfo.definition(sofa)) == {"kind", "params", "author"}
@@ -260,7 +273,8 @@ async def test_element_signatures_cover_the_definition_only(house):  # X-27
 
 
 # ---- [X-28] grants ---------------------------------------------------------------------------------------------
-async def test_grants_signed_by_the_holder_count(house, holder):  # X-28
+@pytest.mark.spec("X-28")
+async def test_grants_signed_by_the_holder_count(house, holder):
     friend, stranger = scoped().public_key, scoped("grant")
     g = await plotinfo.make_grant(holder, friend, [60, 50, 72, 68], ["script", "build"], [0, 0])
     assert g["rights"] == ["build", "script"]
@@ -280,7 +294,8 @@ async def test_grants_signed_by_the_holder_count(house, holder):  # X-28
 
 
 # ---- [X-13] changing hands -------------------------------------------------------------------------------------
-async def test_rebase_keeps_authorship(house, holder, caplog):  # X-13
+@pytest.mark.spec("X-13")
+async def test_rebase_keeps_authorship(house, holder, caplog):
     new = scoped().public_key
     banned = scoped("element")
     odd = await plotinfo.sign_element(
@@ -301,7 +316,8 @@ async def test_rebase_keeps_authorship(house, holder, caplog):  # X-13
 
 
 # ---- [X-17] snapshots ------------------------------------------------------------------------------------------
-async def test_snapshots_are_signed_and_verified(house, holder):  # X-17
+@pytest.mark.spec("X-17")
+async def test_snapshots_are_signed_and_verified(house, holder):
     states = {"lanterns": {"lit": True}, "window": {"open": False}, "nobody": {"x": 1}}
     writers = {"lanterns": scoped().public_key}
     snap = await plotinfo.make_snapshot(holder, house, states, writers, version=3, time=1793000000)
@@ -324,14 +340,17 @@ async def test_snapshots_are_signed_and_verified(house, holder):  # X-17
         await plotinfo.make_snapshot(scoped("snapshot"), house, {}, {}, version=0, time=0)
 
 
-async def test_invalid_information_is_never_a_valid_snapshot(house, holder):  # X-17, X-6
+@pytest.mark.spec("X-17")
+@pytest.mark.spec("X-6")
+async def test_invalid_information_is_never_a_valid_snapshot(house, holder):
     bad = changed(house, lambda i: element(i, "sofa").update(pos=[127.9, 0, 64.0]))
     snap = await plotinfo.make_snapshot(holder, bad, {}, {}, version=1, time=0)
     assert canon.check_signed(holder.public_key, "snapshot", snap)
     assert not plotinfo.verify_snapshot(snap, holder.public_key, (0, 0), STD)
 
 
-async def test_state_bounds(house, holder):  # X-16
+@pytest.mark.spec("X-16")
+async def test_state_bounds(house, holder):
     plotinfo.check_states({"computer": {"on": True, "title": "x", "text": "y" * 4000}})
     with pytest.raises(TooLarge):
         plotinfo.check_states({"computer": {"on": True, "title": "x", "text": "y" * 4100}})
@@ -346,7 +365,8 @@ async def test_state_bounds(house, holder):  # X-16
     assert not plotinfo.verify_snapshot(snap, holder.public_key, (0, 0), STD, {"states_bytes": 6000})
 
 
-async def test_published_view_leaves_out_denylisted_content(house, holder):  # X-39
+@pytest.mark.spec("X-39")
+async def test_published_view_leaves_out_denylisted_content(house, holder):
     banned = scoped("element")
     odd = await plotinfo.sign_element(
         banned, {"id": "odd", "kind": "std/box@1", "pos": [10.0, 0, 10.0], "yaw": 0, "area": "grounds", "params": {}}
@@ -378,7 +398,8 @@ async def path_plot(holder, pos, points, yaw=0, width=2.0) -> dict:
     return info
 
 
-async def test_a_path_is_boxed_by_its_own_points(holder):  # X-6
+@pytest.mark.spec("X-6")
+async def test_a_path_is_boxed_by_its_own_points(holder):
     """A path that starts at its position and runs one way fits as long as its points (turned by its yaw and widened
     by its width) do; the box need not be symmetric about the position."""
     plotinfo.validate(await path_plot(holder, [120.0, 0, 64.0], [[0, 0], [-100, 0]]), STD)
@@ -394,7 +415,8 @@ async def test_a_path_is_boxed_by_its_own_points(holder):  # X-6
     assert corners == geometry.footprint([10.0, 0, 20.0], 90, (2.0, 0.9, 0.85))
 
 
-async def test_asset_manifests_must_be_signed_by_their_author(house, holder):  # X-30
+@pytest.mark.spec("X-30")
+async def test_asset_manifests_must_be_signed_by_their_author(house, holder):
     data = png(8, 8)
     m = await assets.sign_manifest(holder, [assets.file_entry("a.png", "image/png", data)], "CC0-1.0")
     plotinfo.validate(changed(house, lambda i: i["assets"].append(m)), STD)
@@ -421,7 +443,8 @@ async def test_asset_manifests_must_be_signed_by_their_author(house, holder):  #
                                                                    "author": i["holder"], "sig": "A" * 86 + "=="})),
     ],
 )  # fmt: skip
-def test_malformed_information_is_a_plot_error(house, why, fn):  # X-16
+@pytest.mark.spec("X-16")
+def test_malformed_information_is_a_plot_error(house, why, fn):
     """Whatever the information holds, validate answers with PlotError (what the server maps to invalid_plot)."""
     with pytest.raises(PlotError):
         plotinfo.validate(changed(house, fn), STD)
@@ -439,14 +462,16 @@ LAMP = {
 }
 
 
-def test_state_without_canonical_form_is_a_plot_error():  # X-16
+@pytest.mark.spec("X-16")
+def test_state_without_canonical_form_is_a_plot_error():
     with pytest.raises(PlotError):
         plotinfo.check_states({"computer": {"on": True, "title": "x", "text": "\udc00"}})
     with pytest.raises(PlotError):
         plotinfo.check_states({"computer": {"text": float("nan")}})
 
 
-def test_zones_on_many_floors(holder):  # X-15
+@pytest.mark.spec("X-15")
+def test_zones_on_many_floors(holder):
     """A zone is on a floor when one of its area's floors holds it, wherever that floor is in the list; floors are
     culled by their bounds, which must not change the answer (edges count as on the floor)."""
     info = plotinfo.blank((0, 0), holder.public_key)
@@ -467,7 +492,8 @@ def test_zones_on_many_floors(holder):  # X-15
         plotinfo.validate(info, STD)
 
 
-def test_floor_lookup_agrees_with_geometry():  # X-15
+@pytest.mark.spec("X-15")
+def test_floor_lookup_agrees_with_geometry():
     import random
 
     rnd = random.Random(7)
@@ -488,7 +514,8 @@ def test_floor_lookup_agrees_with_geometry():  # X-15
             assert plotinfo._on_floor(x, z, polys) == geometry.point_in_polygon(x, z, shape), (shape, x, z)
 
 
-async def test_published_view_leaves_out_denylisted_packages_and_plot_kinds(house, holder):  # X-39
+@pytest.mark.spec("X-39")
+async def test_published_view_leaves_out_denylisted_packages_and_plot_kinds(house, holder):
     banned = scoped("kind", "element", "asset")
     lamp = await vocab.sign_kind(banned, LAMP)
     own = await vocab.sign_kind(holder, {**LAMP, "id": "plot/own_lamp"})
@@ -522,7 +549,8 @@ async def test_published_view_leaves_out_denylisted_packages_and_plot_kinds(hous
         plotinfo.validate(view, STD)  # the published view is itself valid information
 
 
-def test_floor_vertices_are_bounded(holder):  # X-16
+@pytest.mark.spec("X-16")
+def test_floor_vertices_are_bounded(holder):
     """At most MAX_FLOOR_VERTICES floor vertices per plot, so validating zones on floors stays cheap."""
     import math
 

@@ -103,7 +103,8 @@ def check_result(kind: dict, out: Any) -> None:
         assert 1000 <= t["after_ms"] <= 604800000 and len(t.get("name", "")) <= 32
 
 
-def test_every_script_defines_handlers_for_its_kind():  # X-23
+@pytest.mark.spec("X-23")
+def test_every_script_defines_handlers_for_its_kind():
     assert SCRIPTED == [f"std/{n}@1" for n in ("ambient", "computer", "koi_pond", "stone_lantern", "well", "window")]
     for kid in SCRIPTED:
         kind = KINDS[kid]
@@ -119,7 +120,8 @@ def test_every_script_defines_handlers_for_its_kind():  # X-23
         assert not kind["uses"] or kind.get("script"), f"{kid} has uses but no script"
 
 
-def test_harness_forbids_ambient_randomness():  # X-24
+@pytest.mark.spec("X-24")
+def test_harness_forbids_ambient_randomness():
     js = quickjs.Context()
     js.eval(PRELUDE)
     with pytest.raises(quickjs.JSException):
@@ -145,7 +147,8 @@ def test_window_opens_and_closes():
 
 
 @pytest.mark.parametrize(("kid", "use", "effect"), [("std/koi_pond@1", "feed", "feed"), ("std/well@1", "draw", "draw")])
-def test_using_fires_an_event_without_changing_state(kid, use, effect):  # X-26
+@pytest.mark.spec("X-26")
+def test_using_fires_an_event_without_changing_state(kid, use, effect):
     out = run(kid, "onUse", {}, {"use": use, "args": {}}, random=7)
     assert out["state"] == {} and len(out["events"]) == 1
     assert out["events"][0]["effect"] == effect and out["events"][0]["text"]
@@ -174,7 +177,8 @@ def test_stone_lantern_notifies_on_change_and_at_init():
     assert "send" not in run(kid, "onTimer", {"lit": False}, {"name": "other"}, params=params)
 
 
-def test_ambient_init_only_schedules():  # W-9
+@pytest.mark.spec("W-9")
+def test_ambient_init_only_schedules():
     params = {"events": [{"id": "a", "text": "A", "times": ["day"]}]}
     t = at_local(12)
     out = run("std/ambient@1", "onTimer", {"flags": {}}, {"name": "init"}, params=params, time_ms=t, random=[0.5])
@@ -191,7 +195,8 @@ def test_ambient_init_only_schedules():  # W-9
     [(4.98, "night"), (5, "dawn"), (7.98, "dawn"), (8, "day"), (16.98, "day"), (17, "dusk"), (19.48, "dusk"),
      (19.5, "night"), (23, "night"), (0, "night")],
 )  # fmt: skip
-def test_ambient_time_buckets_follow_local_time(hour, bucket):  # W-9
+@pytest.mark.spec("W-9")
+def test_ambient_time_buckets_follow_local_time(hour, bucket):
     params = {"events": [{"id": b, "text": b, "times": [b]} for b in ("dawn", "day", "dusk", "night")]}
     for offset in (HOUSE_OFFSET, -300, 0):
         out = run("std/ambient@1", "onTimer", {"flags": {}}, {"name": "tick"}, params=params,
@@ -241,7 +246,8 @@ def m6_pick(events: list[dict], bucket: str, objects: dict, r: float) -> str | N
 
 
 @pytest.mark.parametrize("area", ["studio", "garden"])
-def test_ambient_reproduces_m6_selection(area):  # W-9
+@pytest.mark.spec("W-9")
+def test_ambient_reproduces_m6_selection(area):
     N = 120  # evenly spaced values of ctx.random()
     house = seed.load_template("house")
     by_id = {e["id"]: e for e in house["elements"]}
@@ -276,7 +282,8 @@ def test_ambient_reproduces_m6_selection(area):  # W-9
 
 
 # ---- review additions: what a handler returns must never fail the host's bounds -------------------------------
-def test_computer_text_keeps_whole_characters():  # X-25
+@pytest.mark.spec("X-25")
+def test_computer_text_keeps_whole_characters():
     """Lengths count code points as the use's schema does: an emoji is never cut in half (a lone surrogate has no
     canonical form, so the call would fail and count towards disabling the kind)."""
     kid = "std/computer@1"
@@ -287,7 +294,8 @@ def test_computer_text_keeps_whole_characters():  # X-25
     assert out["state"]["title"] == "\U0001f600" * 60
 
 
-def test_computer_state_stays_within_the_state_bound():  # X-25
+@pytest.mark.spec("X-25")
+def test_computer_state_stays_within_the_state_bound():
     """Terminal output full of escapes (6 bytes each in JSON) is cut to fit, never refused."""
     kid = "std/computer@1"
     for text in ("\x1b" * 800, '\x01 \\"' * 200, "字" * 800):
@@ -296,7 +304,8 @@ def test_computer_state_stays_within_the_state_bound():  # X-25
         assert text.startswith(out["state"]["text"]) and len(out["state"]["text"]) > 400
 
 
-def test_ambient_messages_never_overflow_its_state():  # X-25
+@pytest.mark.spec("X-25")
+def test_ambient_messages_never_overflow_its_state():
     """Another element's messages cannot make the ambient element fail (and be blamed and disabled)."""
     kid = "std/ambient@1"
     state = {"flags": {}, "next": 5}
@@ -310,7 +319,8 @@ def test_ambient_messages_never_overflow_its_state():  # X-25
     assert out["state"]["flags"]["x.s"] == "\U0001f600" * 100  # whole characters
 
 
-def test_ambient_requires_reads_an_unset_flag_as_null():  # W-9: as M6's state lookup
+@pytest.mark.spec("W-9")
+def test_ambient_requires_reads_an_unset_flag_as_null():  # as M6's state lookup
     params = {"events": [{"id": "a", "text": "A", "requires": {"lanterns.lit": None}},
                          {"id": "b", "text": "B", "requires": {"toString": None}}]}  # fmt: skip
     for r in (0.1, 0.9):
@@ -321,7 +331,9 @@ def test_ambient_requires_reads_an_unset_flag_as_null():  # W-9: as M6's state l
     assert "events" not in out
 
 
-async def test_std_scripts_hold_up_in_the_script_host():  # X-23, X-25
+@pytest.mark.spec("X-23")
+@pytest.mark.spec("X-25")
+async def test_std_scripts_hold_up_in_the_script_host():
     """The same through the real host (mindform.xirang.script), which refuses lone surrogates and oversized
     states: these calls must succeed."""
     from mindform.xirang.script import ScriptHost, Trigger, TxContext

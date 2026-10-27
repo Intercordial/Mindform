@@ -160,3 +160,165 @@
 - 选择：独立审查指出 `KernelProto` 远宽于"design 环境的权力"（world 只要事件流，却拿到可写的配置、本体、账本和基因组存储）。改为同一个 Kernel 成员提供三个接口：`kernel.events`（事件流；world 等表现层可选依赖）、`kernel.services`（时钟、本体、历史、日志、账本、只读配置；organizer 和 harness 用）、`kernel.design`（基因组读写、dry-run、planned_envs、tunable 边界、成员签名；design 环境只依赖这一个）。[S-5] 的措辞相应改为"design 环境的权力 = `kernel.design` 接口"。
 - 理由：接口就是权限声明；一个成员声明的 requires 应当恰好等于它用到的东西，可视化上也才诚实。
 - 改回：三个接口合并回一个 `kernel`，各成员的 `requires` 改名即可。
+
+---
+
+# M7 Xirang 实现中的自主决策（2026-10-26/27，非关键，可改）
+
+设计的第二版（吸收三份独立审查）和第 1–3 波的实现记录在 `docs/design/M7.md`（第 0、17–21 节）。这里只记选择本身。
+
+## 2026-10-26 失效记录由创世指定的探测密钥签名，证据为紧凑形式
+- 问题：lapse 由谁签，证据要放多少？
+- 选择：创世写明一把 prober 密钥，它必须和 steward 不同，lapse 只能由它签。证据是摘要 `{first, last, count, max_gap, codes, probes, snapshot}`，其中 `probes` 是完整探测列表的哈希，完整列表存在节点上，用 `probes` 请求查询。节点自己停机造成的探测空档会让证据无效，偏向安全的一方。prober 永远不会被暂停或屏蔽名单拒绝。
+- 理由：
+  - 管家不能借 lapse 夺地 [X-14]；
+  - 带上完整列表，记录会超过 2 KiB 的上限。
+  - 剩下的限制：运行节点的人仍能伪造探测，M9 的多方探测解决这个问题。
+- 改回：`records.py` 的 lapse 语法、`registry.py` 的资格和证据检查、`node.py` 的探测轮次。日志格式一变就需要新的创世。
+
+## 2026-10-26 暂停冻结失效计时
+- 问题：被暂停的地块或地主，会不会因为暂停期间没有被服务而失效？
+- 选择：
+  - 暂停期间不探测，也不会失效；
+  - 解除暂停时 `tenure_reset = now`；
+  - 前任被暂停期间，因失效而成的废墟按"宽限中"处理，解除暂停时宽限期延长到 `now + grace_s`。主动 release 的废墟不适用。
+  - `update` 和 `accept` 不重置失效计时。
+- 理由：否则"暂停 7 天"就等于夺地。`update` 不重置，是为了防止只发记录、不服务，也能一直保有土地。
+- 改回：`registry.py` 的 `tenure_reset`、`status()` 和 unsuspend 的效果。
+
+## 2026-10-26 certify 需要 agent 同意
+- 问题：任何密钥都能把别人登记成自己的 agent 吗？
+- 选择：
+  - `certify` 记录带 `consent` 字段：agent 用 `cert` 用途对 `{agent, operator, issued, expires}` 的签名。
+  - 已登记的 agent 只能由原 operator 续期；证书过期后，别的 operator 才能重新登记。
+  - 心智体在 `XirangEnv.start` 时签同意，由 house 提交记录。
+- 理由：没有这一条，抢注者可以先把受害者登记成自己的 agent，再让自己被暂停。operator 被暂停时它的 agent 一并被拒，受害者就被冻结了。
+- 改回：`records.py` 的 certify 字段、`registry.py` 的 certify 检查、`protocol.sign_consent`。
+
+## 2026-10-26 脚本在子进程里运行，用墙钟超时
+- 问题：怎样给地块脚本（QuickJS）限时、限内存？
+- 选择：
+  - 进程：一个专用的 worker 子进程（`python -m mindform.xirang.scriptworker`），`RLIMIT_AS` 512 MiB，`RLIMIT_CPU` 60 s。
+  - 超时：父进程给每次调用设 `script_ms + 100 ms` 的墙钟超时，超时就杀掉 worker 并重启。
+  - 串行：每个地块服务器一个 worker，事务一个接一个执行。
+  - 停用：同一类型连续 5 次失败就被停用。由访客触发的失败不计入，防止访客故意把别人的类型弄到停用。
+- 理由：实测 `set_time_limit` 拦不住正则回溯，计的又是整个进程的 CPU 时间。在进程内运行，一个坏脚本就能卡住整个 house。
+- 改回：`script.py` 的 worker 管理，换回进程内的 `quickjs.Context`（不推荐）。已知：RLIMIT 不是完整的操作系统沙箱。
+
+## 2026-10-26 标准词表只追加
+- 问题：已发布的 std 类型能不能修改？
+- 选择：新版本的词表必须逐字节包含旧版本的每一个类型。要改一个类型，就发布 `@N+1`，旧的 `@N` 继续有效。`world/vocab` 里一个已发布的类型变了，启动时报错。
+- 理由：已放置的元素引用 `std/x@N`。类型内容一变，别人地块里已签名内容的含义就跟着变，管家就能借此改动别人的内容 [X-38]。
+- 改回：`vocab.check_successor`（节点的 `put_doc` 和 `seed.ensure_records` 调用它）。开发时想改一个已发布的类型，就重置本地世界（`rm -rf var/xirang`，见 GUIDE）。
+
+## 2026-10-26 地块接口只绑本机，并拒绝浏览器 Origin
+- 问题：注册表和地块服务器绑定在哪里，谁能连？
+- 选择：
+  - 注册表（8772）和地块服务器（8773）一律绑 127.0.0.1，与 `--host` 无关；只有 `--xirang-public` 才会绑到 `--host`。
+  - 两者都拒绝带 `Origin` 头的 WebSocket 握手，允许列表默认为空。
+  - [W-10] 只约束主人窗口（8770）。
+- 理由：
+  - 地块接口靠签名会话认证，谁都能以访客身份连上来；
+  - 本机浏览器里的恶意网页也能连 localhost，拒绝 Origin 堵住了这条路；
+  - M7 是单机部署，不需要对外开放。
+- 改回：`mindform up --xirang-public`；Origin 允许列表是 `RegistryNode(allowed_origins=...)` 和 `PlotServer(public_origins=...)`。
+
+## 2026-10-26 说话的私密性：在场者和地主一方
+- 问题：一块地里的说话推送给谁？
+- 选择：
+  - `said` 和 `played` 只推送给两类会话：在该地块有 presence 的会话，以及地主一方的会话（holder、holder 的 agent、holder 的 operator）。
+  - 只订阅、不在场的会话看得到地块，听不到说话。
+  - 心智体只感知同一区域的话，以及主人窗口那种整块地都能听到的话。
+- 理由：订阅不要求在场，不加这条限制，任何人都能远程旁听。地主一方本来就能看自己服务器的日志，瞒也瞒不住，所以照实写进指南。
+- 改回：`plotserver.py` 里 said / played 的推送对象。
+
+## 2026-10-26 主人的窗口 presence
+- 问题：主人看着一块地时，他在那块地里是什么？
+- 选择：
+  - 在 holder 是主人、或 holder 的 operator 是主人（即本 house 心智体的地）的地块，Gateway 用 `window: true` 进入：没有位置，不画出来，说话不排队，整块地都听得到。
+  - 在别人的地块，作为普通 presence 进入：画成通用人形，站在主心智体旁边。
+  - 最后一个观看者离开时签名 leave，心智体由此感知主人关上了窗口。
+- 理由：让 [W-2] 和 [W-6] 在地块里继续成立；在别人的地上，主人不享受特权。
+- 改回：`gateway.py` 的 `_open_window`，以及 enter 动作的 `window` 字段（`protocol.py`、`plotserver.py`）。
+
+## 2026-10-26 内容信任取因果链上的最低值
+- 问题：地块内容（事件、标签、元素上的文字、状态）以什么信任进入心智体？
+- 选择：取以下各方信任的最低值：
+  - holder 和行为者；
+  - 事务 `chain` 里每个元素的作者，签名无效的按 STRANGER 计；
+  - 这些元素的地块类型的作者，已发布的 std 类型不降低信任；
+  - 显示状态里的文字时，加上最后一次写入状态的人。
+  低于 KNOWN 的文字一律引用、截断，并标注作者。
+- 理由：元素可以复制。一个陌生人复制主人的元素定义，配上自己地块类型的脚本，如果只看元素作者，陌生人的文字就会以主人的信任唤醒心智体。
+- 改回：`env/xirang.py` 的 `lowest`、`XirangEnv._judge` 和 `_state_judged`。
+
+## 2026-10-26 本机部署：主人的一把钥匙身兼三职
+- 问题：本机部署里谁是管家、谁是地主、谁是心智体的 operator？
+- 选择：主人密钥 `var/owner/keystore/identity.key` 同时担任三个角色：
+  - 管家；
+  - (0,0) 和 (1,0) 的地主；
+  - 本 house 心智体的 operator。
+  它以 `{"*": "auto"}` 策略加载，因为这是 house 自己的钥匙，没有审批者；但只通过按用途限定的签名能力使用（`seed.owner_signers`）。prober 用另一把钥匙（`var/xirang/registry/keystore/`）。
+- 理由：单机部署只有一个人，分开的钥匙只会增加要备份的文件。按用途限定的签名能力已经保证了一个调用方签不了别的用途。
+- 改回：`seed.owner_signers` 改为从几把钥匙加载。换钥匙就是换世界（创世写着 steward 的公钥）。
+
+## 2026-10-26 网页的渲染原点固定在 home 地块
+- 问题：多块地的渲染坐标以哪里为原点？
+- 选择：渲染坐标 = local − (64, 0, 64) + 128·(plot − home)。焦点只决定相机目标和订阅中心，不平移坐标。
+- 理由：
+  - home 是 (0,0) 时，Sora's house 的坐标和 M6 完全一样，`plan.ts`、导航、视角和池塘着色器都不用改；
+  - ±192 m 在 float32 里精度足够。
+- 改回：`web/src/world/plot-math.ts` 的 `plotCentre` 和 `localToRender`。世界大到几千米时，再改成以焦点为原点。
+
+## 2026-10-27 土地动作的来源规则
+- 问题：心智体什么时候可以不经询问就签土地记录（申领、放弃、转让、接受、授权）？
+- 选择：
+  - 唤醒原因里有 OWNER 或 SYSTEM 的感知（主人的话、心跳、闹钟）时，她的工具调用就是批准，在 `mind_initiated()` 里签名。
+  - 唤醒只由 KNOWN 或更低的感知引起时，动作在后台签名，不带 `mind_initiated()`，于是 `xirang_land` 的 `ask` 策略生效：她收到 `identity.sign_request`，结果作为 `xirang.land` 感知到达。
+  - 策略是 `deny` 时一律拒绝。
+  - 一个等待批准的动作占着锁时，新的土地调用立即失败，并说明怎样批准或拒绝那个等待中的动作。
+- 理由：
+  - 与 [I-10] 和 DesignEnv 的来源检查一致；
+  - 伙伴或陌生人的一句话不能直接让她转让土地，又不必事事打扰主人；
+  - 立即失败而不是排队，避免死等。
+- 改回：`env/xirang.py` 的 `_land` 和 `_initiated`；策略在 `mind.toml` 的 `[identity] policy`，例如 `xirang_land = "deny"`。
+
+## 2026-10-27 "known" 指联系人的 key
+- 问题：Xirang 里谁的话算 KNOWN？
+- 选择：
+  - 主人的 key → OWNER；
+  - 心智体联系人的 key（通过身份目录按名字解析，和 social 环境一致）→ KNOWN；同一个 house 的伙伴是联系人；
+  - 其他一切 key → STRANGER：进 pending，永远不唤醒。
+  自称的名字和 avatar 不影响信任。
+- 理由：key 是 Xirang 里唯一可靠的身份，名字和 avatar 谁都能声明。晋升规范时，[X-21] 照此措辞。
+- 改回：`env/xirang.py` 的 `bind`（`known` 表）和 `_key_trust`。
+
+## 2026-10-27 主人窗口的 /ws 要求 Origin
+- 问题：除了 [W-10] 的守卫，主人窗口还要不要别的检查？
+- 选择：`/ws` 还要求请求带 `Origin` 头，没有就返回 403。地块接口正好相反：拒绝带 Origin 的请求。
+- 理由：
+  - 浏览器和桌宠总会带 Origin；
+  - 注册表里的 endpoint 由地主自己写。心智体或 prober 被一个指向 8770 的 endpoint 引过去时，不带 Origin 的程序化连接因此冒充不了主人的观看窗口，而这个窗口是以主人身份签名的。
+- 改回：`gateway.py` 里 `/ws` 处理函数的 Origin 检查。
+
+## 2026-10-27 遗留名字 world → xirang 的迁移
+- 问题：已有心智体的 `mind.toml` 和 genome 历史里还写着 `world`，怎么办？
+- 选择：加载时把环境名 `world` 规范化为 `xirang`，文件本身不改写：
+  - `mind.toml` 的 `envs.enabled` 和 `envs.available`；
+  - `[world]` 节作为 `[xirang]` 的后备；
+  - genome 的 `envs_added`、`envs_removed` 和 tunables；
+  - `without` 参数。
+  replan 对旧配置是空操作，有测试保证。没有 identity 的旧配置得不到 xirang，心智体照常运行 [X-43]。
+- 理由：只在内存里迁移，不改用户的文件；回滚到旧的 genome 版本也照样能用。
+- 改回：`genome.LEGACY_ENVS` 和 `config.migrate`。
+
+## 2026-10-27 证书有效期与部署目录
+- 问题：agent 证书的有效期设多长？脚本和测试的部署放在哪里？
+- 选择：
+  - 证书有效 365 天（`seed.CERT_DAYS`），每次 `up` 重新签发；
+  - 每次启动时，house 把主人的地块指回当前的地块服务器，宽限期内失效了的就 restore；
+  - house 的部署目录放在心智体目录旁边（`House._var`）：`var/minds/*` 用 `var/xirang`，脚本在自己根目录下诞生的心智体用自己的部署。
+- 理由：
+  - 运行中续期需要心智体重新签同意，这一点还没实现；证书太短，会让 house 自己的心智体在长时间运行后变成自家的访客；
+  - 验收脚本和测试永远不会碰主人真实的世界和钥匙。
+- 改回：`seed.CERT_DAYS`、`seed.ensure_records`、`House._var`。

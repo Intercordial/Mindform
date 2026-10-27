@@ -97,7 +97,8 @@ async def held(led: Ledger, signer: ScopedSigner = ALICE, plot: tuple[int, int] 
 
 
 # ---- genesis -------------------------------------------------------------------------------------------
-def test_genesis_parse_and_world_id():  # X-11
+@pytest.mark.spec("X-11")
+def test_genesis_parse_and_world_id():
     doc = genesis_doc()
     g = Genesis.parse(doc)
     assert g.world == canon.digest(doc)[:16] and len(g.world) == 16
@@ -145,7 +146,8 @@ def test_make_genesis_writes_every_parameter():
 
 
 # ---- check order -------------------------------------------------------------------------------------
-async def test_check_order():  # X-10
+@pytest.mark.spec("X-10")
+async def test_check_order():
     led = Ledger(records_per_hour=2)
     await held(led)
     good = await led.record(ALICE, "update", plot=[1, 0], endpoint=OTHER_ENDPOINT)
@@ -168,7 +170,8 @@ async def test_check_order():  # X-10
     led.refuse_record({**forged, "seq": forged["seq"] + 1}, "bad_signature")
 
 
-async def test_seq_must_grow_but_may_skip():  # X-10
+@pytest.mark.spec("X-10")
+async def test_seq_must_grow_but_may_skip():
     led = Ledger()
     await led.ok(ALICE, "claim", seq=5, plot=[1, 0], endpoint=ENDPOINT)
     await led.refuse(ALICE, "update", "stale_seq", seq=5, plot=[1, 0], endpoint=OTHER_ENDPOINT)
@@ -181,7 +184,8 @@ async def test_seq_must_grow_but_may_skip():  # X-10
 
 
 # ---- claim [X-11] ---------------------------------------------------------------------------------------
-async def test_claim_needs_a_neighbour_or_an_open_ruin():  # X-11
+@pytest.mark.spec("X-11")
+async def test_claim_needs_a_neighbour_or_an_open_ruin():
     led = Ledger()
     await led.refuse(ALICE, "claim", "invalid", plot=[2, 0], endpoint=ENDPOINT)  # not adjacent
     await led.refuse(ALICE, "claim", "invalid", plot=[1, 1], endpoint=ENDPOINT)  # diagonal is not adjacent
@@ -205,7 +209,9 @@ async def test_claim_needs_a_neighbour_or_an_open_ruin():  # X-11
     await led.refuse(CAROL, "claim", "invalid", plot=[2, 0], endpoint=ENDPOINT)
 
 
-async def test_claim_refused_on_a_ruin_in_grace_or_a_suspended_ruin():  # X-11 X-13
+@pytest.mark.spec("X-11")
+@pytest.mark.spec("X-13")
+async def test_claim_refused_on_a_ruin_in_grace_or_a_suspended_ruin():
     led = Ledger()
     await held(led)
     led.now += led.p["lapse_s"] + H
@@ -236,7 +242,8 @@ async def test_update():
     await led.refuse(ALICE, "update", "invalid", plot=[1, 0], endpoint=ENDPOINT)  # a ruin
 
 
-async def test_transfer_takes_effect_only_when_accepted():  # X-12
+@pytest.mark.spec("X-12")
+async def test_transfer_takes_effect_only_when_accepted():
     led = Ledger()
     await held(led)
     await led.refuse(ALICE, "transfer", "invalid", plot=[1, 0], to=ALICE.public_key, snapshot=None)
@@ -258,7 +265,8 @@ async def test_transfer_takes_effect_only_when_accepted():  # X-12
     await led.refuse(BOB, "accept", "not_entitled", plot=[1, 0], endpoint=ENDPOINT)  # no offer any more
 
 
-async def test_offers_expire_and_can_be_cancelled():  # X-12
+@pytest.mark.spec("X-12")
+async def test_offers_expire_and_can_be_cancelled():
     led = Ledger()
     await held(led)
     await led.refuse(ALICE, "cancel", "invalid", plot=[1, 0])  # nothing to cancel
@@ -278,7 +286,8 @@ async def test_offers_expire_and_can_be_cancelled():  # X-12
 
 
 # ---- release, restore, lapse [X-13] [X-32] ---------------------------------------------------------------
-async def test_release_makes_an_open_ruin():  # X-13
+@pytest.mark.spec("X-13")
+async def test_release_makes_an_open_ruin():
     led = Ledger()
     await held(led)
     await led.ok(ALICE, "transfer", plot=[1, 0], to=BOB.public_key, snapshot=None)
@@ -293,7 +302,9 @@ async def test_release_makes_an_open_ruin():  # X-13
     await led.refuse(ALICE, "restore", "invalid", plot=[1, 0], endpoint=ENDPOINT)  # no grace after a release
 
 
-async def test_lapse_restore_and_grace():  # X-13 X-32
+@pytest.mark.spec("X-13")
+@pytest.mark.spec("X-32")
+async def test_lapse_restore_and_grace():
     led = Ledger()
     await held(led)
     led.now += led.p["lapse_s"] + H
@@ -334,7 +345,9 @@ async def test_lapse_restore_and_grace():  # X-13 X-32
     assert led.entry((1, 0)).holder == BOB.public_key and led.entry((1, 0)).snapshot == SNAP2
 
 
-async def test_lapse_is_signed_by_the_prober_only():  # X-14 X-32
+@pytest.mark.spec("X-14")
+@pytest.mark.spec("X-32")
+async def test_lapse_is_signed_by_the_prober_only():
     led = Ledger()
     await held(led)
     led.now += led.p["lapse_s"] + H
@@ -347,7 +360,8 @@ async def test_lapse_is_signed_by_the_prober_only():  # X-14 X-32
     await led.refuse(PROBER, "lapse", "invalid", plot=[1, 0], evidence=good)  # already a ruin
 
 
-async def test_lapse_evidence_conditions():  # X-32
+@pytest.mark.spec("X-32")
+async def test_lapse_evidence_conditions():
     led = Ledger()
     await held(led)
     reset = led.entry((1, 0)).tenure_reset
@@ -374,7 +388,9 @@ async def test_lapse_evidence_conditions():  # X-32
     await led.ok(PROBER, "lapse", plot=[1, 0], evidence=sparse)
 
 
-async def test_suspension_freezes_the_lapse_clock():  # X-14 X-38
+@pytest.mark.spec("X-14")
+@pytest.mark.spec("X-38")
+async def test_suspension_freezes_the_lapse_clock():
     led = Ledger()
     await held(led)
     await held(led, BOB, (0, 1))
@@ -394,7 +410,9 @@ async def test_suspension_freezes_the_lapse_clock():  # X-14 X-38
     await lapse(led, (0, 1))
 
 
-async def test_suspended_former_holder_keeps_the_ruin_in_grace():  # X-13 X-14
+@pytest.mark.spec("X-13")
+@pytest.mark.spec("X-14")
+async def test_suspended_former_holder_keeps_the_ruin_in_grace():
     led = Ledger()
     await held(led)
     led.now += led.p["lapse_s"] + H
@@ -411,7 +429,8 @@ async def test_suspended_former_holder_keeps_the_ruin_in_grace():  # X-13 X-14
 
 
 # ---- suspend, unsuspend [X-37] ---------------------------------------------------------------------------
-async def test_suspend_and_unsuspend():  # X-37
+@pytest.mark.spec("X-37")
+async def test_suspend_and_unsuspend():
     led = Ledger()
     await held(led)
     await led.refuse(ALICE, "suspend", "not_entitled", target={"key": BOB.public_key}, reason="spam")
@@ -435,7 +454,9 @@ async def test_suspend_and_unsuspend():  # X-37
     await led.ok(BOB, "claim", plot=[2, 0], endpoint=ENDPOINT)
 
 
-async def test_operator_suspension_extends_to_certified_agents():  # X-7 X-37
+@pytest.mark.spec("X-7")
+@pytest.mark.spec("X-37")
+async def test_operator_suspension_extends_to_certified_agents():
     led = Ledger()
     await led.refuse(
         ALICE,
@@ -529,7 +550,8 @@ async def test_operator_suspension_extends_to_certified_agents():  # X-7 X-37
 
 
 # ---- publish ---------------------------------------------------------------------------------------------
-async def test_publish():  # X-37
+@pytest.mark.spec("X-37")
+async def test_publish():
     led = Ledger()
     await led.refuse(ALICE, "publish", "not_entitled", doc="vocab", version=1, hash=SNAP)
     await led.ok(STEWARD, "publish", doc="vocab", version=1, hash=SNAP)
@@ -540,7 +562,9 @@ async def test_publish():  # X-37
 
 
 # ---- the steward's limits [X-14] [X-38] --------------------------------------------------------------------
-async def test_the_steward_cannot_take_land():  # X-14 X-38
+@pytest.mark.spec("X-14")
+@pytest.mark.spec("X-38")
+async def test_the_steward_cannot_take_land():
     led = Ledger()
     await held(led)
     await led.ok(ALICE, "transfer", plot=[1, 0], to=BOB.public_key, snapshot=None)
@@ -564,7 +588,8 @@ async def test_the_steward_cannot_take_land():  # X-14 X-38
 
 
 # ---- rate limits ---------------------------------------------------------------------------------------
-async def test_records_per_hour():  # X-10
+@pytest.mark.spec("X-10")
+async def test_records_per_hour():
     led = Ledger()
     await held(led)
     for _ in range(led.p["records_per_hour"] - 1):
@@ -579,7 +604,8 @@ async def test_records_per_hour():  # X-10
         await led.ok(STEWARD, "publish", doc="vocab", version=version, hash=SNAP)
 
 
-async def test_claims_per_hour_is_global():  # X-10
+@pytest.mark.spec("X-10")
+async def test_claims_per_hour_is_global():
     led = Ledger(claims_per_hour=3)
     await held(led, ALICE, (1, 0))
     await held(led, BOB, (2, 0))
@@ -666,7 +692,8 @@ async def certify_fields(rng: random.Random, operator: ScopedSigner, now: int) -
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
-async def test_replay_reproduces_the_state(seed):  # X-9
+@pytest.mark.spec("X-9")
+async def test_replay_reproduces_the_state(seed):
     rng = random.Random(seed)
     state = RegistryState.initial(genesis_doc(lapse_s=6 * H, grace_s=12 * H, offer_s=12 * H, records_per_hour=6))
     now, seqs, entries, accepted = T0, {}, [], set()
@@ -694,7 +721,8 @@ async def test_replay_reproduces_the_state(seed):  # X-9
             RegistryState.replay(state.genesis.raw, swapped)
 
 
-async def test_certify_needs_the_agents_consent():  # X-7
+@pytest.mark.spec("X-7")
+async def test_certify_needs_the_agents_consent():
     led = Ledger()
     issued, expires = led.now, led.now + DAY
     stolen = await consent(BOB, CAROL, issued, expires)  # Bob consented to Carol, not to Alice
@@ -709,7 +737,10 @@ async def test_certify_needs_the_agents_consent():  # X-7
     await led.ok(CAROL, "certify", agent=BOB.public_key, issued=issued, expires=expires, consent=stolen)
 
 
-async def test_only_lapsed_ruins_are_frozen_and_extended_by_suspension():  # X-13 X-14 X-38
+@pytest.mark.spec("X-13")
+@pytest.mark.spec("X-14")
+@pytest.mark.spec("X-38")
+async def test_only_lapsed_ruins_are_frozen_and_extended_by_suspension():
     led = Ledger()
     await held(led, ALICE, (1, 0))
     await held(led, ALICE, (2, 0))

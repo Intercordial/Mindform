@@ -62,6 +62,7 @@ async def test_voice_segments_become_one_utterance_for_the_addressee(tmp_path):
         assert [p.text for p in rv] == ["小铃你好"] and len(mv) == 1
 
 
+@pytest.mark.spec("V-1")
 async def test_without_a_voice_module_speech_still_reaches_the_room(tmp_path):
     async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
         sora = await body("sora", "天野空")

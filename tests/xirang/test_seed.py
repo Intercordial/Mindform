@@ -104,7 +104,7 @@ async def test_snapshot_signing_is_not_the_stewards_power(tmp_path):
         await canon.sign(owner.viewer, "record", {"x": 1})
 
 
-async def test_the_deployment_is_idempotent_across_restarts(tmp_path):  # X-11
+async def test_the_deployment_is_idempotent_across_restarts(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock) as d:
         state = d.registry.state
@@ -131,7 +131,9 @@ async def test_the_deployment_is_idempotent_across_restarts(tmp_path):  # X-11
         assert json.dumps(d.server.served[HOUSE].info, sort_keys=True) == house  # kept, not seeded again
 
 
-async def test_a_changed_standard_kind_needs_a_new_id(tmp_path):  # X-38
+@pytest.mark.spec("X-22")
+@pytest.mark.spec("X-38")
+async def test_a_changed_standard_kind_needs_a_new_id(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock) as d:
         kinds = vocab.std_kinds()
@@ -150,7 +152,9 @@ async def test_a_changed_standard_kind_needs_a_new_id(tmp_path):  # X-38
         assert await seed.ensure_vocab(d.registry, d.owner.steward, [*kinds, bench2]) == 2  # nothing new
 
 
-async def test_land_that_lapsed_while_the_house_was_down_is_restored(tmp_path):  # X-12 X-32
+@pytest.mark.spec("X-13")
+@pytest.mark.spec("X-32")
+async def test_land_that_lapsed_while_the_house_was_down_is_restored(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock, params={"probe_s": 60, "lapse_s": 600, "grace_s": 6000}) as d:
         state = d.registry.state
@@ -183,7 +187,8 @@ async def test_the_house_does_not_take_land_it_does_not_hold(tmp_path):
         assert sorted(d.server.open_plots()) == [HOUSE]
 
 
-async def test_certificates_are_registered_with_the_minds_consent(tmp_path):  # X-7
+@pytest.mark.spec("X-7")
+async def test_certificates_are_registered_with_the_minds_consent(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock) as d:
         sora = participant("sora")

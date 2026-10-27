@@ -128,7 +128,7 @@ async def test_a_long_speaking_queue_is_refused_instead_of_overlapping(tmp_path)
         assert (await say(yui, text="garden"))["heard_by"] == []  # the garden's floor is its own
 
 
-@pytest.mark.spec("W-1")
+@pytest.mark.spec("W-10")
 async def test_loopback_server_refuses_foreign_host_names(tmp_path):
     async with window(tmp_path) as x, aiohttp.ClientSession() as s:
         r = await s.get(x.url("/world/plot/0,0.json"), headers={"Host": f"evil.example:{x.gw.port}"})

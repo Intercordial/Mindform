@@ -2,7 +2,7 @@
 
 The computer environment gives a mind a real (sandboxed) computer: a container
 it operates through actions. It is the "real world" counterpart of the virtual
-studio.
+world (Xirang).
 
 ```
 Computer : ENV = {

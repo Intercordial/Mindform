@@ -1,5 +1,10 @@
 # World protocol (draft, for M4)
 
+> **Historical.** This is the viewer protocol of the M4-M6 studio server (`World`, `world/studio.json`), kept as a
+> record. Both were removed in M7, when the world became Xirang. The current protocols are in
+> [M7.md](M7.md): §8.1, the viewer protocol v2 between the owner's window (the Gateway, `/ws`) and the browser or
+> the pet, and §6, the plot protocol between plot servers and their clients. Do not implement against this file.
+
 The 3D world view is a thin client. The Python world environment module (M4)
 owns the world model and runs a WebSocket server; browsers (and later the
 Electron desktop pet) connect as viewers. All messages are JSON objects with a

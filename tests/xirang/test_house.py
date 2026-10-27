@@ -39,6 +39,8 @@ async def first_messages(port: int, n: int = 10) -> list[dict]:
         return [await asyncio.wait_for(ws.receive_json(), 5) for _ in range(n)]
 
 
+@pytest.mark.spec("X-7")
+@pytest.mark.spec("W-10")
 async def test_a_house_runs_xirang_and_its_minds_in_it(home, ledger):
     with_envs(home, "identity", "xirang")
     h = house(home, ledger)
@@ -86,7 +88,8 @@ async def test_a_house_runs_xirang_and_its_minds_in_it(home, ledger):
     assert h.gateway is None and h.node is None and h.plot_server is None and h.registry is None
 
 
-async def test_a_restarted_house_is_the_same_world(home, ledger):  # X-9
+@pytest.mark.spec("X-9")
+async def test_a_restarted_house_is_the_same_world(home, ledger):
     h = house(home, ledger)
     await h.start()
     try:
@@ -111,7 +114,8 @@ async def test_a_restarted_house_is_the_same_world(home, ledger):  # X-9
 
 
 @pytest.mark.spec("W-4")
-async def test_without_a_window_port_minds_run_without_xirang(home, ledger):  # X-43
+@pytest.mark.spec("X-43")
+async def test_without_a_window_port_minds_run_without_xirang(home, ledger):
     with_envs(home, "identity", "xirang", "voice")
     h = house(home, ledger, world_port=None)
     await h.start()
@@ -152,7 +156,8 @@ async def test_the_cli_reads_the_deployment(home, ledger, capsys):
     assert len(out) == 3 and "publish" in out[0] and "claim" in out[1] and "plot=1,0" in out[1]
 
 
-async def test_minds_consenting_at_once_are_all_registered(tmp_path):  # X-7
+@pytest.mark.spec("X-7")
+async def test_minds_consenting_at_once_are_all_registered(tmp_path):
     """Minds hot-plugged at the same boundary consent together: the owner's certify records go one at a time (one
     key, one seq counter)."""
     clock = ManualClock(T0)
