@@ -430,3 +430,14 @@
 - 选择：定义的入口写成 `def mind(me: Self) -> Mind`。`Self` 是心智体自己（不动点），只有 `me` 是这个类型，只能传给 `design`、`operator` 和参数类型为 `Self` 的 def，不能返回、存放或扩展；`Mind` 是心智体组成的描述（`compose` / `extend` / `operator` 的结果）。用户确认的写法是 `me: Mind`，语义不变，只是把"design 只绑定到自己"从求值时的检查变成类型规则。
 - 理由：独立审查指出两者共用 `Mind` 时，`design(compose(...))`、`extend(me, …)` 都能通过类型检查，只能靠额外规则拦住。
 - 改回：把 `Self` 当作 `Mind` 的别名。
+
+## 2026-10-27 R2：实现中的自主决策
+- 选择：
+  - 运营者没有给 design 环境的心智体，不动点是平凡的（定义里没有 `design(me)`，她不能改造自己）；运营者启用了 design，就去不掉。默认配置 `enabled = ["time", "user", "self"]` 没有 design，这样它照样能用。
+  - 存储的定义里某个成员需要的提供者被运营者撤走时（[D-10]），这个成员连同依赖它的成员一起跳过并告诉她，版本不变；钉住的成员（time、user、self、design）缺失才回滚。两位审查者之一建议这样做；比整版回滚少丢东西。
+  - 运营者的组织器策略在 `ontology/genome/operator.organizer.toml`（R2 第一次启动时从 M6 的 `v0.organizer.toml`、或当时的 `organizer.toml`、或默认策略生成）；`ontology/organizer.toml` 变成只读镜像，在唤醒边界写入。
+  - 运营者在 `[envs.instances]` 里给实例固定的设置总是优先；只通过这样的实例提供的函子，只能以那些实例的名字使用（审查发现换名字就能绕开固定设置）。
+  - 运营者关掉心跳时，心跳参数不可设；运营者把 `active_every` 设为 0 时，它保持 0。
+  - 新命令 `mindform design <mind> [--version N]`：只读地显示定义和历史。报告类命令（`modules`、`design`）不写存储。
+- 理由：最小改动、保持运营者的控制、审查的结论。
+- 改回：见 `docs/design/R2.md` 与 `src/mindform/definition/` 各处。

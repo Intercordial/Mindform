@@ -41,15 +41,16 @@
   - 待查（第 5 波）：心智体的地失效后，感知里说"宽限期内可以 restore"，但环境没有 restore 工具。宽限期内她拿不回这块地，只有主人的地会在 `up` 时自动 restore。
   - 待查（第 5 波）：`seed.ensure_records` 只把主人的地指到地块服务器的当前 endpoint；换了 `--plot-port`（或改变绑定地址）后，心智体自己的地还登记着旧 endpoint，地块服务器不服务它们，7 天后失效。XirangEnv 没有发 `update` 记录的路径。
 
-## 并行：R2 高阶函子与不动点，设计完成，语言核心已实现（2026-10-27，分支 `r2-fix`，worktree `.claude/worktrees/r2`）
+## R2 高阶函子与不动点：已完成，待合并（2026-10-27，分支 `r2-fix`，worktree `.claude/worktrees/r2`）
 
-- 设计：`docs/design/R2.md`（第 13 节是独立设计审查的 17 条及处理）；决定：`docs/DECISIONS.md` 2026-10-27 的 R2 各条。
-- 已完成（W2）：`src/mindform/definition/`——语法子集与规范形式、类型（接口类型、交、`Fn`、`Mind` / `Self`、子类型）、
-  类型检查、符号求值到计划、上下界（严格 / 宽松）、版本存储与旧基因组迁移；`spec/definition.md` [D-1..5, 8, 10]；
-  `tests/test_definition.py`。
-- 等待：M7 第 3a/3b 波提交（Xirang-impl 完成后通知）；R1（`r1-m8`）合入 main（需要用户同意）。之后基于 main 做
-  W1（只留 meta）、W3（接入 Mind、内核 `mind v1`、design 环境重写）、W4（trial）、W5（验收、审查、报告），
-  在 M7 两波之间合入 main。
+- 设计：`docs/design/R2.md`（第 13 节是设计审查）；报告：`docs/reports/R2.md`；决定：`docs/DECISIONS.md` 2026-10-27 的 R2 各条。
+- 内容：心智体是其定义的不动点（`def mind(me: Self) -> Mind`，内核打结，[D-1..10]）；高阶函子（`Fn[A, B]`）；
+  design 环境 `Redesign : Fn[Self, Env]`（show / propose / trial / commit / rollback）；试运行；只用 meta 编码；
+  组织器策略属于设计（`organizer.toml` 为只读镜像）；`mindform design`。
+- 验收：`scripts/accept_r2.py` 假后端 10/10；真实（Sonnet 5.5）全部通过，天野自己 show → propose → trial → commit，$0.10。
+  其余验收（m0–m8、r1）假后端全部通过。测试 1283 个。
+- 独立审查：设计审查 17 条、代码审查 21 条，全部处理（`tests/test_review_r2.py`）。
+- 基于 main 8539967（含 R1 与 M7 第 1–4 波）。合并：Xirang-impl 审阅后、你在它的会话里确认，由它快进 main。
 
 ## 上一个状态：M8 模块系统，已交付并合并（2026-10-26）
 
