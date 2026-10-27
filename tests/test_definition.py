@@ -408,3 +408,84 @@ def test_a_def_value_takes_no_name():
         "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[use(lib, identity(name='i3'))])"
     )
     assert "takes no keyword arguments" in refused(src)
+
+
+# ---- bounds -------------------------------------------------------------------------------------------------
+from mindform.definition.bounds import Bounds, check_bounds, route_param_specs  # noqa: E402
+
+LISTED = frozenset({"time", "user", "self", "identity", "social", "design", "library", "computer_net"})
+B = Bounds(
+    listed=LISTED,
+    instances={"computer_net": "computer"},
+    functors=frozenset({"time", "user", "self", "identity", "social", "design", "library", "computer"}),
+    params={
+        **PARAMS,
+        "anthropic": {"model": ParamSpec("model", "str")},
+        "organizer": {"policy": ParamSpec("policy", "str")},
+    },
+    models={
+        "interactive": frozenset({"anthropic:claude-sonnet-5-5"}),
+        "background": frozenset({"anthropic:claude-haiku-5-5"}),
+    },
+    configured={"interactive": "anthropic:claude-sonnet-5-5", "background": "anthropic:claude-haiku-5-5"},
+    route_params={"interactive": route_param_specs({"effort": "medium", "max_tokens": 16000})},
+)
+
+
+def bounded(src: str, strict: bool = True):
+    return check_bounds(plan(src), B, strict=strict)
+
+
+@pytest.mark.spec("D-8")
+@pytest.mark.parametrize(
+    "change, says",
+    [
+        ("add=[board()]", "the functor 'board' is not available to you"),
+        ("add=[library(), library(name='library_2')]", "at most 1 instance(s) of library"),
+        ("add=[computer(name='computer_net')]", "unknown functor `computer`"),  # not in this catalog at all
+        ('tune={"time.heartbeat_seconds": 10}', "heartbeat_seconds must be at least 60"),
+        ('llm={"background": anthropic(model="claude-sonnet-5-5")}', "route background: anthropic:claude-sonnet-5-5"),
+        ('params={"interactive": {"effort": "high"}}', "effort must be one of 'low', 'medium'"),
+        ('params={"interactive": {"max_tokens": 100}}', "max_tokens must be at least 2000"),
+        ('params={"interactive": {"speed": "fast"}}', "speed cannot be set"),
+        ('params={"voice": {"effort": "low"}}', "there is no parameter route 'voice'"),
+    ],
+)
+def test_strict_bounds_refuse_with_the_reason(change, says):
+    with pytest.raises(DefinitionError) as e:
+        bounded(f"def mind(me: Self) -> Mind:\n    return extend(operator(me), {change})")
+    assert says in str(e.value)
+
+
+@pytest.mark.spec("D-8")
+def test_only_lower_and_pinned_by_name_and_functor():
+    lower = '{"interactive": {"effort": "low", "max_tokens": 4000}}'
+    p, notes = bounded(f"def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[library()], params={lower})")
+    assert "library" in p.envs() and p.params == {"interactive": {"effort": "low", "max_tokens": 4000}} and not notes
+    fake_time = OPERATOR.replace("envs=[time(),", 'envs=[library(name="time"),')
+    with pytest.raises(DefinitionError, match="must stay as time"):
+        bounded(fake_time)
+
+
+@pytest.mark.spec("D-10")
+def test_lenient_bounds_skip_what_this_run_lacks():
+    src = (
+        "def mind(me: Self) -> Mind:\n"
+        '    return extend(operator(me), add=[library()], tune={"time.heartbeat_seconds": 10},\n'
+        '                  llm={"background": anthropic(model="claude-sonnet-5-5")})'
+    )
+    gone = Bounds(**{**B.__dict__, "functors": B.functors - {"library"}})
+    p, notes = check_bounds(plan(src), gone, strict=False)
+    assert "library" not in p.envs()
+    assert p.members["time"].args == {}  # back to the default
+    assert p.routes["background"] == ""  # the kernel fills in the run's configured backend
+    assert len(notes) == 3 and any("using anthropic:claude-haiku-5-5 in this run" in n for n in notes)
+    nowhere = Bounds(**{**B.__dict__, "unavailable": frozenset({"identity"})})
+    p2, notes2 = check_bounds(plan(INITIAL), nowhere, strict=True)  # unavailable is never an error
+    assert "identity" not in p2.envs() and "social" in p2.envs()  # social() resolves identity by interface
+    assert notes2 == ["identity is not available in this run (skipped)"]
+    bound = plan('def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[xirang(identity(name="i2"))])')
+    p3, notes3 = check_bounds(
+        bound, Bounds(**{**nowhere.__dict__, "functors": nowhere.functors | {"xirang"}}), strict=False
+    )
+    assert "xirang" not in p3.envs() and any("bound to i2" in n for n in notes3)

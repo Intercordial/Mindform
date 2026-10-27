@@ -63,3 +63,21 @@ organizer policy).
   and to defs whose parameter is `Self` — and never returned, listed, stored
   in a dictionary or extended. A mind has exactly one member bound to `me`,
   the design environment; a design that has none or two is refused.
+- **[D-8]** A design stays within the operator's bounds: environment functors
+  only from the instances the operator listed (`envs.enabled ∪ envs.available`),
+  at most a set number of instances per functor (one by default); an
+  operator's instance name only with its declared functor and only when
+  listed; `time`, `user`, `self` and `design` present by name and functor;
+  parameters only those a functor declares settable, within their bounds
+  (the rest is fixed by the operator); LLM models from a per-route white list;
+  route parameters only from a white list of keys and only lower than the
+  operator's (`effort` in its order, `max_tokens` down to a floor). A
+  proposal outside the bounds is refused with the reason.
+- **[D-10]** What a stored design names but this run or the operator's
+  current configuration does not allow — a functor this run lacks, a value
+  outside bounds the operator has since tightened, a model this profile does
+  not allow — is skipped with a note to the mind (a member left out together
+  with the members bound to it, a value back to its default, the route's
+  configured model used instead); the stored version is unchanged. A design
+  that no longer has its pinned members is an error and is rolled back
+  ([G-4]).
