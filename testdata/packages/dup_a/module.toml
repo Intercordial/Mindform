@@ -1,0 +1,9 @@
+# One of two packages that bundle a Python package of the same name (`mindform_dup`): each must get its own code.
+id = "dup_a"
+version = "0.1.0"
+kind = "env"
+entry = "mindform_dup:DupEnv"
+
+[signature]
+provides = [{ name = "env", version = 1 }]
+requires = []

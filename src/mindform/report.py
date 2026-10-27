@@ -67,6 +67,7 @@ __all__ = [
     "error_kind",
     "golden_cases",
     "modules_page",
+    "modules_placeholder",
     "plan_mind",
     "plan_minds",
     "render_text",
@@ -348,21 +349,43 @@ def plan_minds(
     catalog: Catalog | None = None,
 ) -> dict[str, Any]:
     """The schema 2 report of several minds' homes, built like `plan_mind` from one catalog (default: the house's,
-    `assembly.catalog()`)."""
+    `assembly.catalog()`). A mind that does not build (its configuration names an unknown functor, a plan that
+    does not compose) is reported in its place as `{"error": why}`, like `report_house` does."""
     from mindform.assembly import build_mind
     from mindform.assembly import catalog as house_catalog
 
     cat = catalog if catalog is not None else house_catalog()
-    minds = {h.name: build_mind(h, profile=profile, xirang=xirang, catalog=cat) for h in homes}
-    return report_v2(cat, minds)
+    entries: dict[str, Any] = {}
+    services: Services | None = None
+    for h in homes:
+        try:
+            mind = build_mind(h, profile=profile, xirang=xirang, catalog=cat)
+            entries[h.name] = mind_dict(mind)
+        except Exception as exc:  # noqa: BLE001 - one mind's trouble must not hide the others
+            entries[h.name] = {"error": f"{type(exc).__name__}: {exc}"}
+        else:
+            services = services if services is not None else mind.services
+    return report_v2(cat, entries, services=services)
 
 
 def modules_page() -> Path | None:
-    """The tool's page: the single-file build `web/dist/modules.html` when present, else the source page."""
-    for p in (REPO_ROOT / "web" / "dist" / "modules.html", REPO_ROOT / "web" / "modules.html"):
-        if p.exists():
-            return p
-    return None
+    """The tool's page: the single-file build `web/dist/modules.html` (`cd web && npm run build:modules`), or
+    None when it has not been built (the source page is a Vite entry: it does not work served as is)."""
+    page = REPO_ROOT / "web" / "dist" / "modules.html"
+    return page if page.exists() else None
+
+
+def modules_placeholder() -> str:
+    """What is served at /modules while the tool is not built: how to build it, and where the report is."""
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Mindform modules</title></head>'
+        '<body style="font-family: system-ui, sans-serif; max-width: 40em; margin: 3em auto; line-height: 1.5">'
+        "<h1>The module tool is not built</h1>"
+        "<p>This page serves <code>web/dist/modules.html</code>, which does not exist yet. Build it once:</p>"
+        "<pre>cd web &amp;&amp; npm install &amp;&amp; npm run build:modules</pre>"
+        '<p>The report itself is at <a href="modules.json"><code>/modules.json</code></a> (schema 2).</p>'
+        "</body></html>\n"
+    )
 
 
 class _StandinWindow:

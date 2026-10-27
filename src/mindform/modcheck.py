@@ -11,15 +11,22 @@
    level (a dry run with the real kernel of a temporary mind, structural checks included, nothing started);
 5. tests: the package's own `tests/` with pytest in a subprocess (only with `--tests`).
 
-A failing level stops the check; the result is data (`check_package`) with a text form (`render_check`).
+A failing level stops the check; the result is data (`check_package`) with a text form (`render_check`). Levels
+2–5 execute the package's code (its import, its constructor, its tests) with this process's privileges. A package
+that is already loaded from the very directory being checked is not a conflict at level 1 (the catalog's functor
+of that origin is the package itself). `python -m mindform.modcheck <target> --json [--modules DIR] [--replacing
+DIR]` runs the check in a fresh interpreter: the installer uses it so an upgrade is checked against its own code.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,7 +50,7 @@ from mindform.packages import (
     signature_mismatch,
 )
 
-__all__ = ["PINNED_PLAN", "CheckResult", "Level", "check_package", "render_check"]
+__all__ = ["PINNED_PLAN", "CheckResult", "Level", "check_package", "main", "render_check"]
 
 # the kernel a package is checked against: the pinned environments and the kernel members' default functors
 PINNED_PLAN = {
@@ -85,6 +92,10 @@ class Level:
     def to_dict(self) -> dict[str, Any]:
         return {"level": self.level, "name": self.name, "ok": self.ok, "detail": self.detail, "notes": list(self.notes)}
 
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Level:
+        return cls(int(d["level"]), str(d["name"]), d["ok"], str(d["detail"]), [str(n) for n in d.get("notes", [])])
+
 
 @dataclass
 class CheckResult:
@@ -99,12 +110,23 @@ class CheckResult:
     def to_dict(self) -> dict[str, Any]:
         return {"target": self.target, "id": self.id, "ok": self.ok, "levels": [lv.to_dict() for lv in self.levels]}
 
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> CheckResult:
+        return cls(str(d["target"]), d.get("id"), [Level.from_dict(lv) for lv in d["levels"]])
+
 
 def check_package(
-    target: Path | str, *, catalog: Catalog, tests: bool = False, allow: tuple[str, ...] = ()
+    target: Path | str,
+    *,
+    catalog: Catalog,
+    tests: bool = False,
+    allow: tuple[str, ...] = (),
+    registered: Mapping[str, str] | None = None,
 ) -> CheckResult:
     """Check a package directory, or a functor of `catalog` by id (a builtin's manifest is generated). `allow`
-    grants capabilities beyond the package's `allowed.toml`."""
+    grants capabilities beyond the package's `allowed.toml`. Level 1 takes an id for taken when `catalog` holds
+    it or `registered` (id -> origin, e.g. `packages.registered_ids`: the manifests of a modules directory,
+    nothing imported) lists it, unless its origin is the directory being checked."""
     package: Path | None = None
     functor: Functor | None = None
     if isinstance(target, Path) or (isinstance(target, str) and (os.sep in target or Path(target).is_dir())):
@@ -118,7 +140,7 @@ def check_package(
     levels: list[Level] = []
     result = CheckResult(str(target), None, levels)
     try:
-        manifest = _level_manifest(levels, package, functor, catalog, allow)
+        manifest = _level_manifest(levels, package, functor, catalog, allow, registered or {})
         result.id = manifest.id
         cls, make, args, instance = _level_import(levels, manifest, package, functor)
         _level_signature(levels, manifest, cls)
@@ -139,7 +161,12 @@ def _fail(levels: list[Level], level: int, detail: str, notes: list[str] | None 
 
 
 def _level_manifest(
-    levels: list[Level], package: Path | None, functor: Functor | None, catalog: Catalog, allow: tuple[str, ...]
+    levels: list[Level],
+    package: Path | None,
+    functor: Functor | None,
+    catalog: Catalog,
+    allow: tuple[str, ...],
+    registered: Mapping[str, str],
 ) -> Manifest:
     notes: list[str] = []
     if package is not None:
@@ -148,10 +175,12 @@ def _level_manifest(
             allowed = tuple(sorted({*allowed_of(package), *allow}))
         except PackageError as exc:
             _fail(levels, 1, str(exc))
-        if manifest.id in catalog:
-            where = catalog.get(manifest.id).origin
+        where = catalog.get(manifest.id).origin if manifest.id in catalog else registered.get(manifest.id)
+        if where is not None and not _same_origin(where, package):
             _fail(levels, 1, f"id {manifest.id!r} is already registered (from {where}): no shadowing",
                   [f"{MANIFEST}: id {manifest.id}, version {manifest.version}, kind {manifest.kind}"])  # fmt: skip
+        if where is not None:
+            notes.append(f"loaded in the catalog from this directory ({where}): checked as itself")
     else:
         assert functor is not None
         manifest = manifest_of(functor)
@@ -322,6 +351,16 @@ def _level_tests(levels: list[Level], package: Path | None, tests: bool) -> None
 
 
 # ---- helpers ------------------------------------------------------------------------------------------------
+def _same_origin(origin: str, package: Path) -> bool:
+    """Is a functor's origin (a path; never `builtin` or an entry point) the directory being checked?"""
+    if origin == "builtin" or origin.startswith("entry_point:"):
+        return False
+    try:
+        return Path(origin).resolve() == package.resolve()
+    except OSError:
+        return False
+
+
 def _instance_name(manifest: Manifest) -> str:
     """Where the package's instance goes in the pinned plan: its id for an environment, the reserved name of its
     kind for a kernel member (it replaces the pinned one)."""
@@ -364,3 +403,34 @@ def render_check(result: CheckResult) -> str:
         for n in lv.notes:
             lines.append(f"      - {n}")
     return "\n".join(lines) + "\n"
+
+
+# ---- the check in its own interpreter ------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    """`python -m mindform.modcheck <package dir> [--json] [--tests] [--allow CAP]... [--modules DIR] [--replacing
+    DIR]`: the check of a package directory with nothing but the builtins imported. The id is checked against the
+    manifests under the modules directory (default `var/modules`, `MINDFORM_MODULES`), the directory given with
+    `--replacing` left out (the installer's: an upgrade is not shadowing). Exit 0 when the check passes."""
+    ap = argparse.ArgumentParser(prog="python -m mindform.modcheck")
+    ap.add_argument("target", help="a package directory (with module.toml)")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--tests", action="store_true")
+    ap.add_argument("--allow", action="append", metavar="CAP")
+    ap.add_argument("--modules", metavar="DIR")
+    ap.add_argument("--replacing", metavar="DIR")
+    a = ap.parse_args(argv)
+    from mindform.assembly import BUILTINS
+    from mindform.packages import registered_ids
+
+    modules = Path(a.modules) if a.modules else None
+    registered = registered_ids(modules, skip=[Path(a.replacing)] if a.replacing else (), builtins=BUILTINS.ids())
+    result = check_package(
+        Path(a.target), catalog=Catalog(BUILTINS.functors()), tests=a.tests, allow=tuple(a.allow or []),
+        registered=registered,
+    )  # fmt: skip
+    sys.stdout.write(json.dumps(result.to_dict(), ensure_ascii=False) + "\n" if a.json else render_check(result))
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

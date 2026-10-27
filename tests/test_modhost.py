@@ -5,6 +5,7 @@ protocol round trip, trust capping, tunables, a crashing child, the out-of-proce
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import signal
 import tomllib
@@ -19,7 +20,7 @@ from mindform.clock import Clock, ManualClock
 from mindform.config import MindConfig
 from mindform.env.base import ENV, EnvContext
 from mindform.env.library import LibraryEnv
-from mindform.env.remote import RESTARTS, HostError, RemoteEnv, cap_trust
+from mindform.env.remote import RESTARTS, HostError, RemoteEnv, cap_trust, validate_signature
 from mindform.env.user import QueueFrontend
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.packages import PackageError, load_package, parse_manifest
@@ -62,7 +63,7 @@ async def test_host_protocol_round_trip(tmp_path):
         # the signature comes from the child: actions, tunables and streams of the real instance
         sig = env.signature()
         assert sig.name == "echo" and sig.kind == "env" and sig.provides == (ENV,) and sig.requires == ()
-        assert [a.name for a in sig.actions] == ["crash", "echo", "emit", "fail", "now"]
+        assert [a.name for a in sig.actions] == ["crash", "echo", "emit", "fail", "now", "print"]
         assert [(t.env, t.name, t.default, t.minimum, t.maximum) for t in sig.tunables] == [("echo", "level", 1, 0, 5)]
         assert [s.name for s in sig.streams] == ["events"] and sig.streams[0].description
         assert env.instructions() == "Echo repeats what you say."
@@ -99,6 +100,7 @@ async def test_host_protocol_round_trip(tmp_path):
     assert not env.alive and env.pid is None
 
 
+@pytest.mark.spec("S-13")
 async def test_trust_ceiling_from_the_manifest(tmp_path):
     assert cap_trust(Trust.OWNER, Trust.SYSTEM) is Trust.SYSTEM
     assert cap_trust(Trust.SYSTEM, Trust.KNOWN) is Trust.KNOWN
@@ -154,6 +156,165 @@ async def test_a_crash_during_start_or_a_signature_mismatch_refuses_the_module(t
         await RemoteEnv(tmp_path / "nowhere", name="nowhere").start(ctx(tmp_path, []))
 
 
+@pytest.mark.spec("S-13")
+def test_the_childs_signature_is_validated():
+    """Review A4: the shape the mind relies on is checked entry by entry before anything is built from it."""
+    base = {"name": "x", "version": 1, "kind": "env", "provides": [], "requires": [], "actions": [], "streams": [],
+            "tunables": []}  # fmt: skip
+    action = {"name": "go", "description": "Go.", "params": {"type": "object"}}
+    stream = {"name": "events", "modality": "text", "overflow": "keep_all", "wake": True, "interactive": False}
+    tunable = {"env": "x", "name": "level", "default": 1, "minimum": 0, "maximum": 5, "description": ""}
+    assert validate_signature({**base, "actions": [action], "streams": [stream], "tunables": [tunable]}) is not None
+    for over, match in [
+        ({"kind": "codec"}, "not an environment's"),
+        ({"actions": {}}, "actions must be a list of objects"),
+        ({"actions": [action, action]}, "actions name 'go' twice"),
+        ({"actions": [{"name": "Go", "description": "", "params": {}}]}, "invalid action name 'Go'"),
+        ({"actions": [{"name": "go", "params": {}}]}, "action 'go': description must be a string"),
+        ({"actions": [{**action, "params": []}]}, "params must be a JSON schema object"),
+        ({"actions": [{**action, "confirm": "yes"}]}, "confirm must be true or false"),
+        ({"streams": [{**stream, "modality": "smell"}]}, "modality 'smell' is not one of text, event, audio, image"),
+        ({"streams": [{**stream, "overflow": "whatever"}]}, "overflow 'whatever' is not a buffer policy"),
+        ({"streams": [{**stream, "wake": 1}]}, "wake must be true or false"),
+        ({"streams": [{"description": "nameless"}]}, "a stream without a name"),
+        ({"tunables": [{**tunable, "default": "high"}]}, "tunable 'level': default must be a number"),
+        ({"tunables": [{**tunable, "default": True}]}, "default must be a number"),
+        ({"tunables": [{**tunable, "default": 9}]}, "bounds 0 <= 9 <= 5 do not hold"),
+        ({"tunables": [{**tunable, "minimum": None}]}, "minimum must be a number"),
+        ({"tunables": [{**tunable, "description": 3}]}, "description must be a string"),
+    ]:
+        with pytest.raises(HostError, match=match):
+            validate_signature({**base, **over})
+    with pytest.raises(HostError, match="not an environment's"):
+        validate_signature("junk")
+
+
+@pytest.mark.spec("S-13")
+async def test_a_child_with_a_malformed_signature_is_refused(tmp_path):
+    fake = {"name": "echo", "version": 1, "kind": "env", "provides": [], "requires": [], "tunables": [],
+            "streams": [], "actions": [{"name": "echo", "description": "x", "params": {}}] * 2}  # fmt: skip
+    env = RemoteEnv(ECHO, name="echo", config={"prefix": "", "signature": fake})
+    with pytest.raises(HostError, match="the child's signature: actions name 'echo' twice"):
+        await env.start(ctx(tmp_path, []))
+    assert not env.alive and env.pid is None and env.actions() == []
+
+
+@pytest.mark.spec("S-13")
+async def test_a_child_that_does_not_answer_in_time_fails_the_call_and_is_killed(tmp_path):
+    """Review A5: a reply not within the host timeout is an error result; the child is killed (the death counts
+    against the restart budget like a crash) and the next wake restarts it."""
+    env = RemoteEnv(ECHO, name="echo", timeout_s=0.5)
+    await env.start(ctx(tmp_path, []))
+    try:
+        pid = env.pid
+        os.kill(pid, signal.SIGSTOP)
+        t0 = asyncio.get_running_loop().time()
+        r = await env.act("echo", {"text": "x"})
+        assert r.is_error and "did not answer 'act' within 0.5s" in r.content
+        assert asyncio.get_running_loop().time() - t0 < 5
+        await wait_for(lambda: not env.alive)
+        assert "did not answer" in (env.stopped_reason or "")  # the exit does not overwrite the reason
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)  # killed and reaped
+        note = env.observe()
+        assert note and "being restarted" in note
+        r = await env.act("echo", {"text": "back"})
+        assert (r.content, r.is_error) == ("back", False) and env.alive and env.pid != pid
+    finally:
+        await env.stop()
+
+
+@pytest.mark.spec("S-13")
+async def test_garbage_on_stdout_is_a_protocol_failure(tmp_path):
+    """Review A5: a line over the limit, or one that is not JSON, fails the calls in flight and kills the child
+    instead of being dropped (the reader task never dies)."""
+    env = RemoteEnv(ECHO, name="echo")
+    await env.start(ctx(tmp_path, []))
+    try:
+        r = await env.act("print", {"text": "x", "repeat": 20 * 1024 * 1024})  # a 20 MiB line, then the reply
+        assert r.is_error and "over the limit" in r.content
+        await wait_for(lambda: not env.alive)
+        assert "over the limit" in (env.stopped_reason or "")
+        assert "being restarted" in (env.observe() or "")
+        r = await env.act("print", {"text": "this is not json"})  # the restart, then garbage
+        assert r.is_error and "not a message" in r.content
+        await wait_for(lambda: not env.alive)
+        assert "stays stopped" in (env.observe() or "")
+    finally:
+        await env.stop()
+
+
+async def test_the_mind_wakes_while_a_child_hangs(tmp_path, home, journal, ledger, monkeypatch):
+    import mindform.env.remote as remote
+
+    monkeypatch.setattr(remote, "ACT_TIMEOUT_S", 0.5)
+    data = tomllib.loads(home.config_path.read_text(encoding="utf-8"))
+    data["envs"] = {"enabled": ["time", "user", "self", "design", "echo"]}
+    data.setdefault("llm", {})["profile"] = "test"
+    home.config_path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    cat = Catalog(BUILTINS.functors())
+    assert cat.load([ECHO])[0].ok
+    fe = QueueFrontend()
+    be = FakeBackend(lambda req: FakeReply() if req.turns else FakeReply(calls=[("user__say", {"text": "ok"})]))
+    mind = build_mind(home, frontends=[fe], backends={"interactive": be, "background": be}, catalog=cat,
+                      journal=journal, ledger=ledger, heartbeat_seconds=0)  # fmt: skip
+    await mind.start()
+    try:
+        env = mind.composition.get("echo")
+        assert isinstance(env, RemoteEnv) and env.alive and env.timeout_s == 0.5
+        os.kill(env.pid, signal.SIGSTOP)
+        r = await asyncio.wait_for(mind.env.act("echo.echo", {"text": "x"}), 10)
+        assert r.is_error and "did not answer" in r.content
+        await wait_for(lambda: fe._on_message is not None)  # noqa: SLF001
+        fe.send("still there?")
+        assert await fe.next_reply(10) == "ok"  # the mind wakes and answers while echo is restarted
+        await wait_for(lambda: env.alive)
+        assert (await mind.env.act("echo.echo", {"text": "y"})).content == "y"
+    finally:
+        await mind.stop()
+
+
+async def test_the_restart_budget_is_whole_again_after_a_long_run(tmp_path):
+    """Review B2: a child that ran for `budget_reset_s` before dying is restarted again; two deaths in a row still
+    leave the module stopped."""
+    clock = ManualClock(1000.0)
+    env = RemoteEnv(ECHO, name="echo", budget_reset_s=100)
+    await env.start(ctx(tmp_path, [], clock))
+    try:
+        await died(env)
+        assert "being restarted" in (env.observe() or "")
+        assert not (await env.act("echo", {"text": "a"})).is_error  # the one restart of the budget
+        await clock.advance(100)  # the new child runs for budget_reset_s
+        await died(env)
+        assert "being restarted" in (env.observe() or "")  # a fresh budget
+        assert not (await env.act("echo", {"text": "b"})).is_error
+        await clock.advance(99)
+        await died(env)
+        assert "stays stopped" in (env.observe() or "")  # not long enough: the budget was spent
+        assert (await env.act("echo", {"text": "c"})).is_error
+    finally:
+        await env.stop()
+
+
+async def test_the_childs_stderr_is_logged_through_redaction(tmp_path, caplog):
+    """Review B3: what the child writes on stderr reaches the house log redacted like the journal."""
+    from mindform.journal import register_secret
+
+    secret = "sk-test-only-" + "q" * 20
+    register_secret(secret)
+    caplog.set_level(logging.INFO)
+    env = RemoteEnv(ECHO, name="echo")
+    await env.start(ctx(tmp_path, []))
+    try:
+        r = await env.act("print", {"text": f"token {secret} leaked", "where": "stderr"})
+        assert not r.is_error
+        await wait_for(lambda: any("[REDACTED]" in rec.message for rec in caplog.records))
+        assert secret not in caplog.text and "token [REDACTED] leaked" in caplog.text
+        assert any("[REDACTED]" in line for line in env._tail) and not any(secret in line for line in env._tail)  # noqa: SLF001
+    finally:
+        await env.stop()
+
+
 async def test_stop_kills_a_child_that_does_not_answer(tmp_path, monkeypatch):
     import mindform.env.remote as remote
 
@@ -174,7 +335,8 @@ def test_an_out_of_process_package_loads_without_importing_its_entry(tmp_path, m
     assert issubclass(f.cls, RemoteEnv) and f.cls.__name__ == "Remote_echo" and f.cls.name == "echo"
     assert f.type() == ((), (ENV,)) and f.manifest["host"] == {"out_of_process": True, "trust": "system"}
     m = f.make(Args("echo2", MindConfig.load(_home(tmp_path).config_path), _home(tmp_path), functor="echo"))
-    assert isinstance(m, RemoteEnv) and m.name == "echo2" and m.package == ECHO.resolve() and m.config == {"prefix": ""}
+    assert isinstance(m, RemoteEnv) and m.name == "echo2" and m.package == ECHO.resolve()
+    assert m.config == {"prefix": "", "signature": None}  # the declared keys, read from the mind's configuration
     assert not m.alive  # inert until start
 
 

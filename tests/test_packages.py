@@ -96,6 +96,8 @@ def test_manifest_parses_every_field_and_serializes_deterministically():
         ({"capabilities": {"needs": "network"}}, "must be a list"),
         ({"host": {"out_of_process": "yes"}}, "must be true or false"),
         ({"host": {"sandbox": True}}, "\\[host\\]: unknown keys sandbox"),
+        ({"host": {"timeout_s": -1}}, "timeout_s must be a positive number"),
+        ({"host": {"budget_reset_s": "soon"}}, "budget_reset_s must be a positive number"),
         ({"signature": {"provides": [{"name": "env", "version": 1}], "requires": [{"version": 1}]}}, "needs a name"),
         ({"signature": {"provides": [{"name": "env", "version": "1"}]}}, "version must be a whole number"),
         ({"signature": {"provides": [{"name": "env", "version": 1, "protocol": "x"}]}}, "unknown keys protocol"),
@@ -113,6 +115,28 @@ def test_manifest_validation_names_the_field(over, match):
 def test_manifest_rejects_broken_toml():
     with pytest.raises(PackageError, match="not valid TOML"):
         parse_manifest("id = ")
+
+
+def test_host_timing_settings_reach_the_remote_env(tmp_path, home):
+    """Review A5/B2: `[host] timeout_s` and `budget_reset_s` are optional positive seconds, round-trip, and are
+    what the out-of-process functor builds its `RemoteEnv` with (the defaults otherwise)."""
+    from mindform.catalog import Args
+    from mindform.config import MindConfig
+    from mindform.env.remote import ACT_TIMEOUT_S, BUDGET_RESET_S
+
+    m = parse_manifest(_manifest(host={"out_of_process": True, "timeout_s": 5, "budget_reset_s": 30}))
+    assert (m.timeout_s, m.budget_reset_s) == (5.0, 30.0) and parse_manifest(m.to_toml()) == m
+    assert m.to_dict()["host"] == {"out_of_process": True, "trust": "system", "timeout_s": 5.0, "budget_reset_s": 30.0}
+    assert parse_manifest(_manifest()).to_dict()["host"] == {"out_of_process": False, "trust": "system"}
+    pkg = tmp_path / "timed"
+    pkg.mkdir()
+    (pkg / "module.toml").write_text(m.to_toml(), encoding="utf-8")
+    args = Args("thing", MindConfig.load(home.config_path), home, functor="thing")
+    env = load_package(pkg).make(args)
+    assert (env.timeout_s, env.budget_reset_s) == (5.0, 30.0)
+    (pkg / "module.toml").write_text(_manifest(host={"out_of_process": True}), encoding="utf-8")
+    env = load_package(pkg).make(args)
+    assert (env.timeout_s, env.budget_reset_s) == (ACT_TIMEOUT_S, BUDGET_RESET_S)
 
 
 def test_known_sets():
@@ -159,6 +183,7 @@ def test_load_package_refusals(tmp_path):
         load_package(PACKAGES / "greedy")
     pkg = tmp_path / "p"
     pkg.mkdir()
+    shutil.copytree(HELLO / "mindform_hello", pkg / "mindform_hello")  # the entries below resolve in this package
     (pkg / "module.toml").write_text(_manifest(entry="mindform_nowhere:X"), encoding="utf-8")
     with pytest.raises(PackageError, match="cannot import 'mindform_nowhere'"):
         load_package(pkg)
@@ -182,6 +207,59 @@ def test_load_package_refusals(tmp_path):
         load_package(pkg)
     with pytest.raises(PackageError, match="module.toml"):
         load_package(tmp_path / "missing")
+
+
+@pytest.mark.spec("S-10")
+def test_same_named_python_packages_get_their_own_code(tmp_path):
+    """Review A3: two module packages bundling a Python package of the same name (`mindform_dup`) import under
+    their own namespaces; nothing goes on sys.path; an entry that is not in the directory comes from the
+    environment (a manifest written from a builtin)."""
+    import sys
+
+    from mindform.env.board import BoardEnv
+
+    cat = Catalog(BUILTINS.functors())
+    reports = cat.load([PACKAGES / "dup_a", PACKAGES / "dup_b"])
+    assert [(r.id, r.ok, r.reason) for r in reports] == [("dup_a", True, None), ("dup_b", True, None)]
+    a, b = cat.get("dup_a").cls, cat.get("dup_b").cls
+    assert a is not b and (a.tag, b.tag) == ("a", "b") and (a.name, b.name) == ("dup_a", "dup_b")
+    assert (
+        a.__module__ == "mindform_modules.dup_a.mindform_dup" and b.__module__ == "mindform_modules.dup_b.mindform_dup"
+    )
+    assert "mindform_dup" not in sys.modules and not any(str(PACKAGES) in p for p in sys.path)
+    assert sys.modules["mindform_modules.dup_b.mindform_dup.tag"].TAG == "b"  # the relative import, namespaced too
+    assert check_package(PACKAGES / "dup_b", catalog=Catalog(BUILTINS.functors())).ok  # the check imports it too
+    # the same directory name elsewhere replaces the namespace; the earlier class keeps its code
+    other = _copy_package(PACKAGES / "dup_a", tmp_path / "dup_a", "dup_a")
+    (other / "mindform_dup" / "tag.py").write_text('TAG = "a2"\n', encoding="utf-8")
+    assert load_package(other).cls.tag == "a2" and a.tag == "a"
+    # an entry outside the directory: the builtin class, imported from the environment
+    pkg = tmp_path / "board2"
+    pkg.mkdir()
+    text = manifest_of(BUILTINS.get("board")).to_toml().replace('id = "board"', 'id = "board2"')
+    (pkg / "module.toml").write_text(text, encoding="utf-8")
+    assert load_package(pkg).cls is BoardEnv
+
+
+@pytest.mark.spec("S-10")
+def test_a_package_that_exits_at_import_is_a_load_report(tmp_path):
+    """Review A6: an import that calls sys.exit() (or raises anything else) fails that package, not the house."""
+    pkg = tmp_path / "quitter"
+    (pkg / "mindform_quitter").mkdir(parents=True)
+    (pkg / "mindform_quitter" / "__init__.py").write_text("import sys\n\nsys.exit(3)\n", encoding="utf-8")
+    (pkg / "module.toml").write_text(_manifest(id="quitter", entry="mindform_quitter:X"), encoding="utf-8")
+    with pytest.raises(PackageError, match="cannot import 'mindform_quitter': SystemExit: 3"):
+        load_package(pkg)
+    cat = Catalog(BUILTINS.functors())
+    reports = cat.load([pkg, HELLO])
+    assert [(r.id, r.ok) for r in reports] == [("quitter", False), ("hello", True)]
+    assert "SystemExit: 3" in reports[0].reason and "quitter" not in cat and "hello" in cat
+    pkg2 = tmp_path / "interrupted"  # its own directory: no stale bytecode of the same size and second
+    (pkg2 / "mindform_interrupted").mkdir(parents=True)
+    (pkg2 / "mindform_interrupted" / "__init__.py").write_text("raise KeyboardInterrupt\n", encoding="utf-8")
+    (pkg2 / "module.toml").write_text(_manifest(id="interrupted", entry="mindform_interrupted:X"), encoding="utf-8")
+    with pytest.raises(KeyboardInterrupt):  # the operator's Ctrl-C is not a package's failure
+        cat.load([pkg2])
 
 
 # ---- the capability policy ---------------------------------------------------------------------------------
@@ -314,6 +392,23 @@ def test_check_package_stops_at_the_failing_level(tmp_path):
     assert not r.ok and "already registered (from builtin)" in r.levels[0].detail
     r = check_package("nonsense", catalog=cat)
     assert not r.ok and "no package directory and no functor" in r.levels[0].detail
+    # review B4: a manifest-only listing of registered ids stands in for a catalog that imported nothing
+    from mindform.packages import registered_ids
+
+    modules = tmp_path / "modules"
+    shutil.copytree(HELLO, modules / "hello")
+    shutil.copytree(PACKAGES / "greedy", modules / "greedy")
+    listed = registered_ids(modules, entry_points=False, builtins=["board"])
+    assert listed == {"board": "builtin", "greedy": str(modules / "greedy"), "hello": str(modules / "hello")}
+    assert registered_ids(modules, entry_points=False, skip=[modules / "hello"]) == {"greedy": str(modules / "greedy")}
+    r = check_package(HELLO, catalog=cat, registered=listed)
+    assert not r.ok and f"already registered (from {modules / 'hello'})" in r.levels[0].detail
+    assert check_package(modules / "hello", catalog=cat, registered=listed).ok  # itself
+    # the check in its own interpreter (the installer's way)
+    from mindform.modcheck import main as check_main
+
+    assert check_main([str(HELLO), "--json", "--modules", str(modules)]) == 1  # hello is taken under modules
+    assert check_main([str(HELLO), "--json", "--modules", str(modules), "--replacing", str(modules / "hello")]) == 0
     # a package whose requirement nobody in the pinned kernel provides fails the static composition
     needy = _copy_package(HELLO, tmp_path / "needy", "needy", python="mindform_needy")
     init = needy / "mindform_needy" / "__init__.py"
@@ -357,6 +452,12 @@ def test_cli_module_list_check_manifest(tmp_path, capsys, monkeypatch):
                             "reason"}  # fmt: skip
     assert main(["module", "check", "hello"]) == 0  # a loaded package by id
     assert "hello: ok" in capsys.readouterr().out
+    # review R2: the loaded package checked by its own path is itself, not a conflict
+    assert main(["module", "check", str(modules / "hello")]) == 0
+    out = capsys.readouterr().out
+    assert "hello: ok" in out and "checked as itself" in out
+    assert main(["module", "check", str(HELLO)]) == 1  # the same id from another directory: shadowing
+    assert f"already registered (from {modules / 'hello'})" in capsys.readouterr().out
     assert main(["module", "check", str(PACKAGES / "badsig"), "--json"]) == 1
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is False and data["levels"][-1]["name"] == "signature"

@@ -294,8 +294,8 @@ def cmd_modules(a: argparse.Namespace) -> int:
     from mindform.paths import minds_dir
     from mindform.report import plan_minds, render_text, to_json, xirang_standin
 
-    names = (
-        a.names or sorted(p.name for p in minds_dir().iterdir() if MindHome(p).exists()) if minds_dir().is_dir() else []
+    names = a.names or (
+        sorted(p.name for p in minds_dir().iterdir() if MindHome(p).exists()) if minds_dir().is_dir() else []
     )
     if not names:
         print("no minds under var/minds; run `mindform birth <name>` first", file=sys.stderr)
@@ -323,19 +323,21 @@ def cmd_modules(a: argparse.Namespace) -> int:
 
 def modules_app(data: dict, token: str):
     """The read-only module tool as a web application behind `token` (query, then a cookie): the page at / and
-    /modules (web/dist when built, else the source page) and the report at /modules.json."""
+    /modules (the single-file build `web/dist/modules.html`, or a note on how to build it) and the report at
+    /modules.json. A request with an Origin header must come from this very origin (scheme://host[:port])."""
     import hmac
 
     from aiohttp import web
 
-    from mindform.report import modules_page, to_json
+    from mindform.report import modules_page, modules_placeholder, to_json
 
     body = to_json(data)
     page = modules_page()
 
     @web.middleware
     async def guard(request: web.Request, handler):
-        if request.headers.get("Origin") and not request.headers["Origin"].endswith(request.host):
+        origin = request.headers.get("Origin")
+        if origin and origin != f"{request.scheme}://{request.host}":
             raise web.HTTPForbidden(text="cross-origin requests are not allowed")
         given = request.query.get("token") or request.cookies.get("mindform_modules")
         if not given or not hmac.compare_digest(given, token):
@@ -347,7 +349,9 @@ def modules_app(data: dict, token: str):
 
     async def page_handler(request: web.Request) -> web.StreamResponse:
         if page is None:
-            raise web.HTTPNotFound(text="web/modules.html is missing")
+            return web.Response(
+                text=modules_placeholder(), content_type="text/html", headers={"Cache-Control": "no-store"}
+            )
         return web.FileResponse(page, headers={"Cache-Control": "no-store"})
 
     async def json_handler(request: web.Request) -> web.Response:
@@ -448,25 +452,42 @@ def cmd_module(a: argparse.Namespace) -> int:
 
 def _cmd_module_distribution(a: argparse.Namespace) -> int:
     """`module publish <dir> --out <index dir>` and `module install <id>[@version] --index <url|path>`: the
-    signing / trusted key is the house owner's (`var/owner/keystore`, generated on first use) unless `--key`
-    names another keystore."""
+    signing / trusted key is the house owner's (`var/owner/keystore`) unless `--key` names another keystore. A
+    keystore that does not exist yet is created, and said so; `trusted.toml` is seeded from it only when it
+    existed before this command or `--trust-new-key` is given (a key made this moment trusts nobody in
+    particular)."""
     import asyncio
     from pathlib import Path
 
-    from mindform.modpkg import DistributionError, install, publish, trusted_keys
+    from mindform.identity import KEY_FILE, Signer
+    from mindform.modpkg import TRUSTED, DistributionError, install, publish, trusted_keys
     from mindform.paths import modules_dir, var_dir
     from mindform.xirang import seed
 
     keystore = Path(a.key) if a.key else var_dir() / "owner" / "keystore"
+    existed = (keystore / KEY_FILE).exists()
+
+    def key() -> Signer:
+        signer = seed.load_key(keystore)
+        if not existed:
+            print(f"note: generated a new signing key in {keystore} (public key {signer.public_key})", file=sys.stderr)
+        return signer
+
     try:
         if a.mcmd == "publish":
-            signer = seed.owner_signers(seed.load_key(keystore)).modules
+            signer = seed.owner_signers(key()).modules
             entry = asyncio.run(publish(Path(a.package), Path(a.out), signer))
             print(f"published {entry['id']} {entry['version']} as {entry['url']} ({entry['size']} bytes) "
                   f"in {Path(a.out) / 'index.json'}; signed by {signer.public_key}")  # fmt: skip
             return 0
         modules = Path(a.modules) if a.modules else modules_dir()
-        trusted = trusted_keys(modules, lambda: seed.load_key(keystore).public_key)
+        if not (modules / TRUSTED).exists() and not existed and not a.trust_new_key:
+            print(f"error: {modules / TRUSTED} is absent and {keystore} holds no key yet: seeding the trusted "
+                  "publishers from a key made this moment trusts nobody in particular. Write trusted.toml "
+                  "(`trusted = [<publisher public key>]`), name an existing keystore with --key, or pass "
+                  "--trust-new-key to create the key and trust it.", file=sys.stderr)  # fmt: skip
+            return 1
+        trusted = trusted_keys(modules, lambda: key().public_key)
         done = asyncio.run(install(a.ref, a.index, modules=modules, trusted=trusted, allow=tuple(a.allow or [])))
         print(f"installed {done.id} {done.version} into {done.path} (author {done.author}; "
               f"allowed: {', '.join(done.allowed) or 'none'}); check levels 1-4 passed")  # fmt: skip
@@ -583,6 +604,11 @@ def main(argv: list[str] | None = None) -> int:
     mi.add_argument("--index", required=True, metavar="URL|PATH", help="the index.json (a path or http(s) URL)")
     mi.add_argument("--allow", action="append", metavar="CAP", help="a capability to allow (writes allowed.toml)")
     mi.add_argument("--key", metavar="KEYSTORE", help="the owner keystore that seeds trusted.toml when it is absent")
+    mi.add_argument(
+        "--trust-new-key",
+        action="store_true",
+        help="seed trusted.toml from a keystore created by this very command (default: refuse)",
+    )
     mo.set_defaults(fn=cmd_module)
 
     x = sub.add_parser("xirang", help="read-only views of the local Xirang deployment (var/xirang)")

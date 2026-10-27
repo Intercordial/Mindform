@@ -44,7 +44,7 @@ from mindform.mind import Mind
 from mindform.ontology import MindHome
 from mindform.paths import var_dir
 from mindform.relay import RelayServer
-from mindform.report import modules_page, report_house
+from mindform.report import modules_page, modules_placeholder, report_house
 from mindform.xirang import seed
 from mindform.xirang.deps import XirangDeps
 from mindform.xirang.node import RegistryNode
@@ -258,7 +258,7 @@ class House:
         page = modules_page()
         if page is not None:
             return web.FileResponse(page, headers={"Cache-Control": "no-store"})
-        raise web.HTTPNotFound(text="web/modules.html is missing")
+        return web.Response(text=modules_placeholder(), content_type="text/html", headers={"Cache-Control": "no-store"})
 
     async def run_forever(self) -> None:
         await self.start()

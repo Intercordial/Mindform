@@ -3,6 +3,7 @@ page's fixture and the golden set of the static resolution."""
 
 import json
 import os
+import re
 import shutil
 import tomllib
 from pathlib import Path
@@ -25,6 +26,7 @@ from mindform.report import (
     functor_id,
     golden_cases,
     golden_json,
+    modules_page,
     plan_mind,
     plan_minds,
     render_text,
@@ -150,7 +152,7 @@ def test_cli_modules_is_byte_identical_across_runs(home, capsys):
     assert main(["modules"]) == 1
 
 
-async def test_house_serves_the_live_report(home, journal, ledger):
+async def test_house_serves_the_live_report(home, journal, ledger, monkeypatch):
     from mindform.house import House
     from mindform.llm.fake import FakeBackend
 
@@ -183,8 +185,12 @@ async def test_house_serves_the_live_report(home, journal, ledger):
             assert mind["composition"] == report_mind(house.minds["testmind"])["composition"]
             assert [g["version"] for g in mind["genomes"]] == [0]
             assert (await s.get(base + "/modules.json", headers={"Origin": "https://evil.example"})).status == 403
-            page = await s.get(base + "/modules")  # web/dist/modules.html when built, else the source page
-            assert page.status == 200 and "<html" in (await page.text()).lower()
+            page = await s.get(base + "/modules")  # web/dist/modules.html: the single-file build
+            text = await page.text()
+            assert page.status == 200 and "<html" in text.lower() and "The module tool is not built" not in text
+            monkeypatch.setattr("mindform.report.REPO_ROOT", home.path)  # review C7: not built yet
+            page = await s.get(base + "/modules")
+            assert page.status == 200 and "The module tool is not built" in (await page.text())
     finally:
         await house.stop()
 
@@ -274,6 +280,31 @@ def test_report_v2_shape_packages_and_genome_history(home, tmp_path, monkeypatch
     assert "genome history: v0, v1, v2 (ValueError" in text and "packages" not in text
 
 
+@pytest.mark.spec("S-14")
+def test_plan_minds_reports_a_mind_that_does_not_build_in_its_place(home, tmp_path, capsys, monkeypatch):
+    """Review R1: a mind whose configuration names an unknown functor is `{"error": ...}` in the report, the other
+    minds are reported, and `mindform modules` exits 0 with the error in the output."""
+    from mindform.ontology import birth
+
+    _configure(home, enabled=[*ENABLED, "nonesuch"])
+    other = birth(
+        "other", prefab="testmind", owner="Tester", root=home.path.parent, prefab_root=ROOT / "testdata" / "prefab"
+    )
+    data = plan_minds([home, other], xirang=xirang_standin())
+    assert set(data["minds"]) == {"testmind", "other"} and set(data["minds"]["other"]) == MIND_KEYS
+    assert (
+        set(data["minds"]["testmind"]) == {"error"}
+        and "unknown functor 'nonesuch'" in data["minds"]["testmind"]["error"]
+    )
+    assert data["services"] == ["xirang"]  # from the mind that built
+    assert "mind: testmind  error: ValueError" in render_text(data)
+    assert main(["modules", "testmind", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "unknown functor 'nonesuch'" in out["minds"]["testmind"]["error"]
+    assert main(["modules", "testmind"]) == 0
+    assert "error: ValueError" in capsys.readouterr().out
+
+
 def test_report_house_isolates_a_failing_mind(home):
     _configure(home)
     mind = build_mind(home)
@@ -291,7 +322,7 @@ def test_report_house_isolates_a_failing_mind(home):
     assert "error: RuntimeError" in render_text(data)
 
 
-async def test_modules_open_serves_the_page_behind_a_token(home):
+async def test_modules_open_serves_the_page_behind_a_token(home, monkeypatch):
     _configure(home)
     data = plan_minds([home])
     async with TestClient(TestServer(modules_app(data, "secret-token"))) as c:
@@ -301,9 +332,26 @@ async def test_modules_open_serves_the_page_behind_a_token(home):
         assert r.status == 200 and (await r.json())["schema"] == 2 and "mindform_modules" in r.cookies
         assert (await c.get("/modules.json")).status == 200  # the cookie
         page = await c.get("/modules", params={"token": "secret-token"})
-        assert page.status == 200 and "<html" in (await page.text()).lower()
+        text = await page.text()
+        assert page.status == 200 and "<html" in text.lower() and "The module tool is not built" not in text
+        assert not re.search(r'<(script|link)\b[^>]*\b(src|href)="', text)  # a single file: no external requests
         bad = await c.get("/", headers={"Origin": "https://evil.example"}, params={"token": "secret-token"})
         assert bad.status == 403
+        # review B6: the Origin is the whole origin, not a suffix of the host
+        here = f"http://{c.host}:{c.port}"
+        assert (await c.get("/", headers={"Origin": here}, params={"token": "secret-token"})).status == 200
+        for origin in (f"http://evil{c.host}:{c.port}", f"https://{c.host}:{c.port}", f"http://{c.host}:{c.port}/x"):
+            assert (await c.get("/", headers={"Origin": origin}, params={"token": "secret-token"})).status == 403, (
+                origin
+            )
+    # review C7: without the build, a note on how to build it (not the unbuilt Vite entry)
+    monkeypatch.setattr("mindform.report.REPO_ROOT", home.path)
+    assert modules_page() is None
+    async with TestClient(TestServer(modules_app(data, "secret-token"))) as c:
+        page = await c.get("/modules", params={"token": "secret-token"})
+        text = await page.text()
+        assert page.status == 200 and "The module tool is not built" in text and "npm run build:modules" in text
+        assert "modules.json" in text
 
 
 # ---- the golden set (design M11 §1.2) ----------------------------------------------------------------------

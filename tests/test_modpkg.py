@@ -19,10 +19,14 @@ from mindform.cli import main
 from mindform.identity import Signer, fingerprint
 from mindform.modpkg import (
     INDEX_JSON,
+    MAX_FILE_BYTES,
+    MAX_FILES,
     PACKAGE_JSON,
     TRUSTED,
     DistributionError,
     archive,
+    check_index,
+    check_package_json,
     collect_files,
     install,
     package_hash,
@@ -135,6 +139,29 @@ def test_version_ordering():
     assert sorted(versions, key=version_key) == ["0.9.9", "0.10.0", "1.0.0-alpha", "1.0.0-rc.1", "1.0.0", "1.0.0+build"]
 
 
+async def test_publish_extends_only_an_index_its_key_signed(tmp_path):
+    """Review B1: an existing index is verified against the publisher's key before it is extended and re-signed;
+    another key's index, or a tampered one, is refused."""
+    key, other = signer("key"), signer("other")
+    out = tmp_path / "index"
+    first = await publish(copy_hello(tmp_path / "hello"), out, key)
+    with pytest.raises(DistributionError, match="not signed by this publisher's key"):
+        await publish(copy_hello(tmp_path / "hello2", version="0.2.0"), out, other)
+    index = json.loads((out / INDEX_JSON).read_text(encoding="utf-8"))
+    assert index["packages"] == [first] and index["updated"] == 1  # untouched
+    assert await publish(copy_hello(tmp_path / "hello3", version="0.2.0"), out, key)  # the signing key extends it
+    index["packages"][0]["size"] += 1
+    (out / INDEX_JSON).write_text(json.dumps(index), encoding="utf-8")
+    with pytest.raises(DistributionError, match="not signed by this publisher's key"):
+        await publish(copy_hello(tmp_path / "hello4", version="0.3.0"), out, key)
+    # the author and a distinct publisher: the publisher's key is the one that counts
+    out2 = tmp_path / "index2"
+    await publish(copy_hello(tmp_path / "hello5"), out2, key, other)
+    with pytest.raises(DistributionError, match="not signed by this publisher's key"):
+        await publish(copy_hello(tmp_path / "hello6", version="0.2.0"), out2, key)
+    assert await publish(copy_hello(tmp_path / "hello7", version="0.2.0"), out2, key, other)
+
+
 # ---- install ---------------------------------------------------------------------------------------------------
 @pytest.mark.spec("S-12")
 async def test_publish_then_install_round_trip(tmp_path, modules):
@@ -233,9 +260,11 @@ async def test_a_wrong_author_signature_is_refused(tmp_path, modules):
     assert leftovers(modules) == []
 
 
-def _tar(entries: list[tuple[str, bytes]], link: tuple[str, str] | None = None) -> bytes:
+def _tar(
+    entries: list[tuple[str, bytes]], link: tuple[str, str] | None = None, sparse: tuple[str, int] | None = None
+) -> bytes:
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tar:
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name, data in entries:
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -245,7 +274,82 @@ def _tar(entries: list[tuple[str, bytes]], link: tuple[str, str] | None = None) 
             info.type = tarfile.SYMTYPE
             info.linkname = link[1]
             tar.addfile(info)
+        if sparse:  # a GNU sparse member: 4 bytes on disk, `sparse[1]` bytes once extracted
+            info = tarfile.TarInfo(sparse[0])
+            info.type = tarfile.GNUTYPE_SPARSE
+            info.size = 4
+            hdr = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+            hdr[386:398] = b"%011o\0" % 0  # one sparse struct: offset 0, 4 bytes
+            hdr[398:410] = b"%011o\0" % 4
+            hdr[483:495] = b"%011o\0" % sparse[1]  # the real (logical) size
+            hdr[148:156] = b"        "
+            hdr[148:156] = b"%06o\0 " % tarfile.calc_chksums(bytes(hdr))[0]
+            tar.fileobj.write(bytes(hdr))  # type: ignore[union-attr]
+            tar.fileobj.write(b"abcd" + b"\0" * 508)  # type: ignore[union-attr]
+            tar.offset += 1024
     return buf.getvalue()
+
+
+def test_archive_entries_are_checked_before_anything_is_read(monkeypatch):
+    """Review A1: the header decides (sparse, size, count, order, duplicates) before a byte of content is read, so
+    a logical 16 GiB sparse member or an oversized entry is refused, not materialized."""
+    pj = b'{"files": []}'
+    data = _tar([(PACKAGE_JSON, pj), ("a.py", b"x")], sparse=("big.bin", 1 << 34))
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        member = tar.getmembers()[-1]
+        assert member.issparse() and member.size == 1 << 34  # what `.read()` would try to allocate
+    with pytest.raises(DistributionError, match="'big.bin' is not a regular file"):
+        read_archive(data)
+    big = _tar([(PACKAGE_JSON, pj), ("big.py", b"\0" * (MAX_FILE_BYTES + 1))])
+    with pytest.raises(DistributionError, match=f"'big.py': {MAX_FILE_BYTES + 1} bytes, over"):
+        read_archive(big)
+    with pytest.raises(DistributionError, match="first entry is 'a.py', not package.json"):
+        read_archive(_tar([("a.py", b"x"), (PACKAGE_JSON, pj)]))
+    with pytest.raises(DistributionError, match="package.json appears twice"):
+        read_archive(_tar([(PACKAGE_JSON, pj), ("a.py", b"x"), (PACKAGE_JSON, pj)]))
+    with pytest.raises(DistributionError, match="'a.py' appears twice"):
+        read_archive(_tar([(PACKAGE_JSON, pj), ("a.py", b"x"), ("a.py", b"y")]))
+    many = _tar([(PACKAGE_JSON, pj), *((f"f{i}.py", b"x") for i in range(MAX_FILES + 1))])
+    with pytest.raises(DistributionError, match=f"more than {MAX_FILES} entries"):
+        read_archive(many)
+    nested = b"[" * 200_000 + b"]" * 200_000
+    with pytest.raises(DistributionError, match="not a valid archive: RecursionError"):
+        read_archive(_tar([(PACKAGE_JSON, nested)]))
+    with pytest.raises(DistributionError, match="not a valid archive"):
+        read_archive(b"not a tar at all" * 100)
+    pkg, files = read_archive(_tar([(PACKAGE_JSON, pj), ("a.py", b"x")]))
+    assert pkg == {"files": []} and files == {"a.py": b"x"}
+
+
+def test_package_json_paths_cannot_collide_and_index_entries_are_validated():
+    """Review B8/B9: a listed file is no directory of another entry, the installer's files are never listed, and an
+    index entry's id and version are checked like a manifest's."""
+    author = signer()
+    sha = "0" * 64
+
+    def pj(*paths: str) -> dict:
+        files = [{"path": p, "size": 0, "sha256": sha} for p in paths]
+        return {"files": files, "module": {}, "author": author.public_key, "sig": "A" * 86 + "=="}
+
+    for paths, match in [
+        (("module.toml", "module.toml/x"), "'module.toml/x' is under 'module.toml', a file"),
+        (("module.toml", "package.json/x"), "'package.json/x' is under 'package.json', a file"),
+        (("module.toml", "allowed.toml/x"), "'allowed.toml/x' is under 'allowed.toml', a file"),
+        (("module.toml", "pkg/a.py", "pkg/a.py/b"), "'pkg/a.py/b' is under 'pkg/a.py', a file"),
+        (("module.toml", "allowed.toml"), "allowed.toml is the installer's file"),
+        (("module.toml", "package.json"), "package.json is the installer's file"),
+    ]:
+        with pytest.raises(DistributionError, match=match):
+            check_package_json(pj(*paths))
+    with pytest.raises(DistributionError, match="module must be the manifest"):
+        check_package_json({**pj("module.toml", "pkg/a.py"), "module": 1})  # past the path checks
+    good = {"id": "hello", "version": "0.1.0", "hash": "a" * 64, "author": author.public_key, "size": 1, "url": "a.tar"}
+    index = {"packages": [good], "updated": 1, "sig": "A" * 86 + "=="}
+    assert check_index(index) == [good]
+    with pytest.raises(DistributionError, match="version '1.2' is not a semantic version"):
+        check_index({**index, "packages": [{**good, "version": "1.2"}]})
+    with pytest.raises(DistributionError, match="invalid functor name 'Bad Id'"):
+        check_index({**index, "packages": [{**good, "id": "Bad Id"}]})
 
 
 async def test_path_traversal_absolute_paths_and_links_are_refused(tmp_path, modules):
@@ -310,6 +414,71 @@ async def test_a_package_that_does_not_check_out_is_not_installed(tmp_path, modu
     assert done.allowed == ("network",) and leftovers(modules) == ["greedy"]
     with pytest.raises(DistributionError, match="unknown capability"):
         await install("greedy", str(out), modules=modules, trusted=[key.public_key], allow=["root"])
+
+
+@pytest.mark.spec("S-12")
+async def test_an_upgrade_is_checked_against_its_own_code(tmp_path, modules):
+    """Review A2: the installed version's code is loaded in this process (the house's catalog); the post-install
+    check of an upgrade must import the new code, so it runs in a fresh interpreter. A 0.2.0 whose class and
+    manifest disagree is refused (and 0.1.0 stays); a consistent 0.2.0 is installed."""
+    key = signer()
+    out = tmp_path / "index"
+    await publish(copy_hello(tmp_path / "hello"), out, key)
+    done = await install("hello", str(out), modules=modules, trusted=[key.public_key])
+    cat = Catalog()
+    assert cat.load([done.path])[0].ok  # the 0.1.0 code is imported here, as the house would have it
+    assert cat.get("hello").type()[0][0].optional is True
+    # 0.2.0 whose class no longer requires identity while the manifest still restates the requirement: the stale
+    # 0.1.0 code in this process agrees with the manifest, the new code does not
+    drop = 'requires = (Requirement("identity", 1, optional=True),)'
+    bad = copy_hello(tmp_path / "hello-bad", version="0.2.0")
+    init = bad / "mindform_hello" / "__init__.py"
+    assert drop in init.read_text(encoding="utf-8")
+    init.write_text(init.read_text(encoding="utf-8").replace(drop, "requires = ()"), encoding="utf-8")
+    await publish(bad, out, key)
+    with pytest.raises(
+        DistributionError, match=r"\[signature\] requires \(identity\? v1\) but the class requires \(\)"
+    ):
+        await install("hello", str(out), modules=modules, trusted=[key.public_key])
+    assert read_manifest(modules / "hello").version == "0.1.0" and leftovers(modules) == ["hello"]
+    # a consistent 0.2.0: the class and the manifest both dropped the requirement
+    good = copy_hello(tmp_path / "hello-good", version="0.2.0")
+    init = good / "mindform_hello" / "__init__.py"
+    init.write_text(init.read_text(encoding="utf-8").replace(drop, "requires = ()"), encoding="utf-8")
+    toml = good / "module.toml"
+    text = toml.read_text(encoding="utf-8")
+    restated = 'requires = [{ name = "identity", version = 1, optional = true, many = false }]'
+    assert restated in text
+    toml.write_text(text.replace(restated, "requires = []"), encoding="utf-8")
+    await publish(good, out, key)
+    done = await install("hello", str(out), modules=modules, trusted=[key.public_key])
+    assert done.version == "0.2.0" and done.check.ok and [lv.ok for lv in done.check.levels] == [True] * 4 + [None]
+    assert read_manifest(modules / "hello").version == "0.2.0" and leftovers(modules) == ["hello"]
+    assert done.check.levels[3].detail.startswith("composes with the pinned kernel")
+
+
+@pytest.mark.spec("S-12")
+async def test_nothing_of_a_package_runs_before_verification(tmp_path, modules):
+    """Review C6: a package whose import writes a sentinel file, served with a wrong hash, never runs; served
+    intact, its import runs only in the check after verification."""
+    author = signer()
+    sentinel = tmp_path / "sentinel"
+    pkg_dir = copy_hello(tmp_path / "hello")
+    init = pkg_dir / "mindform_hello" / "__init__.py"
+    init.write_text(
+        init.read_text(encoding="utf-8") + f"\nfrom pathlib import Path\n\nPath({str(sentinel)!r}).write_text('ran')\n",
+        encoding="utf-8",
+    )
+    files = collect_files(pkg_dir)
+    pkg = await sign_package(author, files, read_manifest(pkg_dir))
+    data = archive(pkg, files)
+    await _raw_index(tmp_path / "idx", author, pkg, data, hash="f" * 64)  # the index lies about the hash
+    with pytest.raises(DistributionError, match="does not match the hash"):
+        await install("hello", str(tmp_path / "idx"), modules=modules, trusted=[author.public_key])
+    assert not sentinel.exists() and leftovers(modules) == []
+    await _raw_index(tmp_path / "idx2", author, pkg, data)
+    done = await install("hello", str(tmp_path / "idx2"), modules=modules, trusted=[author.public_key])
+    assert done.check.ok and sentinel.read_text() == "ran"  # the verified package's import ran in the check
 
 
 def test_trusted_toml(tmp_path, modules):
@@ -414,6 +583,36 @@ def test_cli_publish_install_list(tmp_path, modules, capsys, monkeypatch):
         signer_of(modules / "hello")
         == fingerprint(seed.load_key(tmp_path / "var" / "owner" / "keystore").public_key)[:12]
     )
+
+
+def test_cli_does_not_trust_a_key_made_this_moment(tmp_path, capsys, monkeypatch):
+    """Review B7: `--key` seeding a brand-new key is said out loud; trusted.toml is never seeded from a key the
+    very same command created unless --trust-new-key is given."""
+    modules = tmp_path / "modules"
+    monkeypatch.setenv("MINDFORM_MODULES", str(modules))
+    out = tmp_path / "index"
+    assert main(["module", "publish", str(HELLO), "--out", str(out), "--key", str(tmp_path / "k1")]) == 0
+    err = capsys.readouterr().err
+    assert "generated a new signing key" in err and str(tmp_path / "k1") in err
+    assert main(["module", "publish", str(HELLO), "--out", str(out), "--key", str(tmp_path / "k1")]) == 0
+    assert "generated" not in capsys.readouterr().err  # it existed this time
+    # a fresh keystore and no trusted.toml: refused, nothing created
+    assert main(["module", "install", "hello", "--index", str(out), "--key", str(tmp_path / "k2")]) == 1
+    err = capsys.readouterr().err
+    assert "trusts nobody in particular" in err and "--trust-new-key" in err
+    assert not (modules / TRUSTED).exists() and not (tmp_path / "k2").exists()
+    # --trust-new-key: the key is made and trusted (and the index, signed by k1, is then not trusted)
+    assert (
+        main(["module", "install", "hello", "--index", str(out), "--key", str(tmp_path / "k3"), "--trust-new-key"]) == 1
+    )
+    err = capsys.readouterr().err
+    assert "generated a new signing key" in err and "not signed by a trusted publisher" in err
+    k3 = seed.load_key(tmp_path / "k3").public_key
+    assert (modules / TRUSTED).read_text(encoding="utf-8") == f'trusted = [\n    "{k3}",\n]\n'
+    # an existing keystore seeds trusted.toml without ceremony
+    (modules / TRUSTED).unlink()
+    assert main(["module", "install", "hello", "--index", str(out), "--key", str(tmp_path / "k1")]) == 0
+    assert "generated" not in capsys.readouterr().err and (modules / TRUSTED).exists()
 
 
 def test_signer_of_an_edited_installation_is_unverified(tmp_path):

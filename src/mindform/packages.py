@@ -12,8 +12,15 @@ hosted out of process (`[host] out_of_process = true`, §6) is not imported here
 `RemoteEnv` subclass carrying the manifest's restated signature, and the module host checks the restatement
 against the real class in the child.
 
-Capabilities are declared and reviewed only: an in-process module cannot be confined, so the policy decides
-whether a package is registered, and the report shows what each one declared (a known limitation of M11).
+The Python package a manifest's `entry` names is imported from the package directory under its own namespace,
+`mindform_modules.<dir>.<package>` (`import_entry`): two module packages may bundle Python packages of the same
+name and each gets its own code; a package imports itself relatively (`from . import x`). An entry whose package
+is not in the directory (a manifest written from a builtin, `mindform.env.board:BoardEnv`) is imported from the
+environment as is. Nothing is added to `sys.path`.
+
+Loading executes the package's import with the house's privileges: `allowed.toml` is a review record, not a
+sandbox. Capabilities are declared and reviewed only: an in-process module cannot be confined, so the policy
+decides whether a package is registered, and the report shows what each one declared (a known limitation of M11).
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ import importlib.metadata
 import re
 import sys
 import tomllib
+import types
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +62,7 @@ __all__ = [
     "module_entry_points",
     "package_dirs",
     "parse_manifest",
+    "registered_ids",
     "remote_functor",
 ]
 
@@ -65,7 +74,9 @@ CAPABILITIES = ("network", "subprocess", "docker", "files")  # files: outside th
 SERVICE_NAMES = ("frontends", "heartbeat", "relay", "xirang")  # the house services (`catalog.Services`)
 CONFIG_TYPES = ("string", "integer", "float", "boolean", "list", "table", "any")
 HOST_TRUST = ("system", "known", "stranger", "suspicious")  # what an out-of-process module may emit; never owner
-HOST_KEYS = ("out_of_process", "trust")
+HOST_KEYS = ("out_of_process", "trust", "timeout_s", "budget_reset_s")
+HOST_SECONDS = ("timeout_s", "budget_reset_s")  # the host's timing settings, positive seconds (env/remote.py)
+NAMESPACE = "mindform_modules"  # a module package's Python packages import as mindform_modules.<dir>.<package>
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 IMPORT_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"
@@ -95,6 +106,8 @@ class Manifest:
     capabilities: tuple[str, ...] = ()  # `[capabilities] needs`
     out_of_process: bool = False  # `[host] out_of_process`
     trust: str = "system"  # `[host] trust`: the ceiling of the trust its perceptions carry (out of process)
+    timeout_s: float | None = None  # `[host] timeout_s`: how long the mind waits for the child's reply (default 60)
+    budget_reset_s: float | None = None  # `[host] budget_reset_s`: uptime after which the restart budget is whole
     provides: tuple[Interface, ...] = ()  # `[signature]` restated: name and version only (no protocol)
     requires: tuple[Requirement, ...] = ()
 
@@ -111,12 +124,17 @@ class Manifest:
             "config": {k: dict(sorted(v.items())) for k, v in sorted(self.config.items())},
             "services": list(self.services),
             "capabilities": list(self.capabilities),
-            "host": {"out_of_process": self.out_of_process, "trust": self.trust},
+            "host": {"out_of_process": self.out_of_process, "trust": self.trust, **self.host_settings()},
             "signature": {
                 "provides": [{"name": i.name, "version": i.version} for i in self.provides],
                 "requires": [r.to_dict() for r in self.requires],
             },
         }
+
+    def host_settings(self) -> dict[str, float]:
+        """The `[host]` timing settings that were given (the defaults live in `env/remote.py`)."""
+        given = {"timeout_s": self.timeout_s, "budget_reset_s": self.budget_reset_s}
+        return {k: v for k, v in given.items() if v is not None}
 
     def to_toml(self) -> str:
         return tomli_w.dumps(toml_form(self.to_dict()))
@@ -187,6 +205,12 @@ def manifest_from_dict(data: dict[str, Any]) -> Manifest:
     trust = host.get("trust", "system")
     if trust not in HOST_TRUST:
         raise PackageError(f"{MANIFEST}: [host] trust {trust!r} is not one of {', '.join(HOST_TRUST)} (never owner)")
+    seconds: dict[str, float | None] = {}
+    for key in HOST_SECONDS:
+        v = host.get(key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int | float) or v <= 0):
+            raise PackageError(f"{MANIFEST}: [host] {key} must be a positive number of seconds")
+        seconds[key] = None if v is None else float(v)
     if "signature" not in data:
         raise PackageError(
             f"{MANIFEST}: missing [signature] (provides / requires; `mindform module manifest` writes it)"
@@ -210,6 +234,8 @@ def manifest_from_dict(data: dict[str, Any]) -> Manifest:
         capabilities=capabilities,
         out_of_process=oop,
         trust=trust,
+        timeout_s=seconds["timeout_s"],
+        budget_reset_s=seconds["budget_reset_s"],
         provides=provides,
         requires=requires,
     )
@@ -330,15 +356,20 @@ def read_manifest(package: Path) -> Manifest:
 
 
 def import_entry(ref: str, package: Path | None = None) -> Any:
-    """`package.module:attribute`, importable from `package` (added to the path once) or already installed."""
+    """`package.module:attribute`: the Python package bundled in `package`, imported under the module package's
+    own namespace (`mindform_modules.<dir>.<package.module>`, so same-named packages of different module packages
+    never share code), or, when the directory holds no such package, whatever is importable (a builtin's class).
+    Whatever the import raises, `SystemExit` included, is a PackageError; only KeyboardInterrupt passes."""
     module_name, _, attr = ref.partition(":")
-    if package is not None:
-        root = str(package.resolve())
-        if root not in sys.path:
-            sys.path.append(root)  # after everything installed: a package cannot shadow mindform or the stdlib
+    top = module_name.split(".")[0]
+    target = module_name
+    if package is not None and ((package / top / "__init__.py").is_file() or (package / f"{top}.py").is_file()):
+        target = f"{_namespace(package)}.{module_name}"
     try:
-        module = importlib.import_module(module_name)
-    except Exception as exc:  # noqa: BLE001 - whatever the import raised is the reason
+        module = importlib.import_module(target)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - whatever the import raised (a sys.exit() too) is the reason
         raise PackageError(f"cannot import {module_name!r}: {type(exc).__name__}: {exc}") from None
     obj: Any = module
     for part in attr.split("."):
@@ -347,6 +378,31 @@ def import_entry(ref: str, package: Path | None = None) -> Any:
         except AttributeError:
             raise PackageError(f"{module_name!r} has no attribute {attr!r}") from None
     return obj
+
+
+def _namespace(package: Path) -> str:
+    """`mindform_modules.<dir name>`: a package module whose `__path__` is the package directory, so the Python
+    packages in it import under that prefix. A namespace that pointed at another directory (the same directory
+    name elsewhere) is dropped with its submodules first; the classes built from it keep their modules."""
+    root = package.resolve()
+    parent = sys.modules.get(NAMESPACE)
+    if parent is None:
+        parent = types.ModuleType(NAMESPACE, "The Python packages of the loaded module packages (packages.py).")
+        parent.__path__ = []  # type: ignore[attr-defined]
+        sys.modules[NAMESPACE] = parent
+    slot = re.sub(r"[^0-9A-Za-z_]", "_", root.name)
+    name = f"{NAMESPACE}.{slot}"
+    ns = sys.modules.get(name)
+    if ns is not None and list(getattr(ns, "__path__", [])) != [str(root)]:
+        for key in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
+            del sys.modules[key]
+        ns = None
+    if ns is None:
+        ns = types.ModuleType(name, f"The module package at {root}.")
+        ns.__path__ = [str(root)]  # type: ignore[attr-defined]
+        sys.modules[name] = ns
+        setattr(parent, slot, ns)
+    return name
 
 
 def entry_class(manifest: Manifest, package: Path | None = None) -> type[Module]:
@@ -448,11 +504,11 @@ def remote_functor(manifest: Manifest, package: Path) -> tuple[type[Module], Cal
     )
     root = Path(package).resolve()
     config = dict(manifest.config)
-    trust = manifest.trust
+    settings = {"trust": manifest.trust, **manifest.host_settings()}
 
     def make(args: Args) -> Module:
         values = {k: args.get(k, spec.get("default")) for k, spec in sorted(config.items())}
-        return cls(root, name=args.name, config=values, trust=trust)
+        return cls(root, name=args.name, config=values, **settings)
 
     return cls, make
 
@@ -493,7 +549,9 @@ def resolve_source(source: Path | str | EntryPoint) -> tuple[Path, str]:
     origin = f"entry_point:{source.name}"
     try:
         loaded = source.load()
-    except Exception as exc:  # noqa: BLE001
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - an entry point's import may raise anything, sys.exit() included
         raise PackageError(f"{origin}: cannot load {source.value!r}: {type(exc).__name__}: {exc}") from None
     target = loaded if isinstance(loaded, str | Path) else getattr(loaded, "PACKAGE_DIR", None)
     if not isinstance(target, str | Path):
@@ -504,8 +562,9 @@ def resolve_source(source: Path | str | EntryPoint) -> tuple[Path, str]:
 def load_packages(
     catalog: Catalog, sources: Iterable[Path | str | EntryPoint], *, allow: Iterable[str] = ()
 ) -> list[LoadReport]:
-    """Load every source into `catalog`, in order; a source that fails is reported and the rest go on. A functor
-    id already registered (a builtin, an earlier source) is refused: no shadowing."""
+    """Load every source into `catalog`, in order; a source that fails (whatever its import raises, a `sys.exit()`
+    included) is reported and the rest go on. A functor id already registered (a builtin, an earlier source) is
+    refused: no shadowing. Loading executes each package's import in this process, with its privileges."""
     reports: list[LoadReport] = []
     for source in sources:
         pid: str | None = None
@@ -523,12 +582,40 @@ def load_packages(
             catalog.register(f)
         except PackageError as exc:
             reports.append(LoadReport(pid, origin, False, str(exc), manifest))
-        except Exception as exc:  # noqa: BLE001 - a package's trouble never reaches the others or the mind
+        except KeyboardInterrupt:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - a package's trouble (a sys.exit() too) never reaches the others
             reports.append(LoadReport(pid, origin, False, f"{type(exc).__name__}: {exc}", manifest))
         else:
             reports.append(LoadReport(pid, origin, True, None, f.manifest))
     catalog.reports.extend(reports)
     return reports
+
+
+def registered_ids(
+    modules: Path | None = None, *, entry_points: bool = True, skip: Iterable[Path] = (), builtins: Iterable[str] = ()
+) -> dict[str, str]:
+    """id -> origin of what a house catalog would register, from the manifests alone: the `builtins` given, the
+    entry points and the packages under `modules` (default `var/modules`); nothing of a package is imported (an
+    entry point's own module is loaded to read its `PACKAGE_DIR`). The directories in `skip` (an installation
+    being replaced) are left out. A package whose manifest does not read is not listed; one the policy would
+    refuse still is: its id is taken."""
+    from mindform.paths import modules_dir
+
+    out = {i: "builtin" for i in builtins}
+    skipped = {Path(p).resolve() for p in skip}
+    sources: list[Any] = list(module_entry_points()) if entry_points else []
+    sources.extend(package_dirs(modules if modules is not None else modules_dir()))
+    for source in sources:
+        try:
+            package, origin = resolve_source(source)
+            if package.resolve() in skipped:
+                continue
+            pid = read_manifest(package).id
+        except PackageError:
+            continue
+        out.setdefault(pid, origin)
+    return out
 
 
 # ---- a manifest from a registered functor ------------------------------------------------------------------

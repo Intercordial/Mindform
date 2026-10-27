@@ -24,7 +24,8 @@ export function buildArtifact(reportPath: string, outPath: string, distDir = pat
   if (!bodyMatch) throw new Error('dist/modules.html has no <body>');
   const markup = bodyMatch[1].replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '').trim();
   const report = JSON.parse(readFileSync(reportPath, 'utf-8')) as unknown; // must be JSON; re-serialized compact
-  const embedded = JSON.stringify(report).replace(/<\//g, '<\\/'); // `\/` is a JSON escape: parses back to `/`
+  // `<` is a JSON escape for `<`: no `<` of the report can open a tag (or close this one) inside the page
+  const embedded = JSON.stringify(report).replace(/</g, '\\u003c');
   const out = [
     `<title>${TITLE}</title>`,
     `<meta name="color-scheme" content="light dark">`,

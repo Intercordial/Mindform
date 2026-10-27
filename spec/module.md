@@ -113,37 +113,46 @@ publish | install` are the commands over them.
   (provides and requires), so a tool can read a package's type without
   importing Python. Loading imports the entry, requires a `Module` subclass of
   the declared kind, and refuses the package when the restatement differs from
-  `cls.static_signature()`.
+  `cls.static_signature()`. Loading executes the package's import with the
+  house's privileges: an in-process package is trusted code once it is
+  registered, and the capability declarations are what the operator reviews,
+  not what confines it.
 - **[S-10]** The catalog is the builtins plus the sources loaded in a fixed
   order — builtins, then entry points, then `var/modules/` — and a later source
   never shadows an earlier one: a functor id already registered is refused.
   Every functor records its origin (`builtin`, a package path or an entry
   point) and its manifest. A package that needs capabilities beyond those the
   operator allowed (`allowed.toml` next to the package, plus the operator's
-  `--allow`) is not registered but reported, and one package's failure (any
-  exception) is a `LoadReport` that affects neither the other sources nor the
-  start of a mind.
+  `--allow`) is not registered but reported; `allowed.toml` is a review record,
+  not a sandbox. One package's failure — any exception raised by the import,
+  a `sys.exit()` included — is a `LoadReport` that affects neither the other
+  sources nor the start of a mind.
 - **[S-11]** `mindform module check <id | path>` checks a package level by
   level and stops at the first failure: (1) manifest — fields, semver, kind,
-  an id free in the catalog, the declared against the allowed capabilities;
-  (2) import — the entry imports, the class has the declared kind, and the
-  functor applied to inert arguments builds an instance of it (inertness by
-  convention; the configuration keys it reads are recorded); (3) signature —
-  the restatement equals the static signature; (4) composition — a static
-  check and an instance-level dry run next to the pinned kernel (time, user,
-  self, design and the kernel members); (5) tests — the package's own
-  `tests/` under pytest in a subprocess, only on request. The result is data
-  with a text form.
+  an id free in the catalog (a package loaded from the very directory being
+  checked is itself, not a conflict), the declared against the allowed
+  capabilities; (2) import — the entry imports, the class has the declared
+  kind, and the functor applied to inert arguments builds an instance of it
+  (inertness by convention; the configuration keys it reads are recorded);
+  (3) signature — the restatement equals the static signature; (4)
+  composition — a static check and an instance-level dry run next to the
+  pinned kernel (time, user, self, design and the kernel members); (5) tests —
+  the package's own `tests/` under pytest in a subprocess, only on request.
+  Levels 2–5 execute the package's code (its import, its constructor, its
+  tests). The result is data with a text form.
 - **[S-12]** Distribution: `mindform module publish` archives a package
   addressed by the hash of its `package.json` listing (paths, sizes, sha256,
   the manifest, the author's key), which the author signs with purpose
   `module_package`; the index (`index.json`) is signed by its publisher with
-  purpose `module_index`. `mindform module install` accepts only publishers in
-  the operator's trusted list (`var/modules/trusted.toml`, by default the
-  owner's key alone), verifies the index signature, the archive's hash and the
+  purpose `module_index`, and an existing index is extended only by the key
+  that signed it. `mindform module install` accepts only publishers in the
+  operator's trusted list (`var/modules/trusted.toml`, by default the owner's
+  key alone), verifies the index signature, the archive's hash and the
   author's signature before unpacking, imports and executes nothing before
   verification, writes `allowed.toml` from the operator's choice and then runs
-  check levels 1–4; a failure at any step leaves no file behind.
+  check levels 1–4 in a fresh interpreter (these execute the verified
+  package's code); a failure at any step leaves no file of the package behind
+  (`var/modules/` and `trusted.toml` may have been created).
 - **[S-13]** An out-of-process module (`[host] out_of_process = true`) has the
   type its manifest's `[signature]` restates (the mind never imports its class)
   and in v1 may have no requirements. It exchanges signature, actions,
@@ -152,8 +161,13 @@ publish | install` are the commands over them.
   `signature`, `instructions`, `observe`, `act`, `tune`, `stop` from the mind,
   each carrying `now`; `reply` and `emit` from the module — and a perception
   it emits carries a trust no higher than the manifest declares (default
-  `system`), never `owner`. The child's failure becomes an error result of
-  the action or stops that member, and never stops the mind.
+  `system`), never `owner`. The module reads only the configuration keys its
+  manifest declares in `[config]`: those are the values `start` carries. The
+  mind validates the child's signature before using it and refuses a child
+  whose signature is malformed; a reply not within the host timeout, a line
+  over the limit or a line that is not JSON is a protocol failure that fails
+  the calls in flight and kills the child. The child's failure becomes an
+  error result of the action or stops that member, and never stops the mind.
 - **[S-14]** The report has a schema 2: the catalog with every functor's
   origin, the packages' load reports, the house services and, per mind, the
   composition, its static plan with the explicit binds, the genome and

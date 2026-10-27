@@ -11,6 +11,12 @@
   `mindform modules [<mind>...] [--json] [--open]`）、黄金集 `testdata/modules_golden.json`（`MINDFORM_UPDATE_GOLDEN=1`
   重写）、示例包 `testdata/packages/{hello,badsig,greedy}`；决策见 DECISIONS 2026-10-27 "M11 W1"。测试 1113。
   留给 W4：`spec/module.md` [S-9..14] 与 `spec` 标记（这一波的测试未标）。
+- W2、W3 已完成并提交（工具页、签名分发、进程外宿主、规范 [S-9..14]、`scripts/accept_m11.py`）。
+- W4 进行中：独立审查的发现已全部修复（未提交；决策见 DECISIONS 2026-10-27 "M11 review fixes"）：归档读取先验头部、
+  安装后检查在新解释器里跑、包内 Python 包按位置导入到 `mindform_modules.<dir>` 命名空间、`RemoteEnv` 校验子进程签名并
+  对超时 / 超长行 / 非 JSON 行按协议失败处理（`[host] timeout_s`、`budget_reset_s`）、`SystemExit` 算加载失败、publish 只扩展
+  自己签的索引、stderr 经脱敏、Origin 精确比较、`--trust-new-key`、未构建时 `/modules` 给说明页、`plan_minds` 原位报错。
+  下一步：`docs/reports/M11.md`，提交。
 
 ## 并行：M7 Xirang，第 3 波进行中（main 上，Xirang-impl 会话）
 

@@ -1,8 +1,11 @@
-"""The `echo` package: a request-response environment for the module host tests."""
+"""The `echo` package: a request-response environment for the module host tests. Besides echoing it can emit,
+crash, print raw bytes to its stdout or stderr (breaking the protocol, leaking a secret) and, when its `signature`
+configuration value is set, report that object as its signature (a malformed signature)."""
 
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any
 
 from mindform.env.base import ActionError, ActionSpec, Env, schema
@@ -15,11 +18,24 @@ class EchoEnv(Env):
 
     name = "echo"
 
-    def __init__(self, prefix: str = "") -> None:
+    def __init__(self, prefix: str = "", signature: dict[str, Any] | None = None) -> None:
         super().__init__()
         self.prefix = prefix
         self.level = 1
         self.calls = 0
+        self.fake_signature = signature
+
+    def signature(self) -> Any:
+        if self.fake_signature is None:
+            return super().signature()
+        fake = self.fake_signature
+
+        class _Fake:
+            @staticmethod
+            def to_dict() -> dict[str, Any]:
+                return fake
+
+        return _Fake()
 
     def tunables(self) -> list[Tunable]:
         return [Tunable(self.name, "level", 1, 0, 5, "how many times to repeat")]
@@ -40,6 +56,12 @@ class EchoEnv(Env):
             ActionSpec("emit", "Emit the text with a trust.", schema({**text, "trust": {"type": "string"}}), self._emit),
             ActionSpec("now", "The clock.", schema(), self._now),
             ActionSpec("crash", "Exit the process at once.", schema(), self._crash),
+            ActionSpec(
+                "print",
+                "Write text (repeated) and a newline to stdout or stderr, outside the protocol.",
+                schema({**text, "repeat": {"type": "integer"}, "where": {"type": "string"}}),
+                self._print,
+            ),
         ]
 
     def instructions(self) -> str:
@@ -68,6 +90,13 @@ class EchoEnv(Env):
     async def _crash(self, args: dict[str, Any]) -> str:
         os._exit(3)
 
+    async def _print(self, args: dict[str, Any]) -> str:
+        stream = sys.stderr if args.get("where") == "stderr" else sys.stdout
+        stream.write(str(args["text"]) * int(args.get("repeat", 1)) + "\n")
+        stream.flush()
+        return "printed"
+
 
 def make(args: Any) -> EchoEnv:
-    return EchoEnv(str(args.get("prefix", "")))
+    signature = args.get("signature")
+    return EchoEnv(str(args.get("prefix", "")), signature if isinstance(signature, dict) else None)

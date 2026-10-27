@@ -13,9 +13,12 @@ the archive's location relative to the index (`<hash>.tar`). Installing fetches 
 with a size cap), verifies the publisher against `var/modules/trusted.toml`, picks the package, fetches the
 archive, verifies its size, the hash, the author's signature and every file's sha256, and only then extracts
 into a temporary directory next to `var/modules/<id>/`, writes `allowed.toml` from the operator's choice and
-runs `module check` levels 1–4 there; the directory is moved into place atomically, and any failure leaves
-nothing behind. Nothing of the package is imported or executed before the verification. An installed package
-keeps its `package.json`, so `module list` can show who signed it.
+runs `module check` levels 1–4 there in a fresh interpreter (so an upgrade is checked against its own code, not
+the installed version's already in this process); the directory is moved into place atomically, and any failure
+leaves nothing of the package behind (`var/modules/` and `trusted.toml` may have been created). Nothing of the
+package is imported or executed before the verification; the check after it does execute the package's code
+(its import and constructor). An installed package keeps its `package.json`, so `module list` can show who
+signed it.
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -39,10 +44,12 @@ import httpx
 import tomli_w
 
 from mindform.identity import fingerprint, unb64, valid_public_key
+from mindform.module import check_name
 from mindform.packages import (
     ALLOWED,
     CAPABILITIES,
     MANIFEST,
+    SEMVER_RE,
     Manifest,
     PackageError,
     manifest_from_dict,
@@ -84,6 +91,7 @@ MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_INDEX_BYTES = 1024 * 1024
 FETCH_TIMEOUT_S = 30.0
+CHECK_TIMEOUT_S = 600.0  # the post-install check in its own interpreter
 HASH_RE = re.compile(r"^[0-9a-f]{64}\Z")
 PACKAGE_FIELDS = frozenset({"files", "module", "author", "sig"})
 FILE_FIELDS = frozenset({"path", "size", "sha256"})
@@ -176,31 +184,40 @@ def archive(pkg: dict[str, Any], files: Iterable[tuple[str, bytes]]) -> bytes:
 
 
 def read_archive(data: bytes) -> tuple[dict[str, Any], dict[str, bytes]]:
-    """(`package.json`, path -> bytes) of an archive: only regular files with allowed paths, no links, no
-    absolute paths, no `..`. Parsing only; nothing is written or executed."""
+    """(`package.json`, path -> bytes) of an archive: `package.json` first and once, then at most MAX_FILES regular
+    files with allowed paths, each at most MAX_FILE_BYTES by its header (checked before anything is read: a sparse
+    or oversized entry is refused, never materialized), no links, no absolute paths, no `..`, no entry twice.
+    Parsing only; nothing is written or executed."""
     files: dict[str, bytes] = {}
     pkg: dict[str, Any] | None = None
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
-            for member in tar:
-                if not member.isreg():
+            for n, member in enumerate(tar):
+                if n > MAX_FILES:
+                    raise DistributionError(f"the archive has more than {MAX_FILES} entries")
+                if not member.isreg() or member.issparse():
                     raise DistributionError(f"archive entry {member.name!r} is not a regular file")
+                if member.size > MAX_FILE_BYTES:
+                    raise DistributionError(
+                        f"archive entry {member.name!r}: {member.size} bytes, over {MAX_FILE_BYTES}"
+                    )
+                if n == 0 and member.name != PACKAGE_JSON:
+                    raise DistributionError(f"the archive's first entry is {member.name!r}, not {PACKAGE_JSON}")
+                content = (tar.extractfile(member) or io.BytesIO()).read()
                 if member.name == PACKAGE_JSON:
                     if pkg is not None:
                         raise DistributionError(f"{PACKAGE_JSON} appears twice in the archive")
-                    f = tar.extractfile(member)
-                    pkg = json.loads((f.read() if f else b"").decode("utf-8"))
+                    pkg = json.loads(content.decode("utf-8"))
                     continue
                 if not valid_path(member.name):
                     raise DistributionError(f"archive entry {member.name!r}: path not allowed")
                 if member.name in files:
                     raise DistributionError(f"archive entry {member.name!r} appears twice")
-                f = tar.extractfile(member)
-                files[member.name] = f.read() if f else b""
-    except (tarfile.TarError, ValueError, UnicodeDecodeError) as exc:
+                files[member.name] = content
+    except (tarfile.TarError, ValueError, UnicodeDecodeError, RecursionError) as exc:
         if isinstance(exc, DistributionError):
             raise
-        raise DistributionError(f"not a valid archive: {exc}") from None
+        raise DistributionError(f"not a valid archive: {type(exc).__name__}: {exc}") from None
     if not isinstance(pkg, dict):
         raise DistributionError(f"the archive has no {PACKAGE_JSON}")
     return pkg, files
@@ -229,6 +246,14 @@ def check_package_json(pkg: Any) -> Manifest:
             raise DistributionError(f"{PACKAGE_JSON}: {f['path']}: sha256 must be 64 lower-case hex characters")
     if MANIFEST not in seen:
         raise DistributionError(f"{PACKAGE_JSON} lists no {MANIFEST}")
+    taken = seen | LOCAL_FILES  # a file, and the installer's own files, can be no directory of another entry
+    for path in sorted(seen):
+        if path in LOCAL_FILES:
+            raise DistributionError(f"{PACKAGE_JSON}: {path} is the installer's file, not the package's")
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in taken:
+                raise DistributionError(f"{PACKAGE_JSON}: path {path!r} is under {'/'.join(parts[:i])!r}, a file")
     if not valid_public_key(pkg["author"]):
         raise DistributionError(f"{PACKAGE_JSON}: author must be a public key")
     if not _valid_sig(pkg["sig"]):
@@ -293,6 +318,12 @@ def check_index(index: Any) -> list[dict[str, Any]]:
             raise DistributionError(f"an index entry has exactly the fields {sorted(ENTRY_FIELDS)}")
         if not isinstance(e["id"], str) or not isinstance(e["version"], str) or not isinstance(e["url"], str):
             raise DistributionError(f"{INDEX_JSON}: id, version and url are strings")
+        try:
+            check_name("functor", e["id"])
+        except ValueError as exc:
+            raise DistributionError(f"{INDEX_JSON}: {exc}") from None
+        if not SEMVER_RE.match(e["version"]):
+            raise DistributionError(f"{INDEX_JSON}: {e['id']}: version {e['version']!r} is not a semantic version")
         if not isinstance(e["hash"], str) or not HASH_RE.match(e["hash"]):
             raise DistributionError(f"{INDEX_JSON}: {e['id']}: hash must be 64 lower-case hex characters")
         if not valid_public_key(e["author"]):
@@ -325,9 +356,10 @@ async def publish(
     package: Path, out: Path, author: ScopedSigner, publisher: ScopedSigner | None = None
 ) -> dict[str, Any]:
     """Archive `package` into the index directory `out` and update its `index.json` (a new one when absent):
-    the author signs `package.json`, the publisher (the author by default) signs the index. Returns the index
-    entry. An entry of the same id and version is replaced, and an archive nothing refers to any more is
-    removed."""
+    the author signs `package.json`, the publisher (the author by default) signs the index. An existing index
+    is extended only when the publisher's key signed it (an index signed by another key, or tampered with, is
+    refused rather than re-signed). Returns the index entry. An entry of the same id and version is replaced,
+    and an archive nothing refers to any more is removed."""
     package = Path(package)
     manifest = read_manifest(package)
     files = collect_files(package)
@@ -338,7 +370,15 @@ async def publish(
         raise DistributionError(f"the archive is {len(data)} bytes, over the limit of {MAX_ARCHIVE_BYTES}")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    index = read_index(out / INDEX_JSON) or {"packages": [], "updated": 0}
+    signer = publisher or author
+    index = read_index(out / INDEX_JSON)
+    if index is None:
+        index = {"packages": [], "updated": 0}
+    elif not canon.check_signed(signer.public_key, "module_index", index):
+        raise DistributionError(
+            f"{out / INDEX_JSON} is not signed by this publisher's key ({signer.public_key}): an index is extended "
+            "only by the key that signed it; publish with that key or into another directory"
+        )
     entry = {
         "id": manifest.id,
         "version": manifest.version,
@@ -351,7 +391,7 @@ async def publish(
     replaced = [e for e in index["packages"] if (e["id"], e["version"]) == (manifest.id, manifest.version)]
     packages = sorted([*kept, entry], key=lambda e: (e["id"], version_key(e["version"])))
     new = canon.normalize({"packages": packages, "updated": int(index["updated"]) + 1})
-    new["sig"] = await canon.sign(publisher or author, "module_index", new)
+    new["sig"] = await canon.sign(signer, "module_index", new)
     (out / entry["url"]).write_bytes(data)
     _write_json(out / INDEX_JSON, new)
     live = {e["hash"] for e in packages}
@@ -539,14 +579,25 @@ def read_manifest_bytes(data: bytes) -> Manifest:
 
 
 def _check(tmp: Path, modules: Path, dest: Path, allowed: tuple[str, ...]) -> Any:
-    """`module check` levels 1–4 of the extracted package, against the house catalog without the package's own
-    previous installation (a reinstall is not shadowing)."""
-    from mindform.assembly import catalog
-    from mindform.catalog import Catalog
-    from mindform.modcheck import check_package, render_check
+    """`module check` levels 1–4 of the extracted package, in a fresh interpreter (`python -m mindform.modcheck`):
+    this process may hold the code of the installation being replaced, and the check must import the new one. The
+    id is checked against the manifests of the other packages under `modules` (the installation at `dest` left
+    out: a reinstall is not shadowing); nothing else of them is imported. Returns the `CheckResult`."""
+    from mindform.modcheck import CheckResult, render_check
 
-    base = Catalog(f for f in catalog(modules).functors() if f.origin != str(dest))
-    result = check_package(tmp, catalog=base, allow=allowed)
+    cmd = [sys.executable, "-m", "mindform.modcheck", str(tmp), "--json", "--modules", str(modules),
+           "--replacing", str(dest)]  # fmt: skip
+    for a in allowed:
+        cmd += ["--allow", a]
+    try:
+        run = subprocess.run(cmd, capture_output=True, text=True, timeout=CHECK_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DistributionError(f"the post-install check could not run: {exc}") from None
+    try:
+        result = CheckResult.from_dict(json.loads(run.stdout))
+    except (ValueError, KeyError, TypeError):
+        tail = "\n".join((run.stdout + run.stderr).strip().splitlines()[-20:])
+        raise DistributionError(f"the post-install check failed (exit {run.returncode}):\n{tail}") from None
     if not result.ok:
         raise DistributionError("the installed package does not check out:\n" + render_check(result).rstrip())
     return result

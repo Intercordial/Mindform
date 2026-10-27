@@ -11,6 +11,7 @@ licence = "MIT"
 
 [config]
 prefix = { type = "string", default = "", description = "put before every echo" }
+signature = { type = "table", description = "tests only: report this object as the signature instead of the real one" }
 
 [services]
 needs = []
