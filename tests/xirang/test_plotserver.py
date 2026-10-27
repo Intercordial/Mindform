@@ -1602,3 +1602,26 @@ async def test_a_definition_may_be_placed_any_number_of_times(w):
     assert len(placed) == 3  # a signed design, not a unique item: placing it again takes nothing from anyone
     assert all(el["author"] == w.minds["yui"].key and el["by"] == w.owner.key and plotinfo.attributed(el)
                for el in placed)  # fmt: skip
+
+
+async def test_the_holder_server_sets_a_plots_time_zone(w):
+    rt = w.server.served[HOUSE]
+    version, snaps = rt.info["version"], rt.snap_version
+    assert await w.server.set_utc_offset(HOUSE, 60)  # e.g. the owner in Berlin (winter time)
+    assert rt.info["utc_offset"] == 60 and rt.info["version"] == version + 1
+    assert rt.snap_version == snaps + 1 and rt.snapshot["info"]["utc_offset"] == 60  # published, signed
+    assert not await w.server.set_utc_offset(HOUSE, 60)  # nothing to change
+    assert not await w.server.set_utc_offset((9, 9), 60)  # not served here
+    with pytest.raises(plotinfo.PlotError):
+        await w.server.set_utc_offset(HOUSE, 2000)
+    assert rt.info["utc_offset"] == 60
+
+
+async def test_a_plot_is_seeded_in_the_given_time_zone(tmp_path):
+    from mindform.xirang import seed
+
+    async with xirang_world(tmp_path, seeded=False) as world:
+        assert await world.server.seed(HOUSE, seed.load_template("house"), world.owner.holder, utc_offset=-300)
+        assert world.server.served[HOUSE].info["utc_offset"] == -300
+        assert await world.server.seed(MEADOW, seed.load_template("meadow"), world.owner.holder)
+        assert world.server.served[MEADOW].info["utc_offset"] == seed.load_template("meadow")["utc_offset"]

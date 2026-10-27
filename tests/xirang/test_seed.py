@@ -191,6 +191,23 @@ async def test_land_that_lapsed_while_the_house_was_down_is_restored(tmp_path):
         assert d.server.served[HOUSE].info["title"] == "Sora's house"  # its own content, resumed
 
 
+async def test_the_owners_plots_follow_the_owners_time_zone(tmp_path):
+    """The house seeds the owner's plots in the owner's time zone and moves already seeded ones to it (the sky over
+    the owner's home is the owner's day and night, and the minds' "local time" agrees with their clocks)."""
+    clock = ManualClock(T0)
+    async with deployment(tmp_path, clock, records=False) as d:
+        await seed.ensure_records(d.registry, d.server, d.owner, utc_offset=60)
+        assert {d.server.served[p].info["utc_offset"] for p in (HOUSE, MEADOW)} == {60}
+        version = d.server.served[HOUSE].info["version"]
+        await seed.ensure_records(d.registry, d.server, d.owner, utc_offset=60)
+        assert d.server.served[HOUSE].info["version"] == version  # nothing to change
+        await seed.ensure_records(d.registry, d.server, d.owner, utc_offset=120)  # e.g. summer time, a later start
+        house = d.server.served[HOUSE].info
+        assert house["utc_offset"] == 120 and house["version"] == version + 1
+        await seed.ensure_records(d.registry, d.server, d.owner)  # without an offset: left as it is
+        assert d.server.served[MEADOW].info["utc_offset"] == 120
+
+
 async def test_the_house_does_not_take_land_it_does_not_hold(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock, records=False) as d:

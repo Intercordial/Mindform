@@ -221,9 +221,12 @@ async def ensure_records(
     owner: OwnerSigners,
     templates: Mapping[Plot, str] | None = None,
     template_dir: Path = TEMPLATES_DIR,
+    utc_offset: int | None = None,
 ) -> None:
     """Bring the registry and the plot server in line with the local deployment (idempotent; design 1):
-    vocabulary, denylist, the claim of (1, 0), endpoints and restores of the owner's plots, seeded content."""
+    vocabulary, denylist, the claim of (1, 0), endpoints and restores of the owner's plots, seeded content.
+    With `utc_offset` (minutes: the owner's time zone), the owner's served plots are seeded in it and kept in it,
+    so the sky over the owner's home is the owner's day and night."""
     state = registry.state
     assert state is not None and registry.world is not None
     templates = dict(TEMPLATES if templates is None else templates)
@@ -251,8 +254,11 @@ async def ensure_records(
     for plot, name in sorted(templates.items()):
         entry = state.plots.get(plot)
         if entry is not None and entry.status == "live" and entry.holder == owner.key:
-            if await plot_server.seed(plot, load_template(name, template_dir), owner.holder):
+            if await plot_server.seed(plot, load_template(name, template_dir), owner.holder, utc_offset):
                 log.info("seeded plot %s from %s.json", plot_key(plot), name)
+    if utc_offset is not None:
+        for plot in sorted(state.holdings(owner.key)):
+            await plot_server.set_utc_offset(plot, utc_offset)
 
 
 # ---- certificates [X-7] ----------------------------------------------------------------------------------------

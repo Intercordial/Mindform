@@ -466,3 +466,9 @@
 - 理由：R2 之后设计是一个定义程序而不是差异表，报告只能如实给出计划；黄金集对照的是真内核的类型，内核接口变了文件就必须跟着变；报告不该有副作用（回退版本由运行中的心智体自己写）。
 - 改回：`report.definition_history` 一处；网页 `report.ts` 的 `definition()` / `definitions` 规范化；`Designer.stage` 可内联回 `version`。
 - 没有改的：main 的 `spec/module.md` 内核成员表仍写 `kernel.design v1 (KernelDesign)` 与 "design 环境 requires `kernel.design`"（第 37、43、51–54 行），而 [S-5] 与内核代码已是 `mind`；这是 main 自己的遗留，不属于这次合并。
+
+## 2026-10-27 主人的地块用主人的时区
+- 选择：house 播种主人的地块时，`utc_offset` 取主人的时区（第一个心智体的 `timezone`，按启动那一刻计算）；每次启动时，已经播种的、由本 house 托管的主人地块，如果时区不同，就由持有者的服务器发布一个新版本（`PlotServer.set_utc_offset`）。模板里的 480 只在没有给出时区时使用。
+- 理由：模板是从工作室转换来的，写死了 UTC+8。主人在柏林时，下午一点 Sora 的家是夜里八点，网页的天色和心智体看到的"当地时间"都和她们自己的时钟对不上，她们每次心跳都会注意到。
+- 已知限制：时区按启动时计算，夏令时切换要等下一次启动才会更新。
+- 改回：`house.py` 里不再把 `utc_offset` 传给 `seed.ensure_records`。
