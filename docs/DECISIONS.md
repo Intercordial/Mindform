@@ -191,3 +191,8 @@
   - house 这一轮不写成定义。
 - 理由：最小改动、保持现有语义。
 - 改回：见 `docs/design/R2.md` 各节。
+
+## 2026-10-27 R2：`me` 的类型是 `Self`（设计审查后的细化）
+- 选择：定义的入口写成 `def mind(me: Self) -> Mind`。`Self` 是心智体自己（不动点），只有 `me` 是这个类型，只能传给 `design`、`operator` 和参数类型为 `Self` 的 def，不能返回、存放或扩展；`Mind` 是心智体组成的描述（`compose` / `extend` / `operator` 的结果）。用户确认的写法是 `me: Mind`，语义不变，只是把"design 只绑定到自己"从求值时的检查变成类型规则。
+- 理由：独立审查指出两者共用 `Mind` 时，`design(compose(...))`、`extend(me, …)` 都能通过类型检查，只能靠额外规则拦住。
+- 改回：把 `Self` 当作 `Mind` 的别名。
