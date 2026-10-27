@@ -214,6 +214,7 @@ async def test_addressed_mind_without_voice_module_still_hears_it(tmp_path):
 
 
 @pytest.mark.spec("W-5")
+@pytest.mark.spec("W-6")
 async def test_one_speaker_at_a_time(tmp_path):
     async with window(tmp_path, minds=("sora", "yui", "nana")) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
         sora = await body("sora", "天野空")

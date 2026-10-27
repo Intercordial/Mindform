@@ -165,19 +165,22 @@ def _non_canonical(key_b64: str) -> str:
 
 # ---- grammar -----------------------------------------------------------------------------------------
 @pytest.mark.parametrize("type", list(FIELDS))
-def test_samples_are_well_formed(type):  # X-2
+@pytest.mark.spec("X-2")
+def test_samples_are_well_formed(type):
     assert not malformed(sample(type))
 
 
 @pytest.mark.parametrize("type,field", PAIRS)
-def test_missing_field_is_malformed(type, field):  # X-2
+@pytest.mark.spec("X-2")
+def test_missing_field_is_malformed(type, field):
     r = sample(type)
     del r[field]
     assert malformed(r)
 
 
 @pytest.mark.parametrize("type", list(FIELDS))
-def test_extra_or_foreign_field_is_malformed(type):  # X-2
+@pytest.mark.spec("X-2")
+def test_extra_or_foreign_field_is_malformed(type):
     assert malformed({**sample(type), "note": "free text is not stored"})
     foreign = next(f for f in SAMPLE_FIELDS if f not in FIELDS[type])
     assert malformed({**sample(type), foreign: SAMPLE_FIELDS[foreign]})
@@ -185,14 +188,16 @@ def test_extra_or_foreign_field_is_malformed(type):  # X-2
 
 
 @pytest.mark.parametrize("type,field", PAIRS)
-def test_ill_typed_field_is_malformed(type, field):  # X-2
+@pytest.mark.spec("X-2")
+def test_ill_typed_field_is_malformed(type, field):
     for bad in GENERIC_BAD + SPECIFIC_BAD.get(field, []):
         r = sample(type)
         r[field] = bad
         assert malformed(r), (type, field, bad)
 
 
-def test_null_snapshot_and_key_target_are_allowed():  # X-2
+@pytest.mark.spec("X-2")
+def test_null_snapshot_and_key_target_are_allowed():
     assert not malformed({**sample("transfer"), "snapshot": None})
     assert not malformed({**sample("release"), "snapshot": None})
     assert not malformed({**sample("suspend"), "target": {"key": BOB.public_key}})
@@ -214,7 +219,8 @@ def test_null_snapshot_and_key_target_are_allowed():  # X-2
         {"extra": 1},
     ],
 )
-def test_ill_formed_evidence(change):  # X-2
+@pytest.mark.spec("X-2")
+def test_ill_formed_evidence(change):
     r = sample("lapse")
     r["evidence"].update(change)
     assert malformed(r)
@@ -223,17 +229,20 @@ def test_ill_formed_evidence(change):  # X-2
     assert malformed(r)
 
 
-def test_non_objects_and_unknown_types_are_malformed():  # X-2
+@pytest.mark.spec("X-2")
+def test_non_objects_and_unknown_types_are_malformed():
     for bad in (None, [], "claim", 3, {"type": "mint"}, {1: 2}, {"type": None}):
         assert malformed(bad)
 
 
-def test_record_size_bound(monkeypatch):  # X-2
+@pytest.mark.spec("X-2")
+def test_record_size_bound(monkeypatch):
     monkeypatch.setattr(records, "MAX_RECORD_BYTES", 200)
     assert malformed(sample("claim"))
 
 
-def test_random_mutations_only_ever_raise_malformed():  # X-2
+@pytest.mark.spec("X-2")
+def test_random_mutations_only_ever_raise_malformed():
     rng = random.Random(7)
     values = [None, True, 0, 1, -3, 2**31, 2**53, 0.5, float("nan"), "", "x", HASH, ALICE.public_key, [], [1, 2]]
     values += [{}, {"plot": [0, 0]}, [[1]], {"a": {"b": [None]}}, "ws://a.org", "spam", "vocab"]
@@ -251,7 +260,8 @@ def test_random_mutations_only_ever_raise_malformed():  # X-2
 
 
 # ---- keys --------------------------------------------------------------------------------------------
-def test_valid_keys():  # X-2
+@pytest.mark.spec("X-2")
+def test_valid_keys():
     assert valid_key(ALICE.public_key)
     assert not valid_key(_non_canonical(ALICE.public_key))
     for point in SMALL_ORDER:
@@ -260,7 +270,8 @@ def test_valid_keys():  # X-2
         assert not valid_key(bad)
 
 
-def test_non_canonical_base64_is_malformed():  # X-2
+@pytest.mark.spec("X-2")
+def test_non_canonical_base64_is_malformed():
     r = sample("claim")
     r["signer"] = _non_canonical(ALICE.public_key)
     assert base64.b64decode(r["signer"]) == base64.b64decode(ALICE.public_key)
@@ -291,7 +302,9 @@ def test_endpoint_grammar_and_local_addresses():
     assert not valid_endpoint("ws://[0:0:0:0:0:0:0:1]", local=True)  # IPv6 in its compressed form only
 
 
-def test_public_addresses_follow_a_fixed_rule():  # X-2 X-9: the same answer on every Python version
+@pytest.mark.spec("X-2")
+@pytest.mark.spec("X-9")
+def test_public_addresses_follow_a_fixed_rule():  # the same answer on every Python version
     for public in ("ws://8.8.8.8", "wss://1.1.1.1:8443/x", "ws://[2606:4700::1111]", "ws://[2a00:1450::1]:9000"):
         assert valid_endpoint(public), public
     for hidden in (
@@ -340,7 +353,8 @@ def test_normalize_endpoint():
 
 
 # ---- make and sign -----------------------------------------------------------------------------------
-async def test_sign_record_fills_signer_seq_and_signature():  # X-4
+@pytest.mark.spec("X-4")
+async def test_sign_record_fills_signer_seq_and_signature():
     r = await signed(ALICE, "claim", 5, plot=(1, 0), endpoint=ENDPOINT)
     assert r["plot"] == [1, 0] and r["signer"] == ALICE.public_key and r["seq"] == 5
     assert canon.check_signed(ALICE.public_key, "record", r)

@@ -210,7 +210,9 @@ async def test_the_window_closes_when_the_last_viewer_leaves(tmp_path):
             assert x.gw._viewers_left_at is not None
 
 
-async def test_owner_speech_is_signed_and_addressed(tmp_path):  # W-2
+@pytest.mark.spec("W-2")
+@pytest.mark.spec("X-8")
+async def test_owner_speech_is_signed_and_addressed(tmp_path):
     async with window(tmp_path) as x:
         sora, _ = await x.body("sora", "天野空", at="desk", aliases=("空",))
         yui, _ = await x.body("yui", "白石结衣", at="sofa", aliases=("小衣",))
@@ -345,7 +347,8 @@ async def test_a_refused_focus_keeps_the_window_where_it_is(tmp_path):
             assert x.gw.focus == HOUSE and present(x.w, HOUSE, owner) is not None
 
 
-async def test_on_someone_elses_plot_the_owner_stands_beside_the_primary_mind(tmp_path):  # X-19
+@pytest.mark.spec("X-19")
+async def test_on_someone_elses_plot_the_owner_stands_beside_the_primary_mind(tmp_path):
     async with window(tmp_path) as x:
         owner, stranger = x.w.owner.key, participant("stranger")
         await claimed(x.w, stranger, (-1, 0))
@@ -382,6 +385,7 @@ async def test_the_window_follows_the_primary_mind_out_of_it(tmp_path):
 
 
 # ---- plots that cannot be had, the denylist, signatures [X-17] [X-27] [X-31] [X-39] -----------------------------
+@pytest.mark.spec("X-13")
 async def test_unreachable_and_ruined_plots_are_shown_read_only(tmp_path):
     async with window(tmp_path) as x:
         stranger = participant("stranger")
@@ -402,7 +406,8 @@ async def test_unreachable_and_ruined_plots_are_shown_read_only(tmp_path):
         assert x.gw.time_info()["iso"].endswith("+08:00")
 
 
-async def test_the_denylist_is_followed(tmp_path):  # X-39
+@pytest.mark.spec("X-39")
+async def test_the_denylist_is_followed(tmp_path):
     async with window(tmp_path) as x:
         stranger = participant("stranger")
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session"))
@@ -434,7 +439,8 @@ async def test_the_denylist_is_followed(tmp_path):  # X-39
             assert "denylisted" in (await recv(ws, "error"))["error"]
 
 
-async def test_elements_say_whether_their_signature_verified(tmp_path):  # X-27
+@pytest.mark.spec("X-27")
+async def test_elements_say_whether_their_signature_verified(tmp_path):
     async with window(tmp_path) as x:
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session"))
         box = await element(x.w.owner, "claimed", "std/box@1", [60, 0.5, 60], "meadow")
@@ -448,7 +454,8 @@ async def test_elements_say_whether_their_signature_verified(tmp_path):  # X-27
             assert sum(not e["attributed"] for e in plots[MEADOW]["info"]["elements"]) == 1
 
 
-async def test_a_snapshot_that_does_not_verify_is_not_shown(tmp_path):  # X-17
+@pytest.mark.spec("X-17")
+async def test_a_snapshot_that_does_not_verify_is_not_shown(tmp_path):
     async with window(tmp_path) as x:
         v = x.gw._views[MEADOW]
         title = v.info["title"]
@@ -459,7 +466,9 @@ async def test_a_snapshot_that_does_not_verify_is_not_shown(tmp_path):  # X-17
         assert x.gw._views[MEADOW].source == "server" and x.gw._views[MEADOW].info["title"] == title
 
 
-async def test_asset_packages_are_proxied_from_the_plot_server(tmp_path):  # X-30 X-31
+@pytest.mark.spec("X-30")
+@pytest.mark.spec("X-31")
+async def test_asset_packages_are_proxied_from_the_plot_server(tmp_path):
     async with window(tmp_path) as x:
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session", "asset"))
         model = glb()
@@ -644,7 +653,8 @@ async def test_a_plot_server_going_away_makes_its_plots_unreachable(tmp_path):
 
 
 # ---- review (M7 wave 3a) ----------------------------------------------------------------------------------------
-async def test_large_asset_files_are_proxied_whole(tmp_path):  # X-30
+@pytest.mark.spec("X-30")
+async def test_large_asset_files_are_proxied_whole(tmp_path):
     async with window(tmp_path) as x:
         owner_session = await x.w.connect(x.w.owner, signer=x.w.owner.scoped("action", "session", "asset"))
         size = 1536 * 1024  # far more than one read of the socket
@@ -662,7 +672,8 @@ async def test_large_asset_files_are_proxied_whole(tmp_path):  # X-30
             assert r.status == 200 and await r.read() == model
 
 
-async def test_a_hidden_plot_says_nothing_to_the_browser(tmp_path):  # X-39
+@pytest.mark.spec("X-39")
+async def test_a_hidden_plot_says_nothing_to_the_browser(tmp_path):
     async with window(tmp_path) as x:
         stranger = participant("stranger")
         visitor = await entered(x.w, stranger, MEADOW, name="visitor")
@@ -770,7 +781,8 @@ async def test_servers_the_window_left_are_forgotten(tmp_path):
 
 
 # ---- decisions on the wave-3a reviews (M7 wave 3b) ---------------------------------------------------------------
-async def test_a_visitor_named_in_the_line_does_not_take_it_from_the_primary_mind(tmp_path):  # W-2
+@pytest.mark.spec("W-2")
+async def test_a_visitor_named_in_the_line_does_not_take_it_from_the_primary_mind(tmp_path):
     async with window(tmp_path) as x:
         sora, _ = await x.body("sora", "天野空", at="desk")
         guest = await entered(x.w, participant("guest"), HOUSE, at="east_gate", name="大家")  # a common word

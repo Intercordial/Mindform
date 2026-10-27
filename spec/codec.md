@@ -21,7 +21,7 @@ meta      = one provider tool `call(code: str)`; code = Python call syntax, pars
 - **[T-3]** In `meta`, the tool array is one tool, `call`, whose definition does not depend on the environments:
   plugging environments in or out changes a context segment, never the tools.
 - **[T-4]** The `meta` codec renders the signatures of all actions into one stable segment, as Python-like stubs
-  sorted by qualified name: `world.say(text: str, tone: Literal["neutral", "cheerful"] = ...) -> str`, required
+  sorted by qualified name: `xirang.say(text: str, tone: Literal["neutral", "cheerful"] = ...) -> str`, required
   parameters first, optional ones marked `= ...`, the description and parameter notes indented below. The
   segment is a pure function of the actions' names, descriptions and schemas (byte-identical otherwise). It is
   placed at the end of the stable tier and takes over the stable tier's cache breakpoint.

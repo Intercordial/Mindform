@@ -4,8 +4,8 @@
   and merged into utterances by pauses (a quiet window with a maximum wait)
   before it becomes a perception: one wake per thing said, not per recognized
   fragment. An utterance wakes the mind it is for ([V-5]) on the interactive
-  `voice.utterance` stream; without a voice module it still reaches the room
-  as owner speech.
+  `voice.utterance` stream; the owner's window also says it in the plot, so a
+  mind without a voice module still hears it as owner speech ([W-2]).
 - **[V-2]** Vision comes from two separate modules: `glance` (a frame the owner
   chose to show, waking) and `watch` (continuous observation the owner turned
   on, latest frame only, never waking, stopped when the last viewer leaves).

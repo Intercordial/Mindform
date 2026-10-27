@@ -38,7 +38,7 @@ environments; every `Env` provides `env v1` by its base class):
 | `Router` | router | `router v1` | `llm*` (the route table picks instances) |
 | `Harness` | harness | `harness v1` | `kernel.services`, `kernel.events`, `organizer`, `codec`, `router`, `env*` |
 | `DesignEnv` | env | `env v1` | `kernel.design` |
-| `WorldEnv` / `XirangEnv` | env | `env v1` | `identity` (xirang); `kernel.events` (optional, mirrors events) |
+| `XirangEnv` | env | `env v1` | `identity`; `kernel.events` (optional, mirrors events) |
 | other environments | env | `env v1` | as declared ([environment.md](environment.md)) |
 
 The kernel is one member with three interfaces, each the power one kind of
@@ -51,8 +51,9 @@ stored versions, the members' signatures, a read-only view of the operator's
 environment lists). The `kernel.design` interface is exactly the power of the
 design environment ([G-1]): what `KernelDesign` exposes is all the mind can do
 to its own design. No interface hands a member the mutable configuration or
-another member. Services outside any mind (the shared world, the relay, a
-gateway) are not modules; they are constants in the functor's arguments.
+another member. Services outside any mind (the registry and plot servers of
+the shared world, the relay, the owner's window) are not modules; they are
+constants in the functor's arguments.
 The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
 `harness`, `llm` / `llm_*`) are reserved for members of those kinds.
 

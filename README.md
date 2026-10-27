@@ -9,12 +9,14 @@ The design separates three layers:
 - **External.** Environment modules can be composed: independent ones in parallel, dependent ones as
   functors. They push *perceptions* (every wake is a perception, the heartbeat included) and expose
   *actions*. The modules cover time, the owner, messaging between minds, a cryptographic identity, a
-  sandboxed computer, a shared 3D world, voice and vision.
-- **Interaction.** A three.js / VRM studio in the browser and an Electron desktop pet. Both render the
-  same minds from the same event stream.
+  sandboxed computer, voice and vision, and a body in **Xirang** (息壤), an open world of square plots that
+  its residents hold, serve and build themselves.
+- **Interaction.** The owner's window, a three.js / VRM view of the plots around the one in focus, in the
+  browser, and an Electron desktop pet. Both render the same minds from the same event stream.
 
 The demo is three minds embodying virtual characters, Sora Amano (the protagonist), Yui Shiraishi
-and Nana Minase, who live in a small studio. It is a non-commercial fan work under the
+and Nana Minase, who live in Sora's house (a studio and a spring garden), the genesis plot (0,0) of a
+local Xirang world, next to an open meadow at (1,0). It is a non-commercial fan work under the
 [the characters' license](https://example.org/character-license). It is unofficial and not affiliated
 with the rights holder. The voices are generic Azure neural voices, not clones.
 
@@ -25,8 +27,9 @@ with the rights holder. The voices are generic Azure neural voices, not clones.
 ```
 
 Then, on your laptop: `ssh -L 8770:localhost:8770 <server>` and open http://localhost:8770/ .
-The terminal where `up.sh` runs is also a chat with Sora. Desktop pet: see [pet/README.md](pet/README.md).
-The full guide is in Chinese: [docs/GUIDE.md](docs/GUIDE.md).
+Only that port (the owner's window) is for browsers; the relay (8771), the Xirang registry node (8772) and the
+plot server (8773) listen on 127.0.0.1. The terminal where `up.sh` runs is also a chat with Sora.
+Desktop pet: see [pet/README.md](pet/README.md). The full guide is in Chinese: [docs/GUIDE.md](docs/GUIDE.md).
 
 ## Requirements
 
@@ -41,21 +44,25 @@ The full guide is in Chinese: [docs/GUIDE.md](docs/GUIDE.md).
 ```sh
 uv run mindform birth <name>              # create a mind from prefab/<name>
 uv run mindform up sora yui nana [--profile demo|dev|test] [--chat sora] [--world-port 8770]
-uv run mindform run <name>                # a single mind in the terminal (no shared world)
+    [--registry-port 8772] [--plot-port 8773] [--no-world]
+uv run mindform run <name>                # a single mind in the terminal (no Xirang)
+uv run mindform xirang plots | log [-n N] # the local Xirang registry: plots and holders, the record log
+uv run mindform modules <name>            # a mind's composition (also the /modules page of the window)
 uv run mindform prompt-dump <name>        # the exact context, cache breakpoints and tools of the last LLM call
 uv run mindform episodes <name>           # what the mind perceived, thought and did, wake by wake
 uv run mindform cost                      # real API spend vs the hard cap ($50, MINDFORM_BUDGET_USD)
 uv run pytest -q                          # offline test suite (fake LLM backend)
-uv run python scripts/accept_mN.py [--real]   # milestone acceptance (N = 0..5)
+uv run python scripts/accept_mN.py [--real]   # milestone acceptance (N = 0..8; 7 = Xirang)
 ```
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `spec/` | The normative specification. Every `[X-n]` statement has a conformance test. |
-| `src/mindform/` | The runtime: organizer, harness, mind, environments (`env/`), LLM backends (`llm/`), relay, world, identity, speech. |
+| `spec/` | The normative specification. Every numbered statement (`[W-3]`, `[X-20]`, ...) has a conformance test. Xirang: `spec/xirang.md`. |
+| `src/mindform/` | The runtime: modules and kernel, organizer, harness, mind, environments (`env/`), LLM backends (`llm/`), relay, identity, speech, Xirang (`xirang/`: registry, plot server, script host), the owner's window (`gateway.py`), the house (`house.py`). |
+| `world/` | Xirang plot templates (`plots/`) and the standard vocabulary of kinds with their scripts (`vocab/std/`). |
 | `prefab/` | Persona prefabs (Chinese souls and charters) for Sora, Yui and Nana. |
-| `web/`, `pet/` | The browser studio and the Electron desktop pet. |
+| `web/`, `pet/` | The owner's window in the browser and the Electron desktop pet. |
 | `sandbox/` | The image of the minds' computer. |
-| `docs/` | Product, instructions, design per milestone, decisions, reports. |
+| `docs/` | Spec seeds, the user guide, design per milestone (Xirang: `docs/design/M7.md`), decisions, reports. |

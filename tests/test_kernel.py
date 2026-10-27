@@ -640,7 +640,8 @@ async def test_members_unavailable_in_this_run_are_silent_and_retried_after_a_co
 
 
 @pytest.mark.spec("E-5")
-def test_a_body_without_the_minds_identity_is_left_out_under_a_house_too(home, journal, ledger):  # X-43
+@pytest.mark.spec("X-43")
+def test_a_body_without_the_minds_identity_is_left_out_under_a_house_too(home, journal, ledger):
     """The Xirang body needs the mind's key: a mind whose environments lack `identity` (an M6 config with `world`)
     runs without it under a house as well (a deployment in its services), instead of failing to compose."""
     from mindform.env.xirang import XirangEnv
@@ -666,7 +667,8 @@ def test_a_body_without_the_minds_identity_is_left_out_under_a_house_too(home, j
 
 
 @pytest.mark.spec("S-7")
-async def test_a_design_that_adds_identity_brings_the_body_it_was_missing(home, journal, ledger, tmp_path):  # X-43
+@pytest.mark.spec("X-43")
+async def test_a_design_that_adds_identity_brings_the_body_it_was_missing(home, journal, ledger, tmp_path):
     """A member that yielded nothing for want of a partner is retried when a new design is applied, not only after
     a config edit: what the dry run promised (the body attached) is what the commit does; and a design that takes
     the identity away from a running body is refused by the dry run and at the boundary alike."""
