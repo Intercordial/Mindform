@@ -6,7 +6,7 @@
 Checks (docs/design/M6.md):
   1. areas, uses, instruments: asked by the owner, Sora goes to the garden, lights the stone lanterns and plays
      a melody; minds elsewhere do not hear her; an ambient event reaches only minds in that area
-  2. library + the meta codec: Nana (deep-embedded tools: one `call` tool) finds a spring poem and recites a line
+  2. library over the meta codec (one `call` tool, the only encoding since R2): Nana finds a spring poem and recites a line
   3. the project board: Yui puts a shared project on the board and the others are told
   4. hot-plug: the operator unplugs Yui's board while she runs; her next wake has no board tools and tells her why
   5. redesign: Sora changes her own heartbeat through the design environment; it applies at the next wake
@@ -37,7 +37,7 @@ from mindform.config import MindConfig
 from mindform.house import House
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
-from mindform.llm.fake import FakeBackend, FakeReply
+from mindform.llm.fake import FakeBackend, FakeReply, offered
 from mindform.ontology import birth
 from mindform.paths import REPO_ROOT, runs_dir
 
@@ -62,7 +62,7 @@ def fake(name: str):
         if not req.first_step:
             return FakeReply()
         p = req.latest("perceptions").content
-        tools = {t.name for t in req.tools}
+        tools = offered(req)
         if name == "sora" and "石灯笼" in p:
             return FakeReply(calls=[
                 ("world__use", {"object": "lanterns", "use": "light"}),
@@ -127,8 +127,6 @@ class Scenario:
         self._configure()
 
     def _configure(self) -> None:
-        nana = self.homes["nana"].config_path
-        nana.write_text(nana.read_text(encoding="utf-8").replace("[llm]\n", '[llm]\ntools = "meta"\n', 1))
         if not self.real:
             binary = self.root / "bin" / "claude"
             binary.parent.mkdir(parents=True)
@@ -213,7 +211,7 @@ class Scenario:
                 await self.ask(ws, house, ASK_LIBRARY, t)
                 acts = self.actions(nana, l0)
                 names = [a["name"] for a in acts]
-                tools = last_tools(self.runs, "nana")
+                tools = last_wire_tools(self.runs, "nana")
                 said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == "nana"]
                 self.check(
                     "2 library + meta codec",
@@ -325,10 +323,29 @@ class Scenario:
         return ok
 
 
-def last_tools(runs: Path, name: str) -> list[str]:
+def last_wire_tools(runs: Path, name: str) -> list[str]:
+    """The provider tool array of the mind's last LLM call."""
     path = runs / name / "llm.jsonl"
     if not path.exists():
         return []
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        rec = json.loads(line)
+        if "tools" in rec:
+            return rec["tools"]
+    return []
+
+
+def last_tools(runs: Path, name: str) -> list[str]:
+    """The actions (as `env__action`) offered in the mind's last LLM call: its stubs segment."""
+    path = runs / name / "llm.jsonl"
+    if not path.exists():
+        return []
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        rec = json.loads(line)
+        seg = next((s for s in rec.get("segments", []) if s.get("key") == "actions"), None)
+        if seg is not None:
+            return sorted(f"{e}__{x}" for e, x in re.findall(r"^([a-z_]+)\.([a-z_]+)\(", seg["content"], re.M))
+    return []
     for line in reversed(path.read_text(encoding="utf-8").splitlines()):
         rec = json.loads(line)
         if "tools" in rec:

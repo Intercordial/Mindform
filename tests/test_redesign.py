@@ -17,6 +17,7 @@ from mindform.genome import Genome, GenomeError, GenomeStore, Tunable
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.organizer import WakeInput
 from mindform.perception import Perception, Trust
+from tests.conftest import stub_actions
 
 # ---- signature types ------------------------------------------------------------------------
 
@@ -140,7 +141,7 @@ async def test_one_wake_sees_one_fixed_set_of_tools(home, journal, ledger):
     seen: list[list[str]] = []
 
     def policy(req):
-        seen.append(sorted(t.name for t in req.tools))
+        seen.append([*(t.name for t in req.tools), *stub_actions(req)])  # the tool and the actions it carries
         if len(seen) == 1:  # the operator plugs a module in while the wake runs
             set_envs(home, [*BASE, "board"])
             return FakeReply(calls=[("self__list", {"path": ""})])
@@ -207,11 +208,11 @@ async def test_design_propose_commit_apply_and_rollback(home, journal, ledger):
         assert bad.is_error and "not available" in bad.content  # the kernel bounds the redesign
         bad = await design.act("propose", {"remove_envs": ["design"], "reason": "no more changes"})
         assert bad.is_error and "kernel" in bad.content  # redesign stays reachable
-        out = await design.act("propose", {"add_envs": ["board"], "codec": "meta", "reason": "work with others"})
-        assert not out.is_error and "adding board" in out.content and "codec: native -> meta" in out.content
+        out = await design.act("propose", {"add_envs": ["board"], "reason": "work with others"})
+        assert not out.is_error and "adding board" in out.content
         assert "board" not in [m.name for m in mind.env.modules]  # nothing changed yet
         out = await design.act("commit", {"proposal": "p1"})
-        assert "design version 1" in out.content and mind.genome.codec == "meta"
+        assert "design version 1" in out.content and mind.genome.version == 1
         assert "board" not in [m.name for m in mind.env.modules]  # applies at the next wake boundary
         notes = await mind.replan()
         assert "board" in [m.name for m in mind.env.modules]

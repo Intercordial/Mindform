@@ -154,7 +154,7 @@ def test_the_session_table_is_optional_and_bounds_checked():
 def _session(**kw):
     base = dict(
         backend="fake",
-        codec="native",
+        codec="meta",
         params=LLMParams(effort="medium"),
         segments=[],
         tools=[],
@@ -177,7 +177,7 @@ def test_reorganize_reasons_in_order():
     assert "ended early" in reorganize_reason(cur, _session(now=1060), pol, None)
     cur.ended_early = None
     assert "model changed" in reorganize_reason(cur, _session(backend="other", codec="meta"), pol, None)
-    assert "encoding changed" in reorganize_reason(cur, _session(codec="meta"), pol, None)
+    assert "encoding changed" in reorganize_reason(cur, _session(codec="other"), pol, None)  # kept for safety
     tool = [__import__("mindform.llm.base", fromlist=["ToolSpec"]).ToolSpec("a__b", "d", {})]
     assert reorganize_reason(cur, _session(tools=tool, policy_text="q"), pol, None) == "my tools changed"
     assert reorganize_reason(cur, _session(policy_text="q"), pol, None) == "organizer.toml changed"

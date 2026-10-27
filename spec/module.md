@@ -33,7 +33,7 @@ environments; every `Env` provides `env v1` by its base class):
 |---|---|---|---|
 | `Kernel` | kernel | `kernel.events v1` (`KernelEvents`), `kernel.services v1` (`KernelServices`), `kernel.design v1` (`KernelDesign`) | — |
 | `Organizer` | organizer | `organizer v1` | `kernel.services`, `env*` |
-| `NativeCodec` / `MetaCodec` | codec | `codec v1` | — |
+| `MetaCodec` | codec | `codec v1` | — |
 | `AnthropicBackend` / `DeepSeekBackend` / `FakeBackend` | llm | `llm v1` | — |
 | `Router` | router | `router v1` | `llm*` (the route table picks instances) |
 | `Harness` | harness | `harness v1` | `kernel.services`, `kernel.events`, `organizer`, `codec`, `router`, `env*` |
@@ -86,8 +86,8 @@ The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
   that does not compose is rejected when it is proposed.
 - **[S-7]** Hot-plug ([E-9]) applies to every member except the kernel, and
   still only at wake boundaries with the same checks and rollback; a change
-  of codec is the replacement of one member, and so is a change of a member's
-  arguments (a model, a route table). A refused or failed change leaves every
+  of a member's arguments (a model, a route table, an instance's settings) is
+  the replacement of that one member. A refused or failed change leaves every
   member and every binding as it was: a composition binds its members all or
   nothing, after every member accepted its providers.
 - **[S-8]** A mind's composition can be reported deterministically at two

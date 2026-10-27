@@ -14,7 +14,7 @@ import tomli_w
 from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Catalog, Functor, binds_of, functor_of, instances_of
 from mindform.clock import Clock, ScaledClock
-from mindform.codec import META_TOOL, MetaCodec, NativeCodec
+from mindform.codec import META_TOOL, MetaCodec
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.compose import Composite, CompositionError
@@ -41,6 +41,7 @@ from mindform.module import Module, Requirement
 from mindform.organizer import Organizer
 from mindform.perception import Perception, Trust
 from mindform.rx import Stream
+from tests.conftest import stub_envs
 
 BASE = ["time", "user", "self"]
 
@@ -162,14 +163,14 @@ async def test_the_mind_is_one_composition_with_the_kernel_members(home, journal
         "user",
     ]
     assert mind.plan() == {  # the pre-built backend is a member the catalog did not build
-        "codec": "native", "design": "design", "harness": "harness", "organizer": "organizer",
+        "codec": "meta", "design": "design", "harness": "harness", "organizer": "organizer",
         "router": "router", "self": "self", "time": "time", "user": "user",
     }  # fmt: skip
     assert sorted(m.name for m in mind.env.modules) == ["design", "self", "time", "user"]  # the env view
     assert isinstance(mind.kernel, Kernel)
     assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, KernelDesign))
     assert mind.composition.get("kernel") is mind.kernel and mind.kernel.mind == "testmind"
-    assert isinstance(mind.organizer, Organizer) and isinstance(mind.codec, NativeCodec)
+    assert isinstance(mind.organizer, Organizer) and isinstance(mind.codec, MetaCodec)
     assert isinstance(mind.router, Router) and isinstance(mind.harness, Harness)
     h, envs = mind.harness, mind.composition.envs()
     assert [m.name for m in envs] == ["design", "self", "time", "user"]
@@ -198,7 +199,7 @@ async def test_the_mind_is_one_composition_with_the_kernel_members(home, journal
         ep = await mind.wake(mind.inbox.drain("w1"))
         assert ep.route == "interactive" and ep.model == "fake" and ep.error is None
         req = be.requests[-1]  # the stable context and the tools come from the environments only
-        assert {t.name.split("__")[0] for t in req.tools} == {"design", "self", "time", "user"}
+        assert [t.name for t in req.tools] == ["call"] and stub_envs(req) == {"design", "self", "time", "user"}
         assert not any("harness" in s.key or "organizer" in s.key for s in req.segments)
     finally:
         await mind.stop()
@@ -240,33 +241,19 @@ async def test_backends_and_router_follow_the_config_routes(home, journal, ledge
 # ---- hot-plug of a kernel member --------------------------------------------------------------------
 
 
-@pytest.mark.spec("S-7")
-async def test_the_codec_is_replaced_through_the_genome_at_a_wake_boundary(home, journal, ledger):
+@pytest.mark.spec("T-1")
+async def test_the_wire_carries_one_call_tool_and_the_stubs(home, journal, ledger):
     set_envs(home, [*BASE, "design"])
     mind, be = make(home, journal, ledger)
     await mind.start()
     try:
-        design = mind.env.get("design")
-        assert mind.codec.encoding == "native" and mind.harness.codec is mind.codec
-        out = await design.act("propose", {"codec": "meta", "reason": "one tool"})
-        assert not out.is_error and "codec: native -> meta" in out.content
-        await design.act("commit", {"proposal": "p1"})
-        old = mind.codec
-        assert old.encoding == "native"  # nothing changes within a wake
-        notes = await mind.replan()
-        assert "the codec is now meta" in notes and any(n.startswith("design version 1") for n in notes)
-        assert isinstance(mind.codec, MetaCodec) and mind.codec is not old and mind.plan()["codec"] == "meta"
-        assert mind.harness.codec is mind.codec and [m.name for m in mind.composition.modules].count("codec") == 1
+        assert isinstance(mind.codec, MetaCodec) and mind.harness.codec is mind.codec and mind.plan()["codec"] == "meta"
         mind.inbox.put(Perception("user", "message", "message", {"text": "hi"}, Trust.OWNER), wake=True)
         await mind.wake(mind.inbox.drain("w1"))
         req = be.requests[-1]
         assert [t.name for t in req.tools] == [META_TOOL]
         stubs = next(s for s in req.segments if s.key == "actions")
         assert "design.propose(" in stubs.content and "harness" not in stubs.content
-        assert not (await design.act("rollback", {"version": 0, "reason": "back"})).is_error
-        notes = await mind.replan()
-        assert "the codec is now native" in notes and isinstance(mind.codec, NativeCodec)
-        assert mind.harness.codec is mind.codec and [t.name for t in mind.codec.tools(mind.env)][0] == "design__commit"
     finally:
         await mind.stop()
 
@@ -525,38 +512,6 @@ async def test_a_malformed_bind_or_instance_table_is_refused_as_a_whole(home, jo
         assert mind.config.envs == [*BASE, "design"] and await mind.replan() == []
         edit_config(home, lambda d: d["envs"].update(enabled=[*BASE, "design", "board"]))  # a good edit again
         assert any(n.startswith("environment board attached") for n in await mind.replan())
-    finally:
-        await mind.stop()
-
-
-@pytest.mark.spec("S-7")
-async def test_a_failed_codec_replacement_rolls_back_without_touching_the_working_codec(home, journal, ledger):
-    set_envs(home, [*BASE, "design"])
-    mind, _ = make(home, journal, ledger)
-    await mind.start()
-    try:
-        design = mind.env.get("design")
-        await design.act("propose", {"codec": "meta", "reason": "one tool"})
-        await design.act("commit", {"proposal": "p1"})
-
-        class BrokenMeta(MetaCodec):
-            async def start(self, ctx):
-                raise RuntimeError("the meta codec cannot start today")
-
-        others = [BUILTINS.get(i) for i in BUILTINS.ids() if i != "meta"]
-        mind.catalog = Catalog([*others, Functor("meta", BrokenMeta, lambda a: BrokenMeta(), kind="codec")])
-        native = mind.codec
-        assert isinstance(native, NativeCodec) and mind.harness.codec is native
-        notes = await mind.replan()
-        assert any("attaching codec failed" in n for n in notes)
-        assert any("could not be applied" in n and "back on the previous design (v2)" in n for n in notes)
-        assert "the codec is now native" not in notes  # no spurious second replacement
-        assert mind.codec is native and mind.harness.codec is native and mind.harness.bound["codec"] is native
-        assert mind.genome.version == 2 and mind.genome.codec == "native" and mind.plan()["codec"] == "native"
-        assert await mind.replan() == []
-        mind.inbox.put(Perception("user", "message", "message", {"text": "hi"}, Trust.OWNER), wake=True)
-        ep = await mind.wake(mind.inbox.drain("w1"))
-        assert ep.error is None
     finally:
         await mind.stop()
 

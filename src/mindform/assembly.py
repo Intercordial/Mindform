@@ -1,8 +1,8 @@
 """Builds a runnable Mind from its home directory and operator config.
 
 Every member of a mind but the kernel is a functor in the `BUILTINS` catalog
-(one small maker each): the environments, the organizer, the codecs (`native`
-/ `meta`), the LLM backends (`fake` / `anthropic` / `deepseek`), the router
+(one small maker each): the environments, the organizer, the codec (`meta`),
+the LLM backends (`fake` / `anthropic` / `deepseek`), the router
 and the harness. `mind.toml` names the environment instances (`[envs] enabled
 / available`, instance name = functor id by default), may declare renamed or
 repeated instances (`[envs.instances]`) and explicit bindings (`[envs.bind]`),
@@ -17,7 +17,7 @@ import shutil
 
 from mindform.catalog import Args, Catalog, Functor, Services, binds_of, functor_of, instances_of
 from mindform.clock import Clock
-from mindform.codec import MetaCodec, NativeCodec
+from mindform.codec import MetaCodec
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.board import BoardEnv
@@ -232,7 +232,6 @@ BUILTINS = Catalog(
         ),  # fmt: skip
         Functor("design", DesignEnv, _make_design),
         Functor("organizer", Organizer, lambda a: Organizer(), kind="organizer"),
-        Functor("native", NativeCodec, lambda a: NativeCodec(), kind="codec"),
         Functor("meta", MetaCodec, lambda a: MetaCodec(), kind="codec"),
         Functor("fake", FakeBackend, _make_fake, kind="llm"),
         Functor("anthropic", AnthropicBackend, _make_anthropic, kind="llm", config=("model",)),

@@ -1,26 +1,26 @@
-# Tool codecs: how actions travel over the tool interface
+# The tool codec: how actions travel over the tool interface
 
 ```
 Call      = (qualified "env.action", args: JSON object)       # the internal, deep representation
 Codec     = tools(env) -> [ToolSpec]; segments(env) -> [Segment]; decode(tool_use) -> [Call] | error
-native    = one provider tool per action, `env__action`, input schema = the action's schema
 meta      = one provider tool `call(code: str)`; code = Python call syntax, parsed, never evaluated
 ```
 
 - **[T-1]** Inside a mind, an action call is always a qualified name `env.action` plus a JSON object of
-  arguments. How calls are encoded on the provider's tool-use interface is a pluggable codec, chosen per mind.
-  Every codec decodes one provider tool use into a list of such calls; type checking, execution, results and
-  records after decoding are the same for all codecs. The reference implementation has `native` (the default:
-  one tool per action, named `env__action`) and `meta` (one tool `call` whose input is code).
-- **[T-2]** Every decoded call is type-checked against its action's JSON schema before it runs, in every codec
+  arguments. On the provider's tool-use interface calls travel in one encoding, `meta`: one tool `call` whose
+  input is code (the deep embedding). The codec is a member of every mind added by the kernel, not part of the
+  mind's design; a provider tool use decodes into a list of such calls. A model that calls a tool named like an
+  action (`env__action`) is told to write `env.action(...)` inside `call`; nothing runs. (A `native` encoding,
+  one provider tool per action, existed until R2; a configuration that still asks for it is ignored with a
+  warning.)
+- **[T-2]** Every decoded call is type-checked against its action's JSON schema before it runs
   (`schema_check`: `type`, `properties`, `required`, `additionalProperties: false`, `enum`, `minimum`/`maximum`,
   `minLength`/`maxLength`, `items`, `minItems`/`maxItems`; `bool` is not a number). A call that fails the check
-  is not executed, and the error names the argument's path and what was expected. Schema keywords that strict
-  tool use does not accept are left out of native tool schemas (noted in the description instead) and enforced
-  by this check.
-- **[T-3]** In `meta`, the tool array is one tool, `call`, whose definition does not depend on the environments:
+  is not executed, and the error names the argument's path and what was expected. Constraint keywords are also
+  shown as notes in the action stubs ([T-4]).
+- **[T-3]** The tool array is one tool, `call`, whose definition does not depend on the environments:
   plugging environments in or out changes a context segment, never the tools.
-- **[T-4]** The `meta` codec renders the signatures of all actions into one stable segment, as Python-like stubs
+- **[T-4]** The codec renders the signatures of all actions into one stable segment, as Python-like stubs
   sorted by qualified name: `world.say(text: str, tone: Literal["neutral", "cheerful"] = ...) -> str`, required
   parameters first, optional ones marked `= ...`, the description and parameter notes indented below. The
   segment is a pure function of the actions' names, descriptions and schemas (byte-identical otherwise). It is

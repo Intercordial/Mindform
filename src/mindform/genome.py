@@ -10,7 +10,7 @@ operator. The genome holds what the mind may redesign itself:
 - environment changes relative to the operator's list (`envs_added` from the
   operator's `available`, `envs_removed` except pinned ones);
 - `tunables`: bounded parameters that environments declare;
-- `codec`: how actions are encoded on the wire ("native" or "meta").
+- `codec`: how actions are encoded on the wire: always "meta" since R2 (a stored "native" is read as "meta").
 
 Versions are kept in ontology/genome/ (v<n>.toml plus a copy of the organizer
 policy), read-only to the mind's file access: the design environment is the
@@ -29,7 +29,7 @@ import tomli_w
 if TYPE_CHECKING:
     from mindform.catalog import Catalog, Functor
 
-CODECS = ("native", "meta")
+CODECS = ("meta",)
 PINNED = ("time", "user", "self", "design")  # never removed by the mind (design keeps redesign reachable)
 GENOME_DIR = "genome"
 
@@ -67,7 +67,7 @@ class Genome:
     envs_added: tuple[str, ...] = ()
     envs_removed: tuple[str, ...] = ()
     tunables: dict[str, int | float] = field(default_factory=dict)
-    codec: str = "native"
+    codec: str = "meta"
     reason: str = ""
 
     def to_toml(self) -> str:
@@ -92,7 +92,7 @@ class Genome:
             envs_added=tuple(envs.get("added", ())),
             envs_removed=tuple(envs.get("removed", ())),
             tunables=dict(data.get("tunables", {})),
-            codec=str(data.get("codec", "native")),
+            codec="meta",  # the only encoding since R2; older genomes may say "native"
             reason=str(data.get("reason", "")),
         )
 

@@ -1,20 +1,17 @@
-"""Wire encodings of environment actions ("codecs").
+"""The wire encoding of environment actions: the meta codec (the only one since R2).
 
 Inside Mindform an action call is always deep: a qualified name "env.action"
-plus a JSON object of arguments, checked against the action's JSON schema. A
-codec decides how calls travel over the provider's tool-use interface:
+plus a JSON object of arguments, checked against the action's JSON schema. On
+the provider's tool-use interface there is one constant tool, `call(code: str)`
+(the deep embedding). The code is Python call syntax,
+`world.say(text="hi", tone="cheerful")`, one call per line; it is parsed with
+`ast` and only literal arguments are accepted. The signatures of all actions are
+rendered as Python-like stubs into one stable context segment, so plugging
+environments in or out changes that segment but never the tool array.
 
-- `native` (the shallow embedding): one provider tool per action, named
-  `env__action`, whose input schema is the action's schema.
-- `meta` (the deep embedding): one constant tool `call(code: str)`. The code is
-  Python call syntax, `world.say(text="hi", tone="cheerful")`, one call per
-  line; it is parsed with `ast` and only literal arguments are accepted. The
-  signatures of all actions are rendered as Python-like stubs into one stable
-  context segment, so plugging environments in or out changes that segment but
-  never the tool array.
-
-Both codecs decode a provider tool call into a list of `Call`s; the harness
-type-checks every call with `schema_check` before running anything.
+The codec decodes a provider tool call into a list of `Call`s; the harness
+type-checks every call with `schema_check` before running anything. (A
+`native` codec — one provider tool per action — existed until R2.)
 """
 
 from __future__ import annotations
@@ -27,7 +24,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from mindform.env.base import WIRE_SEP, ActionSpec, from_wire, to_wire
+from mindform.env.base import WIRE_SEP, ActionSpec, from_wire
 from mindform.env.compose import Composite
 from mindform.llm.base import Segment, Tier, ToolCall, ToolSpec
 from mindform.module import Interface, Module
@@ -40,8 +37,8 @@ MAX_PROBLEMS = 8
 SEGMENT_KEY = "actions"
 NOTHING_RAN = "Nothing was executed."
 
-# Keywords that strict tool use does not accept in input schemas; the native codec moves them into the
-# description (the harness still enforces them with schema_check before running the action).
+# Schema keywords shown as notes in the action stubs (e.g. "minimum 1"); the harness enforces them with
+# schema_check before running the action.
 STRICT_UNSUPPORTED = (
     "minimum",
     "maximum",
@@ -86,7 +83,7 @@ class Outcome:
 class Codec(Protocol):
     """A codec is a module of kind "codec" (the `codec v1` interface); a mind has one, named `codec`."""
 
-    encoding: str  # "native" | "meta"
+    encoding: str  # "meta"
 
     def tools(self, env: Composite) -> list[ToolSpec]: ...
 
@@ -107,29 +104,6 @@ CODEC = Interface("codec", 1, Codec)
 
 def constraint_notes(schema: dict[str, Any]) -> list[str]:
     return [f"{k} {show(schema[k])}" for k in STRICT_UNSUPPORTED if k in schema]
-
-
-def wire_schema(schema: Any) -> Any:
-    """A copy of `schema` without the keywords strict tool use rejects; they are noted in the description."""
-    if not isinstance(schema, dict):
-        return schema
-    out: dict[str, Any] = {}
-    for k, v in schema.items():
-        if k in STRICT_UNSUPPORTED:
-            continue
-        if k in _NESTED_MAP and isinstance(v, dict):
-            out[k] = {name: wire_schema(s) for name, s in v.items()}
-        elif k in _NESTED_ONE:
-            out[k] = wire_schema(v)
-        elif k in _NESTED_MANY and isinstance(v, list):
-            out[k] = [wire_schema(s) for s in v]
-        else:
-            out[k] = v
-    notes = constraint_notes(schema)
-    if notes:
-        desc = out.get("description")
-        out["description"] = (f"{desc} " if desc else "") + f"({', '.join(notes)})"
-    return out
 
 
 def param_order(schema: dict[str, Any]) -> list[str]:
@@ -216,37 +190,6 @@ def signature(qualified: str, spec: ActionSpec) -> str:
 
 def _paren(notes: list[str]) -> str:
     return f"({', '.join(notes)})" if notes else ""
-
-
-# ---- native ----------------------------------------------------------------------------------------------
-
-
-class NativeCodec(Module):
-    """One provider tool per action (`env__action`); the shallow embedding."""
-
-    kind = "codec"
-    name = "codec"  # the instance name in a mind: a change of codec replaces this member
-    provides = (CODEC,)
-    encoding = "native"
-
-    def tools(self, env: Composite) -> list[ToolSpec]:
-        """Tools in deterministic (sorted) order, so the cached prefix stays stable."""
-        return [
-            ToolSpec(name=to_wire(q), description=spec.description, input_schema=wire_schema(spec.params))
-            for q, (_, spec) in env.actions().items()
-        ]
-
-    def segments(self, env: Composite) -> list[Segment]:
-        return []
-
-    def decode(self, call: ToolCall, env: Composite | None = None) -> list[Call] | CodecError:
-        return [Call(from_wire(call.name), dict(call.args))]
-
-    def render_results(self, outcomes: list[Outcome]) -> str:
-        return "\n".join(o.content or "" for o in outcomes)
-
-    def render_rejected(self, calls: list[Call], problems: list[tuple[int, str]]) -> str:
-        return "\n".join(msg for _, msg in problems) + ". Nothing was executed; fix the arguments and call again."
 
 
 # ---- meta ------------------------------------------------------------------------------------------------
@@ -534,7 +477,7 @@ def _literal(node: ast.expr) -> Any:
 
 # ---- selection and context --------------------------------------------------------------------------------
 
-CODECS: dict[str, type[NativeCodec] | type[MetaCodec]] = {"native": NativeCodec, "meta": MetaCodec}
+CODECS: dict[str, type[MetaCodec]] = {"meta": MetaCodec}
 
 
 def make_codec(encoding: str) -> Codec:

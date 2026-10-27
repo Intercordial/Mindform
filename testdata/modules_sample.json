@@ -103,6 +103,12 @@
           "name": "kernel.design",
           "optional": false,
           "version": 1
+        },
+        {
+          "many": false,
+          "name": "context",
+          "optional": true,
+          "version": 1
         }
       ]
     },
@@ -226,6 +232,11 @@
           "name": "kernel.services",
           "protocol": "mindform.kernel.KernelServices",
           "version": 1
+        },
+        {
+          "name": "context",
+          "protocol": "mindform.env.context.ContextService",
+          "version": 1
         }
       ],
       "requires": []
@@ -248,20 +259,6 @@
       "cls": "mindform.codec.MetaCodec",
       "config": [],
       "id": "meta",
-      "kind": "codec",
-      "provides": [
-        {
-          "name": "codec",
-          "protocol": "mindform.codec.Codec",
-          "version": 1
-        }
-      ],
-      "requires": []
-    },
-    {
-      "cls": "mindform.codec.NativeCodec",
-      "config": [],
-      "id": "native",
       "kind": "codec",
       "provides": [
         {
@@ -334,7 +331,14 @@
           "version": 1
         }
       ],
-      "requires": []
+      "requires": [
+        {
+          "many": false,
+          "name": "context",
+          "optional": true,
+          "version": 1
+        }
+      ]
     },
     {
       "cls": "mindform.env.social.SocialEnv",
@@ -455,6 +459,11 @@
     "bindings": [
       {
         "instance": "design",
+        "interface": "context",
+        "to": "kernel"
+      },
+      {
+        "instance": "design",
         "interface": "kernel.design",
         "to": "kernel"
       },
@@ -534,6 +543,11 @@
         "to": [
           "llm"
         ]
+      },
+      {
+        "instance": "self",
+        "interface": "context",
+        "to": "kernel"
       },
       {
         "instance": "social",
@@ -634,6 +648,13 @@
           }
         ],
         "requires": [],
+        "segments": [
+          {
+            "description": "the open items on the project board (titles only)",
+            "name": "open",
+            "tier": "dynamic"
+          }
+        ],
         "streams": [
           {
             "description": "others changed the board",
@@ -747,8 +768,8 @@
       },
       {
         "actions": [],
-        "cls": "mindform.codec.NativeCodec",
-        "functor": "native",
+        "cls": "mindform.codec.MetaCodec",
+        "functor": "meta",
         "kind": "codec",
         "name": "codec",
         "provides": [
@@ -899,6 +920,11 @@
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
             "version": 1
+          },
+          {
+            "name": "context",
+            "protocol": "mindform.env.context.ContextService",
+            "version": 1
           }
         ],
         "requires": [],
@@ -937,14 +963,6 @@
                     "type": "string"
                   },
                   "type": "array"
-                },
-                "codec": {
-                  "enum": [
-                    "",
-                    "native",
-                    "meta"
-                  ],
-                  "type": "string"
                 },
                 "organizer": {
                   "type": "string"
@@ -1033,6 +1051,12 @@
             "many": false,
             "name": "kernel.design",
             "optional": false,
+            "version": 1
+          },
+          {
+            "many": false,
+            "name": "context",
+            "optional": true,
             "version": 1
           }
         ],
@@ -1396,10 +1420,17 @@
             "version": 1
           }
         ],
-        "requires": [],
+        "requires": [
+          {
+            "many": false,
+            "name": "context",
+            "optional": true,
+            "version": 1
+          }
+        ],
         "streams": [
           {
-            "description": "your environments or your design changed (applied at this wake)",
+            "description": "your modules or your design changed (applied at this wake)",
             "interactive": false,
             "modality": "text",
             "name": "changed",
@@ -2110,7 +2141,7 @@
     ]
   },
   "genome": {
-    "codec": "native",
+    "codec": "meta",
     "envs_added": [],
     "envs_removed": [],
     "reason": "",

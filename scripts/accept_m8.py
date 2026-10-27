@@ -16,8 +16,9 @@ Checks:
      agree on the member set and on every binding (Composite.resolve_plan vs the composition's bindings)
   3. a genome that adds `social` without `identity` is refused at propose time (design__propose and
      Genome.checked), before any functor is applied
-  4. hot-plug of the codec: commit `codec = "meta"`, replan(): the codec member is replaced, every other member
-     keeps its identity, the harness is rebound; one wake then goes out with the single `call` tool
+  4. hot-plug of a member: the operator changes one instance's arguments ([envs.instances.user]), replan(): that
+     member is replaced, every other member keeps its identity, the kernel too; one wake then goes out with the
+     single `call` tool (the meta codec is the only encoding since R2)
   5. functors are generative: the same functor applied twice gives two instances; a config with a second social
      instance composes, both socials bound to the same identity object
   6. `mindform modules <mind> --json` twice gives byte-identical output (and the in-process report); the text
@@ -48,7 +49,7 @@ import tomli_w
 from mindform.assembly import BUILTINS, KNOWN_ENVS, build_mind, make_backend
 from mindform.budget import Ledger
 from mindform.catalog import Args, Catalog, Functor
-from mindform.codec import META_TOOL, MetaCodec, NativeCodec
+from mindform.codec import META_TOOL
 from mindform.config import MindConfig
 from mindform.env.compose import Composite
 from mindform.genome import Genome, GenomeError
@@ -231,7 +232,7 @@ class Scenario:
         await mind.start()
         try:
             await self._check_refused_at_propose(mind, spy)
-            await self._check_codec_hotplug(mind)
+            await self._check_member_hotplug(mind)
         finally:
             await mind.stop()
 
@@ -261,34 +262,27 @@ class Scenario:
             f"{spy.applied}",
         )
 
-    async def _check_codec_hotplug(self, mind) -> None:
-        design = mind.env.get("design")
+    async def _check_member_hotplug(self, mind) -> None:
         before = {m.name: m for m in mind.composition.modules}
-        proposed = await design.act("propose", {"codec": "meta", "reason": "one call tool is cheaper"})
-        pid = re.search(r"proposal (p\d+)", proposed.content)
-        committed = await design.act("commit", {"proposal": pid.group(1) if pid else "?"})
-        unchanged_until_boundary = mind.composition.get("codec") is before["codec"]
+        cfg = self.lab.config_path.read_text(encoding="utf-8")
+        self.lab.config_path.write_text(cfg + '\n[envs.instances.user]\nfunctor = "user"\nowner_language = "English"\n')
+        unchanged_until_boundary = mind.composition.get("user") is before["user"]
         notes = await mind.replan()
         after = {m.name: m for m in mind.composition.modules}
-        replaced = isinstance(before["codec"], NativeCodec) and isinstance(after["codec"], MetaCodec)
-        kept = [n for n in before if n != "codec" and after.get(n) is before[n]]
-        rebound = mind.harness.bound["codec"] is after["codec"] and mind.harness.codec is after["codec"]
+        kept = [n for n in before if n != "user" and after.get(n) is before[n]]
         structure = (
             set(after) == set(before)
-            and replaced
+            and after["user"] is not before["user"]
             and len(kept) == len(before) - 1
-            and rebound
             and after["kernel"] is mind.kernel
-            and mind.genome.codec == "meta"
             and mind.plan()["codec"] == "meta"
         )
         self.check(
-            "4a codec hot-plug: one member replaced, the rest kept",
-            not proposed.is_error and not committed.is_error and unchanged_until_boundary and structure,
-            f"genome v{mind.genome.version}; notes {notes}; codec {type(before['codec']).__name__} -> "
-            f"{type(after['codec']).__name__}; members kept by identity: {len(kept)}/{len(before) - 1}",
+            "4a member hot-plug: one member replaced, the rest kept",
+            unchanged_until_boundary and structure,
+            f"notes {notes}; members kept by identity: {len(kept)}/{len(before) - 1}",
         )
-        # one wake over the new codec
+        # one wake over the meta codec
         mind.inbox.put(Perception("user", "message", "message", {"text": ASK_HELLO}, Trust.OWNER), wake=True)
         ep = await mind.wake(mind.inbox.drain("w-accept"))
         tools = last_tools(self.runs, self.lab.path.name)

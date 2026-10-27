@@ -46,3 +46,14 @@ def ledger(tmp_path) -> Ledger:
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "spec(id): the test covers the normative spec statement `id` (see spec/)")
+
+
+def stub_actions(req) -> list[str]:
+    """The qualified actions a request offers: the meta codec's stubs segment (the tool array is only `call`)."""
+    from mindform.llm.fake import offered
+
+    return sorted(w.replace("__", ".", 1) for w in offered(req))
+
+
+def stub_envs(req) -> set[str]:
+    return {q.partition(".")[0] for q in stub_actions(req)}

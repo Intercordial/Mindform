@@ -275,6 +275,10 @@ class Mind:
         self.ledger = ledger if ledger is not None else Ledger()
         self.history = History(home.history_dir)
         self.without = list(without or [])
+        if config.get("llm.tools") not in (None, "meta"):  # the native codec is gone (R2)
+            log.warning(
+                "%s: [llm] tools = %r is ignored: actions are always meta-encoded", self.name, config.get("llm.tools")
+            )
         apply_without(self.config, self.without)
         self.kernel = Kernel(self)
         self.status = "idle"
@@ -372,9 +376,8 @@ class Mind:
         return (genome if genome is not None else self.genome).effective_envs(config.envs, available)
 
     def codec_functor(self, genome: Genome | None = None) -> str:
-        """How actions are encoded on the wire: the genome's choice once it has one, else the operator's."""
-        g = genome if genome is not None else self.genome
-        return g.codec if g.version else str(self.config.get("llm.tools", "native"))
+        """How actions are encoded on the wire: the meta codec, the only one since R2."""
+        return "meta"
 
     def plan(self, genome: Genome | None = None) -> dict[str, str]:
         """Instance name -> functor id of every member the catalog builds (the kernel and pre-built members

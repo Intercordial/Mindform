@@ -249,8 +249,9 @@ class Scenario:
         finally:
             await mind.stop()
         modules = [m.name for m in mind.env.modules]
-        tools = self.journals["sora"].last_calls(1)[0]["tools"]
-        ok = "social" not in modules and not any(t.startswith("social__") for t in tools) and bool(reply)
+        last = self.journals["sora"].last_calls(1)[0]
+        stubs = next((s["content"] for s in last["segments"] if s["key"] == "actions"), "")
+        ok = "social" not in modules and "social." not in stubs and last["tools"] == ["call"] and bool(reply)
         self.check("4 unplugged communication", ok, f"modules {modules}; reply: {reply}")
 
 

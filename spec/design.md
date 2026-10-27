@@ -17,8 +17,8 @@ pins it so redesign stays reachable.
 - **[G-1]** The genome is a typed value: modules added (only from those the
   operator made available) and removed (never the pinned kernel modules time,
   user, self, design, nor the kernel's own `context` module), tunables
-  (declared by modules, with bounds), the action codec, and the organizer
-  policy. Values outside the kernel's bounds are rejected; operator changes
+  (declared by modules, with bounds), and the organizer policy (the action
+  codec is always meta and not part of the design). Values outside the kernel's bounds are rejected; operator changes
   to the module lists still take effect under an existing genome.
 - **[G-2]** A design change is proposed, type-checked and dry-run (the new
   module set is composed without starting it and a context is rendered

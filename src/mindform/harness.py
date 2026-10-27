@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from mindform.budget import BudgetExceeded, Ledger
-from mindform.codec import Call, Codec, CodecError, NativeCodec, Outcome, apply_codec
+from mindform.codec import Call, Codec, CodecError, MetaCodec, Outcome, apply_codec
 from mindform.env.base import WIRE_SEP, ActionResult, from_wire
 from mindform.env.compose import EMPTY, Composite
 from mindform.history import ActionRecord
@@ -77,8 +77,8 @@ FAILED_STEPS = 6  # this many steps in a row in which every tool result is an er
 
 
 def tool_specs(env: Composite) -> list[ToolSpec]:
-    """Native tools in deterministic (sorted) order, so the cached prefix stays stable."""
-    return NativeCodec().tools(env)
+    """The tool array of a mind: the meta codec's one constant tool."""
+    return MetaCodec().tools(env)
 
 
 @dataclass
@@ -130,7 +130,8 @@ async def run_wake(
     """Run one activation. Pass `out` to keep partial progress if this coroutine is cancelled or raises.
 
     With `env`, `tools` default to `codec.tools(env)`, `act` to `env.act`, and calls are type-checked against the
-    env's action schemas. Without it (native only), the schemas come from `tools`. `codec` defaults to native.
+    env's action schemas. Without it, `tools` and `act` must be given and calls are not type-checked here.
+    `codec` defaults to meta.
 
     Ends when the model stops calling tools, or (checked in this order) on the global budget, this activation's
     `budget_usd` (before every call after the first), the repetition and consecutive-failure guards, when
@@ -141,15 +142,13 @@ async def run_wake(
     out.model = backend.label
     prefix = list(prefix or [])
     out.turns.extend(first or [])
-    codec = codec if codec is not None else NativeCodec()
+    codec = codec if codec is not None else MetaCodec()
     if env is not None:
         tools = tools if tools is not None else codec.tools(env)
         act = act if act is not None else env.act
         schemas = {q: spec.params for q, (_, spec) in env.actions().items()}
-    elif codec.encoding == "native":
-        schemas = {from_wire(t.name): t.input_schema for t in tools or []}
-    else:
-        raise ValueError(f"the {codec.encoding} codec needs `env` (the action signatures)")
+    else:  # no environment (a backend-level run): calls are not type-checked here, `act` reports unknown ones
+        schemas = {}
     if tools is None:
         raise ValueError("run_wake needs `tools` or `env`")
 

@@ -240,5 +240,6 @@ async def test_every_llm_call_is_journaled_with_segments_and_tools(home, journal
     assert len(calls) == 2  # tool call step + final step
     first = calls[0]
     assert first["segments"][0]["key"] == "constitution"
-    assert "user__say" in first["tools"] and "time__set_alarm" in first["tools"]
-    assert first["tools"] == sorted(first["tools"])
+    assert first["tools"] == ["call"]  # the meta codec: one constant tool; the actions are in the stubs segment
+    stubs = next(s for s in first["segments"] if s["key"] == "actions")["content"]
+    assert "user.say(" in stubs and "time.set_alarm(" in stubs

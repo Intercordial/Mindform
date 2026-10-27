@@ -68,7 +68,7 @@ def test_report_is_deterministic_and_complete(home):
     by_name = {i["name"]: i for i in comp["instances"]}
     assert by_name["social_b"]["functor"] == "social" and by_name["social"]["functor"] == "social"
     assert by_name["kernel"]["functor"] == "kernel" and by_name["kernel"]["kind"] == "kernel"
-    assert by_name["llm"]["functor"] == "fake" and by_name["codec"]["functor"] == "native"
+    assert by_name["llm"]["functor"] == "fake" and by_name["codec"]["functor"] == "meta"
     assert {by_name[n]["kind"] for n in KERNEL} == set(KERNEL)
     assert {a["name"] for a in by_name["world"]["actions"]} >= {"say", "emote"}
     assert {s["name"] for s in by_name["voice"]["streams"]} and by_name["time"]["tunables"]
@@ -82,7 +82,7 @@ def test_report_is_deterministic_and_complete(home):
     harness = next(f for f in data["catalog"] if f["id"] == "harness")
     assert {r["name"] for r in harness["requires"]} >= {"kernel.services", "organizer", "codec", "router", "env"}
     assert data["genome"] == {
-        "version": 0, "codec": "native", "envs_added": [], "envs_removed": [], "tunables": {}, "reason": ""
+        "version": 0, "codec": "meta", "envs_added": [], "envs_removed": [], "tunables": {}, "reason": ""
     }  # fmt: skip
     assert '"ts":' not in first and '"id": "p-' not in first  # no timestamps, no perception ids
 

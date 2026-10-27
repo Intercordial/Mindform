@@ -3,8 +3,8 @@
 A mind is its kernel applied to its genome. This module is parameterized by the
 mind's kernel (`requires = kernel.design`: the `KernelDesign` interface is its
 whole power, [S-5]) and lets the mind change its own genome: which environments it
-has (from what the operator made available), bounded tunables, the action
-encoding (codec) and its context organizer policy.
+has (from what the operator made available), bounded tunables and its context
+organizer policy.
 
     show      the current genome, what can change, and the version history
     propose   type-check a change and dry-run it: compose the new environment
@@ -30,14 +30,13 @@ from typing import Any
 from mindform.env.base import ActionError, ActionSpec, Env, Requirement, schema
 from mindform.env.compose import CompositionError
 from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
-from mindform.genome import CODECS, PINNED, Genome, GenomeError
+from mindform.genome import PINNED, Genome, GenomeError
 from mindform.kernel import KernelDesign
 from mindform.module import Module
 from mindform.organizer import PolicyError
 from mindform.perception import Trust
 
 MAX_COMMITS_PER_DAY = 12
-NATIVE_STRICT_TOOLS = 20  # beyond this, native tools are sent non-strict (see llm/anthropic.py)
 CHARS_PER_TOKEN = 2.5  # rough, for mixed Chinese/English context
 
 
@@ -94,7 +93,6 @@ class DesignEnv(Env):
                             "type": "array",
                             "items": schema({"key": {"type": "string"}, "value": {"type": "number"}}),
                         },
-                        "codec": {"type": "string", "enum": ["", *CODECS]},
                         "organizer": {"type": "string"},
                         "reason": {"type": "string"},
                     },
@@ -119,9 +117,9 @@ class DesignEnv(Env):
     def instructions(self) -> str:
         return (
             "You can redesign yourself. Your design (genome) is which environments you have (from those your "
-            "owner made available), a few bounded tunables, how your actions are encoded (codec: 'native' tools "
-            "or one 'meta' call tool), and your organizer policy. design__propose checks a change and dry-runs "
-            "it; design__commit adopts it from your next wake; design__rollback returns to an earlier version. "
+            "owner made available), a few bounded tunables and your organizer policy. design.propose checks a "
+            "change and dry-runs it; design.commit adopts it from your next wake; design.rollback returns to an "
+            "earlier version. "
             f"{', '.join(PINNED)} are your kernel and always stay. Change yourself deliberately, one thing at a "
             "time, with a reason; your owner can see every version."
         )
@@ -131,7 +129,7 @@ class DesignEnv(Env):
         if not g.version and not self.proposals:
             return None
         open_ = f"; open proposals: {', '.join(self.proposals)}" if self.proposals else ""
-        return f"Design version {g.version or 'initial'} (codec {g.codec}){open_}."
+        return f"Design version {g.version or 'initial'}{open_}."
 
     # ---- helpers -----------------------------------------------------------------------
     def _kernel_lists(self) -> tuple[list[str], list[str]]:
@@ -169,20 +167,13 @@ class DesignEnv(Env):
             f"environments: {', '.join(dr.envs)}"
             + (f" (adding {', '.join(dr.added)})" if dr.added else "")
             + (f" (removing {', '.join(dr.removed)})" if dr.removed else ""),
-            f"actions: {tools_now} -> {tools_new}"
-            + (
-                " (above 20 native tools lose strict type-checking by the provider; the meta codec avoids that)"
-                if genome.codec == "native" and tools_new > NATIVE_STRICT_TOOLS
-                else ""
-            ),  # fmt: skip
+            f"actions: {tools_now} -> {tools_new}",
             f"context: ~{t0 / CHARS_PER_TOKEN:.0f} -> ~{t1 / CHARS_PER_TOKEN:.0f} tokens "
             f"(stable part ~{s0 / CHARS_PER_TOKEN:.0f} -> ~{s1 / CHARS_PER_TOKEN:.0f})",
         ]
         if genome.tunables:
             lines.append("tunables: " + ", ".join(f"{key} = {v}" for key, v in sorted(genome.tunables.items())))
-        if genome.codec != k.genome.codec:
-            lines.append(f"codec: {k.genome.codec} -> {genome.codec}")
-        if dr.added or dr.removed or genome.codec != k.genome.codec:
+        if dr.added or dr.removed:
             lines.append("cache: your cached context is rebuilt once after this change")
         if dr.unavailable:
             lines.append(f"not available in this run (will be skipped): {', '.join(dr.unavailable)}")
@@ -199,7 +190,7 @@ class DesignEnv(Env):
         addable = [e for e in [*enabled, *available] if e not in have]
         tunables = k.bounds()
         lines = [
-            f"version: {g.version or 'initial (the operator design)'}; codec: {g.codec}",
+            f"version: {g.version or 'initial (the operator design)'}",
             f"environments now: {', '.join(have)}",
             f"you may add: {', '.join(dict.fromkeys(addable)) or 'nothing'}; "
             f"you may remove: {', '.join(n for n in have if n not in PINNED) or 'nothing'}",
@@ -246,7 +237,6 @@ class DesignEnv(Env):
             envs_added=tuple(added),
             envs_removed=tuple(removed),
             tunables=tunables,
-            codec=args.get("codec") or g.codec,
             reason=reason,
         )
         organizer = args.get("organizer") or None

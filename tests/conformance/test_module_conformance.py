@@ -14,7 +14,7 @@ import mindform.env as env_pkg
 from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Args, Catalog, Functor, Services
 from mindform.clock import Clock
-from mindform.codec import MetaCodec, NativeCodec
+from mindform.codec import MetaCodec
 from mindform.config import MindConfig
 from mindform.env.base import ENV, ActionSpec, Env, Interface, Requirement, schema
 from mindform.env.compose import Composite, CompositionError
@@ -30,6 +30,7 @@ from mindform.module import Requirement as Req
 from mindform.perception import Perception, StreamSpec, Trust
 from mindform.report import report_mind, to_json
 from mindform.world import World
+from tests.conftest import stub_envs
 from tests.test_kernel import StubKernel, make, set_envs
 
 # ---- a small module language for the tests ------------------------------------------------------------
@@ -322,29 +323,27 @@ def test_the_static_check_finds_name_conflicts_missing_ambiguous_and_cycles():
 
 
 @pytest.mark.spec("S-7")
-async def test_a_codec_change_replaces_one_member_and_never_the_kernel(home, journal, ledger):
+async def test_a_changed_argument_replaces_one_member_and_never_the_kernel(home, journal, ledger):
     set_envs(home, ["time", "user", "self", "design"], ["board"])
     mind, _ = make(home, journal, ledger)
     await mind.start()
     try:
         before = {m.name: m for m in mind.composition.modules}
-        design = before["design"]
-        assert isinstance(before["codec"], NativeCodec)
-        await design.act("propose", {"codec": "meta", "reason": "one tool"})
-        await design.act("commit", {"proposal": "p1"})
-        assert mind.composition.get("codec") is before["codec"]  # nothing changes until the wake boundary
+        assert isinstance(before["codec"], MetaCodec)
+        cfg = home.config_path.read_text(encoding="utf-8")
+        home.config_path.write_text(cfg + '\n[envs.instances.user]\nfunctor = "user"\nowner_language = "English"\n')
+        assert mind.composition.get("user") is before["user"]  # nothing changes until the wake boundary
         await mind.replan()
         after = {m.name: m for m in mind.composition.modules}
         assert set(after) == set(before)
-        assert isinstance(after["codec"], MetaCodec) and after["codec"] is not before["codec"]
-        assert all(after[n] is before[n] for n in before if n != "codec")  # exactly one member replaced
-        assert mind.harness.bound["codec"] is after["codec"]  # the dependents are rebound to it
+        assert after["user"] is not before["user"]
+        assert all(after[n] is before[n] for n in before if n != "user")  # exactly one member replaced
+        assert mind.organizer.bound["env"] == mind.composition.envs()  # the dependents are rebound to it
         # an environment change at the next boundary: the kernel still keeps its identity
         set_envs(home, ["time", "user", "self", "design", "board"], ["board"])
         await mind.replan()
         assert mind.composition.get("board") is not None
         assert mind.composition.get("kernel") is mind.kernel is before["kernel"]
-        assert mind.composition.get("codec") is after["codec"]
     finally:
         await mind.stop()
 
@@ -384,7 +383,7 @@ async def test_a_refused_change_leaves_every_member_and_binding_as_it_was(home, 
         mind.inbox.put(Perception("user", "message", "message", {"text": "hi"}, Trust.OWNER), wake=True)
         ep = await mind.wake(mind.inbox.drain("w1"))
         assert ep.error is None
-        assert {t.name.split("__")[0] for t in be.requests[-1].tools} == {"design", "self", "time", "user"}
+        assert stub_envs(be.requests[-1]) == {"design", "self", "time", "user"}
         assert await mind.replan() == []  # not retried until something changes
     finally:
         await mind.stop()

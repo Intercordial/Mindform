@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,13 +38,17 @@ from mindform.module import Module
 @dataclass
 class FakeReply:
     text: str = ""
-    calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)  # (wire name, args)
+    # (action, args): "env.action" or "env__action", each sent as one `call(code)` tool use of the meta codec;
+    # with `wire=True` the names are sent as given (to script a model that calls a tool that does not exist)
+    calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    wire: bool = False
     thinking: str = ""  # the (summarized) thinking of this reply
     cost_usd: float = 0.0  # reported cost (never recorded in the ledger: the fake is not a real backend)
     delay_s: float = 0.0  # asyncio.sleep before replying (lets tests act while the "model" thinks)
 
 
 Policy = Callable[[LLMRequest], FakeReply]
+_STUB = re.compile(r"^([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\(", re.M)
 
 
 def _segment(s: Any) -> dict[str, Any]:
@@ -112,7 +117,7 @@ class FakeBackend(Module):
         reply = self.policy(req)
         if reply.delay_s:
             await asyncio.sleep(reply.delay_s)
-        calls = [ToolCall(id=f"call_{next(self._ids)}", name=n, args=a) for n, a in reply.calls]
+        calls = [ToolCall(id=f"call_{next(self._ids)}", name=n, args=a) for n, a in _encode(reply)]
         wire = render_neutral(req)
         flat = _flat(wire)
         common = 0
@@ -150,3 +155,27 @@ class ScriptedBackend(FakeBackend):
     def __init__(self, replies: list[FakeReply], name: str = "fake") -> None:
         it = iter(replies)
         super().__init__(lambda req: next(it, FakeReply()), name=name)
+
+
+def offered(req: LLMRequest) -> set[str]:
+    """The actions a request offers, as `env__action` names: read from the meta codec's stubs segment (the tool
+    array itself is only `call`). For scripted policies that act only when an action is there."""
+    seg = next((s for s in req.segments if s.key == "actions"), None)
+    return set() if seg is None else {f"{e}__{a}" for e, a in _STUB.findall(seg.content)}
+
+
+def _encode(reply: FakeReply) -> list[tuple[str, dict[str, Any]]]:
+    """The scripted calls as the meta codec's tool uses: one `call(code)` per scripted call (so each is checked and
+    run on its own, as separate tool uses of a real model would be)."""
+    if reply.wire:
+        return list(reply.calls)
+    from mindform.codec import META_TOOL, Call, MetaCodec  # here: the codec imports the module system
+
+    out = []
+    for name, args in reply.calls:
+        if name == META_TOOL:
+            out.append((name, args))
+            continue
+        qualified = name.replace("__", ".", 1) if "." not in name else name
+        out.append((META_TOOL, {"code": MetaCodec().encode([Call(qualified, dict(args))])}))
+    return out

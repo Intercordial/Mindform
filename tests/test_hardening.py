@@ -125,7 +125,7 @@ async def test_truncated_or_invalid_tool_calls_are_not_executed(journal):
     )
     assert ran == [] and out.actions[0].is_error and "cut off" in out.actions[0].result
     be2 = FakeBackend(
-        lambda req: FakeReply() if not req.first_step else FakeReply(calls=[("t__go", {"__invalid_json__": "{"})])
+        lambda req: FakeReply() if not req.first_step else FakeReply(calls=[("call", {"__invalid_json__": "{"})])
     )
     out2 = await run_wake(
         backend=be2,
