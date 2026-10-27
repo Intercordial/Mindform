@@ -60,7 +60,7 @@
 
 - M0–M5 的报告在 `docs/reports/`，总结在 `docs/reports/FINAL.md`。
 - M6 报告在 `docs/reports/M6.md`：春庭、主动性、表现力、热插拔、deep embedding 与 Redesign 函子、Claude Code 环境。真实验收 7/7。
-- 成本设置：对话用 Sonnet 5.5（不开 fast mode），后台用 Haiku 5.5。
+- 成本设置：对话用 Sonnet 5.5（不开 fast mode，effort medium），后台（心跳等）也用 Sonnet 5.5，effort high（2026-10-27 起，之前是 Haiku 5.5 low）。
 
 ## 需要用户做的
 

@@ -466,3 +466,10 @@
 - 理由：R2 之后设计是一个定义程序而不是差异表，报告只能如实给出计划；黄金集对照的是真内核的类型，内核接口变了文件就必须跟着变；报告不该有副作用（回退版本由运行中的心智体自己写）。
 - 改回：`report.definition_history` 一处；网页 `report.ts` 的 `definition()` / `definitions` 规范化；`Designer.stage` 可内联回 `version`。
 - 没有改的：main 的 `spec/module.md` 内核成员表仍写 `kernel.design v1 (KernelDesign)` 与 "design 环境 requires `kernel.design`"（第 37、43、51–54 行），而 [S-5] 与内核代码已是 `mind`；这是 main 自己的遗留，不属于这次合并。
+
+## 2026-10-27 心跳改用 Sonnet 5.5、effort high
+- 选择：demo 配置的后台路由（心跳、闹钟、伙伴消息等，凡不是主人对话触发的唤醒）从 Haiku 5.5 low 改为 Sonnet 5.5 high；后台每次唤醒的花费上限默认从 $0.1 提到 $0.5。现有三个心智体的 `var/minds/*/mind.toml` 同步修改（备份在 `mind.toml.bak-haiku`）。
+- 理由：用户的要求。日志显示，Haiku 在 low effort 下几乎每次心跳都判断"没有什么在叫我"然后休息，提示"你有精力"时也一样；希望更强的模型和更深的思考能让她们主动做事。上限不提高的话，Sonnet high 的心跳走几步就会被截断。
+- 代价：粗算每次心跳 $0.02–0.05，三人常驻每小时约 $0.4–0.9，一直开着一天约 $10–20；到总上限（$50）时自动暂停。
+- 改回：`mind.default.toml` 的 `[llm.profiles.demo] background` 和 `[llm.params.background] effort`，以及 `harness.ACTIVATION_BUDGET_USD`；现有心智体用备份覆盖。
+

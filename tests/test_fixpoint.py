@@ -130,7 +130,7 @@ async def test_the_harness_caps_may_only_be_lowered(home, journal, ledger):
         assert not (await act(mind, "commit", proposal="p1")).is_error  # refused proposals take no number
         await mind.replan()
         assert mind.harness.activation_budget("interactive") == 0.25
-        assert mind.harness.activation_budget("background") == 0.1  # the operator's
+        assert mind.harness.activation_budget("background") == 0.5  # the operator's
     finally:
         await mind.stop()
 

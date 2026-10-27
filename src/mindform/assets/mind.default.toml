@@ -24,7 +24,7 @@ profile = "dev"
 [llm.activation_budget_usd]
 interactive = 1.0
 voice = 0.5
-background = 0.1
+background = 0.5
 
 [llm.profiles.test]
 interactive = "fake"
@@ -36,7 +36,7 @@ background = "deepseek:deepseek-flash"
 
 [llm.profiles.demo]
 interactive = "anthropic:claude-sonnet-5-5"
-background = "anthropic:claude-haiku-5-5"
+background = "anthropic:claude-sonnet-5-5"  # heartbeats too: Sonnet at high effort (see llm.params.background)
 
 [llm.profiles.accept]
 interactive = "anthropic:claude-sonnet-5-5"
@@ -54,6 +54,6 @@ max_tokens = 4000
 thinking_display = "summarized"
 
 [llm.params.background]
-effort = "low"
+effort = "high"
 max_tokens = 16000
 thinking_display = "summarized"
