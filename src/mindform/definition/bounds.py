@@ -40,6 +40,7 @@ class Bounds:
     route_params: dict[str, dict[str, ParamSpec]] = field(default_factory=dict)  # param route -> settable keys
     kernel_kinds: frozenset[str] = frozenset({"organizer", "harness", "llm"})
     unavailable: frozenset[str] = frozenset()  # functors that yield nothing in this run (e.g. no world)
+    pinned: tuple[str, ...] = PINNED  # of these, the ones the operator's design has (design may be absent)
 
     def limit(self, functor: str) -> int:
         if functor in self.limits:
@@ -78,7 +79,7 @@ def check_bounds(plan: Plan, b: Bounds, *, strict: bool) -> tuple[Plan, list[str
 
     members = dict(plan.members)
     # pinned members: by name and functor (structural: an error in both modes)
-    for name in PINNED:
+    for name in b.pinned:
         m = members.get(name)
         if m is None or m.functor != name:
             what = "missing" if m is None else f"bound to the functor {m.functor!r}"
@@ -93,7 +94,7 @@ def check_bounds(plan: Plan, b: Bounds, *, strict: bool) -> tuple[Plan, list[str
             notes.append(f"{name} is not available in this run (skipped)")
             drop.add(name)
             continue
-        if m.functor not in b.functors and name not in PINNED:
+        if m.functor not in b.functors and name not in b.pinned:
             violation(f"{name}: the functor {m.functor!r} is not available to you (available: {_list(b.functors)})")
             drop.add(name)
             continue
@@ -171,7 +172,7 @@ def check_bounds(plan: Plan, b: Bounds, *, strict: bool) -> tuple[Plan, list[str
                 changed = True
     kept_members = {n: m for n, m in members.items() if n not in drop}
     for name in drop:
-        if name in PINNED:
+        if name in b.pinned:
             raise DefinitionError(f"{name!r} is part of your kernel and cannot be left out")
     return Plan(kept_members, routes, params, plan.warnings), notes
 

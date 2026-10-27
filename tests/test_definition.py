@@ -31,6 +31,7 @@ ROWS = [
     ),
     ("meta", "codec", (), [("codec", 1)]),
     ("anthropic", "llm", (), [("llm", 1)]),
+    ("fake", "llm", (), [("llm", 1)]),
     ("router", "router", (Requirement("llm", 1, many=True),), [("router", 1)]),
     (
         "harness",
@@ -289,9 +290,8 @@ def test_two_programs_with_the_same_plan_are_the_same_design():
     [
         (
             'def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[design(me, name="d2")])',
-            "exactly one design(me)",
+            "at most one design(me)",
         ),
-        ('def mind(me: Self) -> Mind:\n    return extend(operator(me), remove=["design"])', "found: none"),
         ("def mind(me: Self) -> Mind:\n    return extend(me, add=[library()])", "expected Mind, got Self"),
         (
             "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[design(operator(me), name='d2')])",
@@ -489,3 +489,34 @@ def test_lenient_bounds_skip_what_this_run_lacks():
         bound, Bounds(**{**nowhere.__dict__, "functors": nowhere.functors | {"xirang"}}), strict=False
     )
     assert "xirang" not in p3.envs() and any("bound to i2" in n for n in notes3)
+
+
+def test_without_design_the_fixed_point_is_trivial_but_removing_a_pinned_design_is_refused():
+    p = plan('def mind(me: Self) -> Mind:\n    return extend(operator(me), remove=["design"])')
+    assert "design" not in p.envs()  # well-formed; the bounds decide whether design may go
+    with pytest.raises(DefinitionError, match="'design' is part of your kernel"):
+        check_bounds(p, B, strict=True)
+    without = Bounds(**{**B.__dict__, "pinned": ("time", "user", "self")})  # an operator that gave no design
+    assert check_bounds(p, without, strict=True)[0].envs() == p.envs()
+
+
+@pytest.mark.spec("D-9")
+def test_the_operator_design_is_a_program_of_the_configuration():
+    from mindform.definition.operator import operator_source
+
+    src = operator_source(
+        ["time", "user", "self", "identity", "social", "social_b", "design"],
+        lambda n: "social" if n == "social_b" else n,
+        {"interactive": "anthropic:claude-sonnet-5-5", "background": "anthropic:claude-haiku-5-5"},
+        binds={("social_b", "identity"): "identity"},
+    )
+    assert "social(name='social_b')" in src and "design(me)" in src
+    assert "bind={'social_b.identity': 'identity'}" in src
+    own = check(parse(src), G)
+    p = evaluate(own, G, operator_from(own, G))
+    assert p.envs() == ["design", "identity", "self", "social", "social_b", "time", "user"]
+    assert p.members["social_b"].binds == {"identity": "identity"}
+    assert p.routes == {"interactive": "llm_interactive", "background": "llm_background"}
+    shared = operator_source(["time", "user", "self"], str, {"interactive": "fake", "background": "fake"})
+    q = evaluate(check(parse(shared), G), G)
+    assert q.routes == {"interactive": "llm", "background": "llm"} and q.members["llm"].functor == "fake"

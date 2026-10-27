@@ -366,9 +366,8 @@ def build_plan(m: MindV, warnings: list[str] | None = None) -> Plan:
             why = f": {', '.join(users)} depends on it" if users else " (it is added again)"
             raise fail(f"cannot remove {name!r}{why}", at)
     selfs = [names[id(n)] for n in order if any(d is ME for _, d in n.deps)]
-    if len(selfs) != 1:
-        where = ", ".join(selfs) or "none"
-        raise fail(f"a mind has exactly one design(me), the fixed point (found: {where})", m.pos)
+    if len(selfs) > 1:  # none: a mind its operator gave no design environment (the fixed point is trivial)
+        raise fail(f"a mind has at most one design(me), the fixed point (found: {', '.join(selfs)})", m.pos)
     members: dict[str, Member] = {}
     for name in sorted(by_name):
         n = by_name[name]

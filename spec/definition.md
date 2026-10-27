@@ -61,8 +61,10 @@ organizer policy).
   description of what a mind is made of (`compose`, `extend`, `operator`).
   `Self` may only be passed on — to `design` (the fixed point), to `operator`
   and to defs whose parameter is `Self` — and never returned, listed, stored
-  in a dictionary or extended. A mind has exactly one member bound to `me`,
-  the design environment; a design that has none or two is refused.
+  in a dictionary or extended. A mind has at most one member bound to `me`,
+  the design environment (none only when its operator gave it no design
+  environment: then the fixed point is trivial and the mind cannot redesign
+  itself); a design with two is refused.
 - **[D-8]** A design stays within the operator's bounds: environment functors
   only from the instances the operator listed (`envs.enabled ∪ envs.available`),
   at most a set number of instances per functor (one by default); an
@@ -81,3 +83,11 @@ organizer policy).
   configured model used instead); the stored version is unchanged. A design
   that no longer has its pinned members is an error and is rolled back
   ([G-4]).
+- **[D-9]** `operator(me)` is the operator's current configuration as a
+  program: the enabled instances in order (an instance whose name is not its
+  functor is written `functor(name=...)`, `design` takes `me`), the organizer,
+  the harness, and the routes' backends (one instance per distinct backend
+  spec); the operator's explicit bindings as `extend(..., bind=...)`. What the
+  operator fixes for an instance is applied when it is built, not written in
+  the program. A definition that refers to `operator(me)` follows the
+  operator's changes at the next wake boundary.
