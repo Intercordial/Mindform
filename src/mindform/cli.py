@@ -12,6 +12,7 @@ import secrets
 import signal
 import sys
 import textwrap
+import time
 
 from mindform.budget import Ledger
 from mindform.journal import Journal
@@ -108,12 +109,19 @@ def cmd_up(a: argparse.Namespace) -> int:
         world_host=a.host,
         world_token=token,
         world_allowed_hosts=tuple(allowed),
+        registry_port=a.registry_port,
+        plot_port=a.plot_port,
+        xirang_public=a.xirang_public,
     )
     where = ""
     if not a.no_world:
-        where = f"; the studio is at http://{a.host}:{a.world_port}/" + ("" if local else f"?token={token}")
+        where = f"; the owner's window is at http://{a.host}:{a.world_port}/" + ("" if local else f"?token={token}")
         for name in allowed:
             where += f"; via your proxy: https://{name}/?token={token}"
+        bind = a.host if a.xirang_public else "127.0.0.1"
+        bind = f"[{bind}]" if ":" in bind else bind
+        where += (f"; Xirang: registry ws://{bind}:{a.registry_port}/registry, "
+                  f"plots ws://{bind}:{a.plot_port}/xirang")  # fmt: skip
     print(
         f"starting {', '.join(a.names)} with a relay on port {a.relay_port}{where}"
         + (f"; you are chatting with {a.chat} here" if a.chat else "")
@@ -196,10 +204,93 @@ def cmd_cost(a: argparse.Namespace) -> int:
     return 0
 
 
+def _read_log(path) -> list[dict]:
+    """The registry log's entries (an incomplete last line, a crash in the middle of a write, is left out)."""
+    entries = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for n, line in enumerate(lines, 1):
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            if n < len(lines):
+                raise SystemExit(f"{path}:{n}: the log is damaged") from None
+    return entries
+
+
+def _key_names(genesis) -> dict[str, str]:
+    """Names of the keys a local house knows: the owner (steward), the prober, the minds."""
+    from mindform.identity import directory_from_minds
+    from mindform.paths import minds_dir
+
+    names = {key: name for name, key in directory_from_minds(minds_dir()).items()}
+    names[genesis.steward] = "owner (steward)"
+    names[genesis.prober] = "prober"
+    return names
+
+
+def cmd_xirang(a: argparse.Namespace) -> int:
+    """Read-only views of the local Xirang deployment (var/xirang): the plots, or the registry log."""
+    from datetime import datetime
+
+    from mindform.identity import fingerprint
+    from mindform.xirang.geometry import plot_key
+    from mindform.xirang.registry import Genesis, RegistryState
+
+    root = var_dir() / "xirang"
+    try:
+        genesis = Genesis.parse(json.loads((root / "genesis.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError) as e:
+        print(f"no Xirang deployment in {root} ({e}); `mindform up` creates one", file=sys.stderr)
+        return 1
+    entries = _read_log(root / "registry" / "log.jsonl")
+    names = _key_names(genesis)
+
+    def who(key) -> str:
+        return names.get(key) or fingerprint(key)[:8] if isinstance(key, str) else "-"
+
+    def when(t: int) -> str:
+        return datetime.fromtimestamp(t).isoformat(sep=" ", timespec="seconds")
+
+    if a.xcmd == "log":
+        for e in entries[-a.n :] if a.n > 0 else []:
+            r = e["record"]
+            what = []
+            for f in ("plot", "endpoint", "to", "agent", "doc", "version", "target", "reason", "snapshot"):
+                if f in r and r[f] is not None:
+                    v = r[f]
+                    v = plot_key(v) if f == "plot" else who(v) if f in ("to", "agent") else v
+                    what.append(f"{f}={json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else v}")
+            print(f"{e['height']:>6}  {when(e['time'])}  {r['type']:<9}  {who(r['signer']):<16}  {' '.join(what)}")
+        print(f"world {genesis.world} · height {len(entries)}")
+        return 0
+    try:
+        state = RegistryState.replay(genesis, entries)
+    except ValueError as e:
+        print(f"the registry log does not replay: {e}", file=sys.stderr)
+        return 1
+    now = int(time.time())
+    print(f"world {genesis.world} · height {state.height} · genesis {when(genesis.time)}")
+    print(f"{'plot':<10}  {'status':<11}  {'holder':<16}  endpoint / notes")
+    for plot in sorted(state.plots, key=lambda p: (p[1], p[0])):
+        view = state.view(plot, now) or {}
+        notes = [view.get("endpoint") or ""]
+        if view.get("offer"):
+            notes.append(f"offered to {who(view['offer']['to'])} until {when(view['offer']['until'])}")
+        if view.get("grace_until"):
+            notes.append(f"grace until {when(view['grace_until'])}")
+        if view.get("suspended"):
+            notes.append(f"suspended ({view['suspended']})")
+        print(f"{plot_key(plot):<10}  {view.get('status', '?'):<11}  {who(view.get('holder')):<16}  "
+              f"{'  '.join(n for n in notes if n)}")  # fmt: skip
+    return 0
+
+
 def cmd_modules(a: argparse.Namespace) -> int:
     """The composition report ([S-8]) of a mind that is not running: built from its config and genome."""
-    from mindform.report import plan_mind, render_text, to_json
-    from mindform.world import World
+    from mindform.report import plan_mind, render_text, to_json, xirang_standin
 
     home = MindHome.named(a.name)
     if not home.exists():
@@ -207,10 +298,10 @@ def cmd_modules(a: argparse.Namespace) -> int:
         return 1
     log = logging.getLogger("mindform")
     level = log.level
-    log.setLevel(logging.ERROR)  # the plan's notes (no shared world) are not output
+    log.setLevel(logging.ERROR)  # the plan's notes (no Xirang deployment) are not output
     try:
-        world = None if a.no_world else World.load()  # the studio layout, unstarted: the world environments compose
-        data = plan_mind(home, profile=a.profile, world=world)
+        xirang = None if a.no_world else xirang_standin()  # nothing connects: the Xirang environments compose
+        data = plan_mind(home, profile=a.profile, xirang=xirang)
     finally:
         log.setLevel(level)
     sys.stdout.write(to_json(data) if a.json else render_text(data))
@@ -255,9 +346,16 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--profile", help="llm profile (test, dev, demo, accept)")
     u.add_argument("--relay-port", type=int, default=8771)
     u.add_argument("--heartbeat", type=float, help="override heartbeat seconds")
-    u.add_argument("--world-port", type=int, default=8770, help="port of the 3D studio web view")
+    u.add_argument("--world-port", type=int, default=8770, help="port of the owner's window (the 3D web view)")
     u.add_argument("--host", default="127.0.0.1", help="bind address of the web view (default: localhost only)")
-    u.add_argument("--no-world", action="store_true", help="run without the shared 3D studio")
+    u.add_argument("--no-world", action="store_true", help="run without Xirang and the owner's window")
+    u.add_argument("--registry-port", type=int, default=8772, help="port of the local Xirang registry node")
+    u.add_argument("--plot-port", type=int, default=8773, help="port of the house's plot server")
+    u.add_argument(
+        "--xirang-public",
+        action="store_true",
+        help="bind the registry node and the plot server to --host too (default: 127.0.0.1 only)",
+    )
     u.add_argument(
         "--allow-host",
         action="append",
@@ -285,9 +383,16 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("modules", help="show a mind's composition: instances, bindings, functors, genome")
     m.add_argument("name")
     m.add_argument("--json", action="store_true", help="the deterministic JSON report (also at /modules.json)")
-    m.add_argument("--no-world", action="store_true", help="the composition of `mindform run` (no shared studio)")
+    m.add_argument("--no-world", action="store_true", help="the composition of `mindform run` (no Xirang)")
     m.add_argument("--profile", help="llm profile (test, dev, demo, accept): picks the backend members")
     m.set_defaults(fn=cmd_modules)
+
+    x = sub.add_parser("xirang", help="read-only views of the local Xirang deployment (var/xirang)")
+    xs = x.add_subparsers(dest="xcmd", required=True)
+    xs.add_parser("plots", help="the plots in the registry: status, holder, endpoint")
+    xl = xs.add_parser("log", help="the last entries of the registry log")
+    xl.add_argument("-n", type=int, default=20, help="how many entries (default 20)")
+    x.set_defaults(fn=cmd_xirang)
 
     e = sub.add_parser("episodes", help="show recent wakes of a mind")
     e.add_argument("name")

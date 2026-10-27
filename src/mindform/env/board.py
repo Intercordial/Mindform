@@ -97,7 +97,7 @@ class BoardEnv(Env):
         return (
             "The project board is shared by everyone in the house (your partners and your owner can read it). "
             "Use it for things that take more than one wake: ideas, projects you work on together, plans. "
-            "board__add a new idea, board__update it to 'doing' when you take it up, add short progress notes, "
+            "board.add a new idea, board.update it to 'doing' when you take it up, add short progress notes, "
             "and mark it 'done' (or 'dropped') at the end. Changes by others arrive as board.changes."
         )
 
@@ -123,7 +123,7 @@ class BoardEnv(Env):
         items.sort(key=lambda i: (i["status"] != "doing", i["created"], i["id"]))
         lines = [f"- {i['id']} [{i['status']}] «{one_line(i['title'], MAX_TITLE)}»" for i in items[:SHOWN_IN_SEGMENT]]
         if len(items) > SHOWN_IN_SEGMENT:
-            lines.append(f"(+{len(items) - SHOWN_IN_SEGMENT} more; board__list shows them)")
+            lines.append(f"(+{len(items) - SHOWN_IN_SEGMENT} more; board.list shows them)")
         return "\n".join(lines)
 
     # ---- lifecycle -----------------------------------------------------------
@@ -212,7 +212,7 @@ class BoardEnv(Env):
         with self._locked() as items:
             item = next((i for i in items if i["id"] == args.get("id")), None)
             if item is None:
-                raise ActionError(f"no board item {args.get('id')!r}; board__list shows the ids")
+                raise ActionError(f"no board item {args.get('id')!r}; board.list shows the ids")
             if status:
                 item["status"] = status
             if note:

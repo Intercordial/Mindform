@@ -21,8 +21,9 @@ from mindform.genome import Genome
 from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Module
 from mindform.ontology import MindHome
+from mindform.xirang.deps import XirangDeps
 
-SERVICE_NAMES = ("frontends", "heartbeat", "relay", "world")
+SERVICE_NAMES = ("frontends", "heartbeat", "relay", "xirang")
 
 
 def report(
@@ -35,9 +36,9 @@ def report(
     name: str | None = None,
 ) -> dict[str, Any]:
     """The report of one composition. `plan` maps the planned instance names to functor ids; a planned instance
-    that is not a member is reported as absent (its functor yielded nothing in this run, e.g. the world
-    environments without a shared world). An instance that is not in the plan is attributed to the functor whose
-    result class it is an instance of (the kernel included), else to its class alone."""
+    that is not a member is reported as absent (its functor yielded nothing in this run, e.g. the xirang, voice
+    and vision environments without a Xirang deployment). An instance that is not in the plan is attributed to the
+    functor whose result class it is an instance of (the kernel included), else to its class alone."""
     members = {m.name for m in composite.modules}
     functors = [catalog.get(fid) for fid in catalog.ids()]
     if "kernel" not in catalog:
@@ -80,7 +81,7 @@ def service_names(services: Services | None) -> list[str]:
         "frontends": bool(getattr(services, "frontends", None)),
         "heartbeat": getattr(services, "heartbeat_seconds", None) is not None,
         "relay": bool(getattr(services, "relay_url", None)),
-        "world": getattr(services, "world", None) is not None,
+        "xirang": getattr(services, "xirang", None) is not None,
     }
     return [n for n in SERVICE_NAMES if present.get(n)]
 
@@ -142,13 +143,40 @@ def report_mind(mind: Any) -> dict[str, Any]:
     )
 
 
-def plan_mind(home: MindHome, *, profile: str | None = None, world: Any | None = None) -> dict[str, Any]:
+def plan_mind(home: MindHome, *, profile: str | None = None, xirang: XirangDeps | None = None) -> dict[str, Any]:
     """The report of a mind's home: built the way `mindform run` / `mindform up` build it (configuration + current
-    genome, the catalog applied), nothing started. With a `world` (an unstarted `World.load()` will do) the world
-    environments are members, as under `mindform up`; without one they are absent, as under `mindform run`."""
+    genome, the catalog applied), nothing started. With a Xirang deployment (`xirang_standin()` will do) the
+    xirang, voice and vision environments are members, as under `mindform up`; without one they are absent, as
+    under `mindform run`."""
     from mindform.assembly import build_mind
 
-    return report_mind(build_mind(home, profile=profile, world=world))
+    return report_mind(build_mind(home, profile=profile, xirang=xirang))
+
+
+class _StandinWindow:
+    """Stands in for the owner's window (the Gateway) in a plan: the functors only keep a reference to it."""
+
+    owner_name = "owner"
+    watching = False
+
+    def __init__(self) -> None:
+        self.voices: dict[str, Any] = {}
+        self.eyes: dict[str, Any] = {}
+        self.watchers: dict[str, Any] = {}
+
+    def attach_mind(self, name: str, env: Any) -> None: ...
+
+    def detach_mind(self, name: str) -> None: ...
+
+    async def speak_audio(self, agent: str, text: str, tone: str | None) -> tuple[str, int] | None:
+        return None
+
+
+def xirang_standin() -> XirangDeps:
+    """A stand-in for the house's Xirang deployment, for a plan that is only reported (`mindform modules`): the
+    functors are inert, so nothing connects, and the members' signatures do not depend on these values."""
+    return XirangDeps(registry_url="ws://127.0.0.1:8772/registry", world="standin", owner_key="", owner_name="owner",
+                      gateway=_StandinWindow())  # fmt: skip
 
 
 # ---- text form -----------------------------------------------------------------------------------

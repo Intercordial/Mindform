@@ -9,7 +9,8 @@ from mindform.xirang import canon
 from mindform.xirang.canon import CanonError, ScopedSigner
 
 
-def test_canonical_numbers_match_javascript():  # X-4
+@pytest.mark.spec("X-4")
+def test_canonical_numbers_match_javascript():
     assert canon.canonical({"b": [1.0, -0.0, 0.0625, -0.0625, 2.34567], "a": "é"}) == (
         '{"a":"é","b":[1,0,0.063,-0.063,2.346]}'.encode()
     )
@@ -18,7 +19,8 @@ def test_canonical_numbers_match_javascript():  # X-4
             canon.canonical(bad)
 
 
-async def test_signatures_are_domain_separated():  # X-4
+@pytest.mark.spec("X-4")
+async def test_signatures_are_domain_separated():
     signer = Signer(SigningKey.generate(), {"t": "auto"})
     s = ScopedSigner(signer.handle("t"), {"record", "action"})
     value = {"type": "claim", "plot": [0, 1]}
@@ -28,6 +30,8 @@ async def test_signatures_are_domain_separated():  # X-4
     assert not canon.check(s.public_key, "record", {**value, "plot": [0, 2]}, sig)
 
 
+@pytest.mark.spec("X-4")
+@pytest.mark.spec("I-9")
 async def test_scoped_signer_refuses_other_purposes():
     signer = Signer(SigningKey.generate())
     world = ScopedSigner(signer.handle("xirang"), {"action"})
@@ -41,7 +45,10 @@ async def test_scoped_signer_refuses_other_purposes():
         pickle.dumps(world)
 
 
-async def test_identity_mints_scoped_xirang_signers(tmp_path):  # X-40
+@pytest.mark.spec("X-40")
+@pytest.mark.spec("I-3")
+@pytest.mark.spec("I-9")
+async def test_identity_mints_scoped_xirang_signers(tmp_path):
     signer = Signer(SigningKey.generate())
     env = IdentityEnv(signer, "sora")
     xs = env.xirang_signers()
@@ -52,7 +59,8 @@ async def test_identity_mints_scoped_xirang_signers(tmp_path):  # X-40
     assert signer.mode("xirang_land") == "ask"
 
 
-async def test_statement_signatures_never_verify_for_xirang(tmp_path):  # I-18
+@pytest.mark.spec("I-18")
+async def test_statement_signatures_never_verify_for_xirang(tmp_path):
     signer = Signer(SigningKey.generate())
     env = IdentityEnv(signer, "sora")
     record = {"type": "transfer", "plot": [0, 0], "to": signer.public_key}

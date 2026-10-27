@@ -4,7 +4,7 @@ Inside Mindform an action call is always deep: a qualified name "env.action"
 plus a JSON object of arguments, checked against the action's JSON schema. On
 the provider's tool-use interface there is one constant tool, `call(code: str)`
 (the deep embedding). The code is Python call syntax,
-`world.say(text="hi", tone="cheerful")`, one call per line; it is parsed with
+`xirang.say(text="hi", tone="cheerful")`, one call per line; it is parsed with
 `ast` and only literal arguments are accepted. The signatures of all actions are
 rendered as Python-like stubs into one stable context segment, so plugging
 environments in or out changes that segment but never the tool array.
@@ -196,8 +196,8 @@ def _paren(notes: list[str]) -> str:
 
 META_DESCRIPTION = f"""\
 Run actions in your environments. `code` holds one or more calls in Python call syntax, one per line:
-    world.say(text="Hello!", tone="cheerful")
-    world.move_to("desk")
+    xirang.say(text="Hello!", tone="cheerful")
+    xirang.move_to("desk")
 The actions and their signatures are listed under "Actions" in your instructions.
 - Arguments must be literals: strings, numbers, true/false, null, lists and dicts (True/False/None work too). \
 No variables, expressions, nested calls or f-strings.
@@ -320,7 +320,7 @@ def parse_calls(code: str, actions: dict[str, ActionSpec] | None) -> list[Call] 
     except (ValueError, RecursionError, MemoryError) as exc:  # pathological input
         return CodecError(f"the code could not be parsed ({type(exc).__name__}); write simple calls. {NOTHING_RAN}")
     if not tree.body:
-        return CodecError('no calls found: write one call per line, like `world.say(text="hi")`. Nothing was executed.')
+        return CodecError('no calls found: write one call per line, like `xirang.say(text="hi")`. ' + NOTHING_RAN)
     if len(tree.body) > MAX_CALLS:
         return CodecError(
             f"{len(tree.body)} statements; at most {MAX_CALLS} calls per use are allowed — split them over several "
@@ -376,7 +376,7 @@ def _call(stmt: ast.stmt, actions: dict[str, ActionSpec] | None) -> Call:
         raise _Reject(stmt, "only calls of the form `env.action(...)` are allowed here")
     func = node.func
     if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
-        raise _Reject(stmt, 'call an action as `env.action(...)`, e.g. `world.say(text="hi")`')
+        raise _Reject(stmt, 'call an action as `env.action(...)`, e.g. `xirang.say(text="hi")`')
     name = f"{_unpy(func.value.id)}.{_unpy(func.attr)}"
     spec = _lookup(name, actions, stmt) if actions is not None else None
     args: dict[str, Any] = {}

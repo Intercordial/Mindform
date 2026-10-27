@@ -4,8 +4,8 @@
   and merged into utterances by pauses (a quiet window with a maximum wait)
   before it becomes a perception: one wake per thing said, not per recognized
   fragment. An utterance wakes the mind it is for ([V-5]) on the interactive
-  `voice.utterance` stream; without a voice module it still reaches the room
-  as owner speech.
+  `voice.utterance` stream; the owner's window also says it in the plot, so a
+  mind without a voice module still hears it as owner speech ([W-2]).
 - **[V-2]** Vision comes from two separate modules: `glance` (a frame the owner
   chose to show, waking) and `watch` (continuous observation the owner turned
   on, latest frame only, never waking, stopped when the last viewer leaves).
@@ -38,13 +38,14 @@
 - **[V-6]** Barge-in: in hands-free mode with headphones (so what the
   microphone hears is not her voice from the speakers), the owner starting to
   talk while speech audio plays stops the characters playing there and tells
-  the server which. The server cuts that character's last line if its floor
-  window (with a slack of 2 s for the viewer playing behind the server) still
-  contains the present, or, if the viewer named none, the line whose floor
-  window contains the present: every viewer is told to stop that mind's
-  speech audio, never before the line itself reached it, the rest of its
-  floor is released (a line of another mind already queued behind it keeps
-  its turn; a line of the same mind that was waiting is not said, and the
-  mind is told so), and the next owner speech that reaches that mind within
-  two minutes carries a one-shot note for the mind that it was interrupted
-  while saying that (clipped) line and may not have been heard to the end.
+  the owner's window which. The window cuts the last line of that mind of the
+  house if its floor window (with a slack of 2 s for the viewer playing behind
+  the server) still contains the present, or, if the viewer named none, the
+  line whose floor window contains the present: every viewer is told to stop
+  that mind's speech audio, never before the line itself reached it, the
+  plot server releases the rest of its floor, asked by the mind's operator
+  only (a line of another speaker already queued behind it keeps its turn; a
+  line of the same mind that was waiting is not said, and the mind is told
+  so), and the next owner speech that reaches that mind within two minutes
+  carries a one-shot note for the mind that it was interrupted while saying
+  that (clipped) line and may not have been heard to the end.

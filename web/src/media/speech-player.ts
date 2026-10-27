@@ -11,6 +11,8 @@ export interface SpeechHandlers {
 }
 
 interface Job {
+  /** Who says it (the browser's id of the character): what barge-in stops. */
+  agent: string;
   url: string;
   handlers: SpeechHandlers;
   buffer: Promise<AudioBuffer>;
@@ -129,16 +131,19 @@ export class SpeechPlayer {
 
   /** The characters audibly speaking now. */
   get speakingAgents(): string[] {
-    return [...this.playing.keys()];
+    return [...new Set([...this.playing.values()].map((p) => p.job.agent))];
   }
 
   /**
    * Cut speech off (barge-in): stop what `agent` is saying and drop its waiting lines, without the
-   * silent-bubble fallback (the transcript still has them).
+   * silent-bubble fallback (the transcript still has them); a shared queue goes on with the others' lines.
    */
   stop(agent: string): void {
-    this.stopAgent(agent);
-    for (const job of this.queues.get(agent)?.splice(0) ?? []) job.abort.abort(new Error('cut off'));
+    for (const [queue, q] of this.queues) {
+      for (let i = q.length - 1; i >= 0; i--) if (q[i].agent === agent) q.splice(i, 1)[0].abort.abort(new Error('cut off'));
+      if (this.playing.get(queue)?.job.agent === agent) this.stopAgent(queue);
+      if (!this.playing.has(queue) && q.length) void this.next(queue); // (a second call for the same line is a no-op)
+    }
   }
 
   /** Stop everything; queued lines fall back to silent bubbles and their downloads are aborted. */
@@ -149,8 +154,11 @@ export class SpeechPlayer {
     for (const q of this.queues.values()) for (const job of q.splice(0)) this.drop(job, new Error('audio off'));
   }
 
-  /** Queue `url` for `agent`; returns false when audio is off (the caller falls back to a silent bubble). */
-  enqueue(agent: string, url: string, handlers: SpeechHandlers): boolean {
+  /**
+   * Queue `url` in queue `agent` (by default the speaker's own), said by `speaker`; returns false when audio is
+   * off (the caller falls back to a silent bubble).
+   */
+  enqueue(agent: string, url: string, handlers: SpeechHandlers, speaker: string = agent): boolean {
     const ctx = this.ctx;
     if (!this.on || !ctx) return false;
     let q = this.queues.get(agent);
@@ -178,7 +186,7 @@ export class SpeechPlayer {
         return buf;
       });
     buffer.catch(() => undefined); // reported when the job runs
-    const job: Job = { url, handlers, buffer, abort, queuedAt };
+    const job: Job = { agent: speaker, url, handlers, buffer, abort, queuedAt };
     q.push(job);
     if (!this.playing.has(agent) && q.length === 1) void this.next(agent);
     return true;

@@ -15,7 +15,8 @@ Checks (docs/design/R1.md §10):
   7. a long session gets one flush activation, then the next conversation starts a new, smaller session
   8. module segments: the board's open items reach the context through module:board/open
   9. the composition report (M8): the kernel provides context@1 to design and self, the board offers its segment
- 10. hands-free attention and barge-in through the shared world (fake backends in both modes: no model needed)
+ 10. hands-free attention and barge-in through the owner's window, the Gateway (fake backends in both modes: no
+     model needed)
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from mindform.env.base import Env
 from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
 from mindform.env.user import QueueFrontend
 from mindform.house import House
+from mindform.identity import fingerprint
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest, UserTurn
 from mindform.llm.fake import FakeBackend, FakeReply
@@ -464,7 +466,7 @@ class Scenario:
             f"{sorted(b['instance'] for b in bound)}; {len(inst)} instances; report at {out}",
         )
 
-    # -- check 10: the shared world (fake backends in both modes) ----------------------------------------------
+    # -- check 10: the owner's window (fake backends in both modes) -------------------------------------------
     async def voice_world(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="accept_r1_world_"))
         names = ("sora", "yui")
@@ -474,35 +476,51 @@ class Scenario:
             [homes[n] for n in names], relay_port=0, heartbeat_seconds=0, clock=Clock(),
             backends={n: {"interactive": silent[n], "background": silent[n]} for n in names},
             journals={n: Journal(n, root=root / "runs") for n in names}, ledger=Ledger(root / "ledger.jsonl"),
-            world_port=0,
+            world_port=0, registry_port=0, plot_port=0,
         )  # fmt: skip
-        await house.start()
-        world = house.world
-        sora, yui = house.minds["sora"], house.minds["yui"]
-
-        def heard(mind) -> list[dict[str, Any]]:
-            return [p for e in mind.history.all() for p in e["perceptions"] if p["source"] == "voice"]
-
-        async def speak(ws, text, mode):
-            await ws.send_json({"type": "voice", "text": text, "final": True, "mode": mode})
-            await asyncio.sleep(1.6)  # the ear joins segments said in one go (0.7 s), then the mind coalesces
-            await until(lambda: not sora.busy and not yui.busy, 10)
-
+        nobody = follow = False
+        cut: dict[str, Any] | None = None
+        note = ""
+        ids: dict[str, str] = {}  # the browser's ids of the minds
         try:
-            async with aiohttp.ClientSession() as s, s.ws_connect(f"http://127.0.0.1:{world.port}/ws") as ws:
+            await house.start()
+            gateway = house.gateway
+            assert gateway is not None
+            sora, yui = house.minds["sora"], house.minds["yui"]
+            body = gateway.minds["sora"]  # Sora's Xirang environment
+            url = f"http://127.0.0.1:{gateway.port}"
+
+            def heard(mind) -> list[dict[str, Any]]:
+                return [p for e in mind.history.all() for p in e["perceptions"] if p["source"] == "voice"]
+
+            async def speak(ws, text, mode):
+                await ws.send_json({"type": "voice", "text": text, "final": True, "mode": mode})
+                await asyncio.sleep(1.6)  # the ear joins segments said in one go (0.7 s), then the mind coalesces
+                await until(lambda: not sora.busy and not yui.busy, 10)
+
+            async with aiohttp.ClientSession() as s, s.ws_connect(url + "/ws", origin=url) as ws:  # as a browser
                 await ws.receive_json()
+                keys = {env.key for env in gateway.minds.values()}
+
+                def in_the_house() -> bool:
+                    v = gateway._views.get((0, 0))
+                    return gateway._present is not None and v is not None and keys <= set(v.presences)
+
+                await until(in_the_house, 10)
                 await speak(ws, "今天好累啊", "handsfree")
                 nobody = heard(sora) == [] and heard(yui) == []
                 await speak(ws, "小铃，你在干嘛", "handsfree")
                 await speak(ws, "我也想去", "handsfree")
                 yui_heard = [p["payload"]["text"] for p in heard(yui)]
                 follow = yui_heard == ["小铃，你在干嘛", "我也想去"] and heard(sora) == []
-                say = asyncio.create_task(
-                    world.say("sora", "我给你讲一个很长很长的故事，从前有一座山……", duration_ms=6000)
-                )
+                say = asyncio.create_task(body.act("say", {"text": "我给你讲一个很长很长的故事，从前有一座山……"}))
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:  # her line reaches the viewer, then the owner talks over it
+                    msg = await asyncio.wait_for(ws.receive_json(), 5)
+                    if msg.get("type") == "say":
+                        break
                 await asyncio.sleep(0.3)
                 await ws.send_json({"type": "barge_in"})
-                cut = None
                 deadline = time.monotonic() + 3
                 while cut is None and time.monotonic() < deadline:
                     msg = await asyncio.wait_for(ws.receive_json(), 3)
@@ -511,14 +529,16 @@ class Scenario:
                 await say
                 await speak(ws, "未来，等一下", "ptt")
                 note = next((p["payload"].get("note_for_mind", "") for p in reversed(heard(sora))), "")
+                ids = {fingerprint(env.key): n for n, env in gateway.minds.items() if env.key}
         finally:
             await house.stop()
             shutil.rmtree(root, ignore_errors=True)
+        who = ids.get(cut.get("agent")) if cut is not None else None
         self.check(
             "10 hands-free attention and barge-in",
-            nobody and follow and cut is not None and cut.get("agent") == "sora" and "interrupted" in note,
+            nobody and follow and who == "sora" and "interrupted" in note,
             f"unaddressed: nobody woke {nobody}; named then follow-up reached yui only {follow}; "
-            f"speech_cut {cut}; note to sora: {note!r}",
+            f"speech_cut {cut} ({who}); note to sora: {note!r}",
         )
 
 

@@ -125,7 +125,7 @@ class TimeEnv(Env):
             f"Heartbeats (time.heartbeat) wake you about every {minutes:g} minutes: that is free time. "
             "If anything happened since your last diary entry, write one; tend your memory; plan with alarms; "
             "otherwise just rest (end the wake without tools). "
-            f"Alarms you set with time__set_alarm (between {MIN_ALARM_S} s and 30 days ahead) come back as "
+            f"Alarms you set with time.set_alarm (between {MIN_ALARM_S} s and 30 days ahead) come back as "
             "time.alarm perceptions carrying your note. Pending alarms survive restarts."
         )
 

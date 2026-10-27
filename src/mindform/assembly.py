@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from typing import Any
 
 from mindform.catalog import Args, Catalog, Functor, Services, binds_of, functor_of, instances_of
 from mindform.clock import Clock
@@ -34,7 +35,8 @@ from mindform.env.time import TimeEnv
 from mindform.env.user import Frontend, UserEnv
 from mindform.env.vision import GlanceEnv, WatchEnv
 from mindform.env.voice import VoiceEnv
-from mindform.env.world import WorldEnv
+from mindform.env.xirang import XirangEnv
+from mindform.genome import env_names
 from mindform.harness import Harness
 from mindform.identity import DEFAULT_POLICY, Signer, directory_from_minds, ensure_identity
 from mindform.journal import Journal
@@ -47,7 +49,10 @@ from mindform.mind import Mind, apply_without
 from mindform.module import Module
 from mindform.ontology import MindHome
 from mindform.organizer import Organizer
-from mindform.world import World
+from mindform.perception import Trust
+from mindform.xirang import protocol
+from mindform.xirang.deps import XirangDeps
+from mindform.xirang.geometry import parse_plot
 
 __all__ = [
     "BUILTINS",
@@ -154,28 +159,81 @@ def _make_social(a: Args) -> SocialEnv:
     )
 
 
-def _no_world(a: Args) -> None:
-    """The shared studio only exists under `mindform up`; a run without it leaves the world environments out."""
-    log.info("%s: no shared world in this run; the %s environment is left out", a.config.name, a.name)
+def _no_xirang(a: Args) -> None:
+    """Xirang (and the owner's window) only exist under `mindform up`; a run without them leaves these environments
+    out, and the mind runs unchanged with the others [X-43][E-5]."""
+    log.info("%s: no Xirang deployment in this run; the %s environment is left out", a.config.name, a.name)
 
 
-def _make_world(a: Args) -> WorldEnv | None:
-    if a.services.world is None:
-        return _no_world(a)
+def _gateway(a: Args) -> Any | None:
+    deps = a.services.xirang
+    return deps.gateway if deps is not None else None
+
+
+def _make_xirang(a: Args) -> XirangEnv | None:
+    """The mind's body in Xirang over the house's deployment (`Services.xirang`); identity comes from the binding.
+    A mind whose environments do not include `identity` (a legacy config with the M6 `world` but no identity)
+    runs without it: the body needs the mind's key [X-43][E-5]."""
+    deps: XirangDeps | None = a.services.xirang
+    if deps is None:
+        return _no_xirang(a)
+    if a.plan is not None and "identity" not in a.plan.values():
+        log.info("%s: xirang needs the identity environment, which is not enabled; the %s environment is left out",
+                 a.config.name, a.name)  # fmt: skip
+        return None
     c = a.config
-    return WorldEnv(a.services.world, c.name, c.display_name, tuple(a.get("aliases", [])), c.get("voice", {}))
+    me = c.name
+    home = a.get("home")
+    try:
+        plot = parse_plot(str(home)) if home is not None else tuple(deps.home)
+    except ValueError:
+        raise ValueError(f"[xirang] home: not a plot {home!r} (write it as 'i,j')") from None
+    avatar = a.get("avatar", f"char/{me}")
+    contacts = contacts_from_config(c.get("social.contacts"))
+    near = [x for x in contacts.values() if x.trust in (Trust.KNOWN, Trust.OWNER)]  # contacts are known at most
+    gateway = deps.gateway
+
+    def main() -> bool:  # the main mind takes owner speech addressed to nobody in particular (§7.5)
+        pick = getattr(gateway, "main_mind", None)
+        if callable(pick):
+            return pick() == me
+        return not deps.minds or deps.minds[0] == me
+
+    return XirangEnv(
+        me=me,
+        display=c.display_name,
+        registry_url=deps.registry_url,
+        world=deps.world,
+        owner_key=deps.owner_key,
+        owner_name=deps.owner_name,
+        aliases=tuple(str(x) for x in a.get("aliases", []) or []),
+        avatar=avatar if protocol.valid_avatar(avatar) else None,
+        home=plot,  # type: ignore[arg-type]
+        zone=a.get("zone"),
+        cert=deps.certs.get(me),
+        certify=deps.certify,
+        known={x.key: x.display for x in near if x.key},
+        contacts={x.name: x.display for x in near if not x.key},  # keys from the identity's directory
+        host=deps.host,
+        gateway=gateway,
+        main=main,
+        voice=c.get("voice", {}),
+    )
 
 
 def _make_voice(a: Args) -> VoiceEnv | None:
-    return VoiceEnv(a.services.world, a.config.name) if a.services.world is not None else _no_world(a)
+    gateway = _gateway(a)
+    return VoiceEnv(gateway, a.config.name) if gateway is not None else _no_xirang(a)
 
 
 def _make_glance(a: Args) -> GlanceEnv | None:
-    return GlanceEnv(a.services.world, a.config.name) if a.services.world is not None else _no_world(a)
+    gateway = _gateway(a)
+    return GlanceEnv(gateway, a.config.name) if gateway is not None else _no_xirang(a)
 
 
 def _make_watch(a: Args) -> WatchEnv | None:
-    return WatchEnv(a.services.world, a.config.name) if a.services.world is not None else _no_world(a)
+    gateway = _gateway(a)
+    return WatchEnv(gateway, a.config.name) if gateway is not None else _no_xirang(a)
 
 
 def _make_computer(a: Args) -> ComputerEnv:
@@ -248,7 +306,7 @@ BUILTINS = Catalog(
         Functor("self", SelfEnv, _make_self),
         Functor("identity", IdentityEnv, _make_identity, config=("policy",)),
         Functor("social", SocialEnv, _make_social, config=("relay", "contacts", "allow_unverified")),
-        Functor("world", WorldEnv, _make_world, config=("aliases", "voice")),
+        Functor("xirang", XirangEnv, _make_xirang, config=("aliases", "avatar", "home", "zone")),
         Functor("voice", VoiceEnv, _make_voice),
         Functor("glance", GlanceEnv, _make_glance),
         Functor("watch", WatchEnv, _make_watch),
@@ -289,7 +347,7 @@ class AssemblyEnvFactory:
         frontends: list[Frontend] | None = None,
         heartbeat_seconds: float | None = None,
         relay_url: str | None = None,
-        world: World | None = None,
+        xirang: XirangDeps | None = None,
         catalog: Catalog | None = None,
     ) -> None:
         self.home = home
@@ -299,7 +357,7 @@ class AssemblyEnvFactory:
             frontends=list(frontends or []),
             heartbeat_seconds=heartbeat_seconds,
             relay_url=relay_url,
-            world=world,
+            xirang=xirang,
         )
 
     @property
@@ -333,14 +391,14 @@ def build_envs(
     heartbeat_seconds: float | None = None,
     extra: list[Module] | None = None,
     relay_url: str | None = None,
-    world: World | None = None,
+    xirang: XirangDeps | None = None,
     factory: AssemblyEnvFactory | None = None,
     names: list[str] | None = None,
 ) -> Composite:
     """The environments of a config as a composition of their own (no kernel: an environment that requires one,
     like `design`, does not compose here; a mind's full composition is `build_mind(...).composition`)."""
     factory = factory or AssemblyEnvFactory(
-        home, config, frontends=frontends, heartbeat_seconds=heartbeat_seconds, relay_url=relay_url, world=world
+        home, config, frontends=frontends, heartbeat_seconds=heartbeat_seconds, relay_url=relay_url, xirang=xirang
     )
     modules = [m for name in (names if names is not None else config.envs) if (m := factory(name)) is not None]
     modules.extend(extra or [])
@@ -360,15 +418,17 @@ def build_mind(
     extra_envs: list[Module] | None = None,
     relay_url: str | None = None,
     without: list[str] | None = None,
-    world: World | None = None,
+    xirang: XirangDeps | None = None,
     catalog: Catalog | None = None,
 ) -> Mind:
     """A mind over its home: the configuration and current genome planned and applied from the catalog, with
-    pre-built `backends` (route -> backend) and `extra_envs` as members that stay."""
+    pre-built `backends` (route -> backend) and `extra_envs` as members that stay. `xirang` is the house's
+    deployment (without one, the xirang, voice, glance and watch environments are left out)."""
     config = MindConfig.load(home.config_path)
-    apply_without(config, list(without or []))
+    without = env_names(list(without or []))  # legacy names, as in mind.toml
+    apply_without(config, without)
     services = Services(
-        frontends=list(frontends or []), heartbeat_seconds=heartbeat_seconds, relay_url=relay_url, world=world
+        frontends=list(frontends or []), heartbeat_seconds=heartbeat_seconds, relay_url=relay_url, xirang=xirang
     )
     return Mind(
         home,

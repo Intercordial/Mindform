@@ -259,7 +259,8 @@ async def test_probe_against_the_plot_server(tmp_path):
         assert (await fn(w.server.endpoint, MEADOW, w.prober))["plot"] == [1, 0]
 
 
-async def test_snapshots_are_verified_against_the_registry_holder_once(tmp_path, monkeypatch):  # X-17
+@pytest.mark.spec("X-17")
+async def test_snapshots_are_verified_against_the_registry_holder_once(tmp_path, monkeypatch):
     async with xirang_world(tmp_path) as w:
         c = await w.connect(participant("watcher"))
         snap = (await c.client.get(HOUSE))["snapshot"]
@@ -323,7 +324,8 @@ async def test_a_public_world_refuses_names_that_resolve_locally(monkeypatch):
 
 
 # ---- a hostile server (security review) --------------------------------------------------------------------------
-async def test_only_the_plots_asked_for_are_heard_from():  # X-20
+@pytest.mark.spec("X-20")
+async def test_only_the_plots_asked_for_are_heard_from():
     clock = ManualClock(T0)
     ts = T0 * 1000
     here = await protocol.sign_action(BOB.world, protocol.make_action("say", (0, 0), ts=ts, text="hi",
@@ -401,7 +403,8 @@ async def test_redirects_are_never_followed():
         await inner_runner.cleanup()
 
 
-async def test_a_verdict_on_a_snapshot_holds_for_its_own_plot_only(tmp_path):  # X-17
+@pytest.mark.spec("X-17")
+async def test_a_verdict_on_a_snapshot_holds_for_its_own_plot_only(tmp_path):
     async with xirang_world(tmp_path) as w:  # the owner holds both plots
         c = await w.connect(participant("watcher"))
         snap = (await c.client.get(HOUSE))["snapshot"]

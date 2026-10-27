@@ -314,7 +314,7 @@ function handle(msg: ServerMsg): void {
       const url = msg.audio ? new URL(msg.audio, httpBase).href : null;
       if (msg.tone && msg.tone !== 'neutral') overlay.el.dataset.tone = msg.tone;
       else delete overlay.el.dataset.tone;
-      presentSay(speaker, msg.text, url, media.player);
+      presentSay(speaker, msg.text, url, media.player, undefined, speaker.id, msg.agent); // cut by her browser id
       break;
     }
     case 'play': {

@@ -1,5 +1,10 @@
 # World protocol (draft, for M4)
 
+> **Historical.** This is the viewer protocol of the M4-M6 studio server (`World`, `world/studio.json`), kept as a
+> record. Both were removed in M7, when the world became Xirang. The current protocols are in
+> [M7.md](M7.md): §8.1, the viewer protocol v2 between the owner's window (the Gateway, `/ws`) and the browser or
+> the pet, and §6, the plot protocol between plot servers and their clients. Do not implement against this file.
+
 The 3D world view is a thin client. The Python world environment module (M4)
 owns the world model and runs a WebSocket server; browsers (and later the
 Electron desktop pet) connect as viewers. All messages are JSON objects with a
@@ -105,6 +110,14 @@ The owner may keep the microphone on (hands-free) and is assumed to wear
 headphones. Backward compatible: old clients send no `mode` (push-to-talk) and
 ignore `speech_cut`.
 
+Since M7 this is the owner's window (`gateway.py`, viewer protocol v2): "the
+server" below is the Gateway, `agent` is the browser's id of a character (its
+key's fingerprint), `speech_cut` also carries `plot`, and only lines of the
+house's own minds are cut. The floor lives on the plot server: the Gateway asks
+it with the session request `cut {plot, key}` (allowed for the speaker's
+operator only) to give the rest of the floor back and to drop the speaker's
+waiting lines (they fail with `speech_cut`). "The host" is the primary mind.
+
 Client → server:
 
 | type | fields | meaning |
@@ -116,7 +129,7 @@ Server → client:
 
 | type | fields | meaning |
 |---|---|---|
-| `speech_cut` | `agent` | the line this character was saying was cut by the owner (barge-in): stop its speech audio (playing and queued) |
+| `speech_cut` | `agent`, `plot` | the line this character was saying was cut by the owner (barge-in): stop its speech audio (playing and queued) |
 
 On `barge_in` with a known `agent` the server takes that character's last `say`
 if its floor window (the line plus the pause after it) plus 2 s of slack
@@ -128,14 +141,14 @@ queued behind it), broadcasts `speech_cut`, and the next owner speech that
 reaches that mind carries `note_for_mind` in its payload: "I was interrupted
 while saying «…»; they may not have heard the rest." (the line clipped to 60
 characters; once; only within two minutes of the cut). A line of the same mind
-that was already waiting for the floor is not said; its `world.say` action
+that was already waiting for the floor is not said; its `xirang.say` action
 fails with "not said: …". A line can be cut only once its `say` has been sent,
 so viewers never get `speech_cut` before the `say` it cuts, and the
 `status: speaking` of a cut line is followed by the mind's own status.
 
 A mind is engaged when the owner addresses it (by voice, or typed: typed speech
 that names nobody goes to the host and engages it) and stays engaged for 75 s
-(`World(attention_window_s=…)`) after the owner last addressed it or its own
+(`Gateway(attention_window_s=…)`) after the owner last addressed it or its own
 last `say`; unnamed follow-ups do not extend it. The logic is
 `mindform.attention.Attention` (pure, clock injected).
 

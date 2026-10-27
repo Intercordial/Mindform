@@ -430,12 +430,14 @@
       "requires": []
     },
     {
-      "cls": "mindform.env.world.WorldEnv",
+      "cls": "mindform.env.xirang.XirangEnv",
       "config": [
         "aliases",
-        "voice"
+        "avatar",
+        "home",
+        "zone"
       ],
-      "id": "world",
+      "id": "xirang",
       "kind": "env",
       "provides": [
         {
@@ -445,6 +447,12 @@
         }
       ],
       "requires": [
+        {
+          "many": false,
+          "name": "identity",
+          "optional": true,
+          "version": 1
+        },
         {
           "many": false,
           "name": "kernel.events",
@@ -489,7 +497,7 @@
           "user",
           "voice",
           "watch",
-          "world"
+          "xirang"
         ]
       },
       {
@@ -529,7 +537,7 @@
           "user",
           "voice",
           "watch",
-          "world"
+          "xirang"
         ]
       },
       {
@@ -555,7 +563,12 @@
         "to": "identity"
       },
       {
-        "instance": "world",
+        "instance": "xirang",
+        "interface": "identity",
+        "to": "identity"
+      },
+      {
+        "instance": "xirang",
         "interface": "kernel.events",
         "to": "kernel"
       }
@@ -1732,6 +1745,59 @@
         "actions": [
           {
             "confirm": false,
+            "description": "Accept a plot offered to you; your house serves it from then on.",
+            "name": "accept",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "plot": {
+                  "description": "a plot as 'i,j', e.g. '1,0'",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "plot"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Build where you may (your land, your owner's, or a region granted to you): a blueprint {origin: [x, y, z], yaw?, areas?, floors?, zones?, elements: [{id?, kind, pos: [x, y, z] relative to origin, yaw?, params?, area?, zone?}]}. Kinds are standard ('std/<name>@<n>') or the plot's own. You are the author of what you place.",
+            "name": "build",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "blueprint": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "blueprint"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Claim free land next to held land (or an open ruin); your house serves it.",
+            "name": "claim",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "plot": {
+                  "description": "a plot as 'i,j', e.g. '1,0'",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "plot"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
             "description": "Show a facial expression and/or a gesture.",
             "name": "emote",
             "params": {
@@ -1766,17 +1832,58 @@
                   "type": "string"
                 }
               },
+              "required": [],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Let someone build (and/or deploy scripts) in a region [x0, z0, x1, z1] of a plot you hold.",
+            "name": "grant",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "plot": {
+                  "description": "a plot as 'i,j', e.g. '1,0'",
+                  "type": "string"
+                },
+                "region": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "rights": {
+                  "items": {
+                    "enum": [
+                      "build",
+                      "script"
+                    ],
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "to": {
+                  "description": "a contact's name or a public key",
+                  "type": "string"
+                }
+              },
               "required": [
-                "expression",
-                "gesture"
+                "plot",
+                "to",
+                "region",
+                "rights"
               ],
               "type": "object"
             }
           },
           {
             "confirm": false,
-            "description": "Turn to look at someone or something ('viewer' = your owner watching).",
-            "name": "look_at",
+            "description": "Look around (no target: the whole plot, and what strangers said here lately) or turn to someone or something (a name, a zone, a thing's id, or 'viewer' for your owner's window) and describe it.",
+            "name": "look",
             "params": {
               "additionalProperties": false,
               "properties": {
@@ -1784,35 +1891,18 @@
                   "type": "string"
                 }
               },
-              "required": [
-                "target"
-              ],
+              "required": [],
               "type": "object"
             }
           },
           {
             "confirm": false,
-            "description": "Walk to a place (any area: you walk there through the door).",
+            "description": "Walk to a zone (a named place) of the plot you are in.",
             "name": "move_to",
             "params": {
               "additionalProperties": false,
               "properties": {
                 "zone": {
-                  "enum": [
-                    "bookshelf",
-                    "bridge",
-                    "center",
-                    "cherry",
-                    "corridor",
-                    "desk",
-                    "engawa",
-                    "keyboard",
-                    "koto",
-                    "lantern",
-                    "pond",
-                    "sofa",
-                    "window"
-                  ],
                   "type": "string"
                 }
               },
@@ -1824,7 +1914,7 @@
           },
           {
             "confirm": false,
-            "description": "Play a short piece on an instrument (you walk to it first). Notation: notes separated by spaces, pitch + optional ':beats' (default 1), e.g. 'E4 G4 A4:2 | G4:0.5 E4:0.5 D4:2'; R = rest; chords 'C4+E4+G4:2'; at most 64 notes and 30 s.",
+            "description": "Play a short piece on an instrument here (you walk to it first; default: one in your area). Notation: notes separated by spaces, pitch + optional ':beats' (default 1), e.g. 'E4 G4 A4:2 | G4:0.5 E4:0.5 D4:2'; R = rest; chords 'C4+E4+G4:2'; at most 64 notes and 30 s.",
             "name": "play",
             "params": {
               "additionalProperties": false,
@@ -1834,11 +1924,10 @@
                   "minimum": 40,
                   "type": "integer"
                 },
+                "element": {
+                  "type": "string"
+                },
                 "instrument": {
-                  "enum": [
-                    "koto",
-                    "piano"
-                  ],
                   "type": "string"
                 },
                 "notes": {
@@ -1849,7 +1938,6 @@
                 }
               },
               "required": [
-                "instrument",
                 "notes"
               ],
               "type": "object"
@@ -1857,7 +1945,65 @@
           },
           {
             "confirm": false,
-            "description": "Say something out loud (a speech bubble; your owner and whoever is in the same area hear it). Short, spoken, no markdown. `tone` colours your voice (default: from your facial expression).",
+            "description": "Give up a plot you hold: it becomes an open ruin anyone may claim.",
+            "name": "release",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "plot": {
+                  "description": "a plot as 'i,j', e.g. '1,0'",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "plot"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Remove a thing (by id) from the plot you are in, where you may build.",
+            "name": "remove",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "element": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "element"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Take back what you granted someone in a plot you hold.",
+            "name": "revoke",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "plot": {
+                  "description": "a plot as 'i,j', e.g. '1,0'",
+                  "type": "string"
+                },
+                "to": {
+                  "description": "a contact's name or a public key",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "plot",
+                "to"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Say something out loud. Everyone in your area hears it (and your owner, when watching); naming someone addresses them. Short, spoken, no markdown. `tone` colours your voice (default: from your facial expression).",
             "name": "say",
             "params": {
               "additionalProperties": false,
@@ -1888,42 +2034,74 @@
           },
           {
             "confirm": false,
-            "description": "Use a thing (you walk to it first), e.g. light the lanterns or feed the koi.",
-            "name": "use",
+            "description": "Offer a plot you hold to someone; it is theirs only when they accept.",
+            "name": "transfer",
             "params": {
               "additionalProperties": false,
               "properties": {
-                "object": {
-                  "enum": [
-                    "lanterns",
-                    "pond",
-                    "window"
-                  ],
+                "plot": {
+                  "description": "a plot as 'i,j', e.g. '1,0'",
                   "type": "string"
                 },
-                "use": {
-                  "enum": [
-                    "close",
-                    "douse",
-                    "feed",
-                    "light",
-                    "open"
-                  ],
+                "to": {
+                  "description": "a contact's name or a public key",
                   "type": "string"
                 }
               },
               "required": [
-                "object",
+                "plot",
+                "to"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Go to another plot: a neighbouring one through the gate between them, a farther one at its entrance. If it refuses you, you stay where you are.",
+            "name": "travel",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "plot": {
+                  "description": "a plot as 'i,j', e.g. '1,0'",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "plot"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Use a thing of the plot you are in (you walk to it first): its id and one of its uses, with arguments if the use takes any.",
+            "name": "use",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "type": "object"
+                },
+                "element": {
+                  "type": "string"
+                },
+                "use": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "element",
                 "use"
               ],
               "type": "object"
             }
           }
         ],
-        "cls": "mindform.env.world.WorldEnv",
-        "functor": "world",
+        "cls": "mindform.env.xirang.XirangEnv",
+        "functor": "xirang",
         "kind": "env",
-        "name": "world",
+        "name": "xirang",
         "provides": [
           {
             "name": "env",
@@ -1934,6 +2112,12 @@
         "requires": [
           {
             "many": false,
+            "name": "identity",
+            "optional": true,
+            "version": 1
+          },
+          {
+            "many": false,
             "name": "kernel.events",
             "optional": true,
             "version": 1
@@ -1941,7 +2125,7 @@
         ],
         "streams": [
           {
-            "description": "small things happening around you (wind, birds, rain, the koi)",
+            "description": "small things happening by themselves in your area",
             "interactive": false,
             "modality": "text",
             "name": "ambient",
@@ -1949,7 +2133,7 @@
             "wake": false
           },
           {
-            "description": "your owner came back to the world after a while away",
+            "description": "your owner came back to the window after a while away",
             "interactive": false,
             "modality": "text",
             "name": "arrival",
@@ -1957,7 +2141,15 @@
             "wake": true
           },
           {
-            "description": "talk in the room that was not addressed to you",
+            "description": "registry news about your land and offers to you; outcomes of land actions",
+            "interactive": false,
+            "modality": "text",
+            "name": "land",
+            "overflow": "keep_all:50",
+            "wake": false
+          },
+          {
+            "description": "talk and music in your area that is not addressed to you",
             "interactive": false,
             "modality": "text",
             "name": "overheard",
@@ -1965,7 +2157,7 @@
             "wake": false
           },
           {
-            "description": "people coming, going, moving and using things around you",
+            "description": "people coming, going, moving, using and building things where you are",
             "interactive": false,
             "modality": "text",
             "name": "presence",
@@ -1973,7 +2165,7 @@
             "wake": false
           },
           {
-            "description": "someone speaks to you in the room",
+            "description": "someone in your area speaks to you (names you, or says it to you)",
             "interactive": true,
             "modality": "text",
             "name": "speech",
@@ -2130,14 +2322,14 @@
       "user",
       "voice",
       "watch",
-      "world",
+      "xirang",
       "organizer",
       "llm",
       "router",
       "harness"
     ],
     "services": [
-      "world"
+      "xirang"
     ]
   },
   "genome": {

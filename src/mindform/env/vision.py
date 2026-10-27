@@ -14,10 +14,13 @@ import base64
 import binascii
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mindform.env.base import Env, EnvContext
 from mindform.perception import Modality, StreamSpec, Trust
-from mindform.world import World
+
+if TYPE_CHECKING:
+    from mindform.gateway import Gateway
 
 MAX_IMAGE_BYTES = 1_500_000
 MAX_SIDE_PX = 4096
@@ -87,9 +90,9 @@ class _ImageEnv(Env):
     wake = True
     overflow = "keep_all:3"
 
-    def __init__(self, world: World, agent_id: str) -> None:
+    def __init__(self, gateway: Gateway, agent_id: str) -> None:
         super().__init__()
-        self.world = world
+        self.gateway = gateway
         self.agent_id = agent_id
         self.received = 0
 
@@ -112,7 +115,7 @@ class _ImageEnv(Env):
         self.received += 1
         path = self._store(media_type, raw)
         payload = {"text": text, "image_path": str(path), "media_type": media_type, "source": source,
-                   "bytes": len(raw), "sender": "owner", "sender_name": self.world.owner}  # fmt: skip
+                   "bytes": len(raw), "sender": "owner", "sender_name": self.gateway.owner_name}  # fmt: skip
         self.emit(self.stream_name, kind, payload, trust=Trust.OWNER, modality=Modality.IMAGE)
 
 
@@ -129,14 +132,15 @@ class GlanceEnv(_ImageEnv):
 
     async def start(self, ctx: EnvContext) -> None:
         await super().start(ctx)
-        self.world.eyes[self.agent_id] = self
+        self.gateway.eyes[self.agent_id] = self
 
     async def stop(self) -> None:
-        self.world.eyes.pop(self.agent_id, None)
+        if self.gateway.eyes.get(self.agent_id) is self:  # a successor started by hot-plug stays registered
+            del self.gateway.eyes[self.agent_id]
 
     def frame(self, source: str, media_type: str, raw: bytes) -> None:
         what = "their screen" if source == "screen" else "their camera"
-        self._push("glance", f"{self.world.owner} shows you what {what} sees right now", media_type, raw, source)
+        self._push("glance", f"{self.gateway.owner_name} shows you what {what} sees right now", media_type, raw, source)
 
 
 class WatchEnv(_ImageEnv):
@@ -153,15 +157,16 @@ class WatchEnv(_ImageEnv):
         )
 
     def observe(self) -> str | None:
-        return "Continuous observation is on." if self.world.watching else None
+        return "Continuous observation is on." if self.gateway.watching else None
 
     async def start(self, ctx: EnvContext) -> None:
         await super().start(ctx)
-        self.world.watchers[self.agent_id] = self
+        self.gateway.watchers[self.agent_id] = self
 
     async def stop(self) -> None:
-        self.world.watchers.pop(self.agent_id, None)
+        if self.gateway.watchers.get(self.agent_id) is self:  # a successor started by hot-plug stays registered
+            del self.gateway.watchers[self.agent_id]
 
     def frame(self, source: str, media_type: str, raw: bytes) -> None:
-        self._push("frame", f"a frame from {self.world.owner}'s {source} (continuous observation)", media_type,
+        self._push("frame", f"a frame from {self.gateway.owner_name}'s {source} (continuous observation)", media_type,
                    raw, source)  # fmt: skip

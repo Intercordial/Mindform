@@ -314,3 +314,13 @@ test('kind names and element labels', () => {
   assert.equal(elementLabel({ ...base, id: 'e', kind: 'std/koi_pond@1', params: {} }), 'koi pond');
   assert.equal(elementLabel({ ...base, id: 'e', kind: 'plot/kiosk', params: {} }, [{ id: 'plot/kiosk', label: 'Tea kiosk', uses: [] }]), 'Tea kiosk');
 });
+
+test('speech_cut names the character to stop (barge-in, R1)', () => {
+  assert.deepEqual(validateServerMsg({ type: 'speech_cut', plot: [0, 0], agent: '367afbb3eca9d431' }), {
+    type: 'speech_cut',
+    agent: '367afbb3eca9d431',
+    plot: [0, 0],
+  });
+  assert.deepEqual(validateServerMsg({ type: 'speech_cut', agent: 'sora' }), { type: 'speech_cut', agent: 'sora' });
+  assert.equal(validateServerMsg({ type: 'speech_cut', agent: 5 }), null);
+});

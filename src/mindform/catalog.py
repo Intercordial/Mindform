@@ -14,7 +14,7 @@ instantiates a whole composition without starting it, and discards it).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from mindform.config import MindConfig
     from mindform.definition.types import ParamSpec
     from mindform.ontology import MindHome
+    from mindform.xirang.deps import XirangDeps
 
 
 @dataclass
@@ -34,7 +35,7 @@ class Services:
     frontends: list[Any] = field(default_factory=list)  # the owner's chat frontends (user environment)
     heartbeat_seconds: float | None = None  # operator override of the heartbeat (time environment)
     relay_url: str | None = None  # the house's message relay (social environment)
-    world: Any | None = None  # the shared studio server under `mindform up`, else None
+    xirang: XirangDeps | None = None  # the house's Xirang deployment (registry, plot server, Gateway), else None
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,10 @@ class Args:
     services: Services = field(default_factory=Services)
     functor: str = ""  # the functor id: its configuration section in mind.toml
     overrides: dict[str, Any] = field(default_factory=dict)  # per-instance settings ([envs.instances.<name>])
+    # the environments planned with this one (instance name -> functor id), for a functor that yields nothing
+    # without a partner; None when it is applied outside a mind's plan (a factory, a test). Not part of what
+    # decides a rebuild (a mind retries a member that yielded nothing after a config change).
+    plan: Mapping[str, str] | None = None
 
     def get(self, key: str, default: Any = None) -> Any:
         """A setting of this application: the instance's override, else `<functor>.<key>` of the mind's config."""
@@ -59,7 +64,7 @@ class Args:
 class Functor:
     id: str
     cls: type[Module]  # the result class: the static signature (the functor's type) comes from it
-    make: Callable[[Args], Module | None]  # inert; None: not available in this run (e.g. no shared world)
+    make: Callable[[Args], Module | None]  # inert; None: not available in this run (e.g. no Xirang deployment)
     kind: str = "env"  # "env" | "organizer" | "codec" | "llm" | "router" | "harness" | "kernel"
     config: tuple[str, ...] = ()  # the configuration keys it reads (documentation and visualization)
     # the parameters a mind's definition may set, with this configuration's bounds (R2; none by default)

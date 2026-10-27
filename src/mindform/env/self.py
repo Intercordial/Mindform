@@ -75,7 +75,7 @@ class SelfEnv(Env):
         return (
             "Your ontology is your own file tree: self/ (identity is read-only; soul, charter, mood, secret are "
             "yours to edit), memory/MEMORY.md (index), memory/notes/ (notes), memory/episodic/ (diary, written "
-            "with self__write_diary), and organizer.toml (how your context is assembled; edits are validated "
+            "with self.write_diary), and organizer.toml (how your context is assembled; edits are validated "
             "and apply from your next wake). Paths are relative to the ontology root."
         )
 

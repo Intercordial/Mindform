@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("mindform.env.social")
 
 MAX_INFLIGHT = 64  # incoming envelopes being opened at once; more are dropped (and counted)
-PENDING_PAGE = 20  # messages returned (and cleared) per social__read_pending call
+PENDING_PAGE = 20  # messages returned (and cleared) per social.read_pending call
 PENDING_PAGE_CHARS = 7000  # ... and at most this much text (tool results are truncated beyond 8000)
 PENDING_MESSAGE_CHARS = 1500  # longer pending messages are shortened when read
 MAX_TEXT_CHARS = 8000  # per message: keeps every sealed or plain envelope well below the relay's frame limit
@@ -152,8 +152,8 @@ class SocialEnv(Env):
     def instructions(self) -> str:
         lines = [
             f"You can message other minds through a relay; your name there is '{self.me}'. "
-            "Messages from them arrive as social.message perceptions; send with social__send(to, text). "
-            "Messages from unknown senders never wake you; they wait in a pending area (social__read_pending).",
+            "Messages from them arrive as social.message perceptions; send with social.send(to, text). "
+            "Messages from unknown senders never wake you; they wait in a pending area (social.read_pending).",
             "Contacts:",
         ]
         for c in self.contacts.values():
@@ -324,7 +324,7 @@ class SocialEnv(Env):
         self._pending_path().write_text("".join(line + "\n" for line in rest), encoding="utf-8")
         left = len(mine) - len(taken)
         if left:
-            shown.append(f"({left} more pending message(s); call social__read_pending again to read them.)")
+            shown.append(f"({left} more pending message(s); call social.read_pending again to read them.)")
         return "\n".join(shown)
 
 

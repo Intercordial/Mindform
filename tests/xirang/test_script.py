@@ -97,7 +97,8 @@ async def host():
 # -- calls and conventions -----------------------------------------------------------------------------------------
 
 
-async def test_use_runs_the_kind_script(host):  # X-23
+@pytest.mark.spec("X-23")
+async def test_use_runs_the_kind_script(host):
     r = await host.run(one(COUNTER), poke())
     assert r == TxResult(
         ok=True, states={"e": {"n": 1}}, events=[("e", {"text": "Yui poke", "effect": "poke"})], chain=["e"]
@@ -133,7 +134,8 @@ async def test_handlers_report():
         await h.stop()
 
 
-async def test_handler_cache_does_not_change_outcomes(host):  # X-24
+@pytest.mark.spec("X-24")
+async def test_handler_cache_does_not_change_outcomes(host):
     broken = "export const onTimer = (s) => ({state: s});\nthrow new Error('top level');"
     timer = Trigger("e", "onTimer", {"name": "tick"}, None)
     before = await host.run(one(broken), timer)
@@ -155,7 +157,8 @@ async def test_handler_cache_does_not_change_outcomes(host):  # X-24
         "Object.defineProperty(globalThis, 'onUse', {get() { throw new Error('no'); }});",
     ],
 )
-async def test_handler_cache_matches_what_runs(src):  # X-24
+@pytest.mark.spec("X-24")
+async def test_handler_cache_matches_what_runs(src):
     src = "const RUN = function () { return {state: {ran: true}}; };\n" + src
     fresh = ScriptHost({})
     cached = ScriptHost({})
@@ -209,7 +212,8 @@ async def test_ctx_is_frozen(host):
 RANDOM = "export const onUse = (s, i, ctx) => ({state: {r: [ctx.random(), ctx.random(), ctx.random()]}});"
 
 
-async def test_same_input_same_result(host):  # X-24
+@pytest.mark.spec("X-24")
+async def test_same_input_same_result(host):
     tx = one(RANDOM)
     a = await host.run(tx, poke())
     b = await host.run(tx, poke())
@@ -228,18 +232,21 @@ async def test_same_input_same_result(host):  # X-24
 
 
 @pytest.mark.parametrize("expr", ["Date.now()", "new Date()", "Math.random()", "__date_clock()"])
-async def test_no_clock_or_randomness(host, expr):  # X-24
+@pytest.mark.spec("X-24")
+async def test_no_clock_or_randomness(host, expr):
     r = await host.run(returning(f"{{state: {{v: {expr}}}}}"), poke())
     assert not r.ok and r.error_kind == "throw" and r.blamed == "plot/k"
 
 
-async def test_no_ambient_globals(host):  # X-24
+@pytest.mark.spec("X-24")
+async def test_no_ambient_globals(host):
     names = ["Date", "__date_clock", "setTimeout", "setInterval", "console", "require", "fetch", "WeakRef", "print"]
     r = await host.run(returning("{state: {t: [" + ", ".join(f"typeof {n}" for n in names) + "]}}"), poke())
     assert r.states["e"] == {"t": ["undefined"] * len(names)}
 
 
-async def test_no_state_leaks_between_calls(host):  # X-24
+@pytest.mark.spec("X-24")
+async def test_no_state_leaks_between_calls(host):
     src = """
     var calls = 0;
     export function onUse(state, input, ctx) {
@@ -260,14 +267,16 @@ async def test_no_state_leaks_between_calls(host):  # X-24
 # -- bounds [X-25] -------------------------------------------------------------------------------------------------
 
 
-async def test_infinite_loop_is_stopped(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_infinite_loop_is_stopped(host):
     r = await host.run(returning("(() => { while (true) {} })()"), poke())
     assert not r.ok and r.error_kind in ("limit", "timeout") and r.blamed == "plot/k"
     assert (await host.run(one(COUNTER), poke())).ok
 
 
 @pytest.mark.parametrize("ticks", [[0.0, 0.051], [0.0, 0.02, 0.051]], ids=["top-level", "lookup"])
-def test_top_level_and_handler_share_one_cpu_budget(monkeypatch, ticks):  # X-25
+@pytest.mark.spec("X-25")
+def test_top_level_and_handler_share_one_cpu_budget(monkeypatch, ticks):
     clock = iter(ticks)  # CPU seconds at the start, after the top level, after the handler lookup
     monkeypatch.setattr(scriptworker.time, "process_time", lambda: next(clock, 1.0))
     req = {"script": COUNTER, "handler": "onUse", "state": {}, "input": {"use": "poke"}, "ctx": {"actor": ACTOR}}
@@ -275,12 +284,14 @@ def test_top_level_and_handler_share_one_cpu_budget(monkeypatch, ticks):  # X-25
     assert resp == {"ok": False, "kind": "limit", "error": "time limit exceeded"}
 
 
-async def test_top_level_loop_is_stopped(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_top_level_loop_is_stopped(host):
     r = await host.run(one("while (true) {}\nfunction onUse(s) { return {state: s}; }"), poke())
     assert not r.ok and r.error_kind in ("limit", "timeout")
 
 
-async def test_catastrophic_regex_is_killed_by_wall_clock(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_catastrophic_regex_is_killed_by_wall_clock(host):
     before = host.pid
     started = time.monotonic()
     r = await host.run(returning("{state: {m: /^(a+)+$/.test('a'.repeat(40) + 'b')}}"), poke())
@@ -290,7 +301,8 @@ async def test_catastrophic_regex_is_killed_by_wall_clock(host):  # X-25
     assert host.pid != before and host.restarts == 1
 
 
-async def test_throw_with_a_looping_to_string_is_stopped(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_throw_with_a_looping_to_string_is_stopped(host):
     before = host.pid
     r = await host.run(returning("(() => { throw {toString() { while (true) {} }}; })()"), poke())
     assert not r.ok and r.error_kind in ("limit", "timeout") and r.blamed == "plot/k"
@@ -298,7 +310,8 @@ async def test_throw_with_a_looping_to_string_is_stopped(host):  # X-25
     assert r.error_kind == "limit" or host.pid != before
 
 
-async def test_memory_bomb(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_memory_bomb(host):
     r = await host.run(
         returning("(() => { const a = []; while (true) a.push('x'.repeat(65536) + a.length); })()"), poke()
     )
@@ -308,20 +321,23 @@ async def test_memory_bomb(host):  # X-25
     assert (await host.run(one(COUNTER), poke())).ok
 
 
-async def test_stack_overflow(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_stack_overflow(host):
     r = await host.run(
         one("function f(n) { return f(n + 1) + 1; }\nfunction onUse(s) { return {state: {v: f(0)}}; }"), poke()
     )
     assert not r.ok and r.error_kind == "limit"
 
 
-async def test_throw_is_reported(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_throw_is_reported(host):
     r = await host.run(returning("(() => { throw new RangeError('no lantern oil'); })()"), poke())
     assert not r.ok and r.error_kind == "throw" and r.blamed == "plot/k"
     assert "plot/k" in r.error and "no lantern oil" in r.error
 
 
-async def test_state_bounds(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_state_bounds(host):
     r = await host.run(returning("{state: {s: 'x'.repeat(5000)}}"), poke())
     assert not r.ok and r.error_kind == "limit" and "4096" in r.error
     schema = {"type": "object", "properties": {"lit": {"type": "boolean"}}, "required": ["lit"]}
@@ -329,7 +345,8 @@ async def test_state_bounds(host):  # X-25
     assert not r.ok and r.error_kind == "invalid" and "schema" in r.error
 
 
-async def test_all_states_bound():  # X-25
+@pytest.mark.spec("X-25")
+async def test_all_states_bound():
     h = ScriptHost({"states_bytes": 3000, "state_bytes": 1200})
     try:
         grow = kind("grow", "const onUse = () => ({state: {s: 'y'.repeat(1100)}});")
@@ -344,7 +361,8 @@ async def test_all_states_bound():  # X-25
         await h.stop()
 
 
-async def test_states_size_running_total():  # X-25
+@pytest.mark.spec("X-25")
+async def test_states_size_running_total():
     h = ScriptHost({"states_bytes": 3000, "state_bytes": 1200})
     try:
         grow = kind("grow", "const onUse = (s, input) => ({state: {s: 'y'.repeat(input.args.n)}});")
@@ -392,7 +410,8 @@ async def test_bad_stored_state_is_not_an_exception():
     ],
     ids=["events", "messages", "timers", "message-size"],
 )
-async def test_too_many_events_messages_timers(host, expr):  # X-25
+@pytest.mark.spec("X-25")
+async def test_too_many_events_messages_timers(host, expr):
     r = await host.run(returning(expr), poke())
     assert not r.ok and r.error_kind == "limit" and r.blamed == "plot/k"
     assert r.states == {} and r.events == [] and r.timers == []
@@ -431,14 +450,16 @@ async def test_too_many_events_messages_timers(host, expr):  # X-25
         "{state: {n: 1n}}",
     ],
 )
-async def test_invalid_result_shapes(host, expr):  # X-25
+@pytest.mark.spec("X-25")
+async def test_invalid_result_shapes(host, expr):
     r = await host.run(returning(expr), poke())
     assert not r.ok and r.blamed == "plot/k", r
     assert r.error_kind in ("invalid", "throw")  # cycles and BigInt make JSON.stringify throw
     assert r.states == {} and r.events == [] and r.timers == []
 
 
-async def test_deeply_nested_result_is_invalid(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_deeply_nested_result_is_invalid(host):
     deep = "(() => { let a = []; for (let i = 0; i < 60; i++) a = [a]; return {state: {d: a}}; })()"
     r = await host.run(returning(deep), poke())
     assert not r.ok and r.error_kind == "invalid" and r.blamed == "plot/k" and "nested too deeply" in r.error
@@ -487,7 +508,8 @@ async def test_unchanged_state_is_not_reported(host):
 # -- message chains [X-25] -----------------------------------------------------------------------------------------
 
 
-async def test_messages_run_breadth_first(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_messages_run_breadth_first(host):
     k = kind("fan", FAN)
     tx = plot(
         ("A", k, {"fan": ["B", "C"]}), ("B", k, {"fan": ["D"]}), ("C", k, {"fan": ["E"]}), ("D", k, {}), ("E", k, {})
@@ -506,7 +528,8 @@ async def test_message_input_names_the_sender(host):
     assert r.states == {"r": {"got": {"from": "s", "msg": {"lit": True}}, "actor": "Yui"}}
 
 
-async def test_chain_depth():  # X-25
+@pytest.mark.spec("X-25")
+async def test_chain_depth():
     h = ScriptHost({})
     try:
 
@@ -523,7 +546,8 @@ async def test_chain_depth():  # X-25
         await h.stop()
 
 
-async def test_max_calls_per_transaction(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_max_calls_per_transaction(host):
     k = kind("fan", FAN)
 
     def tree(last_fan: int) -> TxContext:  # R -> c0..c7; c0..c6 -> L x3; c7 -> L x last_fan
@@ -538,7 +562,8 @@ async def test_max_calls_per_transaction(host):  # X-25
     assert not r.ok and r.error_kind == "limit" and r.blamed == "plot/fan"
 
 
-async def test_failure_deep_in_chain_has_no_effect(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_failure_deep_in_chain_has_no_effect(host):
     a = kind(
         "a",
         "const onUse = () => ({state: {lit: true}, events: [{text: 'lit'}], timers: [{after_ms: 5000}],"
@@ -606,7 +631,8 @@ async def test_timers_dedup_by_element_and_name(host):
     assert r.ok and r.timers == [("p", T0 + 9000, "x")]  # the later call replaced it
 
 
-async def test_pending_timer_bounds(host):  # X-25
+@pytest.mark.spec("X-25")
+async def test_pending_timer_bounds(host):
     pending = {("e", f"t{i}"): T0 + 1000 for i in range(7)}
     two_new = [{"after_ms": 1000, "name": "x"}, {"after_ms": 1000, "name": "y"}]
     r = await host.run(plot(("e", kind("k", TIMERS), {}), timers=pending), poke(args={"timers": two_new}))
@@ -777,7 +803,8 @@ needs_std_scripts = pytest.mark.skipif(
 
 
 @needs_std_scripts
-async def test_std_scripts_smoke(host):  # X-23
+@pytest.mark.spec("X-23")
+async def test_std_scripts_smoke(host):
     kinds = _std_kinds()
     scripted = {kid: k for kid, k in kinds.items() if k.get("script")}
     assert scripted
@@ -796,7 +823,8 @@ async def test_std_scripts_smoke(host):  # X-23
 
 @needs_std_scripts
 @pytest.mark.parametrize("template", ["house", "meadow"])
-async def test_std_scripts_in_the_plot_templates(host, template):  # X-23
+@pytest.mark.spec("X-23")
+async def test_std_scripts_in_the_plot_templates(host, template):
     kinds = _std_kinds()
     info = json.loads((PLOTS / f"{template}.json").read_text(encoding="utf-8"))
     elements = {e["id"]: e for e in info["elements"] if e["kind"] in kinds}

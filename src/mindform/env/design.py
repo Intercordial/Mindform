@@ -202,7 +202,7 @@ class DesignEnv(Env):
                 )
                 or "none"
             ),
-            "organizer: ontology file organizer.toml (read it with self__read)",
+            "organizer: ontology file organizer.toml (read it with self.read)",
         ]
         history = []
         for v in k.genome_versions()[-8:]:
@@ -246,7 +246,7 @@ class DesignEnv(Env):
         self._n += 1
         pid = f"p{self._n}"
         self.proposals = {pid: Proposal(pid, new, organizer, report, time.time())}  # only the latest is kept
-        return f"proposal {pid} passes the checks (nothing has changed yet):\n{report}\ncommit with design__commit"
+        return f"proposal {pid} passes the checks (nothing has changed yet):\n{report}\ncommit with design.commit"
 
     async def _commit(self, args: dict[str, Any]) -> str:
         self._wake_allows_change()

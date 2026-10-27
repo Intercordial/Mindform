@@ -20,10 +20,11 @@ Rules worth knowing:
   (only the prober may still fetch them, so a suspension never makes a plot lapse), suspended and denylisted keys
   cannot enter and their actions are not executed, denylisted content is neither published nor run ([X-39]).
 - Whatever waits (for the floor, or for the plot's lock) is judged again when its turn comes: a line whose speaker
-  was removed meanwhile is dropped, and a use or build is checked against the plot as it then is (it may have
-  changed hands). Stored content of a plot that changed hands is set aside, never resumed, even when the change
-  happened while the server was down ([X-12], [X-13]); a hand-over whose snapshot cannot be fetched is retried, not
-  replaced by open land. After any change of the information, presences stand where they still can ([X-15]).
+  was removed meanwhile, or cut off by its operator talking over its last line (barge-in, `cut`, [V-6]), is
+  dropped, and a use or build is checked against the plot as it then is (it may have changed hands). Stored content
+  of a plot that changed hands is set aside, never resumed, even when the change happened while the server was down
+  ([X-12], [X-13]); a hand-over whose snapshot cannot be fetched is retried, not replaced by open land. After any
+  change of the information, presences stand where they still can ([X-15]).
 - The genesis prober is never refused, whatever the steward's lists say: served land answers its probes ([X-14]).
 - Bounds against a crowd: snapshots on request only to sessions that read what they are sent, a bounded backlog of
   presence handlers per plot, a replay memory of their own for the holder's side, bounded unfinished and unadded
@@ -56,6 +57,7 @@ import aiohttp
 from aiohttp import web
 
 from mindform import music, schema_check
+from mindform.attention import BARGE_IN_SLACK_S
 from mindform.clock import Clock
 from mindform.identity import b64
 from mindform.xirang import assets, canon, plotinfo, protocol, records, vocab
@@ -111,6 +113,7 @@ REQUEST_CLASS = {
     "look": "move",
     "emote": "move",
     "status": "move",
+    "cut": "move",
     "enter": "move",
     "leave": "move",
     "subscribe": "fetch",
@@ -232,6 +235,8 @@ class PlotRuntime:
     presences: dict[str, Presence] = field(default_factory=dict)  # key -> presence
     owners: dict[str, Session] = field(default_factory=dict)  # key -> the session holding its presence
     floors: dict[str | None, float] = field(default_factory=dict)  # area -> when it is free (clock seconds)
+    lines: dict[str, tuple[str | None, float, float]] = field(default_factory=dict)  # key -> its last line's floor
+    cut_at: dict[str, float] = field(default_factory=dict)  # key -> when its operator last cut it off [V-6]
     failures: Counter[str] = field(default_factory=Counter)  # kind -> consecutive failures
     disabled: set[str] = field(default_factory=set)
     kinds: KindResolver = field(default_factory=KindResolver)
@@ -1644,6 +1649,29 @@ class PlotServer:
         self._push(rt, {"t": "status", "plot": list(rt.plot), "key": s.key, "status": status})
         return {}
 
+    async def _rq_cut(self, s: Session, msg: dict[str, Any]) -> dict[str, Any]:
+        """Barge-in [V-6]: the operator of an agent talks over the agent's last line in a plot. If that line's floor
+        (plus BARGE_IN_SLACK_S: the operator's viewer plays behind the server) still holds the present, the rest of
+        it is given back unless someone queued behind it, and the agent's lines still waiting for the floor in this
+        plot are not said. -> {cut: bool}"""
+        rt = self._open(self._plot_arg(msg))
+        key = msg.get("key")
+        if not records.valid_key(key):
+            raise ServeError("bad_request", "key must be a public key")
+        if self._agent_of(key, self._cert_of(key)) != s.key:
+            raise ServeError("not_permitted", "only the operator of an agent cuts its lines")
+        now = self.clock.now()
+        line = rt.lines.get(key)
+        if line is None or not line[1] <= now < line[2] + BARGE_IN_SLACK_S:
+            return {"cut": False}
+        area, _, end = line
+        del rt.lines[key]
+        if rt.floors.get(area) == end:  # nobody queued behind it (a queued line keeps its turn)
+            rt.floors[area] = min(now, end)
+        rt.cut_at = {k: t for k, t in rt.cut_at.items() if now - t <= MAX_FLOOR_WAIT_S}  # (nothing waits longer)
+        rt.cut_at[key] = now
+        return {"cut": True}
+
     async def _rq_act(self, s: Session, msg: dict[str, Any]) -> dict[str, Any]:
         action = msg.get("action")
         rt = self._signed(s, action, ("say", "use", "play", "build"))
@@ -1651,6 +1679,7 @@ class PlotServer:
 
     async def _act_say(self, s: Session, rt: PlotRuntime, action: dict[str, Any], extra: Any) -> dict[str, Any]:
         p = self._present(rt, s)
+        asked = self.clock.now()
         out: dict[str, Any] = {}
         if isinstance(extra, dict):
             audio = extra.get("audio")
@@ -1665,6 +1694,8 @@ class PlotServer:
             start, end = await self._take_floor(rt, area, action["duration_ms"])
             try:
                 self._still_there(s, rt, p, area)
+                if rt.cut_at.get(s.key, asked) > asked:  # its operator cut it off while the line waited [V-6]
+                    raise ServeError("speech_cut", "not said: you were cut off while this line waited for its turn")
             except ServeError:
                 self._give_back(rt, area, start, end)
                 raise
@@ -1673,6 +1704,10 @@ class PlotServer:
         if out:
             msg["extra"] = out
         self._push_hearers(rt, msg)
+        if not p.window:  # only a line that went out can be cut
+            now = self.clock.now()
+            rt.lines = {k: v for k, v in rt.lines.items() if v[2] + BARGE_IN_SLACK_S > now}
+            rt.lines[s.key] = (area, start, end)
         heard = sorted(
             k for k, q in rt.presences.items() if k != s.key and not q.window and (p.window or q.area == p.area)
         )

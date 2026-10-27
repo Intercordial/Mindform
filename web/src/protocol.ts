@@ -264,7 +264,7 @@ export interface WatchingMsg { type: 'watching'; enabled: boolean }
 /** Something this viewer sent could not be handled (a glance that was not delivered, a refused focus). */
 export interface ErrorMsg { type: 'error'; error: string }
 /** The owner talked over this character's line (barge-in, R1): stop its speech audio. */
-export interface SpeechCutMsg { type: 'speech_cut'; agent: string }
+export interface SpeechCutMsg { type: 'speech_cut'; agent: string; plot?: PlotId }
 
 export type ServerMsg =
   | WorldMsg
@@ -776,8 +776,10 @@ export function validateServerMsg(data: unknown): ServerMsg | null {
       }
       return msg;
     }
-    case 'speech_cut':
-      return isId(d.agent) ? { type: 'speech_cut', agent: d.agent } : null;
+    case 'speech_cut': {
+      if (!isId(d.agent)) return null;
+      return isPlotId(d.plot) ? { type: 'speech_cut', agent: d.agent, plot: pid(d.plot) } : { type: 'speech_cut', agent: d.agent };
+    }
     case 'play': {
       const notes = playNotes(d.notes);
       if (!isId(d.agent) || !isStr(d.instrument, 32) || !/^[a-z0-9_]+$/.test(d.instrument) || !notes || !isNum(d.duration_ms) || d.duration_ms < 0) return null;

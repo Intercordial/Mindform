@@ -37,7 +37,8 @@ def author() -> ScopedSigner:
     return ScopedSigner(Signer(SigningKey.generate(), {"*": "auto"}).handle("t"), {"asset"})
 
 
-def test_glb_must_embed_everything():  # X-30
+@pytest.mark.spec("X-30")
+def test_glb_must_embed_everything():
     assets.check_file("model/gltf-binary", glb())
     unlit = {"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_materials_unlit"]}
     assets.check_file("model/gltf-binary", glb(unlit, None))
@@ -79,7 +80,8 @@ def test_glb_container_is_checked():
     assets.check_file("model/gltf-binary", container((assets.GLB_JSON, js)))
 
 
-def test_image_sizes_are_bounded():  # X-30
+@pytest.mark.spec("X-30")
+def test_image_sizes_are_bounded():
     assets.check_file("image/png", png(4096, 4096))
     for data in (png(4097, 16), png(16, 5000), png(0, 16), b"\x89PNX\r\n\x1a\n" + png(1, 1)[8:]):
         with pytest.raises(AssetError):
@@ -107,7 +109,8 @@ def test_size_and_hash_must_match_the_manifest():
         assets.check_entry(entry, data, {"asset_file_bytes": 10})
 
 
-async def test_manifest_is_signed_and_addressed_by_its_hash():  # X-30
+@pytest.mark.spec("X-30")
+async def test_manifest_is_signed_and_addressed_by_its_hash():
     a = author()
     files = [
         assets.file_entry("model.glb", "model/gltf-binary", glb()),
@@ -167,7 +170,9 @@ async def test_manifest_structure():
         assets.check_manifest(m, {"asset_file_bytes": 5})
 
 
-def test_glb_objects_may_carry_only_allowed_extensions():  # X-30, X-31
+@pytest.mark.spec("X-30")
+@pytest.mark.spec("X-31")
+def test_glb_objects_may_carry_only_allowed_extensions():
     """Loaders act on an object's `extensions` whether or not the file declares them in extensionsUsed."""
     unlit = {"asset": {"version": "2.0"}, "materials": [{"extensions": {"KHR_materials_unlit": {}}}],
              "extensionsUsed": ["KHR_materials_unlit"]}  # fmt: skip
@@ -204,6 +209,7 @@ async def test_malformed_manifests_raise_asset_errors_only():
     assets.check_file("image/png", bytearray(png(2, 2)))
 
 
-def test_paths_reject_a_final_newline():  # X-30
+@pytest.mark.spec("X-30")
+def test_paths_reject_a_final_newline():
     assert assets.valid_path("tex/a.png") and not assets.valid_path("tex/a.png\n")
     assert not assets.valid_path("tex/a.png\n", "image/png")

@@ -108,7 +108,7 @@ class UserEnv(Env):
     def instructions(self) -> str:
         return (
             f"Your owner {self.owner} speaks {self.language} and chats with you through a terminal. Their messages "
-            "arrive as user.message perceptions; answer them with user__say (that is the only way they hear you)."
+            "arrive as user.message perceptions; answer them with user.say (that is the only way they hear you)."
         )
 
     def observe(self) -> str:

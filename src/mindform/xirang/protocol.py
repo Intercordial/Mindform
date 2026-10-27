@@ -123,6 +123,7 @@ ERRORS = (
     "too_far",
     "not_permitted",
     "floor_busy",
+    "speech_cut",
     "script_error",
     "script_disabled",
     "invalid_plot",

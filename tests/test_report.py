@@ -10,16 +10,14 @@ import tomli_w
 
 from mindform.assembly import BUILTINS, build_mind
 from mindform.cli import main
-from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Interface, Module, Requirement
-from mindform.report import functor_id, plan_mind, render_text, report_mind, to_json
-from mindform.world import World
+from mindform.report import functor_id, plan_mind, render_text, report_mind, to_json, xirang_standin
 
 ROOT = Path(__file__).resolve().parents[1]
-ENABLED = ["time", "user", "self", "identity", "social", "social_b", "world", "voice", "design"]
+ENABLED = ["time", "user", "self", "identity", "social", "social_b", "xirang", "voice", "design"]
 KERNEL = ["kernel", "organizer", "codec", "llm", "router", "harness"]
 
 
@@ -48,8 +46,8 @@ class Extra(Module):
 @pytest.mark.spec("S-8")
 def test_report_is_deterministic_and_complete(home):
     _configure(home)
-    first = to_json(plan_mind(home, world=World.load(clock=Clock())))
-    assert first == to_json(plan_mind(home, world=World.load(clock=Clock())))
+    first = to_json(plan_mind(home, xirang=xirang_standin()))  # a deployment stands in: the house's composition
+    assert first == to_json(plan_mind(home, xirang=xirang_standin()))
     data = json.loads(first)
     assert set(data) == {"catalog", "composition", "genome", "mind"} and data["mind"] == "testmind"
     comp = data["composition"]
@@ -59,18 +57,19 @@ def test_report_is_deterministic_and_complete(home):
     assert order[-1] == "harness" and order.index("kernel") < order.index("design")  # dependency order
     assert order.index("identity") < order.index("social") < order.index("social_b")
     assert order.index("organizer") < order.index("harness") and order.index("llm") < order.index("router")
-    assert comp["absent"] == [] and comp["services"] == ["world"]
+    assert comp["absent"] == [] and comp["services"] == ["xirang"]
     by_binding = {(b["instance"], b["interface"]): b["to"] for b in comp["bindings"]}
     assert by_binding[("social", "identity")] == "identity" and by_binding[("social_b", "identity")] == "identity"
     assert by_binding[("design", "kernel.design")] == "kernel" and by_binding[("harness", "organizer")] == "organizer"
-    assert by_binding[("harness", "kernel.services")] == "kernel" and by_binding[("world", "kernel.events")] == "kernel"
+    assert by_binding[("harness", "kernel.services")] == "kernel"
+    assert by_binding[("xirang", "kernel.events")] == "kernel" and by_binding[("xirang", "identity")] == "identity"
     assert by_binding[("harness", "env")] == sorted(ENABLED) and by_binding[("router", "llm")] == ["llm"]
     by_name = {i["name"]: i for i in comp["instances"]}
     assert by_name["social_b"]["functor"] == "social" and by_name["social"]["functor"] == "social"
     assert by_name["kernel"]["functor"] == "kernel" and by_name["kernel"]["kind"] == "kernel"
     assert by_name["llm"]["functor"] == "fake" and by_name["codec"]["functor"] == "meta"
     assert {by_name[n]["kind"] for n in KERNEL} == set(KERNEL)
-    assert {a["name"] for a in by_name["world"]["actions"]} >= {"say", "emote"}
+    assert {a["name"] for a in by_name["xirang"]["actions"]} >= {"say", "emote", "travel", "claim"}
     assert {s["name"] for s in by_name["voice"]["streams"]} and by_name["time"]["tunables"]
     assert [f["id"] for f in data["catalog"]] == sorted([*BUILTINS.ids(), "kernel"])
     kernel = next(f for f in data["catalog"] if f["id"] == "kernel")
@@ -89,9 +88,9 @@ def test_report_is_deterministic_and_complete(home):
 
 def test_absent_members_and_extras(home):
     _configure(home)
-    data = plan_mind(home)  # no shared world: the world environments are planned but absent
-    assert data["composition"]["absent"] == ["voice", "world"] and data["composition"]["services"] == []
-    assert "world" not in data["composition"]["order"]
+    data = plan_mind(home)  # no Xirang deployment: its environments are planned but absent
+    assert data["composition"]["absent"] == ["voice", "xirang"] and data["composition"]["services"] == []
+    assert "xirang" not in data["composition"]["order"]
     mind = build_mind(home, extra_envs=[Extra()])
     data = report_mind(mind)
     inst = {i["name"]: i for i in data["composition"]["instances"]}
@@ -100,7 +99,7 @@ def test_absent_members_and_extras(home):
     bindings = data["composition"]["bindings"]
     assert {"instance": "extra", "interface": "identity", "to": "identity"} in bindings
     envs = next(b["to"] for b in bindings if b["instance"] == "extra" and b["interface"] == "env")
-    assert envs == sorted(e for e in ENABLED if e not in ("voice", "world"))
+    assert envs == sorted(e for e in ENABLED if e not in ("voice", "xirang"))
     text = render_text(data)
     assert "identity? -> identity" in text and "env* -> " in text and "absent (planned" in text
     assert "kernel       kernel" in text and "catalog (" in text
@@ -133,11 +132,13 @@ async def test_house_serves_the_live_report(home, journal, ledger):
         heartbeat_seconds=0,
         ledger=ledger,
         world_port=0,
+        registry_port=0,
+        plot_port=0,
         backends={home.name: {"interactive": be, "background": be}},
     )
     await house.start()
     try:
-        base = f"http://127.0.0.1:{house.world.port}"
+        base = f"http://127.0.0.1:{house.gateway.port}"
         async with aiohttp.ClientSession() as s:
             r = await s.get(base + "/modules.json")
             assert r.status == 200
@@ -146,7 +147,7 @@ async def test_house_serves_the_live_report(home, journal, ledger):
             mind = data["minds"]["testmind"]
             assert mind == report_mind(house.minds["testmind"])
             assert set(mind["composition"]["order"]) == {*ENABLED, *KERNEL}
-            assert "world" in mind["composition"]["services"] and "relay" in mind["composition"]["services"]
+            assert "xirang" in mind["composition"]["services"] and "relay" in mind["composition"]["services"]
             assert (await s.get(base + "/modules.json", headers={"Origin": "https://evil.example"})).status == 403
             page = await s.get(base + "/modules")
             assert page.status == 200 and "<svg" in await page.text()

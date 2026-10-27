@@ -118,7 +118,7 @@ async def test_instructions_are_deterministic(tmp_path):
     assert b.instructions() == first  # the bookmark does not leak into the stable prefix
     for shelf in {e["shelf"] for e in catalog()}:
         assert shelf in first
-    assert "library__read" in first
+    assert "library.read" in first
 
 
 @pytest.mark.spec("L-3")
@@ -181,7 +181,7 @@ async def test_unreadable_bookmark_is_ignored(tmp_path):
 async def test_bad_input_yields_error_results(tmp_path):
     env = await started(LibraryEnv(), tmp_path / "sora")
     cases = [
-        ("read", {"id": "nope-999", "part": 1}, "library__search"),
+        ("read", {"id": "nope-999", "part": 1}, "library.search"),
         ("read", {"id": "", "part": 1}, "empty"),
         ("read", {"id": "tang-011", "part": 9}, "between 1 and 1"),
         ("read", {"id": "tang-011", "part": -1}, "between 1 and 1"),

@@ -13,8 +13,13 @@ Whether a name is in an utterance (`called`) is stricter for hands-free speech:
 common words contain short names ("未来几天" is "the next few days", "门铃" a
 doorbell), so there a short name counts only where it is used to call someone.
 
+Barge-in [V-6] (the owner talking over a mind's line) leaves the mind a
+one-shot note, `interrupted_note`, carried by the next owner speech that reaches
+it; the constants here are shared by the owner's window (gateway.py), the plot
+server's floor and the Xirang environment.
+
 Pure logic, no I/O; the clock is injected (`now` returns seconds, e.g.
-`time.monotonic`), so it can be tested with a fake clock and moved into another
+`clock.now`), so it can be tested with a fake clock and moved into another
 server process unchanged.
 """
 
@@ -24,6 +29,11 @@ import re
 from collections.abc import Callable, Iterable
 
 ENGAGEMENT_WINDOW_S = 75.0
+# a viewer naming the character it plays may cut its line this long after the floor moved on (fetch + decode lag)
+BARGE_IN_SLACK_S = 2.0
+INTERRUPTED_QUOTE_CHARS = 60
+INTERRUPTED_NOTE = "I was interrupted while saying «{}»; they may not have heard the rest."
+INTERRUPTED_NOTE_S = 120.0  # a cut line is mentioned with owner speech that follows within this time
 
 # a pause after a name: what makes "小铃，…" / "…，小铃？" / "未来！" a call
 PAUSE = frozenset("，,、！!？?。.…~～")
@@ -58,6 +68,14 @@ def called(text: str, display: str, aliases: Iterable[str] = (), *, strict: bool
         elif _calling(low, alias):
             return True
     return False
+
+
+def interrupted_note(line: str) -> str:
+    """The note for a mind whose `line` the owner talked over (the line clipped, on one line)."""
+    said = " ".join(line.split())
+    if len(said) > INTERRUPTED_QUOTE_CHARS:
+        said = said[: INTERRUPTED_QUOTE_CHARS - 1] + "…"
+    return INTERRUPTED_NOTE.format(said)
 
 
 def _calling(text: str, alias: str) -> bool:

@@ -1,8 +1,12 @@
-"""One-off: convert the M6 layout (world/studio.json + world/ambient.json) into Xirang plot templates.
+"""Historical, one-off: how the M6 layout (world/studio.json + world/ambient.json) became the Xirang plot templates.
 
-Writes world/plots/house.json (the genesis plot (0, 0), Sora's house) and world/plots/meadow.json (plot (1, 0)).
-Positions move from the house frame (centred on the studio) into plot-local coordinates by OFFSET; element
+It wrote world/plots/house.json (the genesis plot (0, 0), Sora's house) and world/plots/meadow.json (plot (1, 0)).
+Positions moved from the house frame (centred on the studio) into plot-local coordinates by OFFSET; element
 definitions are unsigned here: the house signs them with the steward key when it seeds a plot.
+
+The M6 sources were removed in M7 (wave 3b): the templates in world/plots/ are the source now and are edited
+directly. The script is kept as their provenance; it runs only against a checkout that still has the M6 files
+(`git show <rev>:world/studio.json`), and otherwise exits with a note.
 
     uv run python scripts/convert_studio.py
 """
@@ -178,6 +182,12 @@ def meadow() -> dict:
 
 
 def main() -> None:
+    missing = [f for f in ("studio.json", "ambient.json") if not (ROOT / "world" / f).exists()]
+    if missing:
+        raise SystemExit(
+            f"world/{' and world/'.join(missing)} no longer exist (removed in M7): world/plots/*.json are the source "
+            "now; this converter only documents where they came from."
+        )
     out = ROOT / "world" / "plots"
     out.mkdir(parents=True, exist_ok=True)
     for name, plot in (("house", house()), ("meadow", meadow())):

@@ -1,4 +1,4 @@
-"""M5 acceptance: voice and the desktop pet.
+"""M5 acceptance: voice and the desktop pet — through the owner's window (the Gateway) on Xirang since M7.
 
     uv run python scripts/accept_m5.py                       # fake backend, no Azure calls
     bash -ic 'uv run python scripts/accept_m5.py --real'     # Claude Opus 5.5 + Azure Speech
@@ -32,6 +32,7 @@ from mindform.budget import Ledger
 from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.house import House
+from mindform.identity import fingerprint
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
@@ -47,7 +48,7 @@ def fake(name: str):
             return FakeReply()
         percs = req.latest("perceptions").content
         if name == "sora" and "voice.utterance" in percs:
-            return FakeReply(calls=[("world__say", {"text": "我在电脑前写歌呢，你要听听吗？"})])
+            return FakeReply(calls=[("xirang__say", {"text": "我在电脑前写歌呢，你要听听吗？"})])
         return FakeReply()
 
     return policy
@@ -118,23 +119,24 @@ class Scenario:
     async def run(self) -> bool:
         house = House([self.homes[n] for n in self.names], relay_port=0, heartbeat_seconds=0, clock=Clock(),
                       backends={n: self.backends(n) for n in self.names}, journals=self.journals,
-                      ledger=self.ledger, world_port=0)  # fmt: skip
+                      ledger=self.ledger, world_port=0, registry_port=0, plot_port=0)  # fmt: skip
         await house.start()
-        world = house.world
-        assert world is not None
+        gateway = house.gateway
+        assert gateway is not None
         if not self.real:  # no Azure offline: a stand-in synthesizer of the right shape
 
             async def fake_synth(text, voice, style=None, lang="zh-CN", **kw):
                 return b"\x00" * 6000 * max(1, len(text) // 7)
 
-            world.speech._key, world.speech.region = "offline", "offline"
-            world.speech.synthesize = fake_synth  # type: ignore[method-assign]
-        url = f"http://127.0.0.1:{world.port}"
+            gateway.speech._key, gateway.speech.region = "offline", "offline"
+            gateway.speech.synthesize = fake_synth  # type: ignore[method-assign]
+        url = f"http://127.0.0.1:{gateway.port}"
+        me = fingerprint(gateway.minds["sora"].key)  # Sora as the browsers know her
         studio_seen: list[dict] = []
         pet_seen: list[dict] = []
         try:
-            async with aiohttp.ClientSession() as s, s.ws_connect(url + "/ws") as studio, \
-                    s.ws_connect(url + "/ws") as pet:  # fmt: skip
+            async with aiohttp.ClientSession() as s, s.ws_connect(url + "/ws", origin=url) as studio, \
+                    s.ws_connect(url + "/ws", origin=url) as pet:  # fmt: skip
                 await studio.receive_json()
                 await pet.receive_json()
                 await studio.send_json({"type": "audio_on", "enabled": True})
@@ -157,22 +159,20 @@ class Scenario:
                         stt_s = time.monotonic() - t_stt
                     else:
                         heard_text = q
-                    n_say = sum(1 for m in studio_seen if m["type"] == "say" and m.get("agent") == "sora")
+                    n_say = sum(1 for m in studio_seen if m["type"] == "say" and m.get("agent") == me)
                     t0 = time.monotonic()
                     await pet.send_json({"type": "voice", "text": heard_text, "final": True, "lang": "zh-CN"})
                     await until(
                         lambda n=n_say: (
                             sum(
-                                1
-                                for m in studio_seen
-                                if m["type"] == "say" and m.get("agent") == "sora" and m.get("audio")
+                                1 for m in studio_seen if m["type"] == "say" and m.get("agent") == me and m.get("audio")
                             )
                             > n
                         ),
                         600 if self.real else 20,
                     )
                     t1 = time.monotonic()
-                    say = [m for m in studio_seen if m["type"] == "say" and m.get("agent") == "sora"][-1]
+                    say = [m for m in studio_seen if m["type"] == "say" and m.get("agent") == me][-1]
                     timings.append((heard_text, stt_s, t1 - t0, say))
                     await settle(house, 120)
                 audio = await s.get(url + say["audio"])
@@ -202,11 +202,7 @@ class Scenario:
             )
 
             def mine(seen):
-                return [
-                    (m["type"], m.get("text"), m.get("status"), m.get("audio"))
-                    for m in seen
-                    if m.get("agent") == "sora"
-                ]
+                return [(m["type"], m.get("text"), m.get("status"), m.get("audio")) for m in seen if agent_of(m) == me]
 
             same = mine(studio_seen) == mine(pet_seen) and bool(mine(studio_seen))
             shot = await self.screenshot(url + "/pet.html?agent=sora", "pet.png", "360,520")
@@ -224,7 +220,7 @@ class Scenario:
         self.runs.mkdir(parents=True, exist_ok=True)
         (self.runs / "report.json").write_text(json.dumps({"real": self.real, "results": self.results,
                                                            "spend_usd": round(spent, 4),
-                                                           "tts_chars": world.speech.chars_synthesized},
+                                                           "tts_chars": gateway.speech.chars_synthesized},
                                                           ensure_ascii=False, indent=2))  # fmt: skip
         print(f"\n{'ALL PASS' if ok else 'SOME CHECKS FAILED'} · LLM spend ${spent:.4f} · logs {self.runs}")
         if not self.real and not self.keep and ok:
@@ -249,6 +245,12 @@ class Scenario:
             proc.kill()
             await proc.wait()
         return str(out) if out.exists() else None
+
+
+def agent_of(msg: dict) -> str | None:
+    """The browser id of who a viewer message is about (`joined` carries the whole presence)."""
+    a = msg.get("agent")
+    return a.get("id") if isinstance(a, dict) else a
 
 
 async def settle(house: House, timeout: float) -> None:

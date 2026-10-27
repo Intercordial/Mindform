@@ -125,10 +125,10 @@ class IdentityEnv(Env):
             f"Your identity is a key pair; your public key fingerprint is {fingerprint(self.public_key)}. "
             "The private key never leaves you and is never shown to you or anyone. "
             f"Your messages are signed and encrypted automatically ({', '.join(auto) or 'nothing'} may use the key "
-            "without asking); what you do yourself with your tools (e.g. identity__sign_statement) never needs "
+            "without asking); what you do yourself with your tools (e.g. identity.sign_statement) never needs "
             "approval. Any other use arrives as an identity.sign_request perception: approve it with "
-            "identity__approve_signature only if you understand and agree with what is being signed; otherwise "
-            "deny it with identity__deny_signature."
+            "identity.approve_signature only if you understand and agree with what is being signed; otherwise "
+            "deny it with identity.deny_signature."
         )
 
     def observe(self) -> str | None:

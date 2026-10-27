@@ -63,7 +63,9 @@ async def test_a_denylisted_plot_is_served_to_the_prober_only(w):
     assert (await w.node.probe_once())[MEADOW] == "ok"
 
 
-async def test_sanctioned_keys_are_removed_and_their_actions_not_run(w):  # X-37 X-39
+@pytest.mark.spec("X-37")
+@pytest.mark.spec("X-39")
+async def test_sanctioned_keys_are_removed_and_their_actions_not_run(w):
     watcher = await entered(w, w.owner, at="center")
     yui = await entered(w, w.minds["yui"], at="sofa")
     pest = await entered(w, participant("pest"))
@@ -80,7 +82,8 @@ async def test_sanctioned_keys_are_removed_and_their_actions_not_run(w):  # X-37
     assert sorted(w.server.served[HOUSE].presences) == [w.owner.key]
 
 
-async def test_denylisted_authors_and_scripts_are_neither_published_nor_run(w):  # X-39
+@pytest.mark.spec("X-39")
+async def test_denylisted_authors_and_scripts_are_neither_published_nor_run(w):
     sora = await entered(w, w.minds["sora"], MEADOW, at="center")
     well = await element(w.minds["sora"], "her_well", "std/well@1", [42, 0, 62], "meadow", zone="center")
     await build(sora, MEADOW, {"op": "place", "element": well})
@@ -107,7 +110,9 @@ async def test_denylisted_authors_and_scripts_are_neither_published_nor_run(w): 
 
 
 # ---- hands change [X-12] [X-13] ---------------------------------------------------------------------------------
-async def test_a_transfer_hands_the_content_over(w):  # X-12 X-13
+@pytest.mark.spec("X-12")
+@pytest.mark.spec("X-13")
+async def test_a_transfer_hands_the_content_over(w):
     owner = await entered(w, w.owner, MEADOW, at="center")
     sora = w.minds["sora"]
     grant = await plotinfo.make_grant(w.owner.holder, participant("g").key, [0, 0, 10, 10], ["build"], MEADOW)
@@ -154,7 +159,9 @@ async def test_a_transfer_to_another_server(w, tmp_path):
         await other.stop()
 
 
-async def test_an_unserved_plot_lapses_and_its_ruin_is_inherited(tmp_path):  # X-32 X-13
+@pytest.mark.spec("X-32")
+@pytest.mark.spec("X-13")
+async def test_an_unserved_plot_lapses_and_its_ruin_is_inherited(tmp_path):
     params = {"probe_s": 60, "lapse_s": 600, "grace_s": 600}
     async with xirang_world(tmp_path, params=params) as w:
         sora, heir = w.minds["sora"], participant("heir")
@@ -190,7 +197,8 @@ async def test_an_unserved_plot_lapses_and_its_ruin_is_inherited(tmp_path):  # X
         assert plotinfo.verify_snapshot(published(w, (0, 1)), heir.key, (0, 1), w.server._vocab, w.server.params)
 
 
-async def test_the_prober_finds_every_served_plot(w):  # X-32
+@pytest.mark.spec("X-32")
+async def test_the_prober_finds_every_served_plot(w):
     codes = await w.node.probe_once()
     assert codes == {HOUSE: "ok", MEADOW: "ok"}
     latest = w.node.latest_snapshot(HOUSE)
@@ -198,7 +206,8 @@ async def test_the_prober_finds_every_served_plot(w):  # X-32
     assert w.node.probes(HOUSE)[-1][1] == "ok"
 
 
-async def test_a_released_plot_is_inherited_by_its_next_claimant(w):  # X-13
+@pytest.mark.spec("X-13")
+async def test_a_released_plot_is_inherited_by_its_next_claimant(w):
     watcher = await w.connect(participant("watcher"))
     await watcher.client.subscribe([MEADOW])
     digest = await w.server.put_snapshot(MEADOW)
@@ -215,7 +224,9 @@ async def test_a_released_plot_is_inherited_by_its_next_claimant(w):  # X-13
     assert (await w.node.probe_once())[MEADOW] == "ok"
 
 
-async def test_a_plot_that_comes_back_starts_from_what_it_was_handed_back_with(w, tmp_path):  # X-12 X-13
+@pytest.mark.spec("X-12")
+@pytest.mark.spec("X-13")
+async def test_a_plot_that_comes_back_starts_from_what_it_was_handed_back_with(w, tmp_path):
     owner = await entered(w, w.owner, MEADOW, at="center")
     pest = participant("pest")
     await build(owner, MEADOW, {"op": "ban", "key": pest.key})
@@ -259,7 +270,9 @@ async def test_a_plot_that_comes_back_starts_from_what_it_was_handed_back_with(w
         await other.stop()
 
 
-async def test_a_build_waiting_while_the_plot_changes_hands_is_judged_by_the_new_holder(w):  # X-12 X-28
+@pytest.mark.spec("X-12")
+@pytest.mark.spec("X-28")
+async def test_a_build_waiting_while_the_plot_changes_hands_is_judged_by_the_new_holder(w):
     import asyncio
 
     owner = await entered(w, w.owner, MEADOW, at="center")
@@ -280,14 +293,19 @@ async def test_a_build_waiting_while_the_plot_changes_hands_is_judged_by_the_new
 
 
 # ---- spec conformance review -----------------------------------------------------------------------------------
-async def test_the_prober_is_never_refused_by_the_denylist(w):  # X-14 X-32 X-38
+@pytest.mark.spec("X-14")
+@pytest.mark.spec("X-32")
+@pytest.mark.spec("X-38")
+async def test_the_prober_is_never_refused_by_the_denylist(w):
     await w.publish_denylist(2, keys=[w.prober.public_key])  # the steward cannot make served land lapse this way
     assert await w.node.probe_once() == {HOUSE: "ok", MEADOW: "ok"}
     await w.publish_denylist(3, keys=[participant("someone").key])
     assert await w.node.probe_once() == {HOUSE: "ok", MEADOW: "ok"}
 
 
-async def test_presences_are_resettled_when_the_plot_changes_hands(w):  # X-12 X-15
+@pytest.mark.spec("X-12")
+@pytest.mark.spec("X-15")
+async def test_presences_are_resettled_when_the_plot_changes_hands(w):
     sora = w.minds["sora"]
     yui = await entered(w, w.minds["yui"], MEADOW, at="well")
     walker = await entered(w, participant("walker"), MEADOW, at="west_gate")
@@ -308,7 +326,9 @@ async def test_presences_are_resettled_when_the_plot_changes_hands(w):  # X-12 X
     assert (await yui.client.move(MEADOW, zone="east_gate"))["zone"] == "east_gate"
 
 
-async def test_a_hand_over_whose_snapshot_cannot_be_fetched_is_tried_again(w, monkeypatch):  # X-12 X-13
+@pytest.mark.spec("X-12")
+@pytest.mark.spec("X-13")
+async def test_a_hand_over_whose_snapshot_cannot_be_fetched_is_tried_again(w, monkeypatch):
     from mindform.xirang import plotserver
 
     sora = w.minds["sora"]
@@ -339,7 +359,9 @@ async def test_a_hand_over_whose_snapshot_cannot_be_fetched_is_tried_again(w, mo
     assert rt.holder == sora.key and any(el["id"] == "well" for el in rt.info["elements"])
 
 
-async def test_a_change_of_hands_while_the_server_was_down_is_not_undone(w, tmp_path):  # X-12 X-13
+@pytest.mark.spec("X-12")
+@pytest.mark.spec("X-13")
+async def test_a_change_of_hands_while_the_server_was_down_is_not_undone(w, tmp_path):
     owner = await entered(w, w.owner, MEADOW, at="center")
     await build(owner, MEADOW, {"op": "ban", "key": participant("pest").key})
     digest = await w.server.put_snapshot(MEADOW)
@@ -386,7 +408,9 @@ async def test_a_change_of_hands_while_the_server_was_down_is_not_undone(w, tmp_
         await other.stop()
 
 
-async def test_a_restored_ruin_resumes_its_own_content(tmp_path):  # X-13 X-32
+@pytest.mark.spec("X-13")
+@pytest.mark.spec("X-32")
+async def test_a_restored_ruin_resumes_its_own_content(tmp_path):
     params = {"probe_s": 60, "lapse_s": 600, "grace_s": 600}
     async with xirang_world(tmp_path, params=params) as w:
         sora = w.minds["sora"]

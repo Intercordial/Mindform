@@ -110,7 +110,7 @@ class ClaudeCodeEnv(Env):
             f"subscription, for bigger jobs: writing programs, research, long drafts. It reads and writes files "
             f"in its own workspace{web}, but cannot run programs. One job at a time, at most {self.per_hour} per "
             "hour; use it when the work is worth it, not for small things you can do yourself. Its final report "
-            "arrives as claude_code.result; read its files with claude_code__read (copy what you need into your "
+            "arrives as claude_code.result; read its files with claude_code.read (copy what you need into your "
             "own notes or computer)."
         )
 
@@ -316,7 +316,7 @@ class ClaudeCodeEnv(Env):
         root = self.workspace.resolve()
         path = (root / rel).resolve()
         if root not in path.parents or not path.is_file():
-            raise ActionError(f"no file {rel!r} in the workspace; claude_code__files lists them")
+            raise ActionError(f"no file {rel!r} in the workspace; claude_code.files lists them")
         text = path.read_text(encoding="utf-8", errors="replace")
         more = f"\n…({len(text)} chars in total)" if len(text) > MAX_READ_CHARS else ""
         return text[:MAX_READ_CHARS] + more
