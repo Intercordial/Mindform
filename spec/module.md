@@ -34,25 +34,26 @@ environments; every `Env` provides `env v1` by its base class):
 
 | Member | kind | provides | requires |
 |---|---|---|---|
-| `Kernel` | kernel | `kernel.events v1` (`KernelEvents`), `kernel.services v1` (`KernelServices`), `kernel.design v1` (`KernelDesign`) | — |
+| `Kernel` | kernel | `kernel.events v1` (`KernelEvents`), `kernel.services v1` (`KernelServices`), `mind v1` (`MindSelf`), `context v1` (`ContextService`) | — |
 | `Organizer` | organizer | `organizer v1` | `kernel.services`, `env*` |
 | `MetaCodec` | codec | `codec v1` | — |
 | `AnthropicBackend` / `DeepSeekBackend` / `FakeBackend` | llm | `llm v1` | — |
 | `Router` | router | `router v1` | `llm*` (the route table picks instances) |
 | `Harness` | harness | `harness v1` | `kernel.services`, `kernel.events`, `organizer`, `codec`, `router`, `env*` |
-| `DesignEnv` | env | `env v1` | `kernel.design` |
+| `DesignEnv` | env | `env v1` | `mind`, `context` |
 | `XirangEnv` | env | `env v1` | `identity`; `kernel.events` (optional, mirrors events) |
 | other environments | env | `env v1` | as declared ([environment.md](environment.md)) |
 
-The kernel is one member with three interfaces, each the power one kind of
+The kernel is one member with four interfaces, each the power one kind of
 member needs and nothing more: `kernel.events` is the mind's status / thought /
 action event stream (what a presentation layer mirrors); `kernel.services` is
 what running a wake needs (the mind's name, clock, ontology, history, journal,
-ledger, read access to its settings, the wake in progress); `kernel.design` is
-the genome and what may be done with it (plan, bounds, adopt, dry-run, the
-stored versions, the members' signatures, a read-only view of the operator's
-environment lists). The `kernel.design` interface is exactly the power of the
-design environment ([G-1]): what `KernelDesign` exposes is all the mind can do
+ledger, read access to its settings, the wake in progress); `mind` is the
+mind's own definition and what may be done with it (the stored versions, the
+design space and its bounds, propose / trial / commit / rollback, the members'
+signatures; [design.md](design.md)); `context` is the context service a module
+uses to offer segments ([O-9]). The `mind` interface is exactly the power of
+the design environment ([G-1]): what `MindSelf` exposes is all the mind can do
 to its own design. No interface hands a member the mutable configuration or
 another member. Services outside any mind (the registry and plot servers of
 the shared world, the relay, the owner's window) are not modules; they are
