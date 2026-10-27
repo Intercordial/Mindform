@@ -145,8 +145,10 @@ signed records. In M7 a single node run by the steward keeps the log.
   which only its former holder may restore it; afterwards it is an open ruin. A
   released plot is an open ruin at once. A ruin keeps the last signed snapshot
   of its plot (from the lapse evidence, or named by the release): renderers
-  show it read-only, and whoever claims it receives that snapshot to build on,
-  with the authorship of its elements kept.
+  show it read-only (checked against whoever signed it, the registry naming
+  that very snapshot), and whoever claims it receives that snapshot to build
+  on, with the authorship of its elements kept and the former holder's title,
+  areas and zones marked as its words.
 - **[X-14]** No key can take land from a holder: only the holder's own records
   (a transfer the offered key accepts, a release) change the holder of a live
   plot or free it, besides the lapse rule, which frees only land that is not
@@ -156,8 +158,9 @@ signed records. In M7 a single node run by the steward keeps the log.
   starts the lapse window again and renews the grace of the key's lapsed ruins.
 - An endpoint is `ws://` or `wss://`, a lower-case host (a DNS name whose last
   label is not all digits, a dotted IPv4 address or a bracketed compressed IPv6
-  address), an optional port (never the scheme's default) and an optional path
-  of `[A-Za-z0-9/_.-]`, at most 200 bytes. Unless the genesis is marked local,
+  address that is not IPv4-mapped), an optional port (never the scheme's
+  default) and an optional path of `[A-Za-z0-9/_.-]`, at most 200 bytes.
+  Unless the genesis is marked local,
   endpoints must name public addresses (by a fixed list of non-public ranges,
   and not `localhost`).
 
@@ -170,10 +173,10 @@ other implementation. The interface is information plus a protocol.
 
 ```
 PlotInfo = {
-  plot, holder, version, utc_offset, title?, spawn?,
-  areas:    [{id, label, kind?, note?}]                    -- rooms, gardens; the scope of hearing
+  plot, holder, version, utc_offset, title?, title_by?, spawn?,
+  areas:    [{id, label, kind?, note?, by?}]               -- rooms, gardens; the scope of hearing
   floors:   [{area, polygon, y}]                           -- walkable surfaces
-  zones:    [{id, area, label, pos, face?, posture?, links, gate?, seat?, hands?, slots?, slot_spacing?}]
+  zones:    [{id, area, label, pos, face?, posture?, links, gate?, seat?, hands?, slots?, slot_spacing?, by?}]
   elements: [{id, kind, pos, yaw, params, author, sig, asset?, area, zone?, by?}]
   kinds:    [kind definitions of this plot]
   assets:   [asset package manifests]
@@ -229,9 +232,10 @@ expression and status.
   dialled and its world.
 - **[X-21]** Speech is heard by the minds in the speaker's area of the same
   plot, one speaker at a time per area (a performance holds its area's floor
-  like a line); a window's speech is heard in every area of the plot and does
-  not queue. Speech reaches only the sessions present in the plot and the
-  holder's side (the holder, its agents and its operator), not mere
+  like a line, and a visitor's line holds it for at most 60 s); a window's
+  speech is heard in every area of the plot and does not queue. Speech
+  reaches only the sessions present in the plot and the holder's side (the
+  holder, its agents and its operator), not mere
   subscribers. A mind receives speech with the trust of the speaker's key
   ([P-3]): `owner` for the owner key named for the mind, `known` for the keys
   of its contacts, `stranger` otherwise; a stranger's speech goes through the
@@ -309,9 +313,9 @@ by element through the model.
   `build` right a grantee may place elements in its region, change or remove
   the elements it placed there, edit the floors and zones that lie in its
   region, add areas and add asset packages; with the `script` right it may
-  deploy kinds it authored. The
-  holder's agents build like the holder, except that only the holder grants,
-  revokes, bans and re-enables kinds.
+  deploy kinds it authored. The holder's agents build like the holder, except
+  that only the holder grants, revokes, bans and re-enables kinds. Areas and
+  zones that anyone but the holder adds or edits are marked as theirs (`by`).
 - **[X-29]** Elements are not scarce: a definition is a signed design that may
   be placed any number of times, and holding one means authorship, not
   exclusive ownership. Xirang has no unique transferable items.
@@ -413,11 +417,14 @@ Xirang : (Identity) -> ENV
   and the mind's consent to its agent certificate; `xirang_host` (`auto`) for
   the snapshots of the plots the mind holds, given to the house's plot server
   that serves them; and `xirang_land` (`ask`) for registry records and grants.
-  A mind never claims, releases, transfers, accepts or grants land without
-  approving it: its own land action counts as its approval only in a wake
-  caused by its owner or by the system (or outside any wake, when the operator
-  calls the action directly); otherwise the signature is asked for ([I-3]) and
-  the outcome arrives later; a `deny` policy forbids land actions.
+  A mind never claims, releases, transfers, accepts, restores, re-points or
+  grants land without approving it: its own land action counts as its approval
+  only in a wake caused by its owner or by the system (or outside any wake, when
+  the operator calls the action directly); otherwise the signature is asked for
+  ([I-3]) and the outcome arrives later; a `deny` policy forbids land actions.
+  When the registry lists one of the mind's plots at another endpoint than the
+  house's plot server, the environment asks (never signs on its own) for an
+  `update` that points it there, once per plot and run.
 - **[X-41]** The environment's actions do not depend on the plot the mind is
   in: what a plot offers (zones, elements, uses, gates) is data, shown in
   `observe`, `look` and perceptions. Moving to another plot, even in the
@@ -426,14 +433,18 @@ Xirang : (Identity) -> ENV
   (events, labels, text on elements, names, state, what servers say) carry the
   lowest trust of everyone who shaped them (the holder, the actor, the authors
   of the elements and of the plot kinds involved, the last writer of the
-  state; an unattributed definition counts as a stranger's) and are marked
-  with that author. Content by strangers never wakes the mind and is presented
-  as quoted third-party data, bounded in length.
+  state, whoever else wrote an area's or zone's words, named by its `by`:
+  a grantee, an agent, a former holder; an unattributed definition counts as
+  a stranger's) and are marked with that author. What a server says of itself
+  (why it closed a plot or took the mind out) is never repeated, only its
+  reason code in the environment's own words. Content by strangers never wakes
+  the mind and is presented as quoted third-party data, bounded in length.
 - **[X-43]** Without the Xirang environment (no deployment, or no identity) a
   mind runs unchanged with its other environments ([E-5]).
 - Actions: `move_to(zone)`, `travel(plot)`, `look(target?)`, `say`, `emote`,
   `use(element, use, args)`, `play`, `build(blueprint)`, `remove(element)`,
-  `claim`, `release`, `transfer`, `accept`, `grant`, `revoke`. Streams:
+  `claim`, `release`, `transfer`, `accept`, `restore`, `grant`, `revoke` (the
+  land actions follow [X-40]). Streams:
   `speech` (waking), `overheard`, `presence`, `ambient` (not waking),
   `arrival` (the owner opening the window again, waking), and `land`
   (registry events about the mind's own plots and the offers made to it, and

@@ -17,17 +17,6 @@ def daylight_at(hour: float) -> float:
     return 0.5 + 0.5 * math.cos(math.pi * (hour - 16) / 3)
 
 
-def time_bucket(hour: float) -> str:
-    """dawn / day / dusk / night, for ambient events."""
-    if 5 <= hour < 8:
-        return "dawn"
-    if 8 <= hour < 17:
-        return "day"
-    if 17 <= hour < 19.5:
-        return "dusk"
-    return "night"
-
-
 def sky_word(daylight: float, hour: float) -> str:
     if daylight <= 0.02:
         return "night"

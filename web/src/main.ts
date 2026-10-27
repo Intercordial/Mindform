@@ -239,7 +239,10 @@ const view: WorldView = new WorldView({
   onPlay,
   onEffect,
   onReset: () => instruments.stop(),
-  onAreas: (members) => areaSwitch.setMembers(members),
+  onAreas: (members) => {
+    areaSwitch.setMembers(members);
+    chat.setHearers(view.mindsHere());
+  },
   onModels: (state) => hud.setModels(state),
   // a mind of this house walked on into another plot: the window goes with her (unless the map is open)
   onFollow: (plot) => {

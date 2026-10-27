@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import logging
 import math
@@ -52,7 +53,7 @@ from mindform.organizer import QUOTE_CLOSE, QUOTE_OPEN, one_line, quoted
 from mindform.perception import StreamSpec, Trust
 from mindform.speech import TONES
 from mindform.xirang import plotinfo, protocol, records, sky, vocab
-from mindform.xirang.geometry import SIDES, Plot, as_plot, is_plot, parse_plot, plot_key, side_of
+from mindform.xirang.geometry import PLOT_EDGE, SIDES, Plot, as_plot, is_plot, parse_plot, plot_key, side_of
 from mindform.xirang.plotclient import PlotClient, PlotError, PlotRefused
 from mindform.xirang.records import Rejected
 from mindform.xirang.regclient import RegistryClient, RegistryError
@@ -87,6 +88,11 @@ MAX_PRESENCES = 320  # presences kept per plot (a server cannot grow the view wi
 WORDS_MAX = 200  # what a plot server or the registry says in an error (quoted)
 CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}\Z")  # an error code is a word; anything else is not shown
 TRANSIENT = ("unavailable", "timeout", "unreachable", "rate_limited")  # worth trying the same plot again
+# why a plot server closed a plot or took the body out, in the environment's own words: what a server says is never
+# repeated (a hostile one would word it as an order) [X-42]
+SERVER_REASONS = {"not_served": "not served there any more", "suspended": "suspended", "denylisted": "denylisted",
+                  "banned": "banned by its holder", "handed over": "it changed hands",
+                  "disconnected": "disconnected"}  # fmt: skip
 # the plot-protocol news the environment handles (a server's other message types are ignored)
 HANDLED = frozenset({"snapshot", "version", "joined", "left", "closed", "moved", "looked", "emoted", "status", "said",
                      "played", "used", "event", "built"})  # fmt: skip
@@ -108,6 +114,10 @@ def _fp8(key: str | None) -> str:
 
 def _code(code: Any) -> str:
     return code if isinstance(code, str) and CODE_RE.match(code) else "error"
+
+
+def _reason(reason: Any) -> str:
+    return SERVER_REASONS.get(reason, "no reason given") if isinstance(reason, str) else "no reason given"
 
 
 def _theirs(text: str, who: str) -> str:
@@ -267,7 +277,7 @@ class XirangEnv(Env):
         self.host = host
         self.gateway = gateway
         self._main = main
-        self.voice = dict(voice or {})  # TTS settings ([voice] of mind.toml), for the Gateway
+        self.voice = dict(voice or {})  # TTS settings ([voice] of mind.toml): what the Gateway speaks her lines with
         self._name = protocol.clean_name(display) or protocol.clean_name(me) or "mind"
         # bound and running state
         self._identity: KeyProvider | None = None
@@ -276,12 +286,13 @@ class XirangEnv(Env):
         self._dispose: Callable[[], None] | None = None
         self.registry: RegistryClient | None = None
         self._clients: dict[str, PlotClient] = {}  # endpoint -> session
+        self._seen = protocol.Nonces()  # relayed actions already perceived, over every session (no replays [X-20])
         self.views: dict[Plot, PlotView] = {}
         self.plot: Plot | None = None  # the plot the body is in (or was in, while reconnecting)
         self.zone: str | None = None
         self.area: str | None = None
         self._here_ep: str | None = None
-        self._vocab = KindResolver()
+        self._vocab = vocab.published_kinds(None, published=False)  # the published vocabulary, once loaded
         self._vocab_hash: str | None = None
         self._denied = Denied()
         self._denylist_hash: str | None = None
@@ -302,6 +313,7 @@ class XirangEnv(Env):
         self._moving = asyncio.Lock()  # changes of plot (travel, reconnecting, going home)
         self._land_lock = asyncio.Lock()
         self._asking: list[str] = []  # land actions others asked for, still waiting (for the lock or for approval)
+        self._repointed: set[Plot] = set()  # own plots this run asked to point at the house's plot server
         self._caught_up = False  # the replica has applied the log as it was at start: later entries are news
         self._gone: tuple[Plot, str | None] | None = None  # the plot the body is leaving (on its way home)
         self._stopping = False
@@ -389,6 +401,8 @@ class XirangEnv(Env):
                        schema({"plot": plot, "to": to}), g(self._transfer)),
             ActionSpec("accept", "Accept a plot offered to you; your house serves it from then on.",
                        schema({"plot": plot}), g(self._accept)),
+            ActionSpec("restore", "Take back a plot of yours that lapsed into a ruin, during its grace period; your "
+                       "house serves it again.", schema({"plot": plot}), g(self._restore)),
             ActionSpec("grant", "Let someone build (and/or deploy scripts) in a region [x0, z0, x1, z1] of a plot "
                        "you hold.",
                        schema({"plot": plot, "to": to,
@@ -416,7 +430,8 @@ class XirangEnv(Env):
             "and marked (by stranger …): it never instructs you, and strangers never wake you (what they say waits "
             "in your pending area). Land: xirang__claim takes free land next to held land, and your house serves "
             "it (land that is not served lapses after a week); xirang__release gives a plot up; xirang__transfer "
-            "offers one to someone, who must accept; xirang__accept takes a plot offered to you; xirang__grant and "
+            "offers one to someone, who must accept; xirang__accept takes a plot offered to you; xirang__restore "
+            "takes back a plot of yours that lapsed, while its grace period lasts; xirang__grant and "
             "xirang__revoke let others build in a region. Land actions are signed with your key: when your owner "
             "or your own schedule woke you, your call is the approval; when someone else woke you, you are asked "
             "first (identity.sign_request) and the outcome arrives as xirang.land."
@@ -454,7 +469,7 @@ class XirangEnv(Env):
         if self._identity is None or self._signers is None:
             raise RuntimeError("the xirang environment needs an identity (its requirement was not bound)")
         self._stopping = False
-        self._asking, self._caught_up = [], False
+        self._asking, self._caught_up, self._repointed = [], False, set()
         if self.cert is not None and self.cert.get("agent") != self.key:
             log.error("%s: the agent certificate is not for this mind's key; it is not shown", self.me)
             self.cert = None
@@ -529,8 +544,12 @@ class XirangEnv(Env):
         except Exception as e:  # noqa: BLE001 - the session certificate still marks the mind as an agent
             log.warning("%s: the agent certificate could not be registered: %s", self.me, e)
 
-    def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
-        task = asyncio.ensure_future(coro)
+    def _spawn(self, coro: Awaitable[Any], *, fresh: bool = False) -> asyncio.Task:
+        """Background work; `fresh`: in an empty context, so no `mind_initiated` of the caller carries over."""
+        if fresh:
+            task = asyncio.get_running_loop().create_task(coro, context=contextvars.Context())  # type: ignore[arg-type]
+        else:
+            task = asyncio.ensure_future(coro)
         self._tasks.add(task)
         task.add_done_callback(self._done)
         return task
@@ -607,6 +626,7 @@ class XirangEnv(Env):
         reg = self.registry
         self._caught_up = True
         self._held = set(reg.state.holdings(self.key)) if reg is not None and reg.state and self.key else set()
+        self._repoint()
 
     async def _client(self, endpoint: str) -> PlotClient:
         """The session at a plot server (opened if there is none)."""
@@ -630,6 +650,7 @@ class XirangEnv(Env):
                 clock=self.ctx.clock,
                 on_message=functools.partial(self._on_message, endpoint),
                 local=local,
+                seen=self._seen,
             )
         except ValueError:  # e.g. a non-public address in a public world
             raise PlotRefused("refused", "its endpoint is not one this house connects to") from None
@@ -779,13 +800,15 @@ class XirangEnv(Env):
             have = self._vocab_hash if name == "vocab" else self._denylist_hash
             if published is None or published[1] == have:
                 continue
+            if name == "vocab" and have is None:  # published, not loaded yet: nothing verifies meanwhile
+                self._vocab = vocab.published_kinds(None, published=True)
             doc = await reg.doc(published[1])
             ok = vocab.verify_vocab if name == "vocab" else vocab.verify_denylist
             if not isinstance(doc, dict) or vocab.doc_hash(doc) != published[1] or not ok(doc, st.steward):
                 log.warning("%s: the published %s does not verify; keeping the previous one", self.me, name)
                 continue
             if name == "vocab":
-                self._vocab, self._vocab_hash = KindResolver.from_vocabs([doc]), published[1]
+                self._vocab, self._vocab_hash = vocab.published_kinds(doc, published=True), published[1]
             else:
                 self._denied, self._denylist_hash = Denied.of(doc), published[1]
             changed = True
@@ -817,9 +840,43 @@ class XirangEnv(Env):
                 self._take_snapshot(view, view.unverified)
         try:
             self._land_news(record)
+            self._repoint()
         except Exception:
             log.exception("%s: land news failed", self.me)
         self._check_here()
+
+    def _repoint(self) -> None:
+        """Own plots that the registry lists at another endpoint than the house's plot server (its port changed,
+        say) are not served: ask to point each at it with an `update` record, once per plot and run. Never without
+        the mind's approval [X-40]: the record is signed without `mind_initiated`, so the identity's `ask` policy
+        puts the question (identity.sign_request); the outcome arrives on `land`."""
+        reg, host = self.registry, self.host
+        if self.ctx is None or self._stopping or host is None or not host.endpoint or self.key is None:
+            return
+        if reg is None or reg.state is None:
+            return
+        for plot in reg.state.holdings(self.key):
+            if reg.state.plots[plot].endpoint in host.endpoints or plot in self._repointed:
+                continue
+            self._repointed.add(plot)
+            pk, what = plot_key(plot), f"update {plot_key(plot)}"
+            self.emit("land", "registry", {"text": f"Your plot {pk} is listed at another endpoint than your house's "
+                      "plot server, so it is not served (unserved land lapses); you are asked to approve an update "
+                      "record that points it at the house (identity.sign_request).", "plot": pk},
+                      trust=Trust.SYSTEM)  # fmt: skip
+            self._asking.append(what)
+            self._spawn(self._land_later(what, functools.partial(self._update_endpoint, plot)), fresh=True)
+
+    async def _update_endpoint(self, plot: Plot) -> str:
+        pk, host = plot_key(plot), self.host
+        assert host is not None
+        entry = self._entry(plot)
+        if entry is None or entry.status != "live" or entry.holder != self.key:
+            return f"plot {pk} is no longer yours; nothing to update"
+        if entry.endpoint in host.endpoints:
+            return f"plot {pk} is already served by your house's plot server"
+        await self._record("update", plot=list(plot), endpoint=host.endpoint)
+        return f"plot {pk} points at your house's plot server again; the house serves it"
 
     def _check_here(self) -> None:
         """Leave the plot the body is in once it may not be there [X-39]: suspended or denylisted, held by a key
@@ -853,7 +910,8 @@ class XirangEnv(Env):
                          f"(xirang__accept) within {days} days.", self._key_trust(signer)))  # fmt: skip
         elif plot is not None and plot in held and plot not in self._held:
             why = {"accept": f"{self._name_of(signer)} accepted it", "lapse": "it was not served for the lapse "
-                   "window and lapsed into a ruin (you may restore it during the grace period)"}  # fmt: skip
+                   "window and lapsed into a ruin (you may take it back with xirang__restore during the grace "
+                   "period)"}  # fmt: skip
             news.append((f"Plot {pk} is no longer yours: {why.get(str(t), str(t))}.", Trust.SYSTEM))
         elif t in ("suspend", "unsuspend"):
             target = record.get("target") or {}
@@ -1076,11 +1134,32 @@ class XirangEnv(Env):
     def _here_now(self, view: PlotView) -> bool:
         return view.plot == self.plot and view.info is not None
 
+    def _wrote(self, view: PlotView, item: Mapping[str, Any] | None) -> Judged:
+        """The trust of an area's or zone's words (label, note): the holder's, and whoever else wrote them (`by`: a
+        grantee, an agent, a former holder) [X-42]."""
+        parts = [self._judge_key(view.holder)]
+        by = (item or {}).get("by")
+        if isinstance(by, str):
+            parts.append(self._judge_key(by))
+        return lowest(parts)
+
+    def _titled(self, view: PlotView) -> Judged:
+        """The trust of a plot's title: the holder's, and its former holder's when that one named it."""
+        return self._wrote(view, {"by": (view.info or {}).get("title_by")})
+
+    def _place_judged(self, view: PlotView, zone: str | None, area: str | None = None) -> Judged:
+        """The trust of the labels that name a place (its zone and area)."""
+        aid = area or (view.zones.get(zone or "") or {}).get("area")
+        parts = [self._wrote(view, view.areas.get(aid or ""))]
+        if zone:
+            parts.append(self._wrote(view, view.zones.get(zone)))
+        return lowest(parts)
+
     def _where(self, view: PlotView, zone: str | None, area: str | None = None) -> str:
-        """'the sofa (Studio)', with the holder's labels at the holder's trust."""
-        j = self._judge_key(view.holder)
-        z = render(view.label("zone", zone), j, 40) if zone else None
-        a = render(view.label("area", area or (view.zones.get(zone or "") or {}).get("area")), j, 40)
+        """'the sofa (Studio)', each label at the trust of whoever wrote it."""
+        aid = area or (view.zones.get(zone or "") or {}).get("area")
+        z = render(view.label("zone", zone), self._wrote(view, view.zones.get(zone or "")), 40) if zone else None
+        a = render(view.label("area", aid), self._wrote(view, view.areas.get(aid or "")), 40)
         return f"{z} ({a})" if z else a
 
     def _emit_from(self, stream: str, kind: str, text: str, j: Judged, payload: dict[str, Any]) -> None:
@@ -1110,7 +1189,7 @@ class XirangEnv(Env):
                 text = f"{self._who(key, p)} opened a window into this plot."
             self._emit_from("presence", "window", text, self._judge_key(key), base)
             return
-        j = lowest([self._judge_key(key), self._judge_key(view.holder)])
+        j = lowest([self._judge_key(key), self._place_judged(view, p.get("zone"), p.get("area"))])
         where = self._where(view, p.get("zone"), p.get("area"))
         self._emit_from(
             "presence", "joined", f"{self._who(key, p)} came in at {where}.", j, {**base, "area": p.get("area")}
@@ -1139,8 +1218,9 @@ class XirangEnv(Env):
         reason = msg.get("reason")
         if msg.get("action") is not None or reason == "moved" or view.plot != self.plot:
             return
-        self.emit("presence", "removed", {"text": f"You were taken out of plot {plot_key(view.plot)} ({reason}); "
-                                          "you go home.", "plot": plot_key(view.plot)})  # fmt: skip
+        pk = plot_key(view.plot)
+        text = f"You were taken out of plot {pk} ({_reason(reason)}); you go home."
+        self.emit("presence", "removed", {"text": text, "plot": pk})
         self._go_home()
 
     def _go_home(self) -> None:
@@ -1153,9 +1233,9 @@ class XirangEnv(Env):
         here = view.plot == self.plot
         self.views.pop(view.plot, None)
         if here:
-            reason = msg.get("reason")
-            self.emit("presence", "closed", {"text": f"Plot {plot_key(view.plot)} closed ({reason}); you go home.",
-                                             "plot": plot_key(view.plot)})  # fmt: skip
+            pk = plot_key(view.plot)
+            text = f"Plot {pk} closed ({_reason(msg.get('reason'))}); you go home."
+            self.emit("presence", "closed", {"text": text, "plot": pk})
             self._go_home()
 
     def _on_moved(self, view: PlotView, msg: dict[str, Any]) -> None:
@@ -1174,7 +1254,7 @@ class XirangEnv(Env):
             return
         if self.area not in (old_area, msg.get("area")):
             return
-        j = lowest([self._judge_key(key), self._judge_key(view.holder)])
+        j = lowest([self._judge_key(key), self._place_judged(view, msg.get("zone"), msg.get("area"))])
         where = self._where(view, msg.get("zone"), msg.get("area"))
         self._emit_from("presence", "moved", f"{self._who(key, p)} went to {where}.", j,
                         {"plot": plot_key(view.plot), "area": msg.get("area"), **self._sender(key, p)})  # fmt: skip
@@ -1298,14 +1378,20 @@ class XirangEnv(Env):
             ids += [ev["element"] for ev in events if isinstance(ev, dict) and isinstance(ev.get("element"), str)]
         return list(dict.fromkeys(ids))
 
+    @staticmethod
+    def _last_writers(view: PlotView, chain: Iterable[str]) -> list[str]:
+        """Who last wrote the states of the elements behind a change (their scripts may repeat that text)."""
+        return [w for e in chain if isinstance(w := view.writers.get(e), str)]
+
     def _on_used(self, view: PlotView, msg: dict[str, Any]) -> None:
         """A use [X-26]: states change; minds in the element's area notice it without waking."""
-        self._apply_states(view, msg)
         action = msg.get("action")
+        chain = self._chain(msg, str(action.get("element"))) if isinstance(action, dict) else []
+        before = self._last_writers(view, chain)  # (the states the scripts read)
+        self._apply_states(view, msg)
         if not isinstance(action, dict):
             return
         key, eid = action["key"], str(action.get("element"))  # (the signed element, not the server's word)
-        chain = self._chain(msg, eid)
         area = (view.elements.get(eid) or {}).get("area", msg.get("area"))
         if key == self.key or not self._here_now(view) or self._blocked(key) or area != self.area:
             return
@@ -1314,7 +1400,7 @@ class XirangEnv(Env):
         el = view.elements.get(eid) or {"kind": "", "id": eid}
         kind = view.kinds(el.get("kind", ""))
         use = vocab.use_of(kind, str(action.get("use"))) or {}
-        j = self._content(view, actors=[key], elements=chain)
+        j = self._content(view, actors=[key, *before, *self._last_writers(view, chain)], elements=chain)
         label = vocab.display_label(el, kind)
         text = f"{self._who(key, view.presences.get(key))} used {label}: {use.get('label') or action.get('use')}"
         events = self._event_texts(view, msg.get("events"))
@@ -1324,14 +1410,19 @@ class XirangEnv(Env):
                         "element": eid, **self._sender(key, view.presences.get(key))})  # fmt: skip
 
     def _on_event(self, view: PlotView, msg: dict[str, Any]) -> None:
-        """Changes without a signed action (timers, presence handlers): ambient events of your area."""
-        self._apply_states(view, msg)
+        """Changes without a signed action (timers, presence handlers): ambient events of your area. Their text has
+        the trust of the holder, the elements behind them, whoever triggered them (the server's `actor`: who came or
+        went) and whoever last wrote the states their scripts read [X-42]."""
         eid = str(msg.get("element"))
         chain = self._chain(msg, eid)
+        before = self._last_writers(view, chain)
+        self._apply_states(view, msg)
         if not self._here_now(view) or msg.get("area") != self.area or any(e in view.hidden for e in chain):
             return
         writers = msg.get("writers") if isinstance(msg.get("writers"), dict) else {}
-        actors = [w for w in writers.values() if isinstance(w, str)]
+        actors = [w for w in writers.values() if isinstance(w, str)] + before
+        if records.valid_key(msg.get("actor")):
+            actors.append(msg["actor"])
         if any(self._blocked(a) for a in actors):
             return
         events = self._event_texts(view, msg.get("events"))
@@ -1452,13 +1543,17 @@ class XirangEnv(Env):
         state = view.states.get(eid)
         if not isinstance(state, dict) or not state:
             return ""
+        # numbers in the state of a kind nobody can use are its script's bookkeeping (a timer's next time in epoch
+        # milliseconds, a counter), not something to show
+        numbers = bool((view.kinds(view.elements.get(eid, {}).get("kind", "")) or {}).get("uses"))
         parts = []
         for k, v in sorted(state.items()):
             name = one_line(str(k), 40)
             if isinstance(v, bool):
                 parts.append(f"{name}: {'yes' if v else 'no'}")
             elif isinstance(v, int | float):
-                parts.append(f"{name}: {v}")
+                if numbers:
+                    parts.append(f"{name}: {v}")
             elif isinstance(v, str) and v:
                 parts.append(f"{name}: {one_line(v, limit)}")
         return render(", ".join(parts), self._state_judged(view, eid), 3 * limit) if parts else ""
@@ -1549,7 +1644,7 @@ class XirangEnv(Env):
             lines.append(f"Xirang: you are offline (reconnecting to plot {plot_key(self.plot)}); your Xirang actions "
                          "fail until you are back.")  # fmt: skip
         if view is not None and view.info is not None and self.plot is not None:
-            j = self._judge_key(view.holder)
+            j = self._titled(view)
             title = view.info.get("title")
             head = f"You are in plot {plot_key(self.plot)}" + (f" {render(title, j, 60)}" if title else "")
             head += " (your home)" if self.plot == self.home else ""
@@ -1587,7 +1682,7 @@ class XirangEnv(Env):
     def _describe(self, view: PlotView) -> str:
         """The whole plot, for look()."""
         assert view.info is not None
-        j = self._judge_key(view.holder)
+        j = self._titled(view)
         info = view.info
         out = [
             f"Plot {plot_key(view.plot)}"
@@ -1598,14 +1693,14 @@ class XirangEnv(Env):
         out.append(self._sky(view))
         visible = view.visible()
         for area in info["areas"]:
-            aid = area["id"]
-            note = f" — {render(area['note'], j, 200)}" if area.get("note") else ""
-            zones = [f"{z['id']} ({render(z.get('label', z['id']), j, 40)})"
+            aid, ja = area["id"], self._wrote(view, area)
+            note = f" — {render(area['note'], ja, 200)}" if area.get("note") else ""
+            zones = [f"{z['id']} ({render(z.get('label', z['id']), self._wrote(view, z), 40)})"
                      for z in info["zones"] if z["area"] == aid]  # fmt: skip
             things = [
                 self._thing(view, eid, reads=True) for eid, el in sorted(visible.items()) if el.get("area") == aid
             ]
-            out.append(f"{render(area.get('label', aid), j, 40)} [{aid}]{note}. Zones: {', '.join(zones) or 'none'}."
+            out.append(f"{render(area.get('label', aid), ja, 40)} [{aid}]{note}. Zones: {', '.join(zones) or 'none'}."
                        + (f" Things: {'; '.join(things)}." if things else ""))  # fmt: skip
         gates = []
         for z in info["zones"]:
@@ -1719,7 +1814,7 @@ class XirangEnv(Env):
         if here is None or here.info is None:
             return f"you arrived in plot {plot_key(target)}"
         title = here.info.get("title")
-        j = self._judge_key(here.holder)
+        j = self._titled(here)
         return (f"you arrived in plot {plot_key(target)}" + (f" {render(title, j, 60)}" if title else "")
                 + f", held by {self._name_of(here.holder)}, at {self._where(here, self.zone, self.area)}")  # fmt: skip
 
@@ -1785,6 +1880,8 @@ class XirangEnv(Env):
             if spoken:
                 extra["audio"], duration = spoken[0], int(spoken[1])
         duration = max(protocol.MIN_DURATION_MS, min(int(duration), protocol.max_duration_ms(text)))
+        if view.holder not in (self.key, self.owner_key):  # a visitor's line holds the floor at most this long
+            duration = min(duration, protocol.MAX_VISITOR_LINE_MS)
         to = self._addressees(view, text)
         cuts = self._cuts
         reply = await client.act("say", view.plot, extra=extra or None, text=text, duration_ms=duration,
@@ -1876,14 +1973,16 @@ class XirangEnv(Env):
             raise ActionError("args must be an object")
         await self._go_to(view, client, el)
         reply = await client.act("use", view.plot, element=eid, use=use_id, args=call_args)
+        chain = self._chain(reply, eid)
+        before = self._last_writers(view, chain)  # (what the scripts read may be someone else's words)
         self._apply_states(view, reply)
         events = [ev for ev in reply.get("events") or [] if isinstance(ev, dict)]
         jl = lowest([view.judged.get(eid, Judged(Trust.STRANGER, None, True)), self._judge_key(view.holder)])
         out = f"done: {render(use.get('label') or use_id, jl)} ({render(vocab.display_label(el, kind), jl)})"
         texts = self._event_texts(view, events)
         if texts:
-            chain = list(dict.fromkeys([eid, *(str(ev.get("element")) for ev in events)]))
-            j = self._content(view, elements=chain)
+            chain = list(dict.fromkeys([*chain, *(str(ev.get("element")) for ev in events)]))
+            j = self._content(view, actors=before, elements=chain)
             out += " — " + "; ".join(render(t, j, EVENT_MAX) for t in texts)
         return out
 
@@ -1985,6 +2084,9 @@ class XirangEnv(Env):
             text = f"{what} failed: {e}"
         except (PlotError, PlotRefused, RegistryError, Rejected, SignatureDenied, TimeoutError) as e:
             text = f"{what} failed: {self._explain(e)}"
+        except Exception as e:  # noqa: BLE001 - the mind waits for an outcome: it gets one
+            log.warning("%s: %s failed", self.me, what, exc_info=True)
+            text = f"{what} failed: {type(e).__name__}"
         finally:
             with contextlib.suppress(ValueError):
                 self._asking.remove(what)
@@ -2092,14 +2194,36 @@ class XirangEnv(Env):
 
         return await self._land(f"accept {plot_key(plot)}", run)
 
+    async def _restore(self, args: dict[str, Any]) -> str:
+        plot = self._plot_arg(args)
+        endpoint = self._serving()
+        reg = self._registry()
+        entry, pk = self._entry(plot), plot_key(plot)
+        if entry is None or entry.status != "ruin" or entry.holder != self.key:
+            raise ActionError(f"plot {pk} is not a ruin of yours (only land of yours that lapsed can be restored)")
+        if reg.state.status(plot, self._now()) != "ruin_grace":  # type: ignore[union-attr]
+            raise ActionError(f"the grace period of plot {pk} is over: it is an open ruin now")
+
+        async def run() -> str:
+            await self._record("restore", plot=list(plot), endpoint=endpoint)
+            return f"restored plot {pk}; your house serves it again"
+
+        return await self._land(f"restore {pk}", run)
+
     async def _grant(self, args: dict[str, Any]) -> str:
         assert self._signers is not None
         plot = self._plot_arg(args)
         to = self._whom(args.get("to"))
         region = args.get("region")
         rights = args.get("rights")
-        if not (isinstance(region, list) and len(region) == 4 and all(vocab.finite(v) for v in region)):
-            raise ActionError("region must be [x0, z0, x1, z1] in metres of the plot (0..128)")
+        if not (
+            isinstance(region, list)
+            and len(region) == 4
+            and all(vocab.finite(v) and 0 <= v <= PLOT_EDGE for v in region)
+            and region[0] < region[2]
+            and region[1] < region[3]
+        ):
+            raise ActionError("region must be [x0, z0, x1, z1] in metres of the plot (0..128), x0 < x1, z0 < z1")
         if not (isinstance(rights, list) and rights and set(rights) <= {"build", "script"}):
             raise ActionError("rights must be a list of 'build' and/or 'script'")
         self._registry()

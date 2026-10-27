@@ -26,15 +26,20 @@
   host and engages it), and addressing others ends it; the engagement lasts a
   window (75 s by default) after the owner last addressed it or it last
   spoke; an unnamed follow-up it receives does not extend it. Speech that is
-  for nobody reaches every mind as overheard and wakes none. An utterance is
-  hands-free only if all of its segments were. Names written in Latin letters
-  count as whole words only. In hands-free speech a name other than the full
-  display name counts only where it calls someone (at the start of the speech
-  or after a pause, followed by a pause, the end or "you"; or followed by a
-  comma and more words, if it is longer than one character and not a
-  possessed noun), so words that merely contain a name ("未来几天", "门铃")
-  wake nobody; push-to-talk, typed and mind-to-mind speech match names
-  anywhere.
+  for nobody wakes none: it reaches the minds as overheard, said in the plot
+  only on the plots of the owner and its minds and only while nobody but the
+  owner and the house's minds is present there (elsewhere hands-free talk to
+  nobody stays with the owner). An utterance is hands-free
+  only if all of its segments were. Names written in Latin letters count as
+  whole words, anywhere, in every mode. In hands-free speech any other name
+  than the full display name counts only where it calls someone: after the
+  start of the speech, a pause, a space or an interjection ("嘿", "喂", "啊"…),
+  and followed by a pause (a comma, "！", "？", "~"…), a space, the end or
+  "you" ("你", "您"); or followed by a comma-like pause ("，", "、", "！", "~")
+  or a space and more words, if it is longer than one character and not a
+  possessed noun ("…的未来"). So words that merely contain a name
+  ("未来几天", "门铃") wake nobody; push-to-talk, typed and mind-to-mind
+  speech match names anywhere.
 - **[V-6]** Barge-in: in hands-free mode with headphones (so what the
   microphone hears is not her voice from the speakers), the owner starting to
   talk while speech audio plays stops the characters playing there and tells

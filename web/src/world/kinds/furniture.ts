@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { JsonObject, PlotElement, Vec3 } from '../../protocol';
+import { plotDate } from '../../daylight';
 import {
   buildBookshelf,
   buildCoffeeTable,
@@ -52,6 +53,7 @@ function computer(el: PlotElement, ctx: KindContext): ElementInstance {
   const built = buildComputer();
   const inst = placeBuilt(el, ctx, built, ANCHORS['std/computer']);
   const screen = built.screen!;
+  screen.setUtcOffset(ctx.info.utc_offset);
   return { ...inst, setState: (s) => screen.setState(s), update: (dt) => screen.update(dt) };
 }
 
@@ -108,6 +110,7 @@ function keyboard(el: PlotElement, ctx: KindContext): ElementInstance {
 function wallClock(el: PlotElement, ctx: KindContext): ElementInstance {
   const built = buildWallClock();
   const inst = placeBuilt(el, ctx, built);
+  built.clock?.draw(plotDate(ctx.info.utc_offset)); // the plot's time, as its light
   let acc = 0;
   return {
     ...inst,
@@ -115,7 +118,7 @@ function wallClock(el: PlotElement, ctx: KindContext): ElementInstance {
       acc += dt;
       if (acc > 10) {
         acc = 0;
-        built.clock?.draw(new Date());
+        built.clock?.draw(plotDate(ctx.info.utc_offset));
       }
     },
   };

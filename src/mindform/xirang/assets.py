@@ -35,7 +35,6 @@ GLTF_EXTENSIONS = frozenset(
     }
 )
 DEFAULT_FILE_BYTES = 16 * 1024 * 1024  # genesis asset_file_bytes
-DEFAULT_PLOT_BYTES = 128 * 1024 * 1024  # genesis asset_plot_bytes
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 KTX2_IDENTIFIER = bytes([0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A])

@@ -1,4 +1,4 @@
-"""M7 acceptance: Xirang, the open world of plots (spec/draft/xirang.md, docs/design/M7.md §14).
+"""M7 acceptance: Xirang, the open world of plots (spec/xirang.md, docs/design/M7.md §14).
 
     uv run python scripts/accept_m7.py                       # fake backend (offline, free)
     bash -ic 'uv run python scripts/accept_m7.py --real'     # check 10: one trip of Sora's with a real LLM
@@ -1117,8 +1117,10 @@ class Scenario:
             ),  # fmt: skip
             encoding="utf-8",
         )
-        print(f"\n{'ALL PASS' if ok else 'SOME CHECKS FAILED'} · LLM spend ${spent:.4f} · logs {self.runs}")
-        if not self.real and not self.keep and ok:
+        kept = self.real or self.keep or not ok
+        where = f"logs {self.runs}" if kept else "logs removed (--keep keeps them)"
+        print(f"\n{'ALL PASS' if ok else 'SOME CHECKS FAILED'} · LLM spend ${spent:.4f} · {where}")
+        if not kept:
             shutil.rmtree(self.root, ignore_errors=True)
         return ok
 

@@ -221,6 +221,7 @@ async def test_a_released_plot_is_inherited_by_its_next_claimant(w):
     rt = w.server.served[MEADOW]
     assert rt.holder == heir.key and rt.info["title"] == "East meadow"
     assert all(el["author"] == w.owner.key for el in rt.info["elements"])
+    assert rt.info["title_by"] == w.owner.key and {a.get("by") for a in rt.info["areas"]} == {w.owner.key}
     assert (await w.node.probe_once())[MEADOW] == "ok"
 
 

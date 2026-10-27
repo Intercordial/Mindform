@@ -36,7 +36,7 @@ from mindform.env.xirang import XirangEnv
 from mindform.identity import Signer
 from mindform.perception import Perception, Trust
 from mindform.rx import Stream
-from mindform.xirang import protocol, records, seed, vocab
+from mindform.xirang import canon, protocol, records, seed, vocab
 from mindform.xirang.canon import ScopedSigner
 from mindform.xirang.node import RegistryNode
 from mindform.xirang.plotclient import PlotClient, make_probe
@@ -291,6 +291,19 @@ async def xirang_world(
         await scripts.stop()
         await registry.stop()
         await node.stop()
+
+
+def weak_snapshot_check(snap: dict[str, Any], holder: str, plot: Sequence[int]) -> bool:
+    """For registry node tests only: the structural and signature part of snapshot verification, without validating
+    the plot information (the node's own default, `node.default_snapshot_check`, does that too)."""
+    return (
+        isinstance(snap, dict)
+        and snap.get("plot") == list(plot)
+        and snap.get("holder") == holder
+        and isinstance(snap.get("info"), dict)
+        and isinstance(snap.get("states"), dict)
+        and canon.check_signed(holder, "snapshot", snap)
+    )
 
 
 # ---- minds' bodies: the Xirang environment over the deployment ------------------------------------------------

@@ -192,7 +192,7 @@ async def test_certificates_are_registered_with_the_minds_consent(tmp_path):
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock) as d:
         sora = participant("sora")
-        cert = await seed.issue_cert(d.owner.operator, sora.key, clock.now())
+        cert = await seed.house_cert(d.owner.operator, sora.key, clock.now())
         assert protocol.check_cert(cert, sora.key, clock.now()) and cert["expires"] - cert["issued"] == 365 * 86400
         # a house that runs for months keeps its minds agents of their home (the session's certificate is fixed)
         assert protocol.check_cert(cert, sora.key, clock.now() + 90 * 86400)
@@ -204,10 +204,10 @@ async def test_certificates_are_registered_with_the_minds_consent(tmp_path):
         assert d.registry.state.agents[sora.key] == (d.owner.key, cert["expires"])
         assert await seed.certify(d.registry, d.owner.operator, cert, consent) is None  # already registered
         await clock.advance(24 * 86400)  # close to its end: a new certificate is registered again
-        renewed = await seed.issue_cert(d.owner.operator, sora.key, clock.now())
+        renewed = await seed.house_cert(d.owner.operator, sora.key, clock.now())
         consent = await protocol.sign_consent(sora.world, d.owner.key, renewed["issued"], renewed["expires"])
         assert await seed.certify(d.registry, d.owner.operator, renewed, consent) is not None
         other = seed.owner_signers(seed.load_key(tmp_path / "other"))
-        foreign = await seed.issue_cert(other.operator, sora.key, clock.now())
+        foreign = await seed.house_cert(other.operator, sora.key, clock.now())
         with pytest.raises(ValueError, match="this operator"):
             await seed.certify(d.registry, d.owner.operator, foreign, consent)

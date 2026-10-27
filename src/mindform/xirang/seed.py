@@ -254,9 +254,9 @@ async def ensure_records(
 
 
 # ---- certificates [X-7] ----------------------------------------------------------------------------------------
-async def issue_cert(operator: ScopedSigner, agent_key: str, now: float, days: int = CERT_DAYS) -> dict[str, Any]:
-    """An agent certificate of `agent_key` by the operator (the owner), valid from `now` for `days`."""
-    return await protocol.issue_cert(operator, agent_key, now, days)
+async def house_cert(operator: ScopedSigner, agent_key: str, now: float) -> dict[str, Any]:
+    """The agent certificate the house issues a mind of its owner: valid from `now` for CERT_DAYS."""
+    return await protocol.issue_cert(operator, agent_key, now, CERT_DAYS)
 
 
 async def certify(

@@ -183,7 +183,7 @@ export interface WorldTime {
 
 /** One recent talk item, so a reloaded page keeps the conversation (`ts`: Unix seconds). */
 export type TranscriptItem =
-  | { type: 'say'; agent: string; name?: string; text: string; ts?: number; plot?: PlotId }
+  | { type: 'say'; agent: string; name?: string; avatar?: string; text: string; ts?: number; plot?: PlotId }
   | { type: 'user_said'; text: string; from?: string; ts?: number; plot?: PlotId }
   | { type: 'heard'; text: string; from?: string; ts?: number; plot?: PlotId };
 
@@ -661,7 +661,11 @@ function transcriptItem(v: unknown): TranscriptItem | null {
   if (!isObj(v) || !isStr(v.text, LIMITS.sayText)) return null;
   const ts = isNum(v.ts) ? v.ts : undefined;
   const plot = isPlotId(v.plot) ? ([v.plot[0], v.plot[1]] as PlotId) : undefined;
-  if (v.type === 'say') return isId(v.agent) ? { type: 'say', agent: v.agent, name: text(v.name, LIMITS.name), text: v.text, ts, plot } : null;
+  if (v.type === 'say') {
+    if (!isId(v.agent)) return null;
+    const avatar = typeof v.avatar === 'string' && AVATAR_RE.test(v.avatar) ? v.avatar : undefined;
+    return { type: 'say', agent: v.agent, name: text(v.name, LIMITS.name), ...(avatar ? { avatar } : {}), text: v.text, ts, plot };
+  }
   if (v.type === 'user_said' || v.type === 'heard') return { type: v.type, text: v.text, from: text(v.from, LIMITS.name), ts, plot };
   return null;
 }

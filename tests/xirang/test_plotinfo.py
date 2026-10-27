@@ -293,6 +293,22 @@ async def test_grants_signed_by_the_holder_count(house, holder):
             plotinfo.validate(changed(house, lambda i, b=bad: i["grants"].append(b)), STD)
 
 
+@pytest.mark.spec("X-27")
+async def test_remembered_signature_checks_are_by_the_exact_signed_bytes():
+    author = scoped("element")
+    el = await plotinfo.sign_element(
+        author, {"id": "a", "kind": "std/box@1", "pos": [1.0, 0, 1.0], "yaw": 0, "area": "x", "params": {"size": [1]}}
+    )
+    assert plotinfo.attributed(el) and plotinfo.attributed({**el, "id": "b", "pos": [2.0, 0, 2.0]})  # placement
+    assert not plotinfo.attributed({**el, "params": {"size": [2]}})  # the same signature over other params
+    assert not plotinfo.attributed({**el, "author": scoped().public_key})
+    assert plotinfo.attributed(el)
+    big = await plotinfo.sign_element(author, {**el, "params": {"note": "x" * 200_000}})
+    assert plotinfo.attributed(big) and not plotinfo.attributed({**big, "params": {"note": "y" * 200_000}})
+    # remembered by a digest: what a hostile plot puts in its elements does not pile up in memory
+    assert all(isinstance(k, bytes) and len(k) == 32 for k in plotinfo._ATTRIBUTED)
+
+
 # ---- [X-13] changing hands -------------------------------------------------------------------------------------
 @pytest.mark.spec("X-13")
 async def test_rebase_keeps_authorship(house, holder, caplog):
@@ -313,6 +329,9 @@ async def test_rebase_keeps_authorship(house, holder, caplog):
     assert "unknown kind" in caplog.text
     plotinfo.validate(out, STD)
     assert info["holder"] == holder.public_key  # the input is not changed
+    # the former holder's words stay theirs [X-42]: areas, zones and the title are marked as by it
+    assert {a.get("by") for a in out["areas"]} == {z.get("by") for z in out["zones"]} == {holder.public_key}
+    assert out["title"] == info["title"] and out["title_by"] == holder.public_key and "by" not in info["areas"][0]
 
 
 # ---- [X-17] snapshots ------------------------------------------------------------------------------------------

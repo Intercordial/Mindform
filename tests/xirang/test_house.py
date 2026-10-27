@@ -166,7 +166,7 @@ async def test_minds_consenting_at_once_are_all_registered(tmp_path):
         minds = [participant(n) for n in ("sora", "yui", "nana")]
         consents = []
         for m in minds:
-            cert = h.certs[m.name] = await seed.issue_cert(d.owner.operator, m.key, clock.now())
+            cert = h.certs[m.name] = await seed.house_cert(d.owner.operator, m.key, clock.now())
             consents.append(await protocol.sign_consent(m.world, d.owner.key, cert["issued"], cert["expires"]))
         await asyncio.gather(*(h._certify(m.name, h.certs[m.name], c) for m, c in zip(minds, consents, strict=True)))
         assert all(d.registry.state.agents[m.key][0] == d.owner.key for m in minds)

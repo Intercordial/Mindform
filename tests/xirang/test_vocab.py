@@ -332,3 +332,32 @@ def test_empty_schemas_are_object_schemas():
     for bad in ({"type": "string"}, {"type": ["object", "null"]}):
         with pytest.raises(VocabError, match="type object"):
             vocab.check_kind({**kind, "params": bad}, std=True)
+
+
+@pytest.mark.spec("X-22")
+async def test_one_rule_for_the_kinds_plots_are_judged_by():
+    """Plot server, environment, owner's window and registry node judge plots by the same kinds: the bundled
+    standard kinds before anything is published, none while a published vocabulary is not loaded, then it."""
+    std = vocab.published_kinds(None, published=False)
+    assert std("std/box@1") is not None and std.vocab_ids == vocab.KindResolver.std().vocab_ids
+    assert vocab.published_kinds(None, published=True).vocab_ids == []
+    steward = ScopedSigner(Signer(SigningKey.generate(), {"*": "auto"}).handle("t"), {"vocab"})
+    doc = await vocab.make_vocab([k for k in vocab.std_kinds() if k["id"] == "std/box@1"], 1, steward)
+    assert vocab.published_kinds(doc, published=True).vocab_ids == ["std/box@1"]
+
+
+def test_shared_rules_have_one_definition():
+    """Validators and constants that several modules apply are defined once and imported, so changing one changes
+    every module (a copy that drifts makes the registry refuse what plot servers accept, or the other way round)."""
+    from mindform import gateway
+    from mindform.xirang import node, plotinfo, plotserver, protocol, records, registry, script, seed
+
+    assert (vocab.valid_key, vocab.valid_sig, vocab.valid_hash) == (records.valid_key, records.valid_sig,
+                                                                    records.valid_hash)  # fmt: skip
+    assert node.VOCAB_FIELDS is vocab.VOCAB_FIELDS and node.DENYLIST_FIELDS is vocab.DENYLIST_FIELDS
+    assert vocab.DENYLIST_LISTS == tuple(vocab.DENYLIST_CHECKS)
+    assert script.script_hash is vocab.script_hash
+    assert gateway.FLOOR_GAP_S == plotserver.FLOOR_GAP_S == protocol.FLOOR_GAP_S
+    for subset in (plotinfo.DEFAULT_PARAMS, script.DEFAULT_PARAMS):
+        assert subset == {k: registry.DEFAULT_PARAMS[k] for k in subset}
+    assert not hasattr(seed, "issue_cert")  # (the house's certificates: seed.house_cert, of CERT_DAYS)

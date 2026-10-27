@@ -13,10 +13,11 @@ from aiohttp import web
 
 from mindform.clock import ManualClock
 from mindform.xirang import canon
-from mindform.xirang.node import RegistryNode, check_snapshot
+from mindform.xirang.node import RegistryNode
 from mindform.xirang.records import Rejected, make, sign_record
 from mindform.xirang.regclient import RegistryClient, RegistryError
 from mindform.xirang.registry import RegistryState
+from tests.xirang.fixtures import weak_snapshot_check
 from tests.xirang.test_node import BOX, vocab_doc
 from tests.xirang.test_records import (
     ALICE,
@@ -39,7 +40,7 @@ A = (1, 0)
 
 def node_at(tmp_path, clock, port: int = 0, genesis: dict | None = None) -> RegistryNode:
     return RegistryNode(tmp_path / "registry", genesis or genesis_doc(), port=port, clock=clock, prober=PROBER,
-                        verify_snapshot=check_snapshot, probe_loop=False)  # fmt: skip
+                        verify_snapshot=weak_snapshot_check, probe_loop=False)  # fmt: skip
 
 
 async def settle(client: RegistryClient, record: dict) -> dict:

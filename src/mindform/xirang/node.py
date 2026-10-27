@@ -14,9 +14,10 @@ Files under `root` (normally var/xirang/registry):
     probes/<hash>.json        the full probe list behind a lapse record's evidence
 
 The prober [X-32] probes every live plot whose plot and holder are not suspended once per `probe_s`, through an
-injected `ProbeFn` (the real one is `plotclient.probe`). When every probe since the plot's tenure began (or was
-unfrozen) has failed for the whole lapse window, it signs a lapse with the genesis prober key and submits it like
-any other record. A gap in probing (the node was down) breaks the evidence, so the plot does not lapse.
+injected `ProbeFn` (the real one: `plotclient.make_probe(genesis, clock)`). When every probe since the plot's
+tenure began (or was unfrozen) has failed for the whole lapse window, it signs a lapse with the genesis prober key
+and submits it like any other record. A gap in probing (the node was down) breaks the evidence, so the plot does
+not lapse.
 
 WebSocket `/registry`: JSON text frames; the server opens with {"t": "hello", "world", "height"}; requests carry a
 `rid` and are answered with {"t": "ok", "rid", ...} or {"t": "err", "rid", "code", "error"}. Reads need no
@@ -68,11 +69,11 @@ PROBE_TIMEOUT_S = 10.0
 MAX_DOC_BYTES = 4 * 1024 * 1024
 SNAPSHOT_SLACK = 256 * 1024  # snapshot overhead beyond info_bytes + states_bytes
 KEEP_PUT_SNAPSHOTS = 4  # put_snapshot results kept per plot besides the referenced ones
+NEW_PUTS_PER_MINUTE = 10  # snapshots of one plot that are new to the node (and so fully verified) per minute
 REQUESTS = frozenset(
     {"genesis", "plots", "plot", "log", "submit", "subscribe", "doc", "put_doc", "snapshot", "put_snapshot", "probes"}
 )
-VOCAB_FIELDS = frozenset({"version", "author", "kinds", "sig"})
-DENYLIST_FIELDS = frozenset({"version", "author", "plots", "keys", "authors", "assets", "scripts", "sig"})
+VOCAB_FIELDS, DENYLIST_FIELDS = vocab.VOCAB_FIELDS, vocab.DENYLIST_FIELDS  # (one definition: vocab's)
 
 
 class ProbeFailed(Exception):
@@ -89,18 +90,6 @@ class RegistryLogError(RuntimeError):
 
 class _BadRequest(Exception):
     pass
-
-
-def check_snapshot(snap: dict[str, Any], holder: str, plot: Plot) -> bool:
-    """The structural and signature part of snapshot verification: the holder's signed snapshot of this plot."""
-    return (
-        isinstance(snap, dict)
-        and snap.get("plot") == list(plot)
-        and snap.get("holder") == holder
-        and isinstance(snap.get("info"), dict)
-        and isinstance(snap.get("states"), dict)
-        and canon.check_signed(holder, "snapshot", snap)
-    )
 
 
 def default_snapshot_check(
@@ -138,8 +127,7 @@ def _doc_problem(name: str, doc: dict[str, Any]) -> str | None:
         if len({k["id"] for k in kinds}) != len(kinds):
             return "kind ids must be unique"
         return None
-    lists = {"plots": is_plot, "keys": valid_key, "authors": valid_key, "assets": valid_hash, "scripts": valid_hash}
-    for fname, ok in lists.items():
+    for fname, ok in vocab.DENYLIST_CHECKS.items():
         if not isinstance(doc[fname], list) or not all(ok(v) for v in doc[fname]):
             return f"denylist {fname} is ill-formed"
     return None
@@ -235,6 +223,7 @@ class RegistryNode:
         self._latest: dict[Plot, dict[str, Any]] = {}  # plot -> {"hash", "time"} of the last probed snapshot
         self._probes: dict[Plot, list[tuple[int, str]]] = {}
         self._puts: dict[Plot, deque[str]] = {}
+        self._put_at: dict[Plot, deque[float]] = {}  # when new snapshots of a plot were verified (rate limit)
         self._conns: set[_Conn] = set()
         self._per_ip: dict[str, int] = {}
         self._count = 0
@@ -444,15 +433,15 @@ class RegistryNode:
             raise Rejected("invalid", "the snapshot is not one of this plot by its holder (put_snapshot first)")
 
     def _kinds(self) -> Any:
-        """The KindResolver of the published vocabulary (None while there is none: the bundled standard kinds)."""
+        """The KindResolver of the published vocabulary, by the one rule of `vocab.published_kinds`."""
         published = self.state.docs.get("vocab")
         if published is None:
-            return None
+            return vocab.published_kinds(None, published=False)
         if self._resolver is None or self._resolver[0] != published[1]:
             doc = self._load_json("docs", published[1])
             if doc is None:
-                return None
-            self._resolver = (published[1], vocab.KindResolver.from_vocabs([doc]))
+                return vocab.published_kinds(None, published=True)
+            self._resolver = (published[1], vocab.published_kinds(doc, published=True))
         return self._resolver[1]
 
     def _check_publish(self, record: dict[str, Any]) -> None:
@@ -516,8 +505,17 @@ class RegistryNode:
             raise Rejected("invalid", "the snapshot is too large")
         if not canon.check_signed(entry.holder, "snapshot", snap):
             raise Rejected("bad_signature", "the holder's signature does not verify")
-        if not self._verify(snap, entry.holder, plot):
-            raise Rejected("invalid", "the snapshot does not verify")
+        known = (self.root / "snapshots" / f"{canon.digest(canon.unsigned(snap))}.json").exists()
+        if not known:  # a snapshot the node keeps verified already; a new one is checked whole, a few a minute
+            now = self.clock.now()
+            recent = self._put_at.setdefault(plot, deque())
+            while recent and recent[0] <= now - 60:
+                recent.popleft()
+            if len(recent) >= NEW_PUTS_PER_MINUTE:
+                raise Rejected("rate_limited", f"at most {NEW_PUTS_PER_MINUTE} new snapshots of a plot per minute")
+            recent.append(now)
+            if not self._verify(snap, entry.holder, plot):
+                raise Rejected("invalid", "the snapshot does not verify")
         digest = self._store_snapshot(snap)
         puts = self._puts.setdefault(plot, deque())
         if digest not in puts:
@@ -612,8 +610,11 @@ class RegistryNode:
             return e.code, None
         except TimeoutError:
             return "timeout", None
-        except Exception as e:  # connection errors, and whatever else a probe function raises
+        except (OSError, aiohttp.ClientError, ConnectionError) as e:  # the plot's server cannot be reached
             log.debug("probe of %s at %s: %r", plot, endpoint, e)
+            return "unreachable", None
+        except Exception:  # a probe function that does not work (wrongly wired, say) must show, before plots lapse
+            log.warning("probe of %s at %s failed unexpectedly", plot, endpoint, exc_info=True)
             return "unreachable", None
         if not isinstance(snap, dict) or snap.get("plot") != list(plot):
             return "bad_snapshot", None

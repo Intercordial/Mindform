@@ -214,6 +214,36 @@ async def test_relayed_actions_are_verified_before_anyone_sees_them():
     assert c.dropped == 7
 
 
+@pytest.mark.spec("X-20")
+async def test_a_reconnected_session_does_not_take_an_action_again():
+    """The replay memory is the receiver's, not the session's: a server that drops the session and hands the same
+    signed action to the new one gets it dropped (a fresh memory would take it)."""
+    clock = ManualClock(T0)
+    say = await protocol.sign_action(BOB.world, protocol.make_action("say", (0, 0), ts=T0 * 1000, text="transfer it",
+                                                                     duration_ms=1800))  # fmt: skip
+    push = {"t": "said", "plot": [0, 0], "key": BOB.key, "area": "studio", "action": say}
+
+    async def script(ws, auth):
+        req = await ws.receive_json()
+        await ws.send_json({"t": "ok", "rid": req["rid"], "plots": req["plots"]})
+        await ws.send_json(push)
+        await ws.receive()
+
+    memory = protocol.Nonces()
+    got: list[list] = []
+    async with fake_server(script) as url:
+        for seen in (memory, memory, None):
+            inbox: list = []
+            c = PlotClient(url, signer=ALICE.world, world=WORLD, name="alice", clock=clock, on_message=inbox.append,
+                           seen=seen)  # fmt: skip
+            await c.connect()
+            await c.subscribe([(0, 0)])
+            await asyncio.sleep(0.1)
+            await c.close()
+            got.append([m["t"] for m in inbox if m["t"] == "said"])
+    assert got == [["said"], [], ["said"]]
+
+
 async def test_relayed_actions_from_the_real_server_verify(tmp_path):
     async with xirang_world(tmp_path) as w:
         owner = await w.connect(w.owner)
@@ -223,6 +253,25 @@ async def test_relayed_actions_from_the_real_server_verify(tmp_path):
         await sora.client.act("say", HOUSE, text="hello", duration_ms=1800)
         assert (await owner.inbox.wait_for("said"))["action"]["text"] == "hello"
         assert owner.client.dropped == 0 and sora.client.dropped == 0
+
+
+async def test_a_plot_subscribed_again_while_unsubscribing_stays_subscribed(tmp_path):
+    """The owner's window unsubscribes in the background (a server that does not answer holds up nothing): a plot
+    that comes back into the window before that answer came stays subscribed, on the server and in the client."""
+    async with xirang_world(tmp_path) as w:
+        owner = await w.connect(w.owner)
+        c = owner.client
+        await c.subscribe([MEADOW])
+        leaving = asyncio.create_task(c.unsubscribe([MEADOW]))
+        await asyncio.sleep(0)  # sent; its answer not read yet
+        assert MEADOW not in c.watching  # (from the moment it is asked for)
+        await c.subscribe([MEADOW])
+        await leaving
+        assert MEADOW in c.watching
+        guest = await w.connect(participant("guest"))
+        await guest.client.enter(MEADOW, at="west_gate")
+        joined = await owner.inbox.wait_for(lambda m: m["t"] == "joined" and m["plot"] == list(MEADOW))
+        assert joined["presence"]["key"] == guest.key and c.dropped == 0
 
 
 async def test_uploads_go_in_chunks(tmp_path, monkeypatch):
