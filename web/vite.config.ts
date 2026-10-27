@@ -2,6 +2,7 @@ import { createReadStream, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { defineConfig, type Connect, type Plugin } from 'vite';
+import { inlineModulesPlugin } from './scripts/inline-modules.ts';
 
 const webDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(webDir, '..');
@@ -85,7 +86,7 @@ function serveModels(): Plugin {
 
 export default defineConfig({
   base: './',
-  plugins: [serveModels()],
+  plugins: [serveModels(), inlineModulesPlugin()],
   server: {
     host: '127.0.0.1',
     port: 5173,
@@ -101,8 +102,9 @@ export default defineConfig({
     target: 'es2022',
     chunkSizeWarningLimit: 1500,
     rolldownOptions: {
-      // the room viewer, plus a single-character transparent preview for the desktop pet
-      input: { main: path.join(webDir, 'index.html'), pet: path.join(webDir, 'pet.html') },
+      // the room viewer, a single-character transparent preview for the desktop pet, and the module tool
+      // (inlined into one file after the build by scripts/inline-modules.mjs)
+      input: { main: path.join(webDir, 'index.html'), pet: path.join(webDir, 'pet.html'), modules: path.join(webDir, 'modules.html') },
     },
   },
 });
