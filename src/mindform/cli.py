@@ -289,23 +289,154 @@ def cmd_xirang(a: argparse.Namespace) -> int:
 
 
 def cmd_modules(a: argparse.Namespace) -> int:
-    """The composition report ([S-8]) of a mind that is not running: built from its config and genome."""
-    from mindform.report import plan_mind, render_text, to_json, xirang_standin
+    """The composition report (schema 2, [S-8][S-14]) of minds that are not running: built from their configs and
+    genomes over the house's catalog (builtins + `var/modules`). No names: every mind under var/minds."""
+    from mindform.paths import minds_dir
+    from mindform.report import plan_minds, render_text, to_json, xirang_standin
 
-    home = MindHome.named(a.name)
-    if not home.exists():
-        print(f"no mind named {a.name!r}; run `mindform birth {a.name}` first", file=sys.stderr)
+    names = (
+        a.names or sorted(p.name for p in minds_dir().iterdir() if MindHome(p).exists()) if minds_dir().is_dir() else []
+    )
+    if not names:
+        print("no minds under var/minds; run `mindform birth <name>` first", file=sys.stderr)
         return 1
+    homes = []
+    for name in names:
+        home = MindHome.named(name)
+        if not home.exists():
+            print(f"no mind named {name!r}; run `mindform birth {name}` first", file=sys.stderr)
+            return 1
+        homes.append(home)
     log = logging.getLogger("mindform")
     level = log.level
     log.setLevel(logging.ERROR)  # the plan's notes (no Xirang deployment) are not output
     try:
         xirang = None if a.no_world else xirang_standin()  # nothing connects: the Xirang environments compose
-        data = plan_mind(home, profile=a.profile, xirang=xirang)
+        data = plan_minds(homes, profile=a.profile, xirang=xirang)
     finally:
         log.setLevel(level)
+    if a.open:
+        return serve_modules(data)
     sys.stdout.write(to_json(data) if a.json else render_text(data))
     return 0
+
+
+def modules_app(data: dict, token: str):
+    """The read-only module tool as a web application behind `token` (query, then a cookie): the page at / and
+    /modules (web/dist when built, else the source page) and the report at /modules.json."""
+    import hmac
+
+    from aiohttp import web
+
+    from mindform.report import modules_page, to_json
+
+    body = to_json(data)
+    page = modules_page()
+
+    @web.middleware
+    async def guard(request: web.Request, handler):
+        if request.headers.get("Origin") and not request.headers["Origin"].endswith(request.host):
+            raise web.HTTPForbidden(text="cross-origin requests are not allowed")
+        given = request.query.get("token") or request.cookies.get("mindform_modules")
+        if not given or not hmac.compare_digest(given, token):
+            raise web.HTTPForbidden(text="open the URL with ?token=… printed by `mindform modules --open`")
+        response = await handler(request)
+        if request.query.get("token"):
+            response.set_cookie("mindform_modules", token, httponly=True, samesite="Strict")
+        return response
+
+    async def page_handler(request: web.Request) -> web.StreamResponse:
+        if page is None:
+            raise web.HTTPNotFound(text="web/modules.html is missing")
+        return web.FileResponse(page, headers={"Cache-Control": "no-store"})
+
+    async def json_handler(request: web.Request) -> web.Response:
+        return web.json_response(text=body, headers={"Cache-Control": "no-store"})
+
+    app = web.Application(middlewares=[guard])
+    app.router.add_get("/", page_handler)
+    app.router.add_get("/modules", page_handler)
+    app.router.add_get("/modules.json", json_handler)
+    return app
+
+
+def serve_modules(data: dict, host: str = "127.0.0.1", port: int = 0) -> int:
+    """Serve a report read-only on localhost behind a one-off token (`modules_app`), until Ctrl-C."""
+    from aiohttp import web
+
+    token = secrets.token_urlsafe(18)
+
+    async def main() -> None:
+        runner = web.AppRunner(modules_app(data, token))
+        await runner.setup()
+        site = web.TCPSite(runner, host, port)
+        await site.start()
+        bound = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        print(f"the module tool is at http://{host}:{bound}/modules?token={token}  (Ctrl-C to stop)", flush=True)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await runner.cleanup()
+
+    run_graceful(main)
+    return 0
+
+
+def cmd_module(a: argparse.Namespace) -> int:
+    """The module management commands: list the catalog with origins and load status, check a package level by
+    level, write a manifest from a registered functor."""
+    from pathlib import Path
+
+    from mindform.assembly import catalog
+    from mindform.packages import manifest_of
+
+    cat = catalog(Path(a.modules) if a.modules else None)
+    if a.mcmd == "list":
+        rows = []
+        for f in cat.functors():
+            m = f.manifest or {}
+            rows.append({
+                "id": f.id, "version": m.get("version"), "kind": f.kind, "origin": f.origin, "signer": None,
+                "capabilities": list(m.get("capabilities", [])), "allowed": list(m.get("allowed", [])),
+                "status": "loaded" if f.manifest is not None else "builtin", "reason": None,
+            })  # fmt: skip
+        for r in cat.reports:
+            if not r.ok:
+                m = r.manifest or {}
+                rows.append({
+                    "id": r.id, "version": m.get("version"), "kind": m.get("kind"), "origin": r.origin, "signer": None,
+                    "capabilities": list(m.get("capabilities", [])), "allowed": list(m.get("allowed", [])),
+                    "status": "refused", "reason": r.reason,
+                })  # fmt: skip
+        if a.json:
+            print(json.dumps(rows, sort_keys=True, indent=2, ensure_ascii=False))
+            return 0
+        print(f"{'id':<14} {'version':<8} {'kind':<10} {'origin':<40} {'signer':<8} {'capabilities':<24} status")
+        for r in rows:
+            caps = ", ".join(r["capabilities"]) or "-"
+            if r["capabilities"]:
+                caps += f" / allowed: {', '.join(r['allowed']) or 'none'}"
+            status = r["status"] + (f": {r['reason']}" if r["reason"] else "")
+            print(f"{r['id'] or '?':<14} {r['version'] or '-':<8} {r['kind'] or '-':<10} {_short(r['origin'], 40):<40} "
+                  f"{r['signer'] or '-':<8} {caps:<24} {status}")  # fmt: skip
+        return 0
+    if a.mcmd == "manifest":
+        if a.id not in cat:
+            print(f"unknown functor {a.id!r} (see `mindform module list`)", file=sys.stderr)
+            return 1
+        sys.stdout.write(manifest_of(cat.get(a.id)).to_toml())
+        return 0
+    from mindform.modcheck import check_package, render_check
+
+    result = check_package(a.target, catalog=cat, tests=a.tests, allow=tuple(a.allow or []))
+    sys.stdout.write(
+        json.dumps(result.to_dict(), indent=2, ensure_ascii=False) + "\n" if a.json else render_check(result)
+    )
+    return 0 if result.ok else 1
+
+
+def _short(s: str, n: int) -> str:
+    return s if len(s) <= n else "…" + s[-(n - 1) :]
 
 
 def cmd_episodes(a: argparse.Namespace) -> int:
@@ -380,12 +511,29 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("cost", help="show real API spend")
     c.set_defaults(fn=cmd_cost)
 
-    m = sub.add_parser("modules", help="show a mind's composition: instances, bindings, functors, genome")
-    m.add_argument("name")
-    m.add_argument("--json", action="store_true", help="the deterministic JSON report (also at /modules.json)")
+    m = sub.add_parser("modules", help="the composition report of minds: instances, bindings, functors, genomes")
+    m.add_argument("names", nargs="*", help="minds (default: every mind under var/minds)")
+    m.add_argument(
+        "--json", action="store_true", help="the deterministic JSON report (schema 2, also at /modules.json)"
+    )
+    m.add_argument("--open", action="store_true", help="serve the module tool on localhost (random port, token)")
     m.add_argument("--no-world", action="store_true", help="the composition of `mindform run` (no Xirang)")
     m.add_argument("--profile", help="llm profile (test, dev, demo, accept): picks the backend members")
     m.set_defaults(fn=cmd_modules)
+
+    mo = sub.add_parser("module", help="module packages: list, check, manifest")
+    mo.add_argument("--modules", metavar="DIR", help="the packages directory (default: var/modules, MINDFORM_MODULES)")
+    ms = mo.add_subparsers(dest="mcmd", required=True)
+    ml = ms.add_parser("list", help="every functor: id, version, kind, origin, signer, capabilities, load status")
+    ml.add_argument("--json", action="store_true")
+    mc = ms.add_parser("check", help="check a package directory or a registered functor, level by level")
+    mc.add_argument("target", help="a package directory (with module.toml) or a functor id")
+    mc.add_argument("--tests", action="store_true", help="also run the package's own tests/ (pytest, subprocess)")
+    mc.add_argument("--allow", action="append", metavar="CAP", help="grant a capability for this check")
+    mc.add_argument("--json", action="store_true")
+    mm = ms.add_parser("manifest", help="write a module.toml for a registered functor (the start of a package)")
+    mm.add_argument("id")
+    mo.set_defaults(fn=cmd_module)
 
     x = sub.add_parser("xirang", help="read-only views of the local Xirang deployment (var/xirang)")
     xs = x.add_subparsers(dest="xcmd", required=True)

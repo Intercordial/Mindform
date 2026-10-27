@@ -16,14 +16,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mindform.env.compose import Binds, Composite
 from mindform.module import Interface, Module, Requirement, check_name, reserved_kind
 
 if TYPE_CHECKING:
+    from importlib.metadata import EntryPoint
+
     from mindform.config import MindConfig
     from mindform.ontology import MindHome
+    from mindform.packages import LoadReport
     from mindform.xirang.deps import XirangDeps
 
 
@@ -66,6 +70,8 @@ class Functor:
     make: Callable[[Args], Module | None]  # inert; None: not available in this run (e.g. no Xirang deployment)
     kind: str = "env"  # "env" | "organizer" | "codec" | "llm" | "router" | "harness" | "kernel"
     config: tuple[str, ...] = ()  # the configuration keys it reads (documentation and visualization)
+    origin: str = "builtin"  # "builtin", a package directory, or "entry_point:<name>" (packages.py)
+    manifest: dict[str, Any] | None = field(default=None, compare=False, hash=False)  # the package's, if any
 
     def __post_init__(self) -> None:
         check_name("functor", self.id)
@@ -78,8 +84,21 @@ class Functor:
 class Catalog:
     def __init__(self, functors: Iterable[Functor] = ()) -> None:
         self._functors: dict[str, Functor] = {}
+        self.reports: list[LoadReport] = []  # what loading packages into this catalog came to (`load`)
         for f in functors:
             self.register(f)
+
+    def load(self, sources: Iterable[Path | str | EntryPoint], *, allow: Iterable[str] = ()) -> list[LoadReport]:
+        """Load module packages (directories with a `module.toml`, or entry points of group `mindform.modules`)
+        in the given order; an id already registered is refused (no shadowing), and a failing package is reported
+        without affecting the others. `allow` grants capabilities beyond each package's `allowed.toml`."""
+        from mindform.packages import load_packages
+
+        return load_packages(self, sources, allow=allow)
+
+    def functors(self) -> list[Functor]:
+        """Every functor, by id."""
+        return [self._functors[i] for i in self.ids()]
 
     def register(self, f: Functor) -> None:
         if f.id in self._functors:

@@ -59,7 +59,7 @@ from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import MindHome, birth
 from mindform.paths import REPO_ROOT, runs_dir
 from mindform.perception import Perception, Trust
-from mindform.report import report, report_mind, to_json, xirang_standin
+from mindform.report import report, report_mind, xirang_standin
 
 KERNEL_KINDS = ("organizer", "codec", "llm", "router", "harness")
 LAB_ENABLED = ["time", "user", "self", "board", "library", "design"]
@@ -335,16 +335,20 @@ class Scenario:
         text = subprocess.run(cmd, cwd=REPO_ROOT, env=env, capture_output=True, text=True)
         outs = [r.stdout for r in runs]
         identical = outs[0] == outs[1] and all(r.returncode == 0 for r in runs)
-        in_process = to_json(report_mind(mind)).encode("utf-8")
+        # since M11 the command prints schema 2 (every mind, with its plan and genome history); the composition
+        # of the mind is the schema 1 report's, so the in-process report is compared member for member
         data = json.loads(outs[0] or b"{}")
-        order = data.get("composition", {}).get("order", [])
+        entry = data.get("minds", {}).get(self.sora.path.name, {})
+        in_process = report_mind(mind)
+        same = entry.get("composition") == in_process["composition"] and entry.get("genome") == in_process["genome"]
+        order = entry.get("composition", {}).get("order", [])
         listed = [n for n in order if re.search(rf"^{re.escape(n)}\s", text.stdout, re.M)]
         self.check(
             "6 `mindform modules --json` is byte-identical; the text form lists every member",
-            identical and outs[0] == in_process and text.returncode == 0 and bool(order) and listed == order,
-            f"{len(outs[0])} bytes x2 identical: {identical}; equals the in-process report: "
-            f"{outs[0] == in_process}; {len(listed)}/{len(order)} members in the text form; "
-            f"genome v{data.get('genome', {}).get('version')}; stderr {runs[0].stderr.decode()[-200:]!r}",
+            identical and same and text.returncode == 0 and bool(order) and listed == order,
+            f"{len(outs[0])} bytes x2 identical: {identical}; schema {data.get('schema')}; equals the in-process "
+            f"report: {same}; {len(listed)}/{len(order)} members in the text form; "
+            f"genome v{entry.get('genome', {}).get('version')}; stderr {runs[0].stderr.decode()[-200:]!r}",
         )
 
     # ---- 7. the suite and ruff -----------------------------------------------------------------------------

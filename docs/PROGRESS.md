@@ -5,8 +5,14 @@
 - 设计：`docs/design/M11.md`；决策：`docs/DECISIONS.md` 2026-10-27 "M11"。
 - 内容：分析工具（VisualProof 风格、闭包、what-if、diff、导出；TypeScript + Vite 单文件）；模块包清单、`Catalog.load`、五级检查、能力声明；签名分发（publish / install）；最小进程外模块宿主（`library` 示范）；报告 v2；规范 [S-9..14]。
 - 顺序：W1 后端 ∥ W2 工具 → W3 分发 + 宿主 → W4 规范、验收、审查、报告。
+- W1 后端已完成（未提交）：`packages.py`（清单、`load_package`、`manifest_of`、`allowed.toml`）、`Catalog.load` +
+  `Functor.origin/manifest`、`assembly.catalog()`（内置 + entry points + `var/modules`）、`modcheck.py`（五级检查）、
+  `mindform module list | check | manifest`、报告 v2（`report_v2`、`genomes` 历史、house `/modules.json`、
+  `mindform modules [<mind>...] [--json] [--open]`）、黄金集 `testdata/modules_golden.json`（`MINDFORM_UPDATE_GOLDEN=1`
+  重写）、示例包 `testdata/packages/{hello,badsig,greedy}`；决策见 DECISIONS 2026-10-27 "M11 W1"。测试 1113。
+  留给 W4：`spec/module.md` [S-9..14] 与 `spec` 标记（这一波的测试未标）。
 
-## 上一个状态：M7 Xirang，实现中（2026-10-26）
+## 并行：M7 Xirang，第 3 波进行中（main 上，Xirang-impl 会话）
 
 - 规范草案：`spec/draft/xirang.md`。标 (M7) 的条文是 M7 的范围；标 (M9)/(M10) 的是以后的设计（M8 是模块系统）。
 - 设计选择已和用户逐项确认，记录在 `docs/DECISIONS.md` 的 2026-10-26 "Xirang" 各条；讨论背景在 `docs/SPEC-SEED/Xirang.md`。

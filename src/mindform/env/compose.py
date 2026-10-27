@@ -227,18 +227,19 @@ class Composite:
                     raise CompositionError(f"module {m.name!r} depends on {d.name!r}, which is not in the composition")
 
     @staticmethod
-    def check(plan: dict[str, Functor], binds: Binds | None = None) -> None:
+    def check(plan: dict[str, Functor], binds: Binds | None = None) -> list[str]:
         """Statically check a plan (instance name -> functor) from the functors' types alone: names (the kernel
         members' names are reserved for their kinds), missing, ambiguous and wrong-version providers, explicit
         binds and the dependency DAG. Protocols need instances and are checked when the composition is formed.
-        Raises CompositionError."""
+        Returns the start order (dependency order, ties by name); raises CompositionError (ValueError for an
+        invalid instance name)."""
         members, bindings = Composite._resolve_plan(plan, binds)
         by_name = {m.name: m for m in members}
 
         def deps_of(m: _Static) -> list[_Static]:
             return [by_name[p.name] for (name, _), b in bindings.items() if name == m.name for p in _members(b)]
 
-        _topo_order(members, deps_of)
+        return [m.name for m in _topo_order(members, deps_of)]
 
     @staticmethod
     def resolve_plan(plan: dict[str, Functor], binds: Binds | None = None) -> dict[tuple[str, str], Any]:

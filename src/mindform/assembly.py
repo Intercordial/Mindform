@@ -8,12 +8,17 @@ and the harness. `mind.toml` names the environment instances (`[envs] enabled
 repeated instances (`[envs.instances]`) and explicit bindings (`[envs.bind]`),
 and its `[llm]` routes yield the backend instances (one per distinct spec) and
 the router's route table. The mind itself plans and applies them (`mind.py`).
+
+`catalog()` is what a mind is built from: the builtins plus the module packages
+loaded from the house's `var/modules/` and the installed entry points
+(`packages.py`); a package that fails to load is reported and left out.
 """
 
 from __future__ import annotations
 
 import logging
 import shutil
+from pathlib import Path
 from typing import Any
 
 from mindform.catalog import Args, Catalog, Functor, Services, binds_of, functor_of, instances_of
@@ -48,6 +53,7 @@ from mindform.mind import Mind, apply_without
 from mindform.module import Module
 from mindform.ontology import MindHome
 from mindform.organizer import Organizer
+from mindform.paths import modules_dir
 from mindform.perception import Trust
 from mindform.xirang import protocol
 from mindform.xirang.deps import XirangDeps
@@ -60,6 +66,7 @@ __all__ = [
     "binds_of",
     "build_envs",
     "build_mind",
+    "catalog",
     "functor_of",
     "instances_of",
     "make_backend",
@@ -302,6 +309,23 @@ BUILTINS = Catalog(
 KNOWN_ENVS = frozenset(BUILTINS.ids("env"))
 
 
+def catalog(modules: Path | None = None, *, entry_points: bool = True) -> Catalog:
+    """The catalog a mind is built from: the builtins, then the installed entry points of group `mindform.modules`,
+    then the packages under `modules` (default: the house's `var/modules/`, `MINDFORM_MODULES`); a later source
+    never shadows an earlier id. The load reports are kept in `Catalog.reports` for `mindform module list` and
+    the composition report."""
+    from mindform.packages import module_entry_points, package_dirs
+
+    cat = Catalog(BUILTINS.functors())
+    sources: list[Any] = list(module_entry_points()) if entry_points else []
+    sources.extend(package_dirs(modules if modules is not None else modules_dir()))
+    cat.load(sources)
+    return cat
+
+
+_house_catalog = catalog  # `build_mind` has a parameter of the same name
+
+
 class AssemblyEnvFactory:
     """Applies the catalog's environment functors for one mind outside a running `Mind` (reports, tests):
     `factory(name)` is `catalog.apply(functor of name, args)`."""
@@ -390,9 +414,10 @@ def build_mind(
     xirang: XirangDeps | None = None,
     catalog: Catalog | None = None,
 ) -> Mind:
-    """A mind over its home: the configuration and current genome planned and applied from the catalog, with
-    pre-built `backends` (route -> backend) and `extra_envs` as members that stay. `xirang` is the house's
-    deployment (without one, the xirang, voice, glance and watch environments are left out)."""
+    """A mind over its home: the configuration and current genome planned and applied from the catalog (default:
+    `catalog()`, the builtins and the house's packages), with pre-built `backends` (route -> backend) and
+    `extra_envs` as members that stay. `xirang` is the house's deployment (without one, the xirang, voice,
+    glance and watch environments are left out)."""
     config = MindConfig.load(home.config_path)
     without = env_names(list(without or []))  # legacy names, as in mind.toml
     apply_without(config, without)
@@ -402,7 +427,7 @@ def build_mind(
     return Mind(
         home,
         config,
-        catalog=catalog or BUILTINS,
+        catalog=catalog if catalog is not None else _house_catalog(),
         services=services,
         clock=clock or Clock(config.timezone),
         journal=journal,

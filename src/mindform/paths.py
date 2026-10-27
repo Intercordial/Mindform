@@ -1,4 +1,4 @@
-"""Filesystem locations. Override with MINDFORM_HOME / MINDFORM_RUNS."""
+"""Filesystem locations. Override with MINDFORM_HOME / MINDFORM_RUNS / MINDFORM_MODULES."""
 
 from __future__ import annotations
 
@@ -18,6 +18,11 @@ def runs_dir() -> Path:
 
 def minds_dir() -> Path:
     return var_dir() / "minds"
+
+
+def modules_dir() -> Path:
+    """The house's module packages (`var/modules/<id>/`)."""
+    return Path(os.environ.get("MINDFORM_MODULES", var_dir() / "modules"))
 
 
 def prefab_dir() -> Path:

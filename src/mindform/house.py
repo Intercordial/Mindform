@@ -30,7 +30,8 @@ from typing import Any
 
 from aiohttp import web
 
-from mindform.assembly import build_mind
+from mindform.assembly import build_mind, catalog
+from mindform.catalog import Catalog
 from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.base import Env
@@ -41,9 +42,9 @@ from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
 from mindform.mind import Mind
 from mindform.ontology import MindHome
-from mindform.paths import REPO_ROOT, var_dir
+from mindform.paths import var_dir
 from mindform.relay import RelayServer
-from mindform.report import report_mind
+from mindform.report import modules_page, report_house
 from mindform.xirang import seed
 from mindform.xirang.deps import XirangDeps
 from mindform.xirang.node import RegistryNode
@@ -54,8 +55,6 @@ from mindform.xirang.registry import Genesis
 from mindform.xirang.script import ScriptHost
 
 log = logging.getLogger("mindform.house")
-
-MODULES_PAGE = REPO_ROOT / "web" / "modules.html"
 
 MAX_RESIDENT_MINDS = 3
 HOME: tuple[int, int] = (0, 0)  # the house's plot: Sora's house, the genesis plot
@@ -86,6 +85,7 @@ class House:
     xirang_root: Path | None = None  # <var>/xirang unless given (see `_var`)
     owner_root: Path | None = None  # <var>/owner unless given (the owner's keystore)
     xirang_public: bool = False  # bind the registry node and the plot server to world_host, not 127.0.0.1
+    catalog: Catalog | None = None  # the house's functor catalog (builtins + packages), built once at start
     gateway: Gateway | None = None
     node: RegistryNode | None = None
     registry: RegistryClient | None = None
@@ -117,9 +117,14 @@ class House:
             relay_url = self.relay.url
         configs = {h.name: MindConfig.load(h.config_path) for h in self.homes}
         deps = await self._start_xirang(configs) if self.world_port is not None else None
+        if self.catalog is None:
+            self.catalog = catalog()  # one catalog for the house: `var/modules/` is a house-level directory
+            for r in self.catalog.reports:
+                (log.info if r.ok else log.warning)("module package %s (%s): %s", r.id, r.origin, r.reason or "loaded")
         for home in self.homes:
             mind = build_mind(
                 home,
+                catalog=self.catalog,
                 profile=self.profile,
                 frontends=self.frontends.get(home.name, []),
                 backends=(self.backends or {}).get(home.name),
@@ -238,26 +243,21 @@ class House:
             await self.relay.stop()
             self.relay = None
 
-    # ---- the composition report ([S-8]), live, behind the window's guard -------------------------------
+    # ---- the composition report ([S-8], schema 2 [S-14]), live, behind the window's guard --------------
     def modules(self) -> dict[str, Any]:
-        """{"minds": {name: report}} of the resident minds as they are composed right now. A mind whose report
-        fails (e.g. its plan does not evaluate under a config edit) yields {"mind": name, "error": why}."""
-        out: dict[str, Any] = {}
-        for name, mind in sorted(self.minds.items()):
-            try:
-                out[name] = report_mind(mind)
-            except Exception as exc:  # noqa: BLE001 - one mind's trouble must not hide the others
-                log.exception("%s: the composition report failed", name)
-                out[name] = {"mind": name, "error": f"{type(exc).__name__}: {exc}"}
-        return {"minds": out}
+        """The report (schema 2) of the resident minds as they are composed right now: the house's catalog and
+        packages, every mind's composition, plan, genome and genome history. A mind whose report fails (e.g. its
+        plan does not evaluate under a config edit) yields {"error": why} in its place."""
+        return report_house(self.catalog or catalog(), self.minds)
 
     async def _modules_json(self, request: web.Request) -> web.Response:
         body = json.dumps(self.modules(), sort_keys=True, ensure_ascii=False)
         return web.json_response(text=body, headers={"Cache-Control": "no-store"})
 
     async def _modules_page(self, request: web.Request) -> web.StreamResponse:
-        if MODULES_PAGE.exists():
-            return web.FileResponse(MODULES_PAGE, headers={"Cache-Control": "no-store"})
+        page = modules_page()
+        if page is not None:
+            return web.FileResponse(page, headers={"Cache-Control": "no-store"})
         raise web.HTTPNotFound(text="web/modules.html is missing")
 
     async def run_forever(self) -> None:

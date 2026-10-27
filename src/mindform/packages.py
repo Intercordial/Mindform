@@ -1,0 +1,507 @@
+"""Module packages: the manifest (`module.toml`), loading a package into the catalog, and `module check`.
+
+A package is a directory with a manifest, a Python package the manifest's `entry` points into, and optionally
+its own `tests/` (design M11 §2). The manifest declares the functor (id, version, kind, entry, make), what it
+reads (config keys, house services), the capabilities it needs, how it is hosted, and a restatement of the
+result class's static signature, so a tool can read a package's type without importing Python. Loading a
+package (§3) reads and validates the manifest, imports the entry, checks that the class is a `Module` of the
+declared kind and that the restated signature equals `cls.static_signature()`, applies the operator's
+capability policy (`allowed.toml` next to the package: `needs ⊆ allowed`, §4) and yields a `Functor` with its
+origin and manifest. Each result is a `LoadReport`; one package's failure never affects another.
+
+Capabilities are declared and reviewed only: an in-process module cannot be confined, so the policy decides
+whether a package is registered, and the report shows what each one declared (a known limitation of M11).
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.metadata
+import re
+import sys
+import tomllib
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import tomli_w
+
+from mindform.catalog import Args, Catalog, Functor
+from mindform.module import Interface, Module, Requirement, check_name, reserved_kind
+
+if TYPE_CHECKING:
+    from importlib.metadata import EntryPoint
+
+__all__ = [
+    "CAPABILITIES",
+    "CONFIG_TYPES",
+    "ENTRY_POINT_GROUP",
+    "KINDS",
+    "MANIFEST",
+    "SERVICE_NAMES",
+    "LoadReport",
+    "Manifest",
+    "PackageError",
+    "allowed_of",
+    "load_package",
+    "load_packages",
+    "manifest_of",
+    "module_entry_points",
+    "package_dirs",
+    "parse_manifest",
+]
+
+MANIFEST = "module.toml"
+ALLOWED = "allowed.toml"
+ENTRY_POINT_GROUP = "mindform.modules"
+KINDS = ("env", "organizer", "codec", "llm", "router", "harness")  # a package never provides the kernel
+CAPABILITIES = ("network", "subprocess", "docker", "files")  # files: outside the instance's state directory
+SERVICE_NAMES = ("frontends", "heartbeat", "relay", "xirang")  # the house services (`catalog.Services`)
+CONFIG_TYPES = ("string", "integer", "float", "boolean", "list", "table", "any")
+SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
+IMPORT_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"
+)
+TOP_KEYS = ("id", "version", "kind", "entry", "make", "description", "author", "licence")
+TABLES = ("config", "services", "capabilities", "host", "signature")
+
+
+class PackageError(ValueError):
+    """A manifest that does not validate, a package that does not load, or a class that does not match it."""
+
+
+@dataclass(frozen=True)
+class Manifest:
+    """`module.toml`, validated. `to_dict()` / `to_toml()` are deterministic (sorted, nothing volatile)."""
+
+    id: str
+    version: str
+    kind: str
+    entry: str
+    make: str | None = None
+    description: str = ""
+    author: str = ""
+    licence: str = ""
+    config: dict[str, dict[str, Any]] = field(default_factory=dict)  # key -> {type, default?, description?}
+    services: tuple[str, ...] = ()  # `[services] needs`
+    capabilities: tuple[str, ...] = ()  # `[capabilities] needs`
+    out_of_process: bool = False  # `[host] out_of_process`
+    provides: tuple[Interface, ...] = ()  # `[signature]` restated: name and version only (no protocol)
+    requires: tuple[Requirement, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "version": self.version,
+            "kind": self.kind,
+            "entry": self.entry,
+            "make": self.make,
+            "description": self.description,
+            "author": self.author,
+            "licence": self.licence,
+            "config": {k: dict(sorted(v.items())) for k, v in sorted(self.config.items())},
+            "services": list(self.services),
+            "capabilities": list(self.capabilities),
+            "host": {"out_of_process": self.out_of_process},
+            "signature": {
+                "provides": [{"name": i.name, "version": i.version} for i in self.provides],
+                "requires": [r.to_dict() for r in self.requires],
+            },
+        }
+
+    def to_toml(self) -> str:
+        return tomli_w.dumps(toml_form(self.to_dict()))
+
+    def static_type(self) -> tuple[tuple[Requirement, ...], tuple[Interface, ...]]:
+        return self.requires, self.provides
+
+
+def toml_form(d: dict[str, Any]) -> dict[str, Any]:
+    """A `Manifest.to_dict()` (or a functor's `manifest`) as the tables of `module.toml`."""
+    top = {k: d[k] for k in TOP_KEYS if d.get(k) is not None}
+    return {
+        **top,
+        "config": d.get("config", {}),
+        "services": {"needs": list(d.get("services", []))},
+        "capabilities": {"needs": list(d.get("capabilities", []))},
+        "host": dict(d.get("host", {"out_of_process": False})),
+        "signature": d["signature"],
+    }
+
+
+# ---- parsing and validation --------------------------------------------------------------------------------
+def parse_manifest(text: str) -> Manifest:
+    """A manifest from its TOML text; raises PackageError naming the first key that is wrong."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise PackageError(f"{MANIFEST}: not valid TOML: {exc}") from None
+    return manifest_from_dict(data)
+
+
+def manifest_from_dict(data: dict[str, Any]) -> Manifest:
+    unknown = sorted(set(data) - set(TOP_KEYS) - set(TABLES))
+    if unknown:
+        raise PackageError(f"{MANIFEST}: unknown keys {', '.join(unknown)}")
+    for key in ("id", "version", "kind", "entry"):
+        if key not in data:
+            raise PackageError(f"{MANIFEST}: missing {key!r}")
+    for key in TOP_KEYS:
+        if key in data and not isinstance(data[key], str):
+            raise PackageError(f"{MANIFEST}: {key} must be a string")
+    for key in TABLES:
+        if key in data and not isinstance(data[key], dict):
+            raise PackageError(f"{MANIFEST}: [{key}] must be a table")
+    pid = data["id"]
+    try:
+        check_name("functor", pid)
+    except ValueError as exc:
+        raise PackageError(f"{MANIFEST}: id: {exc}") from None
+    if (kind := reserved_kind(pid)) is not None:
+        raise PackageError(f"{MANIFEST}: id {pid!r} is reserved for the mind's {kind} member")
+    if not SEMVER_RE.match(data["version"]):
+        raise PackageError(f"{MANIFEST}: version {data['version']!r} is not a semantic version (e.g. 0.1.0)")
+    if data["kind"] not in KINDS:
+        raise PackageError(f"{MANIFEST}: kind {data['kind']!r} is not one of {', '.join(KINDS)}")
+    for key in ("entry", "make"):
+        if key in data and not IMPORT_RE.match(data[key]):
+            raise PackageError(f"{MANIFEST}: {key} {data[key]!r} is not 'package.module:attribute'")
+    config = _config_table(data.get("config", {}))
+    services = _needs(data.get("services", {}), "services", SERVICE_NAMES)
+    capabilities = _needs(data.get("capabilities", {}), "capabilities", CAPABILITIES)
+    host = data.get("host", {})
+    if set(host) - {"out_of_process"}:
+        raise PackageError(f"{MANIFEST}: [host]: unknown keys {', '.join(sorted(set(host) - {'out_of_process'}))}")
+    oop = host.get("out_of_process", False)
+    if not isinstance(oop, bool):
+        raise PackageError(f"{MANIFEST}: [host] out_of_process must be true or false")
+    if "signature" not in data:
+        raise PackageError(
+            f"{MANIFEST}: missing [signature] (provides / requires; `mindform module manifest` writes it)"
+        )
+    provides, requires = _signature_table(data["signature"])
+    if data["kind"] == "env" and not any(i.name == "env" and i.version == 1 for i in provides):
+        raise PackageError(
+            f"{MANIFEST}: [signature] an env package provides env v1 (every Env does, by its base class)"
+        )
+    return Manifest(
+        id=pid,
+        version=data["version"],
+        kind=data["kind"],
+        entry=data["entry"],
+        make=data.get("make"),
+        description=data.get("description", ""),
+        author=data.get("author", ""),
+        licence=data.get("licence", ""),
+        config=config,
+        services=services,
+        capabilities=capabilities,
+        out_of_process=oop,
+        provides=provides,
+        requires=requires,
+    )
+
+
+def _config_table(table: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for key, spec in table.items():
+        if not isinstance(spec, dict) or "type" not in spec:
+            raise PackageError(f"{MANIFEST}: [config] {key}: expected a table with a 'type' (and default, description)")
+        if spec["type"] not in CONFIG_TYPES:
+            raise PackageError(
+                f"{MANIFEST}: [config] {key}.type {spec['type']!r} is not one of {', '.join(CONFIG_TYPES)}"
+            )
+        if extra := sorted(set(spec) - {"type", "default", "description"}):
+            raise PackageError(f"{MANIFEST}: [config] {key}: unknown keys {', '.join(extra)}")
+        if "description" in spec and not isinstance(spec["description"], str):
+            raise PackageError(f"{MANIFEST}: [config] {key}.description must be a string")
+        out[key] = dict(spec)
+    return out
+
+
+def _needs(table: dict[str, Any], name: str, known: tuple[str, ...]) -> tuple[str, ...]:
+    if set(table) - {"needs"}:
+        raise PackageError(f"{MANIFEST}: [{name}]: unknown keys {', '.join(sorted(set(table) - {'needs'}))}")
+    needs = table.get("needs", [])
+    if not isinstance(needs, list) or not all(isinstance(n, str) for n in needs):
+        raise PackageError(f"{MANIFEST}: [{name}] needs must be a list of names")
+    for n in needs:
+        if n not in known:
+            raise PackageError(f"{MANIFEST}: [{name}] needs: unknown {n!r} (known: {', '.join(known)})")
+    return tuple(sorted(set(needs)))
+
+
+def _signature_table(table: dict[str, Any]) -> tuple[tuple[Interface, ...], tuple[Requirement, ...]]:
+    if set(table) - {"provides", "requires"}:
+        raise PackageError(
+            f"{MANIFEST}: [signature]: unknown keys {', '.join(sorted(set(table) - {'provides', 'requires'}))}"
+        )
+    provides: list[Interface] = []
+    for i in _entries(table.get("provides", []), "provides"):
+        if set(i) - {"name", "version"}:
+            raise PackageError(
+                f"{MANIFEST}: [signature] provides: unknown keys {', '.join(sorted(set(i) - {'name', 'version'}))}"
+            )
+        provides.append(Interface(_iface_name(i, "provides"), _version(i, "provides")))
+    requires: list[Requirement] = []
+    for r in _entries(table.get("requires", []), "requires"):
+        if extra := sorted(set(r) - {"name", "version", "optional", "many"}):
+            raise PackageError(f"{MANIFEST}: [signature] requires: unknown keys {', '.join(extra)}")
+        for flag in ("optional", "many"):
+            if not isinstance(r.get(flag, False), bool):
+                raise PackageError(f"{MANIFEST}: [signature] requires {r.get('name')!r}: {flag} must be true or false")
+        requires.append(
+            Requirement(
+                _iface_name(r, "requires"), _version(r, "requires"), r.get("optional", False), r.get("many", False)
+            )
+        )
+    return tuple(provides), tuple(requires)
+
+
+def _entries(value: Any, key: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not all(isinstance(e, dict) for e in value):
+        raise PackageError(f"{MANIFEST}: [signature] {key} must be a list of tables {{ name, version }}")
+    return value
+
+
+def _iface_name(entry: dict[str, Any], key: str) -> str:
+    name = entry.get("name")
+    if not isinstance(name, str) or not name:
+        raise PackageError(f"{MANIFEST}: [signature] {key}: every entry needs a name")
+    return name
+
+
+def _version(entry: dict[str, Any], key: str) -> int:
+    v = entry.get("version", 1)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise PackageError(f"{MANIFEST}: [signature] {key} {entry.get('name')!r}: version must be a whole number")
+    return v
+
+
+# ---- the policy ---------------------------------------------------------------------------------------------
+def allowed_of(package: Path) -> tuple[str, ...]:
+    """The capabilities the operator allowed this package (`allowed.toml`: `allowed = [...]`); none without it."""
+    path = package / ALLOWED
+    if not path.exists():
+        return ()
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise PackageError(f"{ALLOWED}: {exc}") from None
+    allowed = data.get("allowed", [])
+    if not isinstance(allowed, list) or not all(isinstance(a, str) for a in allowed):
+        raise PackageError(f"{ALLOWED}: allowed must be a list of capability names")
+    for a in allowed:
+        if a not in CAPABILITIES:
+            raise PackageError(f"{ALLOWED}: unknown capability {a!r} (known: {', '.join(CAPABILITIES)})")
+    return tuple(sorted(set(allowed)))
+
+
+def write_allowed(package: Path, allowed: Iterable[str]) -> None:
+    (package / ALLOWED).write_text(tomli_w.dumps({"allowed": sorted(set(allowed))}), encoding="utf-8")
+
+
+def refused_capabilities(manifest: Manifest, allowed: Iterable[str]) -> tuple[str, ...]:
+    """The capabilities the package needs beyond what the operator allowed (empty: the policy lets it in)."""
+    return tuple(c for c in manifest.capabilities if c not in set(allowed))
+
+
+# ---- loading ------------------------------------------------------------------------------------------------
+def read_manifest(package: Path) -> Manifest:
+    path = package / MANIFEST
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PackageError(f"{path}: {exc.strerror or exc}") from None
+    return parse_manifest(text)
+
+
+def import_entry(ref: str, package: Path | None = None) -> Any:
+    """`package.module:attribute`, importable from `package` (added to the path once) or already installed."""
+    module_name, _, attr = ref.partition(":")
+    if package is not None:
+        root = str(package.resolve())
+        if root not in sys.path:
+            sys.path.append(root)  # after everything installed: a package cannot shadow mindform or the stdlib
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as exc:  # noqa: BLE001 - whatever the import raised is the reason
+        raise PackageError(f"cannot import {module_name!r}: {type(exc).__name__}: {exc}") from None
+    obj: Any = module
+    for part in attr.split("."):
+        try:
+            obj = getattr(obj, part)
+        except AttributeError:
+            raise PackageError(f"{module_name!r} has no attribute {attr!r}") from None
+    return obj
+
+
+def entry_class(manifest: Manifest, package: Path | None = None) -> type[Module]:
+    """The result class of a manifest: a `Module` subclass of the declared kind."""
+    cls = import_entry(manifest.entry, package)
+    if not isinstance(cls, type) or not issubclass(cls, Module):
+        raise PackageError(f"entry {manifest.entry!r} is not a Module class")
+    if cls.kind != manifest.kind:
+        raise PackageError(f"entry {manifest.entry!r} is a {cls.kind!r} module, the manifest says {manifest.kind!r}")
+    return cls
+
+
+def signature_mismatch(manifest: Manifest, cls: type[Module]) -> str | None:
+    """Why the manifest's `[signature]` differs from the class's static signature, or None if they agree."""
+    sig = cls.static_signature()
+    restated = ([(i.name, i.version) for i in manifest.provides], [r.to_dict() for r in manifest.requires])
+    actual = ([(i.name, i.version) for i in sig.provides], [r.to_dict() for r in sig.requires])
+    if restated[0] != actual[0]:
+        return f"[signature] provides {_fmt(restated[0])} but the class provides {_fmt(actual[0])}"
+    if restated[1] != actual[1]:
+        return f"[signature] requires {_fmt_reqs(manifest.requires)} but the class requires {_fmt_reqs(sig.requires)}"
+    return None
+
+
+def _fmt(ifaces: list[tuple[str, int]]) -> str:
+    return "(" + ", ".join(f"{n} v{v}" for n, v in ifaces) + ")"
+
+
+def _fmt_reqs(reqs: tuple[Requirement, ...]) -> str:
+    return "(" + ", ".join(f"{r.name}{'*' if r.many else '?' if r.optional else ''} v{r.version}" for r in reqs) + ")"
+
+
+def make_of(manifest: Manifest, cls: type[Module], package: Path | None = None) -> Callable[[Args], Module | None]:
+    """The functor's constructor: the manifest's `make`, else `cls.from_args`, else `cls()`."""
+    if manifest.make is not None:
+        make = import_entry(manifest.make, package)
+        if not callable(make):
+            raise PackageError(f"make {manifest.make!r} is not callable")
+        return make
+    from_args = getattr(cls, "from_args", None)
+    if callable(from_args):
+        return from_args
+    return lambda a: cls()
+
+
+def load_package(package: Path | str, *, allow: Iterable[str] = (), origin: str | None = None) -> Functor:
+    """A package directory as a functor: the manifest read and validated, the entry imported and reconciled with
+    it, the capability policy applied (`allowed.toml`, plus `allow` from the operator). Raises PackageError."""
+    package = Path(package)
+    manifest = read_manifest(package)
+    allowed = tuple(sorted({*allowed_of(package), *allow}))
+    refused = refused_capabilities(manifest, allowed)
+    if refused:
+        raise PackageError(
+            f"{manifest.id}: needs the capabilities {', '.join(refused)} the operator has not allowed "
+            f"(allowed: {', '.join(allowed) or 'none'}; write them to {ALLOWED})"
+        )
+    cls = entry_class(manifest, package)
+    if (why := signature_mismatch(manifest, cls)) is not None:
+        raise PackageError(f"{manifest.id}: {why}")
+    make = make_of(manifest, cls, package)
+    return Functor(
+        manifest.id,
+        cls,
+        make,
+        kind=manifest.kind,
+        config=tuple(sorted(manifest.config)),
+        origin=origin or str(package),
+        manifest={**manifest.to_dict(), "allowed": list(allowed)},
+    )
+
+
+@dataclass(frozen=True)
+class LoadReport:
+    """What loading one source came to: registered, or refused with the reason; the manifest when it was read."""
+
+    id: str | None
+    origin: str
+    ok: bool
+    reason: str | None = None
+    manifest: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "origin": self.origin, "ok": self.ok, "reason": self.reason, "manifest": self.manifest}
+
+
+def package_dirs(root: Path) -> list[Path]:
+    """The package directories under `root` (`var/modules/<id>/`): those with a manifest, by name."""
+    if not root.is_dir():
+        return []
+    return sorted(p for p in root.iterdir() if p.is_dir() and (p / MANIFEST).exists())
+
+
+def module_entry_points() -> list[EntryPoint]:
+    """The installed entry points of group `mindform.modules`, by name (each one names a package directory, or a
+    module with a `PACKAGE_DIR`)."""
+    return sorted(importlib.metadata.entry_points(group=ENTRY_POINT_GROUP), key=lambda e: e.name)
+
+
+def resolve_source(source: Path | str | EntryPoint) -> tuple[Path, str]:
+    """(package directory, origin) of a source: a path, or an entry point whose value is a path or a module
+    exposing `PACKAGE_DIR`."""
+    if isinstance(source, Path | str):
+        return Path(source), str(source)
+    origin = f"entry_point:{source.name}"
+    try:
+        loaded = source.load()
+    except Exception as exc:  # noqa: BLE001
+        raise PackageError(f"{origin}: cannot load {source.value!r}: {type(exc).__name__}: {exc}") from None
+    target = loaded if isinstance(loaded, str | Path) else getattr(loaded, "PACKAGE_DIR", None)
+    if not isinstance(target, str | Path):
+        raise PackageError(f"{origin}: {source.value!r} is neither a path nor a module with PACKAGE_DIR")
+    return Path(target), origin
+
+
+def load_packages(
+    catalog: Catalog, sources: Iterable[Path | str | EntryPoint], *, allow: Iterable[str] = ()
+) -> list[LoadReport]:
+    """Load every source into `catalog`, in order; a source that fails is reported and the rest go on. A functor
+    id already registered (a builtin, an earlier source) is refused: no shadowing."""
+    reports: list[LoadReport] = []
+    for source in sources:
+        pid: str | None = None
+        manifest: dict[str, Any] | None = None
+        origin = str(source) if isinstance(source, Path | str) else f"entry_point:{source.name}"
+        try:
+            package, origin = resolve_source(source)
+            m = read_manifest(package)
+            pid, manifest = m.id, {**m.to_dict(), "allowed": list(sorted({*allowed_of(package), *allow}))}
+            if pid in catalog:
+                raise PackageError(
+                    f"functor {pid!r} is already registered (from {catalog.get(pid).origin}); no shadowing"
+                )
+            f = load_package(package, allow=allow, origin=origin)
+            catalog.register(f)
+        except PackageError as exc:
+            reports.append(LoadReport(pid, origin, False, str(exc), manifest))
+        except Exception as exc:  # noqa: BLE001 - a package's trouble never reaches the others or the mind
+            reports.append(LoadReport(pid, origin, False, f"{type(exc).__name__}: {exc}", manifest))
+        else:
+            reports.append(LoadReport(pid, origin, True, None, f.manifest))
+    catalog.reports.extend(reports)
+    return reports
+
+
+# ---- a manifest from a registered functor ------------------------------------------------------------------
+def manifest_of(f: Functor) -> Manifest:
+    """A manifest for any registered functor (a builtin too): the starting point of a new package. The entry
+    names the result class; `make` names the functor's constructor when it is a named function."""
+    if f.manifest is not None:
+        return manifest_from_dict(toml_form(f.manifest))
+    requires, provides = f.type()
+    doc = (f.cls.__doc__ or "").strip().splitlines()
+    make = f.make
+    ref = (
+        f"{make.__module__}:{make.__qualname__}"
+        if callable(make) and "<" not in getattr(make, "__qualname__", "<")
+        else None
+    )
+    return Manifest(
+        id=f.id,
+        version="0.1.0",
+        kind=f.kind,
+        entry=f"{f.cls.__module__}:{f.cls.__qualname__}",
+        make=ref if ref and IMPORT_RE.match(ref) else None,
+        description=doc[0] if doc else "",
+        config={k: {"type": "any"} for k in sorted(f.config)},
+        provides=tuple(Interface(i.name, i.version) for i in provides),
+        requires=tuple(requires),
+    )
