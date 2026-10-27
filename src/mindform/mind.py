@@ -16,9 +16,10 @@ import itertools
 import json
 import logging
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any
 
 from mindform.budget import Ledger
@@ -199,8 +200,8 @@ ROUTES = ("interactive", "background")
 
 
 def apply_without(config: MindConfig, without: list[str]) -> None:
-    """Leave the operator-excluded environments out of both lists of mind.toml (e.g. `world` in a run without a
-    shared world), so every plan drawn from the config agrees."""
+    """Leave the operator-excluded environments out of both lists of mind.toml (e.g. `xirang` in a run without a
+    Xirang deployment), so every plan drawn from the config agrees."""
     if not without:
         return
     envs = config.data.setdefault("envs", {})
@@ -376,17 +377,26 @@ class Mind:
         what a wake boundary composes."""
         return self._static_plan(self._plan(genome))
 
-    def _args(self, name: str, functor: str, overrides: dict[str, Any] | None, config: MindConfig) -> Args:
-        return Args(name, config, self.home, self.services, functor=functor, overrides=dict(overrides or {}))
+    def _args(
+        self,
+        name: str,
+        functor: str,
+        overrides: dict[str, Any] | None,
+        config: MindConfig,
+        plan: Mapping[str, str] | None = None,
+    ) -> Args:
+        return Args(name, config, self.home, self.services, functor=functor, overrides=dict(overrides or {}),
+                    plan=plan)  # fmt: skip
 
     def _plan(self, genome: Genome | None = None, config: MindConfig | None = None) -> dict[str, Args]:
         """The plan with each application's arguments; sorted by instance name (deterministic). Raises ValueError
         for a malformed instance table or an instance name reserved for a kernel member."""
         config = config if config is not None else self.config
         table: dict[str, Args] = {}
-        for name in self._envs_of(genome, config):
-            functor, overrides = functor_of(config, name)
-            table[name] = self._args(name, functor, overrides, config)
+        envs = {name: functor_of(config, name) for name in self._envs_of(genome, config)}
+        planned = MappingProxyType({name: functor for name, (functor, _) in envs.items()})
+        for name, (functor, overrides) in envs.items():
+            table[name] = self._args(name, functor, overrides, config, planned)
         table["organizer"] = self._args("organizer", "organizer", None, config)
         table["codec"] = self._args("codec", self.codec_functor(genome), None, config)
         routes = self._routes
@@ -536,10 +546,16 @@ class Mind:
             return f"the configuration change was refused ({exc}); the running configuration is kept"
         self.config = config  # members built from now on use the new settings
         # a changed configuration may make a member available (a fixed PATH, a new setting): try them again
-        self._silent_missing = set(self._unavailable)
-        self._unavailable.clear()
+        self._retry_unavailable()
         self.journal.event("config_reloaded")
         return None
+
+    def _retry_unavailable(self) -> None:
+        """Apply the functors that yielded nothing again at the next re-plan (as the dry run of a design does);
+        those that still yield nothing stay silent: they were reported before."""
+        if self._unavailable:
+            self._silent_missing = set(self._unavailable)
+            self._unavailable.clear()
 
     def tunables(self) -> dict[str, Tunable]:
         return {t.key: t for m in self.composition.modules for t in m.tunables()}
@@ -671,6 +687,8 @@ class Mind:
         self._pending_notes.clear()
         if refused := self._reload_config():
             notes.append(refused)
+        if self.genome.version != self._applied_genome.version:
+            self._retry_unavailable()  # a new design may bring a member's partner (xirang its identity)
         more, ok = await self._replug()
         notes += more
         if not ok and (back := self._revert_genome(more[-1] if more else "refused")):

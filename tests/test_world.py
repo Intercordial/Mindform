@@ -1,43 +1,45 @@
+"""The interaction layer on Xirang (M7): [W-1]..[W-5] per plot, through the owner's window (the Gateway) and the
+minds' Xirang environments over a local deployment (registry, plot server seeded with Sora's house).
+
+What the M6 studio did in one process now spans the plot server (the world model, the speaking floor per area),
+the Gateway (the viewers' snapshot and stream, the owner's window presence, the [W-10] guard) and each mind's
+XirangEnv (perception, the cooldown between minds, mirroring)."""
+
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 
 import aiohttp
 import pytest
 
-from mindform.clock import Clock
-from mindform.env.base import EnvContext
 from mindform.env.compose import Composite
-from mindform.env.world import WorldEnv
+from mindform.identity import fingerprint
 from mindform.perception import Trust
-from mindform.world import World, daylight_at
+from mindform.rx import Coalescer
+from mindform.xirang.plotserver import FLOOR_GAP_S
+from mindform.xirang.sky import daylight_at
 from tests.test_kernel import StubKernel
+from tests.xirang.fixtures import HOUSE, bodies
+from tests.xirang.test_gateway import OWNER, Window, first, present, recv, started, until, window
+from tests.xirang.test_plotserver import refill
 
 
-@pytest.fixture
-async def world(tmp_path):
-    w = World.load(clock=Clock(), port=0, owner="Yingte", static_dir=tmp_path / "nodist")
-    await w.start()
-    yield w
-    await w.stop()
+@contextlib.asynccontextmanager
+async def viewer(x: Window) -> AsyncIterator[aiohttp.ClientWebSocketResponse]:
+    """A browser on the owner's window, past its first messages, with the owner's window presence open."""
+    async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+        await first(ws)
+        await until(lambda: x.gw._present is not None)
+        yield ws
 
 
-async def body(world, agent_id, name, aliases, tmp_path):
-    got = []
-    env = WorldEnv(world, agent_id, name, aliases)
-    d = tmp_path / agent_id
-    d.mkdir()
-    await env.start(EnvContext(mind=agent_id, emit=got.append, clock=Clock(), state_dir=d))
-    return env, got
-
-
-async def recv_until(ws, kind, timeout=3.0):
-    while True:
-        msg = await asyncio.wait_for(ws.receive_json(), timeout)
-        if msg["type"] == kind:
-            return msg
-
-
-def url(world, path="/ws"):
-    return f"http://127.0.0.1:{world.port}{path}"
+async def silent(ws, kind: str, wait: float = 0.3) -> bool:
+    """True if no `kind` message reaches the viewer within `wait` seconds (real time)."""
+    try:
+        await recv(ws, kind, timeout=wait)
+    except TimeoutError:
+        return True
+    return False
 
 
 def test_daylight_curve():
@@ -46,87 +48,93 @@ def test_daylight_curve():
 
 
 @pytest.mark.spec("W-1")
-async def test_viewer_gets_snapshot_and_sees_actions(world, tmp_path):
-    sora, _ = await body(world, "sora", "天野空", ("空",), tmp_path)
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        snap = await recv_until(ws, "snapshot")
-        assert snap["agents"][0]["id"] == "sora" and snap["layout"]["zones"]
-        assert (await sora.act("move_to", {"zone": "window"})).content.startswith("walked")
-        assert (await recv_until(ws, "move")) == {"type": "move", "agent": "sora", "to": "window"}
-        await sora.act("say", {"text": "夕阳好漂亮"})
-        say = await recv_until(ws, "say")
-        assert say["agent"] == "sora" and say["text"] == "夕阳好漂亮"
-        await sora.act("emote", {"expression": "happy", "gesture": "wave"})
-        emote = await recv_until(ws, "emote")
-        assert emote["expression"] == "happy" and emote["gesture"] == "wave"
-        assert (await sora.act("move_to", {"zone": "moon"})).is_error
+async def test_viewer_gets_snapshot_and_sees_actions(tmp_path):
+    async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空", aliases=("空",))
+        fp = fingerprint(sora.key)
+        async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+            _, plots = await first(ws)  # the snapshot: the window's nine plots, the house with its people
+            house = plots[HOUSE]
+            assert house["presences"][0]["id"] == fp and house["presences"][0]["zone"] == "desk"
+            assert {z["id"] for z in house["info"]["zones"]} >= {"desk", "sofa", "window", "cherry"}
+            assert (await sora.act("move_to", zone="window")).startswith("walked")
+            assert (await recv(ws, "move")) == {"type": "move", "plot": [0, 0], "agent": fp, "to": "window"}
+            await sora.act("say", text="夕阳好漂亮")
+            say = await recv(ws, "say")
+            assert say["agent"] == fp and say["text"] == "夕阳好漂亮" and say["plot"] == [0, 0]
+            await sora.act("emote", expression="happy", gesture="wave")
+            emote = await recv(ws, "emote")
+            assert emote["expression"] == "happy" and emote["gesture"] == "wave"
+            assert "moon" in await sora.fails("move_to", zone="moon")
 
 
 @pytest.mark.spec("W-2")
-async def test_owner_speech_wakes_the_addressee_and_others_overhear(world, tmp_path):
-    sora, mg = await body(world, "sora", "天野空", ("空", "小空"), tmp_path)
-    yui, rg = await body(world, "yui", "白石结衣", ("结衣", "小衣"), tmp_path)
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        await ws.send_json({"type": "user_say", "text": "大家好呀"})
-        await recv_until(ws, "user_said")
-        await asyncio.sleep(0.05)
-        speech = [p for p in mg if p.stream == "speech"]
-        assert speech and speech[0].trust == Trust.OWNER and speech[0].text == "大家好呀"  # the host by default
-        assert [p.stream for p in rg if p.payload.get("sender") == "owner"] == ["overheard"]
-        await ws.send_json({"type": "user_say", "text": "小铃，你在做什么？"})
-        await recv_until(ws, "user_said")
-        await asyncio.sleep(0.05)
-        assert rg[-1].stream == "speech" and rg[-1].text == "小铃，你在做什么？"
-        assert mg[-1].stream == "overheard"
+async def test_owner_speech_wakes_the_addressee_and_others_overhear(tmp_path):
+    async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空", aliases=("空", "小空"))
+        yui = await body("yui", "白石结衣", aliases=("结衣", "小衣"), zone="sofa")
+        async with viewer(x) as ws:
+            await ws.send_json({"type": "user_say", "text": "大家好呀"})  # through the owner's window presence
+            await recv(ws, "user_said")
+            speech = (await until(lambda: sora.on("speech", Trust.OWNER)))[0]
+            assert speech.text == "大家好呀" and speech.payload["sender_name"] == OWNER  # the primary mind by default
+            await until(lambda: yui.on("overheard", Trust.OWNER))
+            assert [p.stream for p in yui.got if p.trust == Trust.OWNER and p.kind == "speech"] == ["overheard"]
+            await ws.send_json({"type": "user_say", "text": "小铃，你在做什么？"})
+            await recv(ws, "user_said", lambda m: m["text"] == "小铃，你在做什么？")
+            line = (await until(lambda: yui.on("speech", Trust.OWNER)))[-1]
+            assert line.text == "小铃，你在做什么？"
+            await until(lambda: len(sora.on("overheard", Trust.OWNER)) == 1)
+            assert sora.on("overheard", Trust.OWNER)[0].text == "小铃，你在做什么？"
 
 
-async def test_agents_hear_each_other_and_owner_presence(world, tmp_path):
-    sora, mg = await body(world, "sora", "天野空", ("空",), tmp_path)
-    yui, rg = await body(world, "yui", "白石结衣", ("结衣",), tmp_path)
-    await sora.act("say", {"text": "铃，帮我拿一下乐谱"})
-    assert rg[-1].stream == "speech" and rg[-1].trust == Trust.KNOWN and rg[-1].payload["sender"] == "sora"
-    assert "not watching" in sora.observe()
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        assert "is watching" in sora.observe()
-        await asyncio.sleep(0.05)
-        # the host is greeted with a waking arrival (by day) or told on the presence stream (at night)
-        assert any("opened the window" in p.text for p in mg if p.stream in ("presence", "arrival"))
-        assert any("opened the window" in p.text for p in rg if p.stream == "presence")
+async def test_agents_hear_each_other_and_owner_presence(tmp_path):
+    async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空", aliases=("空",))
+        yui = await body("yui", "白石结衣", aliases=("结衣",), zone="sofa")
+        await sora.act("say", text="铃，帮我拿一下乐谱")
+        heard = (await until(lambda: yui.on("speech")))[-1]
+        assert heard.trust == Trust.KNOWN and heard.payload["sender_name"] == "Sora"  # her contact's name for her
+        assert heard.payload["sender"] == f"key:{fingerprint(sora.key)}"
+        assert "is not watching" in sora.env.observe()
+        async with viewer(x):
+            await until(lambda: "is watching" in sora.env.observe())
+            # the primary mind is greeted with a waking arrival (by day); both see the window open
+            await until(lambda: any("opened the window" in p.text for p in sora.on("presence")))
+            await until(lambda: any("opened the window" in p.text for p in yui.on("presence")))
+            assert [p.stream for p in sora.got].count("arrival") == 1 and not yui.on("arrival")
 
 
 @pytest.mark.spec("W-3")
 @pytest.mark.spec("S-5")
-async def test_mind_activity_is_mirrored_into_the_world(world, tmp_path):
-    sora, _ = await body(world, "sora", "天野空", (), tmp_path)
-    kernel = StubKernel()
-    assert Composite([sora]).bindings == {("world", "kernel.events"): None}  # a body without a mind: nothing to mirror
-    Composite([sora, kernel])  # bound to a kernel, the world follows its events
-    events = kernel.events
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        await sora.act("move_to", {"zone": "sofa"})
-        events.publish({"type": "status", "mind": "sora", "status": "thinking"})
-        assert (await recv_until(ws, "status"))["status"] == "thinking"
-        events.publish(
-            {"type": "action", "mind": "sora", "data": {"name": "computer.run", "args": {"command": "python3 fib.py"}}}
-        )
-        assert (await recv_until(ws, "move"))["to"] == "desk"
-        obj = await recv_until(ws, "object")
-        assert obj["id"] == "computer" and "python3 fib.py" in obj["state"]["text"]
-    assert "computer screen shows" in sora.observe()
+async def test_mind_activity_is_mirrored_into_the_world(tmp_path):
+    async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空", kernel=False)
+        alone = Composite([sora.env, sora.identity])  # a body without a mind: nothing to mirror
+        assert alone.bindings == {("xirang", "identity"): sora.identity, ("xirang", "kernel.events"): None}
+        kernel = StubKernel()
+        Composite([sora.env, sora.identity, kernel])  # bound to a kernel, the body follows its events
+        events = kernel.events
+        async with viewer(x) as ws:
+            await sora.act("move_to", zone="sofa")
+            events.publish({"type": "status", "mind": "sora", "status": "thinking"})
+            assert (await recv(ws, "status", lambda m: m["status"] == "thinking"))["agent"] == fingerprint(sora.key)
+            run = {"name": "computer.run", "args": {"command": "python3 fib.py"}}
+            events.publish({"type": "action", "mind": "sora", "data": run})
+            assert (await recv(ws, "move", lambda m: m["to"] == "desk"))["agent"] == fingerprint(sora.key)
+            screen = await recv(ws, "element", lambda m: m["id"] == "computer")
+            assert "python3 fib.py" in screen["state"]["text"]  # the std computer's own use, `show`
+        await until(lambda: "computer screen shows" in sora.env.observe())
 
 
-async def test_models_are_served_safely(world, tmp_path):
-    world.models_dir = tmp_path / "models"
-    world.models_dir.mkdir()
-    (world.models_dir / "sora.vrm").write_bytes(b"glTF")
-    async with aiohttp.ClientSession() as s:
-        r = await s.get(url(world, "/models/sora.vrm"))
+async def test_models_are_served_safely(tmp_path):
+    async with window(tmp_path) as x, aiohttp.ClientSession() as s:
+        x.gw.models_dir.mkdir()
+        (x.gw.models_dir / "sora.vrm").write_bytes(b"glTF")
+        r = await s.get(x.url("/models/sora.vrm"))
         assert r.status == 200 and await r.read() == b"glTF"
         for bad in ("..%2Fsecret.vrm", "x.txt", "nothere.vrm"):
-            assert (await s.get(url(world, f"/models/{bad}"))).status == 404
+            assert (await s.get(x.url(f"/models/{bad}"))).status == 404
 
 
 @pytest.mark.spec("W-4")
@@ -134,7 +142,7 @@ async def test_minds_run_without_the_world(home, journal, ledger):
     from mindform.house import House
     from mindform.llm.fake import FakeBackend
 
-    cfg = home.config_path.read_text().replace('"self",', '"self", "world",')
+    cfg = home.config_path.read_text().replace('"self",', '"self", "xirang",')
     home.config_path.write_text(cfg)
     be = FakeBackend()
     house = House(
@@ -142,104 +150,104 @@ async def test_minds_run_without_the_world(home, journal, ledger):
         relay_port=0,
         heartbeat_seconds=0,
         ledger=ledger,
+        registry_port=0,
+        plot_port=0,
         backends={home.name: {"interactive": be, "background": be}},
-    )  # world_port=None: no world
+    )  # world_port=None: no Xirang, no window
     await house.start()
     try:
         names = [m.name for m in house.minds[home.name].env.modules]
-        assert "world" not in names and "user" in names and house.world is None
+        assert "xirang" not in names and "user" in names and house.gateway is None and house.node is None
     finally:
         await house.stop()
 
 
-async def test_cross_origin_viewers_are_rejected(world):
-    async with aiohttp.ClientSession() as s:
+async def test_cross_origin_viewers_are_rejected(tmp_path):
+    async with window(tmp_path) as x, aiohttp.ClientSession() as s:
         with pytest.raises(aiohttp.WSServerHandshakeError):
-            await s.ws_connect(url(world), headers={"Origin": "https://evil.example"})
-        r = await s.get(url(world, "/voice/config"), headers={"Origin": "https://evil.example"})
+            await s.ws_connect(x.url(), headers={"Origin": "https://evil.example"})
+        r = await s.get(x.url("/voice/config"), headers={"Origin": "https://evil.example"})
         assert r.status == 403
-        ok = await s.ws_connect(url(world), headers={"Origin": f"http://127.0.0.1:{world.port}"})
-        assert (await ok.receive_json())["type"] == "snapshot"
+        ok = await s.ws_connect(x.url(), headers={"Origin": f"http://127.0.0.1:{x.gw.port}"})
+        assert (await ok.receive_json())["type"] == "world"
         await ok.close()
 
 
 async def test_a_token_is_required_beyond_localhost(tmp_path):
-    w = World.load(clock=Clock(), host="127.0.0.2", port=0, static_dir=tmp_path / "nodist")
-    await w.start()
-    try:
-        assert w.access_token
-        base = f"http://127.0.0.2:{w.port}"
+    async with window(tmp_path, host="127.0.0.2") as x:
+        assert x.gw.access_token
+        base = f"http://127.0.0.2:{x.gw.port}"
         async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as s:  # like a browser
             assert (await s.get(base + "/")).status == 403
             with pytest.raises(aiohttp.WSServerHandshakeError):
-                await s.ws_connect(base + "/ws")
-            r = await s.get(base + f"/?token={w.access_token}")
+                await s.ws_connect(base + "/ws", origin=base)
+            r = await s.get(base + f"/?token={x.gw.access_token}")
             assert r.status == 200
-            ws = await s.ws_connect(base + "/ws")  # the cookie set by the first page load is enough now
-            assert (await ws.receive_json())["type"] == "snapshot"
+            ws = await s.ws_connect(base + "/ws", origin=base)  # the cookie set by the first page load is enough now
+            assert (await ws.receive_json())["type"] == "world"
             await ws.close()
-    finally:
-        await w.stop()
 
 
-async def test_model_symlinks_out_of_the_models_dir_are_not_served(world, tmp_path):
-    world.models_dir = tmp_path / "models"
-    world.models_dir.mkdir()
-    secret = tmp_path / "secret.vrm"
-    secret.write_bytes(b"SECRET")
-    (world.models_dir / "evil.vrm").symlink_to(secret)
-    async with aiohttp.ClientSession() as s:
-        assert (await s.get(url(world, "/models/evil.vrm"))).status == 404
+async def test_model_symlinks_out_of_the_models_dir_are_not_served(tmp_path):
+    async with window(tmp_path) as x, aiohttp.ClientSession() as s:
+        x.gw.models_dir.mkdir()
+        secret = tmp_path / "secret.vrm"
+        secret.write_bytes(b"SECRET")
+        (x.gw.models_dir / "evil.vrm").symlink_to(secret)
+        assert (await s.get(x.url("/models/evil.vrm"))).status == 404
 
 
-async def test_addressed_mind_without_voice_module_still_hears_it(world, tmp_path):
+async def test_addressed_mind_without_voice_module_still_hears_it(tmp_path):
     from mindform.env.voice import VoiceEnv
-    from mindform.rx import Coalescer
 
-    _, mg = await body(world, "sora", "天野空", ("空",), tmp_path)
-    _, rg = await body(world, "yui", "白石结衣", ("小衣",), tmp_path)
-    mv = []
-    voice = VoiceEnv(world, "sora")
-    d = tmp_path / "mv"
-    d.mkdir()
-    await voice.start(EnvContext(mind="sora", emit=mv.append, clock=Clock(), state_dir=d))
-    world._ear = Coalescer(world._utterance, quiet_s=0.05, max_wait_s=1.0)
-    await world.voice("小铃，帮我开灯")
-    await asyncio.sleep(0.15)
-    assert rg and rg[-1].stream == "speech" and rg[-1].trust == Trust.OWNER  # yui has no voice module
-    assert mv == [] and mg[-1].stream == "overheard"
+    async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空", aliases=("空",))
+        yui = await body("yui", "白石结衣", aliases=("小衣",), zone="sofa")
+        mv = await started(VoiceEnv(x.gw, "sora"), tmp_path, "sora")  # only sora has a voice module
+        x.gw._ear = Coalescer(x.gw._utterance, quiet_s=0.05, max_wait_s=1.0)
+        async with viewer(x):
+            await x.gw.voice("小铃，帮我开灯")
+            line = (await until(lambda: yui.on("speech", Trust.OWNER)))[0]  # yui has none: the say reaches her
+            assert line.text == "小铃，帮我开灯"
+            await until(lambda: sora.on("overheard", Trust.OWNER))
+            assert mv == []  # not addressed to sora
 
 
 @pytest.mark.spec("W-5")
-async def test_one_speaker_at_a_time(world, tmp_path):
-    sora, _ = await body(world, "sora", "天野空", (), tmp_path)
-    yui, _ = await body(world, "yui", "白石结衣", (), tmp_path)
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        t0 = asyncio.get_running_loop().time()
-        # both speak at once; the second line waits until the first one has been said
-        await asyncio.gather(sora.act("say", {"text": "一二三四五六七"}), yui.act("say", {"text": "好"}))
-        first = await recv_until(ws, "say")
-        second = await recv_until(ws, "say")
-        dt = asyncio.get_running_loop().time() - t0
-        assert {first["agent"], second["agent"]} == {"sora", "yui"}
-        assert dt >= first["duration_ms"] / 1000  # the second line came after the first one ended
+async def test_one_speaker_at_a_time(tmp_path):
+    async with window(tmp_path, minds=("sora", "yui", "nana")) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空")
+        yui = await body("yui", "白石结衣", zone="sofa")
+        nana = await body("nana", "水濑奈奈", zone="cherry")  # in the garden: another area, another floor
+        async with viewer(x) as ws:
+            # both speak at once in the studio; the second line waits until the first one has been said
+            lines = [asyncio.create_task(m.act("say", text=t)) for m, t in ((sora, "一二三四五六七"), (yui, "好"))]
+            one = await recv(ws, "say")
+            assert await silent(ws, "say")  # nobody else in the studio while it is being said ...
+            await nana.act("say", text="樱花开了")  # ... but the garden has a floor of its own
+            assert (await recv(ws, "say"))["area"] == "garden"
+            await x.w.clock.advance(one["duration_ms"] / 1000 + FLOOR_GAP_S)
+            two = await recv(ws, "say", lambda m: m["area"] == "studio")
+            await asyncio.gather(*lines)
+            assert {one["agent"], two["agent"]} == {fingerprint(sora.key), fingerprint(yui.key)}
+            assert one["area"] == two["area"] == "studio"
 
 
 @pytest.mark.spec("W-5")
-async def test_minds_talking_to_each_other_cool_down(world, tmp_path, monkeypatch):
-    import mindform.world as world_mod
-
-    monkeypatch.setattr(world_mod, "FLOOR_GAP_S", 0.0)
-    monkeypatch.setattr(world, "_floor_free_at", 0.0)
-    sora, _ = await body(world, "sora", "天野空", ("空",), tmp_path)
-    yui, rg = await body(world, "yui", "白石结衣", ("小衣",), tmp_path)
-    for i in range(6):
-        world._floor_free_at = 0.0
-        await world.say("sora", f"小铃{i}", duration_ms=1)
-    streams = [p.stream for p in rg if p.payload.get("sender") == "sora"]
-    assert streams == ["speech"] * 4 + ["overheard"] * 2
-    await world.user_say("大家继续聊吧")  # the owner joins: the minds may answer each other again
-    world._floor_free_at = 0.0
-    await world.say("sora", "小铃，再来", duration_ms=1)
-    assert rg[-1].stream == "speech"
+async def test_minds_talking_to_each_other_cool_down(tmp_path):
+    async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空", aliases=("空",))
+        yui = await body("yui", "白石结衣", aliases=("小衣",), zone="sofa")
+        for i in range(6):
+            await sora.act("say", text=f"小铃{i}")
+            await until(lambda n=i + 1: len(yui.on(trust=Trust.KNOWN)) == n)
+            await refill(x.w, 12)  # the floor is free again, the plot server's rate limit refilled
+        assert [p.stream for p in yui.on(trust=Trust.KNOWN)] == ["speech"] * 4 + ["overheard"] * 2
+        async with viewer(x):
+            await x.gw.user_say("大家继续聊吧")  # the owner joins: the minds may answer each other again
+            await until(lambda: [p for p in yui.on(trust=Trust.OWNER) if p.kind == "speech"])
+            await refill(x.w, 12)
+            await sora.act("say", text="小铃，再来")
+            await until(lambda: len(yui.on(trust=Trust.KNOWN)) == 7)
+            assert yui.on(trust=Trust.KNOWN)[-1].stream == "speech"
+            assert present(x.w, HOUSE, x.w.owner.key) is not None

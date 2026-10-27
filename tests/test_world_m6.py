@@ -1,82 +1,22 @@
-"""M6 world features: areas, object uses, instruments, tones, arrival and ambient events."""
+"""M6 world features on Xirang (M7): areas, element uses, instruments, tones, arrival and ambient events — per plot,
+in Sora's house as the plot server serves it, through the minds' Xirang environments and the owner's window."""
 
 import asyncio
-import json
 
 import aiohttp
 import pytest
 
 from mindform import music
-from mindform.clock import Clock
-from mindform.env.base import EnvContext
-from mindform.env.world import WorldEnv
+from mindform.identity import fingerprint
+from mindform.perception import Trust
 from mindform.speech import ssml, voice_params
-from mindform.world import World
+from mindform.xirang import seed
+from tests.test_world import viewer
+from tests.xirang.fixtures import HOUSE, bodies
+from tests.xirang.test_gateway import OWNER, first, recv, until, window
+from tests.xirang.test_plotserver import refill
 
-LAYOUT = {
-    "id": "house",
-    "title": "Test house",
-    "areas": [
-        {"id": "studio", "label": "Studio", "kind": "room"},
-        {"id": "garden", "label": "Spring garden", "kind": "garden", "note": "always in bloom"},
-    ],
-    "zones": [
-        {"id": "desk", "area": "studio", "label": "Computer desk", "pos": [0, 0, 0], "face": [0, 1, 0]},
-        {"id": "keyboard", "area": "studio", "label": "Keyboard", "pos": [1, 0, 0], "face": [1, 1, 0],
-         "instrument": "piano"},
-        {"id": "cherry", "area": "garden", "label": "Under the weeping cherry", "pos": [9, 0, 0], "face": [9, 1, 0]},
-        {"id": "lantern", "area": "garden", "label": "Stone lanterns", "pos": [8, 0, 3], "face": [8, 1, 3]},
-        {"id": "pond", "area": "garden", "label": "Pond side", "pos": [10, 0, 3], "face": [10, 1, 3]},
-    ],
-    "objects": [
-        {"id": "computer", "area": "studio", "zone": "desk", "label": "Computer", "kind": "computer", "state": {}},
-        {"id": "lanterns", "area": "garden", "zone": "lantern", "label": "Stone lanterns", "kind": "stone_lantern",
-         "state": {"lit": False},
-         "uses": [{"id": "light", "label": "Light the stone lanterns", "set": {"lit": True}},
-                  {"id": "douse", "label": "Put out the stone lanterns", "set": {"lit": False}}]},
-        {"id": "pond", "area": "garden", "zone": "pond", "label": "Pond", "kind": "pond",
-         "uses": [{"id": "feed", "label": "Feed the koi", "event": "feed"}]},
-    ],
-    "spawn": {"sora": "desk", "yui": "desk", "nana": "cherry"},
-}  # fmt: skip
-
-AMBIENT = [
-    {"id": "petals", "area": "garden", "times": ["dawn", "day", "dusk", "night"], "text": "花瓣落在池面上。",
-     "effect": "petal_gust", "weight": 1},
-    {"id": "unlit", "area": "garden", "times": ["dawn", "day", "dusk", "night"], "text": "石灯笼还没有点亮。",
-     "effect": "none", "requires": {"lanterns.lit": False}},
-    {"id": "nowhere", "area": "attic", "text": "不存在的区域。"},
-]  # fmt: skip
-
-
-@pytest.fixture
-async def world(tmp_path):
-    (tmp_path / "house.json").write_text(json.dumps(LAYOUT), encoding="utf-8")
-    (tmp_path / "ambient.json").write_text(json.dumps(AMBIENT, ensure_ascii=False), encoding="utf-8")
-    w = World.load(tmp_path / "house.json", clock=Clock(), port=0, owner="Yingte", static_dir=tmp_path / "nodist")
-    await w.start()
-    yield w
-    await w.stop()
-
-
-async def body(world, agent_id, name, tmp_path, voice=None):
-    got = []
-    env = WorldEnv(world, agent_id, name, (name,), voice)
-    d = tmp_path / agent_id
-    d.mkdir()
-    await env.start(EnvContext(mind=agent_id, emit=got.append, clock=Clock(), state_dir=d))
-    return env, got
-
-
-async def recv_until(ws, kind, timeout=3.0):
-    while True:
-        msg = await asyncio.wait_for(ws.receive_json(), timeout)
-        if msg["type"] == kind:
-            return msg
-
-
-def url(world):
-    return f"http://127.0.0.1:{world.port}/ws"
+MINDS = ("sora", "yui", "nana")
 
 
 # ---- notation ------------------------------------------------------------------
@@ -103,68 +43,83 @@ def test_melody_notation():
 
 
 @pytest.mark.spec("W-6")
-async def test_speech_is_heard_within_the_area_and_the_owner_by_everyone(world, tmp_path):
-    sora, mg = await body(world, "sora", "天野空", tmp_path)
-    yui, rg = await body(world, "yui", "白石结衣", tmp_path)
-    nana, lg = await body(world, "nana", "水濑奈奈", tmp_path)
-    out = await sora.act("say", {"text": "白石结衣，水濑奈奈，你们好"})
-    assert "白石结衣" in out.content and "水濑奈奈" not in out.content.split("addressed")[0]
-    assert rg[-1].stream == "speech"  # same area (studio), addressed
-    assert not [p for p in lg if p.payload.get("sender") == "sora"]  # in the garden: did not hear it
-    assert "garden" in sora.observe().lower() and "spring garden" in sora.instructions().lower()
-    await sora.act("move_to", {"zone": "cherry"})
-    assert any("spring garden" in p.text for p in rg if p.stream == "presence")
-    await sora.act("say", {"text": "水濑奈奈，樱花好美"})
-    assert lg[-1].stream == "speech" and lg[-1].payload["sender"] == "sora"
-    assert not [p for p in rg if p.payload.get("sender") == "sora" and "樱花" in p.text]
-    await world.user_say("大家好")  # the owner is heard everywhere
-    assert any(p.payload.get("sender") == "owner" for p in lg) and any(p.payload.get("sender") == "owner" for p in rg)
+async def test_speech_is_heard_within_the_area_and_the_owner_by_everyone(tmp_path):
+    async with window(tmp_path, minds=MINDS) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空")
+        yui = await body("yui", "白石结衣", zone="sofa")  # the studio
+        nana = await body("nana", "水濑奈奈", zone="pond")  # the spring garden
+        out = await sora.act("say", text="白石结衣，水濑奈奈，你们好")
+        assert "addressed: Yui" in out and "Nana" not in out  # only who is in her area is addressed (and hears it)
+        await until(lambda: yui.on("speech"))
+        await asyncio.sleep(0.2)
+        assert not [p for p in nana.got if p.kind == "speech"]  # in the garden: did not hear it
+        assert "(Studio)" in sora.env.observe() and "Spring garden [garden]" in await sora.act("look")
+        await refill(x.w, 12)
+        await sora.act("move_to", zone="cherry")
+        await until(lambda: any("Spring garden" in p.text for p in yui.on("presence")))  # she saw her go out
+        await sora.act("say", text="水濑奈奈，樱花好美")
+        line = (await until(lambda: nana.on("speech")))[-1]
+        assert line.payload["sender"] == f"key:{fingerprint(sora.key)}" and line.payload["area"] == "garden"
+        await asyncio.sleep(0.2)
+        assert not [p for p in yui.got if p.kind == "speech" and "樱花" in p.text]
+        async with viewer(x):
+            await x.gw.user_say("大家好")  # the owner's window is heard in the whole plot
+
+            def owner_said(b):
+                return [p for p in b.on(trust=Trust.OWNER) if p.kind == "speech"]
+
+            await until(lambda: owner_said(nana) and owner_said(yui))
+            assert owner_said(nana)[0].text == "大家好" and owner_said(nana)[0].payload["area"] is None
 
 
 # ---- uses ---------------------------------------------------------------------------------
 
 
 @pytest.mark.spec("W-7")
-async def test_objects_are_used_through_their_declared_uses(world, tmp_path):
-    sora, _ = await body(world, "sora", "天野空", tmp_path)
-    nana, lg = await body(world, "nana", "水濑奈奈", tmp_path)
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        out = await sora.act("use", {"object": "lanterns", "use": "light"})
-        assert out.content == "done: Light the stone lanterns"
-        assert (await recv_until(ws, "move"))["to"] == "lantern"  # walked there first
-        obj = await recv_until(ws, "object")
-        assert obj["id"] == "lanterns" and obj["state"] == {"lit": True} and "event" not in obj
-        assert world.objects["lanterns"]["lit"] is True and "Stone lanterns: lit: yes" in nana.observe()
-        assert any("light the stone lanterns" in p.text for p in lg if p.stream == "presence")
-        await sora.act("use", {"object": "pond", "use": "feed"})
-        assert (await recv_until(ws, "object"))["event"] == "feed"
-    assert (await sora.act("use", {"object": "pond", "use": "light"})).is_error
-    assert (await sora.act("use", {"object": "computer", "use": "feed"})).is_error
+async def test_objects_are_used_through_their_declared_uses(tmp_path):
+    async with window(tmp_path, minds=MINDS) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空")
+        nana = await body("nana", "水濑奈奈", zone="cherry")
+        async with viewer(x) as ws:
+            out = await sora.act("use", element="lanterns", use="light")
+            assert out == "done: Light the lantern (Stone lanterns)"
+            assert (await recv(ws, "move"))["to"] == "lantern"  # walked there first
+            el = await recv(ws, "element", lambda m: m["id"] == "lanterns")
+            assert el["state"] == {"lit": True} and "event" not in el and el["agent"] == fingerprint(sora.key)
+            assert x.w.server.served[HOUSE].states["lanterns"]["lit"] is True
+            await until(lambda: "lit: yes" in (nana.env.observe() or ""))
+            used = (await until(lambda: [p for p in nana.on("presence") if "Light the lantern" in p.text]))[0]
+            assert used.trust == Trust.KNOWN and used.kind == "used"  # noticed, without waking
+            await refill(x.w)
+            out = await sora.act("use", element="pond", use="feed")
+            event = (await recv(ws, "element", lambda m: m["id"] == "pond" and "event" in m))["event"]
+            assert event["effect"] == "feed" and event["text"] in out
+        assert "feed" in await sora.fails("use", element="pond", use="light")
+        assert "show" in await sora.fails("use", element="computer", use="feed")
 
 
 # ---- instruments --------------------------------------------------------------------------------
 
 
 @pytest.mark.spec("W-8")
-async def test_playing_an_instrument(world, tmp_path):
-    sora, _ = await body(world, "sora", "天野空", tmp_path)
-    yui, rg = await body(world, "yui", "白石结衣", tmp_path)
-    nana, lg = await body(world, "nana", "水濑奈奈", tmp_path)
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        out = await sora.act("play", {"instrument": "piano", "notes": "E4 G4 A4:2", "bpm": 120, "title": "春"})
-        assert "played «春» at keyboard (2.0 s" in out.content
-        assert (await recv_until(ws, "move"))["to"] == "keyboard"
-        play = await recv_until(ws, "play")
-        assert play["instrument"] == "piano" and play["duration_ms"] == 2000 and play["bpm"] == 120
-        assert [n["midi"] for n in play["notes"]] == [[64], [67], [69]]
-    assert any("played «春» on the piano" in p.text for p in rg if p.stream == "overheard")
-    assert not [p for p in lg if "played" in p.text]  # nana is in the garden
-    assert world._floor_free_at > 0  # the piece holds the floor like speech
-    assert (await sora.act("play", {"instrument": "koto", "notes": "C4"})).is_error
-    bad = await sora.act("play", {"instrument": "piano", "notes": "C4 H4"})
-    assert bad.is_error and "note 2" in bad.content
+async def test_playing_an_instrument(tmp_path):
+    async with window(tmp_path, minds=MINDS) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空")
+        yui = await body("yui", "白石结衣", zone="sofa")
+        nana = await body("nana", "水濑奈奈", zone="cherry")
+        async with viewer(x) as ws:
+            out = await sora.act("play", instrument="piano", notes="E4 G4 A4:2", bpm=120, title="春")
+            assert out.startswith("played «春» on the piano at Keyboard (Studio) (2.0 s")
+            assert (await recv(ws, "move"))["to"] == "keyboard"
+            play = await recv(ws, "play")
+            assert play["instrument"] == "piano" and play["duration_ms"] == 2000 and play["bpm"] == 120
+            assert [n["midi"] for n in play["notes"]] == [[64], [67], [69]] and play["area"] == "studio"
+        await until(lambda: any("played ‹春› on the piano" in p.text for p in yui.on("overheard")))  # (title quoted)
+        assert not [p for p in nana.got if "played" in p.text]  # nana is in the garden
+        assert x.w.server.served[HOUSE].floors["studio"] > x.w.clock.now()  # the piece holds the floor like speech
+        assert "koto" in await sora.fails("play", instrument="theremin", notes="C4")
+        bad = await sora.fails("play", instrument="piano", notes="C4 H4")
+        assert "note 2" in bad
 
 
 # ---- tone -----------------------------------------------------------------------------------------
@@ -185,80 +140,92 @@ def test_tones_map_to_voice_styles_or_prosody():
     assert "&lt;b&gt;" in doc and 'style="sad" styledegree="1.50"' in doc and '<prosody rate="-6%">' in doc
 
 
+class FakeSpeech:
+    """Azure speech as the Gateway uses it; records what it was asked to say."""
+
+    available = True
+    region = "test"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str | None, dict | None]] = []
+
+    async def synthesize(self, text, voice, style=None, degree=None, prosody=None):
+        self.calls.append((text, voice, style, prosody))
+        return b"\x00" * 6000  # 1 s at 48 kbit/s
+
+
 @pytest.mark.spec("V-4")
-async def test_say_carries_a_tone_derived_from_the_expression(world, tmp_path, monkeypatch):
-    calls = []
-
-    async def fake_synth(text, voice, style=None, lang="zh-CN", **kw):
-        calls.append((style, kw.get("prosody")))
-        return b"\x00" * 6000
-
-    monkeypatch.setattr(world.speech, "synthesize", fake_synth)
-    monkeypatch.setattr(type(world.speech), "available", property(lambda self: True))
-    sora, _ = await body(world, "sora", "天野空", tmp_path, {"azure": "zh-CN-XiaoyiNeural", "style": "cheerful"})
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        await ws.send_json({"type": "audio_on", "enabled": True})
-        await asyncio.sleep(0.05)
-        await sora.act("emote", {"expression": "sad"})
-        await sora.act("say", {"text": "有点难过"})
-        say = await recv_until(ws, "say")
-        assert say["tone"] == "sad" and calls[-1][0] == "sad"
-        await sora.act("say", {"text": "不过没关系！", "tone": "excited"})
-        assert (await recv_until(ws, "say"))["tone"] == "excited"
-    assert (await sora.act("say", {"text": "x", "tone": "whisper"})).is_error
+async def test_say_carries_a_tone_derived_from_the_expression(tmp_path):
+    speech = FakeSpeech()
+    async with window(tmp_path, speech=speech) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空", voice={"azure": "zh-CN-XiaoyiNeural", "style": "cheerful"})
+        async with viewer(x) as ws:
+            await ws.send_json({"type": "audio_on", "enabled": True})
+            await until(x.gw.audio_on)
+            await sora.act("emote", expression="sad")
+            await sora.act("say", text="有点难过")
+            say = await recv(ws, "say")
+            assert say["tone"] == "sad" and speech.calls[-1][2] == "sad"
+            await refill(x.w, 12)
+            await sora.act("say", text="不过没关系！", tone="excited")
+            assert (await recv(ws, "say"))["tone"] == "excited"
+        assert "tones" in await sora.fails("say", text="x", tone="whisper")
 
 
 # ---- initiative ------------------------------------------------------------------------------------
 
 
 @pytest.mark.spec("W-9")
-async def test_owner_arrival_wakes_the_host_once(world, tmp_path, monkeypatch):
-    monkeypatch.setattr(world, "is_night", lambda: False)
-    sora, mg = await body(world, "sora", "天野空", tmp_path)
-    yui, rg = await body(world, "yui", "白石结衣", tmp_path)
-    async with aiohttp.ClientSession() as s:
-        async with s.ws_connect(url(world)) as ws:
-            await recv_until(ws, "snapshot")
-            await asyncio.sleep(0.05)
-        await asyncio.sleep(0.05)
-        assert [p.stream for p in mg].count("arrival") == 1
-        assert not [p for p in rg if p.stream == "arrival"]  # only the host is woken
-        sora_spec = {s.name: s for s in sora.streams()}["arrival"]
-        assert sora_spec.wake
-        async with s.ws_connect(url(world)) as ws:  # back right away: not an arrival
-            await recv_until(ws, "snapshot")
-            await asyncio.sleep(0.05)
-        assert [p.stream for p in mg].count("arrival") == 1
-        world._viewers_left_at -= 1300
-        world._last_arrival -= 1300
-        async with s.ws_connect(url(world)) as ws:
-            await recv_until(ws, "snapshot")
-            await asyncio.sleep(0.05)
-        arrivals = [p for p in mg if p.stream == "arrival"]
-        assert len(arrivals) == 2 and "21 minutes away" in arrivals[-1].text
-        monkeypatch.setattr(world, "is_night", lambda: True)
-        world._viewers_left_at -= 1300
-        world._last_arrival -= 1300
-        async with s.ws_connect(url(world)) as ws:  # at night: no waking greeting
-            await recv_until(ws, "snapshot")
-            await asyncio.sleep(0.05)
-        assert len([p for p in mg if p.stream == "arrival"]) == 2
+async def test_owner_arrival_wakes_the_host_once(tmp_path, monkeypatch):
+    async with window(tmp_path) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        monkeypatch.setattr(x.gw, "is_night", lambda: False)
+        sora = await body("sora", "天野空")
+        yui = await body("yui", "白石结衣", zone="sofa")
+
+        async def visit() -> None:
+            async with aiohttp.ClientSession() as s, s.ws_connect(x.url(), origin=x.origin) as ws:
+                await first(ws)
+            await until(lambda: not x.gw._viewers)
+
+        await visit()
+        assert [p.stream for p in sora.got].count("arrival") == 1
+        assert not yui.on("arrival")  # only the primary mind is woken
+        assert {s.name: s for s in sora.env.streams()}["arrival"].wake
+        await visit()  # back right away: not an arrival
+        assert [p.stream for p in sora.got].count("arrival") == 1
+        await x.w.clock.advance(1300)
+        await visit()
+        arrivals = sora.on("arrival")
+        assert len(arrivals) == 2 and "21 minutes away" in arrivals[-1].text and arrivals[-1].trust == Trust.SYSTEM
+        monkeypatch.setattr(x.gw, "is_night", lambda: True)
+        await x.w.clock.advance(1300)
+        await visit()  # at night: no waking greeting
+        assert len(sora.on("arrival")) == 2
+        assert any(OWNER in p.text and "window" in p.text for p in sora.on("presence"))  # the window, all the same
 
 
 @pytest.mark.spec("W-9")
-async def test_ambient_events(world, tmp_path):
-    assert {e["id"] for e in world.ambient} == {"petals", "unlit"}  # an unknown area is ignored
-    sora, mg = await body(world, "sora", "天野空", tmp_path)
-    nana, lg = await body(world, "nana", "水濑奈奈", tmp_path)
-    async with aiohttp.ClientSession() as s, s.ws_connect(url(world)) as ws:
-        await recv_until(ws, "snapshot")
-        ev = await world.ambient_event(AMBIENT[0])
-        msg = await recv_until(ws, "ambient")
-        assert msg == {"type": "ambient", "area": "garden", "effect": "petal_gust", "text": ev["text"]}
-    assert [p.text for p in lg if p.stream == "ambient"] == ["花瓣落在池面上。"]
-    assert not [p for p in mg if p.stream == "ambient"]  # sora is in the studio
-    assert not {s.name: s for s in nana.streams()}["ambient"].wake
-    world.objects["lanterns"]["lit"] = True  # the "unlit" event no longer applies
-    for _ in range(20):
-        assert (await world.ambient_event())["id"] == "petals"
+async def test_ambient_events(tmp_path):
+    house = seed.load_template("house")
+    events = {e["id"]: e["params"]["events"] for e in house["elements"] if e["kind"] == "std/ambient@1"}
+    assert set(events) == {"ambient_garden", "ambient_studio"}  # one per area
+    unlit = {  # what may happen while the lanterns are dark (some events need them lit)
+        area: {ev["text"] for ev in evs if ev.get("requires", {}).get("lanterns.lit", False) is False}
+        for area, evs in (("garden", events["ambient_garden"]), ("studio", events["ambient_studio"]))
+    }
+    async with window(tmp_path, minds=MINDS) as x, bodies(x.w, tmp_path / "minds", x.gw) as body:
+        sora = await body("sora", "天野空")
+        nana = await body("nana", "水濑奈奈", zone="cherry")
+        async with viewer(x) as ws:
+            await x.w.clock.advance(2400)  # both areas' timers are due within 40 minutes
+            msg = await recv(ws, "element", lambda m: m["id"] == "ambient_garden" and "event" in m)
+            assert msg["event"]["text"] in unlit["garden"] and "agent" not in msg
+            await until(lambda: nana.on("ambient") and sora.on("ambient"))
+        assert [p.text for p in nana.on("ambient")] == [msg["event"]["text"]]  # the garden's, in the garden
+        assert all(p.text in unlit["studio"] for p in sora.on("ambient"))  # the studio's, in the studio
+        assert all(p.trust == Trust.OWNER for p in sora.on("ambient") + nana.on("ambient"))  # the owner's plot
+        assert not {s.name: s for s in nana.env.streams()}["ambient"].wake
+        rt = x.w.server.served[HOUSE]
+        assert rt.states["ambient_garden"]["flags"] == {"lanterns.lit": False}
+        await sora.act("use", element="lanterns", use="light")  # the events that need them dark no longer apply
+        assert rt.states["ambient_garden"]["flags"] == rt.states["ambient_studio"]["flags"] == {"lanterns.lit": True}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the Mindform demo: Sora, Yui and Nana in the shared studio.
+# Start the Mindform demo: Sora, Yui and Nana in Xirang (Sora's house is plot (0,0), the meadow (1,0)).
 #
 #   ./scripts/up.sh                 # demo profile: Claude Sonnet 5.5 for conversation, Haiku 5.5 in the background
 #   ./scripts/up.sh --tailscale     # also reachable from your phone through `tailscale serve` (see docs/GUIDE.md)
@@ -8,6 +8,7 @@
 #
 # Run it from your normal (interactive) shell on the server so the API keys from ~/.bashrc are present.
 # Then, on your Mac:  ssh -L 8770:localhost:8770 <server>   and open http://localhost:8770/
+# The registry node (8772) and the plot server (8773) listen on 127.0.0.1 only (see --xirang-public).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,4 +30,4 @@ for f in sora yui nana; do
 done
 [ -n "${missing:-}" ] && echo "note: character models missing in assets/models/:${missing} (placeholders are used; see docs/GUIDE.md)"
 
-exec uv run mindform up sora yui nana --profile demo --chat sora "$@"
+exec uv run mindform up sora yui nana --profile demo --chat sora --registry-port 8772 --plot-port 8773 "$@"

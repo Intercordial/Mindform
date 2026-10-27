@@ -72,22 +72,6 @@ async def test_templates_are_valid_signed_plots(house, meadow, holder):  # X-6, 
     plotinfo.validate(other, STD)
 
 
-def test_templates_are_generated_by_the_converter():
-    """world/plots/*.json are the output of scripts/convert_studio.py (never hand-edited)."""
-    import importlib.util
-
-    if not (seed.TEMPLATES_DIR.parent / "studio.json").exists():
-        pytest.skip("the M6 layout has been removed; the templates are the source now")
-
-    spec = importlib.util.spec_from_file_location(
-        "convert_studio", seed.TEMPLATES_DIR.parents[1] / "scripts" / "convert_studio.py"
-    )
-    conv = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(conv)
-    assert json.loads(json.dumps(conv.house())) == seed.load_template("house")
-    assert json.loads(json.dumps(conv.meadow())) == seed.load_template("meadow")
-
-
 def test_blank_plot(holder):
     info = plotinfo.blank((3, -2), holder.public_key)
     plotinfo.validate(info, STD)

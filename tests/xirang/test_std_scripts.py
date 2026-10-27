@@ -211,7 +211,7 @@ def test_ambient_messages_set_flags():
 
 # ---- parity with the M6 ambient events -------------------------------------------------------------------------
 def m6_bucket(hour: float) -> str:
-    """src/mindform/world.py time_bucket (M6)."""
+    """time_bucket of the M6 studio server (src/mindform/world.py, removed in M7)."""
     if 5 <= hour < 8:
         return "dawn"
     if 8 <= hour < 17:
@@ -222,7 +222,7 @@ def m6_bucket(hour: float) -> str:
 
 
 def m6_pick(events: list[dict], bucket: str, objects: dict, r: float) -> str | None:
-    """M6 World._ambient_applies + random.choices with random() = r."""
+    """_ambient_applies of the M6 studio server + random.choices with random() = r."""
 
     def applies(ev: dict) -> bool:
         if bucket not in ev.get("times", [bucket]):

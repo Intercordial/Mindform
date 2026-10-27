@@ -74,7 +74,7 @@ async def main(a) -> int:
         heartbeat_seconds=0,
         journal=journal,
         ledger=ledger,
-        without=["social", "identity", "computer", "world", "voice", "glance", "watch"],
+        without=["social", "identity", "computer", "xirang", "voice", "glance", "watch"],
     )
     before = home.ontology.read("organizer.toml")
     await mind.start()

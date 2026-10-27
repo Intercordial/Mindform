@@ -1,6 +1,6 @@
 """M8 [S-5] / [S-7]: the mind as one composition — the kernel members and their bindings, the codec replaced
 through the genome at a wake boundary, the three kernel interfaces (the design one as the design environment's
-whole power), the world mirroring the kernel's events, a router over several backends; hot-plug keyed on the
+whole power), the Xirang body mirroring the kernel's events, a router over several backends; hot-plug keyed on the
 functor and its arguments, and refusals that leave the mind exactly as it was."""
 
 import os
@@ -600,9 +600,12 @@ async def test_a_stored_genome_that_no_longer_composes_falls_back_when_the_mind_
 
 @pytest.mark.spec("S-7")
 async def test_members_unavailable_in_this_run_are_silent_and_retried_after_a_config_change(home, journal, ledger):
-    set_envs(home, [*BASE, "design", "world", "voice"])  # no shared world in this run
+    # no Xirang deployment in this run; and a legacy config: the M6 `world` (now `xirang`) without identity, which
+    # the body needs: planned, it type-checks and yields nothing instead of failing the composition [X-43][E-5]
+    set_envs(home, [*BASE, "design", "world", "voice"])
     mind, _ = make(home, journal, ledger)
-    assert mind.composition.get("world") is None and mind.composition.get("voice") is None
+    assert mind.config.envs == [*BASE, "design", "xirang", "voice"]
+    assert mind.composition.get("xirang") is None and mind.composition.get("voice") is None
     await mind.start()
     try:
         assert await mind.replan() == []  # the first boundary does not re-plan them, nor complain
@@ -611,8 +614,8 @@ async def test_members_unavailable_in_this_run_are_silent_and_retried_after_a_co
         assert await mind.replan() == [] and spy.applied == []
         edit_config(home, lambda d: d.__setitem__("gate", {**d.get("gate", {}), "coalesce_seconds": 0.1}))
         assert await mind.replan() == []  # retried after the edit (a fixed PATH may have made them available)
-        assert spy.applied == ["voice", "world"]  # ... but still silent: they were reported before
-        assert await mind.replan() == [] and spy.applied == ["voice", "world"]
+        assert spy.applied == ["voice", "xirang"]  # ... but still silent: they were reported before
+        assert await mind.replan() == [] and spy.applied == ["voice", "xirang"]
     finally:
         await mind.stop()
     # a member that becomes available is attached after the next config change
@@ -632,6 +635,70 @@ async def test_members_unavailable_in_this_run_are_silent_and_retried_after_a_co
         assert mind.composition.get("board") is not None and notes[0].startswith("environment board attached")
     finally:
         await mind.stop()
+
+
+@pytest.mark.spec("E-5")
+def test_a_body_without_the_minds_identity_is_left_out_under_a_house_too(home, journal, ledger):  # X-43
+    """The Xirang body needs the mind's key: a mind whose environments lack `identity` (an M6 config with `world`)
+    runs without it under a house as well (a deployment in its services), instead of failing to compose."""
+    from mindform.env.xirang import XirangEnv
+    from mindform.report import xirang_standin
+
+    def built():
+        be = FakeBackend(lambda req: FakeReply(text="(rest)"))
+        return build_mind(home, backends={"interactive": be, "background": be}, heartbeat_seconds=0,
+                          journal=journal, ledger=ledger, xirang=xirang_standin())  # fmt: skip
+
+    set_envs(home, [*BASE, "design", "world", "voice"])
+    mind = built()
+    names = {m.name for m in mind.composition.modules}
+    assert "xirang" in mind.plan() and "xirang" not in names and "voice" in names  # planned; yields nothing
+    set_envs(home, [*BASE, "design", "identity", "world", "voice"])
+    mind = built()
+    body = mind.composition.get("xirang")
+    assert isinstance(body, XirangEnv) and body.bound["identity"] is mind.composition.get("identity")
+    lone = XirangEnv(me="sora", display="Sora", registry_url="ws://127.0.0.1:1/registry", world="w", owner_key=None,
+                     owner_name="Yingte")  # fmt: skip
+    with pytest.raises(CompositionError, match="requires identity"):
+        Composite([lone])  # composed by hand without an identity, the body refuses
+
+
+@pytest.mark.spec("S-7")
+async def test_a_design_that_adds_identity_brings_the_body_it_was_missing(home, journal, ledger, tmp_path):  # X-43
+    """A member that yielded nothing for want of a partner is retried when a new design is applied, not only after
+    a config edit: what the dry run promised (the body attached) is what the commit does; and a design that takes
+    the identity away from a running body is refused by the dry run and at the boundary alike."""
+    from mindform.env.xirang import XirangEnv
+    from mindform.xirang.deps import XirangDeps
+    from tests.xirang.fixtures import xirang_world
+
+    set_envs(home, [*BASE, "design", "xirang"], available=["identity"])
+    async with xirang_world(tmp_path / "xirang") as w:
+        deps = XirangDeps(w.node.url, w.world, w.owner.key, "Tester", host=w.server)
+        be = FakeBackend(lambda req: FakeReply(text="(rest)"))
+        mind = build_mind(home, backends={"interactive": be, "background": be}, clock=w.clock, heartbeat_seconds=0,
+                          journal=journal, ledger=ledger, xirang=deps)  # fmt: skip
+        assert mind.composition.get("xirang") is None
+        await mind.start()
+        try:
+            assert await mind.replan() == []
+            design = Genome(envs_added=("identity",), reason="a key of my own")
+            dry = mind.dry_run(design)
+            assert set(dry.added) == {"identity", "xirang"} and dry.unavailable == ()
+            mind.adopt_genome(design)
+            notes = await mind.replan()
+            body = mind.composition.get("xirang")
+            assert isinstance(body, XirangEnv) and body.bound["identity"] is mind.composition.get("identity")
+            assert any(n.startswith("environment xirang attached") for n in notes) and body.online
+            back = Genome(reason="no key after all")
+            with pytest.raises(CompositionError, match="requires identity"):
+                mind.dry_run(back)
+            mind.adopt_genome(back)
+            notes = await mind.replan()
+            assert mind.composition.get("xirang") is body and mind.composition.get("identity") is not None
+            assert any("refused" in n and "requires identity" in n for n in notes)
+        finally:
+            await mind.stop()
 
 
 @pytest.mark.spec("S-6")

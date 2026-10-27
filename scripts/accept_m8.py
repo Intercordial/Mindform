@@ -4,7 +4,8 @@
     bash -ic 'uv run python scripts/accept_m8.py --real'     # check 8: one real wake over the meta codec
 
 Three minds are born from prefab/sora into a temporary root (var/accept_m8/<stamp> with --real):
-  sora        as born: the full composition (world environments included, as under `mindform up`)
+  sora        as born: the full composition (the Xirang environments included over a stand-in deployment, as
+              under `mindform up` and as `mindform modules` reports it)
   sora-lab    a small running mind (time, user, self, board, library, design; social and identity available)
   sora-twin   identity + two social instances ([envs.instances.social2]) sharing the one identity
 
@@ -58,8 +59,7 @@ from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import MindHome, birth
 from mindform.paths import REPO_ROOT, runs_dir
 from mindform.perception import Perception, Trust
-from mindform.report import report, report_mind, to_json
-from mindform.world import World
+from mindform.report import report, report_mind, to_json, xirang_standin
 
 KERNEL_KINDS = ("organizer", "codec", "llm", "router", "harness")
 LAB_ENABLED = ["time", "user", "self", "board", "library", "design"]
@@ -191,7 +191,7 @@ class Scenario:
 
     # ---- 2. static check vs the instantiated composition ------------------------------------------------
     def check_static_vs_instances(self) -> Any:
-        mind = build_mind(self.sora, journal=self.journal(self.sora), ledger=self.ledger, world=World.load())
+        mind = build_mind(self.sora, journal=self.journal(self.sora), ledger=self.ledger, xirang=xirang_standin())
         plan = mind.plan()
         typed = mind.static_plan()  # the catalog's functors, the kernel and the pre-built members: one typed plan
         enabled, available = mind.config.envs, list(mind.config.get("envs.available", []))

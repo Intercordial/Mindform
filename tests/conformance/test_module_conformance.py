@@ -9,26 +9,27 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import pytest
+from nacl.signing import SigningKey
 
 import mindform.env as env_pkg
 from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Args, Catalog, Functor, Services
-from mindform.clock import Clock
 from mindform.codec import MetaCodec, NativeCodec
 from mindform.config import MindConfig
 from mindform.env.base import ENV, ActionSpec, Env, Interface, Requirement, schema
 from mindform.env.compose import Composite, CompositionError
 from mindform.env.design import DesignEnv
+from mindform.env.identity import IdentityEnv
 from mindform.env.social import SocialEnv
-from mindform.env.world import WorldEnv
+from mindform.env.xirang import XirangEnv
 from mindform.genome import Genome, GenomeError
 from mindform.harness import Harness
+from mindform.identity import Signer
 from mindform.kernel import KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES, KernelDesign, KernelEvents, KernelServices
 from mindform.module import Module, Signature
 from mindform.module import Requirement as Req
 from mindform.perception import Perception, StreamSpec, Trust
 from mindform.report import report_mind, to_json
-from mindform.world import World
 from tests.test_kernel import StubKernel, make, set_envs
 
 # ---- a small module language for the tests ------------------------------------------------------------
@@ -238,7 +239,7 @@ def test_environments_reach_the_mind_only_through_context_and_bindings():
         for _, cls in inspect.getmembers(mod, inspect.isclass):
             if issubclass(cls, Env) and cls is not Env and cls.__module__ == mod.__name__:
                 envs.append(cls)
-    assert {WorldEnv, DesignEnv, SocialEnv} <= set(envs)
+    assert {XirangEnv, DesignEnv, SocialEnv} <= set(envs)
     for cls in envs:
         assert not hasattr(cls, "attach"), f"{cls.__name__} has a back door besides its context and bindings"
         assert list(inspect.signature(cls.start).parameters) == ["self", "ctx"], cls.__name__
@@ -248,14 +249,21 @@ def test_environments_reach_the_mind_only_through_context_and_bindings():
     )
     for path in Path(env_pkg.__path__[0]).glob("*.py"):
         assert not importer.search(path.read_text(encoding="utf-8")), f"{path.name} imports mindform.mind"
-    # the world mirrors the mind's activity through its optional `kernel.events` binding, nothing else
-    assert WorldEnv.requires == (Requirement("kernel.events", 1, optional=True),)
-    w = World.load(clock=Clock())
-    body = WorldEnv(w, "sora", "Sora", ())
-    assert Composite([body]).bindings == {("world", "kernel.events"): None}  # a body without a mind
+    # the Xirang body takes its key from its `identity` binding and mirrors the mind's activity through its optional
+    # `kernel.events` binding, nothing else (identity is optional in its type only: composed, it is required)
+    events = Requirement("kernel.events", 1, optional=True)
+    assert XirangEnv.requires == (Requirement("identity", 1, optional=True), events)
+    body = XirangEnv(me="sora", display="Sora", registry_url="ws://127.0.0.1:1/registry", world="w", owner_key=None,
+                     owner_name="Yingte")  # fmt: skip
+    with pytest.raises(CompositionError, match="requires identity"):
+        Composite([body])
+    identity = IdentityEnv(Signer(SigningKey(bytes(32)), {"*": "auto"}), "sora")
+    alone = Composite([body, identity])  # a body without a mind
+    assert alone.bindings == {("xirang", "identity"): identity, ("xirang", "kernel.events"): None}
     kernel = StubKernel()
-    comp = Composite([body, kernel])
-    assert comp.bindings == {("world", "kernel.events"): kernel} and body.bound["kernel.events"] is kernel
+    comp = Composite([body, identity, kernel])
+    assert comp.bindings == {("xirang", "identity"): identity, ("xirang", "kernel.events"): kernel}
+    assert body.bound["kernel.events"] is kernel
     assert body._events is kernel.events  # what it subscribes to when started: the kernel's event stream
 
 
