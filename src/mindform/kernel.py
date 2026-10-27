@@ -148,7 +148,7 @@ class Kernel(Module):
     def design_history(self) -> list[tuple[int, str]]:
         return self._me().history()
 
-    def version(self, n: int) -> Definition:
+    def design_version(self, n: int) -> Definition:
         return self._me().version(n)
 
     def operator_source(self) -> str:

@@ -22,9 +22,11 @@ context segment one module declares, see [O-9]). The older names
 `env:instructions` and `env:observe` are accepted as aliases and read as the
 `module:` sources, so the same rules apply to them.
 
-- **[O-1]** The organizer's policy is data in the ontology (`organizer.toml`),
-  so the mind can change how its own context is assembled (recursive
-  self-modification through the self module).
+- **[O-1]** The organizer's policy is data: a parameter of the organizer in
+  the mind's definition (a content-addressed text, or the operator's policy),
+  mirrored in the ontology as `organizer.toml`, so the mind can change how its
+  own context is assembled through its design environment ([G-2]; recursive
+  self-modification). The organizer reads the mirror at every activation.
 - **[O-2]** Segments are emitted in tier order: all `stable`, then all `semi`,
   then all `dynamic`. Only stable segments (framework- and mind-authored text)
   form the system prompt; semi and dynamic segments, in that order, open the

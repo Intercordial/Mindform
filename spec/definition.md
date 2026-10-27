@@ -65,6 +65,14 @@ organizer policy).
   the design environment (none only when its operator gave it no design
   environment: then the fixed point is trivial and the mind cannot redesign
   itself); a design with two is refused.
+- **[D-6]** Safe recursion: the knot is tied when the composition binds
+  `design` to the kernel's `mind` interface; until the composition has
+  started, that interface refuses every call. Nothing reads the mind's own
+  design while the mind is being built.
+- **[D-7]** Stages: a committed definition takes effect at the next wake
+  boundary, where the mind replaces, adds, removes and tunes members to match
+  its plan; within a wake, `me` is the stage in effect, and the committed one
+  is reported as pending. A stage that cannot be applied rolls back ([G-4]).
 - **[D-8]** A design stays within the operator's bounds: environment functors
   only from the instances the operator listed (`envs.enabled ∪ envs.available`),
   at most a set number of instances per functor (one by default); an

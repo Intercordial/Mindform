@@ -124,16 +124,21 @@ def test_invalid_policy_on_disk_falls_back_and_tells_the_mind(home):
 @pytest.mark.spec("O-1")
 @pytest.mark.spec("O-4")
 @pytest.mark.spec("N-4")
-async def test_self_env_rejects_invalid_policy_and_applies_valid_next_wake(home):
+async def test_self_env_rejects_policy_writes_and_the_policy_on_disk_applies_next_wake(home):
+    """Since R2 the policy is part of the mind's design: written through the self module it is refused (an invalid
+    one with the reason), the file unchanged; organizer.toml, which the kernel writes when a design takes effect,
+    is read again at the next wake."""
     org = _org(home)
     env = org.env
     before = home.ontology.read("organizer.toml")
     res = await env.act("self.write", {"path": "organizer.toml", "content": "[[segments]]\nkey='x'\n"})
-    assert res.is_error and home.ontology.read("organizer.toml") == before
+    assert res.is_error and "not a valid policy" in res.content and home.ontology.read("organizer.toml") == before
     home.ontology.write("self/extra.md", "EXTRA-CONTEXT-MARKER")
     new = before + '\n[[segments]]\nkey = "extra"\ntier = "semi"\nsource = "file:self/extra.md"\n'
     res = await env.act("self.write", {"path": "organizer.toml", "content": new})
-    assert not res.is_error
+    assert res.is_error and "design.propose(organizer=" in res.content
+    assert home.ontology.read("organizer.toml") == before
+    home.ontology.write("organizer.toml", new)  # as the kernel mirrors a design with this policy at a wake boundary
     segs = org.organize(WakeInput("w3", [_msg("c")]))
     assert any("EXTRA-CONTEXT-MARKER" in s.content and s.tier == Tier.SEMI for s in segs)
 

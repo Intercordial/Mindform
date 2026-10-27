@@ -44,7 +44,7 @@ class StubSelf:
     def design_history(self):
         return [(d.version, d.reason) for d in self.versions[1:]]
 
-    def version(self, n: int) -> Definition:
+    def design_version(self, n: int) -> Definition:
         if not 0 <= n < len(self.versions):
             raise DefinitionError(f"there is no design version {n}")
         return self.versions[n]

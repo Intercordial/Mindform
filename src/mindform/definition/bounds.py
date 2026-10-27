@@ -124,7 +124,7 @@ def check_bounds(plan: Plan, b: Bounds, *, strict: bool) -> tuple[Plan, list[str
             except ValueError as exc:
                 violation(f"{name}: {exc}" + ("" if strict else f"; using {spec.default!r}"))
                 args.pop(key)
-        if args != m.args:
+        if args != m.args or any(type(v) is not type(m.args.get(k)) for k, v in args.items()):  # 900.0 -> 900
             members[name] = replace(m, args=args)
     # models, per route
     routes = dict(plan.routes)

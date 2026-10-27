@@ -3,9 +3,11 @@
     bash -ic 'uv run python scripts/demo_selfmod.py'          # Claude Opus 5.5
     uv run python scripts/demo_selfmod.py --fake              # scripted stand-in
 
-The owner asks Sora to keep a song list and to make it part of her standing context by editing organizer.toml.
-The script checks that the policy changed, that it is valid, and that the following wake's context contains the
-list in a cached (stable or semi) segment.
+The owner asks Sora to keep a song list and to make it part of her standing context by changing her organizer
+policy. Since R2 the policy is part of her definition: she proposes the new policy through the design
+environment (design.propose(organizer=...)) and commits it; it takes effect at the next wake boundary. The script
+checks that the policy changed, that it is valid, and that the following wake's context contains the list in a
+cached (stable or semi) segment.
 """
 
 from __future__ import annotations
@@ -30,8 +32,8 @@ from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import birth
 from mindform.paths import REPO_ROOT, runs_dir
 
-ASK = ("我想让你每次醒来都能直接看到你的歌单。先建一个 self/songs.md，写上两首你喜欢的歌；然后改一下你的上下文组织器"
-       "（organizer.toml），把这个文件放进你常驻的上下文里。弄好了告诉我。")  # fmt: skip
+ASK = ("我想让你每次醒来都能直接看到你的歌单。先建一个 self/songs.md，写上两首你喜欢的歌；然后通过 design 改一下你的"
+       "上下文组织器策略（organizer），把这个文件放进你常驻的上下文里，提交就好。弄好了告诉我。")  # fmt: skip
 CHECK = "你现在还记得歌单里第一首是什么吗？不用读文件，直接说。"
 
 
@@ -85,12 +87,13 @@ async def main(a) -> int:
         print("Sora:", await fe.next_reply(600))
         while mind.busy or mind.inbox.wake_event.is_set():
             await asyncio.sleep(0.2)
-        if a.fake:  # the stand-in edits the policy directly, the way the real mind does through self__write
+        if a.fake:  # the stand-in proposes and commits the policy, the way the real mind does through design
             new = (
                 before
                 + '\n[[segments]]\nkey = "songs"\ntier = "semi"\nsource = "file:self/songs.md"\ntitle = "My song list"\n'
             )
-            print(await mind.env.act("self.write", {"path": "organizer.toml", "content": new}))
+            print(await mind.env.act("design.propose", {"organizer": new, "reason": "my song list, always"}))
+            print(await mind.env.act("design.commit", {"proposal": "p1"}))
         n = len(journal.last_calls(1000))
         fe.send(CHECK)
         print("Sora:", await fe.next_reply(600))

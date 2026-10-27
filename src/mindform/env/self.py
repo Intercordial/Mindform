@@ -1,12 +1,12 @@
 """Self module: the mind's access to its own ontology files.
 
 All paths are relative to the ontology root and confined to it. Some files are
-read-only (identity). Writing `organizer.toml` validates the new policy first;
-an invalid policy is rejected and the old file stays. Edits take effect at the
-next wake, because the organizer re-reads the ontology every wake. This is
-how recursive self-modification works. Changing the soul, the charter or the
-organizer policy also asks the kernel's context module (optional `context@1`)
-for a reorganization, so a running conversation does not carry the old ones.
+read-only: identity, the design versions (genome/), and since R2
+`organizer.toml`, which mirrors the organizer policy of the design in effect —
+the policy is part of the mind's definition and changes only through the design
+environment (`design.propose(organizer=...)`). Changing the soul or the charter
+also asks the kernel's context module (optional `context@1`) for a
+reorganization, so a running conversation does not carry the old ones.
 """
 
 from __future__ import annotations
@@ -75,8 +75,9 @@ class SelfEnv(Env):
         return (
             "Your ontology is your own file tree: self/ (identity is read-only; soul, charter, mood, secret are "
             "yours to edit), memory/MEMORY.md (index), memory/notes/ (notes), memory/episodic/ (diary, written "
-            "with self.write_diary), and organizer.toml (how your context is assembled; edits are validated "
-            "and apply from your next wake). Paths are relative to the ontology root."
+            "with self.write_diary), and organizer.toml (how your context is assembled; read-only here: it is "
+            "part of your design, change it with design.propose(organizer=...)). Paths are relative to the "
+            "ontology root."
         )
 
     def observe(self) -> str:
@@ -107,12 +108,14 @@ class SelfEnv(Env):
     def _check_organizer(self, rel: str, content: str) -> str:
         if self._guard(self.ontology.same_path, rel, ORGANIZER_PATH):
             try:
-                pol = parse_policy(content)
+                parse_policy(content)
+                hint = "propose it with design.propose(organizer=<the whole new policy>, reason=...)"
             except PolicyError as exc:
-                raise ActionError(f"organizer.toml rejected, file unchanged: {exc}") from None
-            if pol.warnings:
-                return " (note: " + "; ".join(pol.warnings) + ")"
-            return " (organizer policy valid; applies from your next wake)"
+                hint = f"the text is not a valid policy either ({exc})"
+            raise ActionError(
+                "organizer.toml is read-only: your organizer policy is part of your design (your definition); "
+                f"{hint}. File unchanged."
+            )
         return ""
 
     def _write(self, args: dict[str, Any]) -> str:

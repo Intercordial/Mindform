@@ -1,7 +1,7 @@
-"""M8 [S-5] / [S-7]: the mind as one composition — the kernel members and their bindings, the codec replaced
-through the genome at a wake boundary, the three kernel interfaces (the design one as the design environment's
-whole power), the Xirang body mirroring the kernel's events, a router over several backends; hot-plug keyed on the
-functor and its arguments, and refusals that leave the mind exactly as it was."""
+"""M8 [S-5] / [S-7] (with R2): the mind as one composition — the kernel members and their bindings, the kernel's
+interfaces (`mind v1` as the design environment's whole power), the Xirang body mirroring the kernel's events, a
+router over several backends; hot-plug keyed on the functor and its arguments, a design that cannot be applied rolled
+back, and refusals that leave the mind exactly as it was."""
 
 import os
 import tomllib
@@ -16,21 +16,20 @@ from mindform.catalog import Catalog, Functor, binds_of, functor_of, instances_o
 from mindform.clock import Clock, ScaledClock
 from mindform.codec import META_TOOL, MetaCodec
 from mindform.config import MindConfig
+from mindform.definition.interface import MIND_SELF, MindSelf
+from mindform.definition.store import INITIAL
+from mindform.definition.syntax import DefinitionError
 from mindform.env.base import Env
 from mindform.env.compose import Composite, CompositionError
 from mindform.env.context import CONTEXT, NEEDS_CONTEXT
 from mindform.env.design import DesignEnv
-from mindform.genome import Genome, GenomeStore
 from mindform.harness import Harness
 from mindform.history import History
 from mindform.kernel import (
-    KERNEL_DESIGN,
     KERNEL_EVENTS,
     KERNEL_INTERFACES,
     KERNEL_SERVICES,
-    DryRun,
     Kernel,
-    KernelDesign,
     KernelEvents,
     KernelServices,
 )
@@ -81,7 +80,9 @@ def make(home, journal, ledger, policy=lambda req: FakeReply(text="(rest)")):
 
 
 class StubKernel(Module):
-    """A kernel that is no mind: exactly what the three kernel interfaces promise, and nothing else."""
+    """A kernel that is no mind: exactly what the kernel interfaces promise, and nothing else. It has no design of
+    its own: every `mind v1` call that would need one refuses with DefinitionError (as a kernel does before its
+    mind has started)."""
 
     kind = "kernel"
     name = "kernel"
@@ -97,8 +98,6 @@ class StubKernel(Module):
         self.ledger = None
         self._config = MindConfig.load(home.config_path) if home else MindConfig({"name": "stub"})
         self.events: Stream[dict[str, Any]] = Stream()
-        self._genomes = GenomeStore(home.ontology.root) if home else None
-        self.genome = Genome()
         self.composition: list[Module] = []
 
     # kernel.services
@@ -111,32 +110,44 @@ class StubKernel(Module):
     def current_wake(self):
         return None
 
-    # kernel.design
-    def genome_versions(self):
-        return self._genomes.versions()
+    # mind v1
+    def _none(self):
+        raise DefinitionError("a stub kernel has no design")
 
-    def genome_version(self, n):
-        return self._genomes.load(n)
+    @property
+    def definition(self):
+        self._none()
 
-    def env_lists(self):
-        return tuple(self._config.envs), tuple(self._config.get("envs.available", []))
+    @property
+    def pending(self):
+        return None
 
-    def planned_envs(self, genome=None):
-        g = genome if genome is not None else self.genome
-        enabled, available = self.env_lists()
-        return g.effective_envs(list(enabled), list(available))
+    def design_history(self):
+        return []
+
+    def design_version(self, n):
+        self._none()
+
+    def operator_source(self):
+        self._none()
 
     def bounds(self):
-        return {}
+        self._none()
 
-    def adopt_genome(self, genome, organizer=None):
-        self.genome = self._genomes.save(genome, organizer)
-        return self.genome
+    def check(self, source, blobs=None):
+        self._none()
 
-    def dry_run(self, genome, organizer=None):
-        envs = tuple(self.planned_envs(genome))
-        added = tuple(e for e in envs if e not in self.planned_envs())
-        return DryRun(genome, None, envs, added, (), (), (3, 3 + len(added)), (100, 120), (80, 90))
+    def dry_run(self, checked, blobs=None):
+        self._none()
+
+    async def trial(self, checked, blobs, situations):
+        self._none()
+
+    def adopt(self, source, reason, blobs=None):
+        self._none()
+
+    def allow(self, kind):
+        self._none()
 
     def members(self):
         return [m.signature() for m in self.composition]
@@ -168,7 +179,7 @@ async def test_the_mind_is_one_composition_with_the_kernel_members(home, journal
     }  # fmt: skip
     assert sorted(m.name for m in mind.env.modules) == ["design", "self", "time", "user"]  # the env view
     assert isinstance(mind.kernel, Kernel)
-    assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, KernelDesign))
+    assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, MindSelf))
     assert mind.composition.get("kernel") is mind.kernel and mind.kernel.mind == "testmind"
     assert isinstance(mind.organizer, Organizer) and isinstance(mind.codec, MetaCodec)
     assert isinstance(mind.router, Router) and isinstance(mind.harness, Harness)
@@ -181,15 +192,18 @@ async def test_the_mind_is_one_composition_with_the_kernel_members(home, journal
     assert mind.organizer.bound == {"kernel.services": mind.kernel, "env": envs}
     assert mind.router.bound == {"llm": [be]} and be.name == "llm" and be.label == "fake"
     assert mind.router.pick("interactive") is be and mind.router.pick("background") is be
-    assert mind.env.get("design").bound == {"kernel.design": mind.kernel, "context": mind.kernel}
+    assert mind.env.get("design").bound == {"mind": mind.kernel, "context": mind.kernel}  # design(me)
     assert names[-1] == "harness" and names.index("kernel") < names.index("design")  # dependency order
     assert names.index("organizer") > max(names.index(e) for e in ("design", "self", "time", "user"))
-    sigs = {s.name: s for s in mind.kernel.members()}
-    assert sigs["kernel"].kind == "kernel" and sigs["harness"].requires == Harness.requires
-    assert [r.name for r in sigs["organizer"].requires] == ["kernel.services", "env"]
-    assert [i.name for i in sigs["kernel"].provides] == ["kernel.design", "kernel.events", "kernel.services", "context"]
+    with pytest.raises(DefinitionError, match="not started"):
+        mind.kernel.members()  # `me` is not available while the mind is being built ([D-6])
     await mind.start()
     try:
+        sigs = {s.name: s for s in mind.kernel.members()}
+        assert sigs["kernel"].kind == "kernel" and sigs["harness"].requires == Harness.requires
+        assert sigs["kernel"].version == 1  # the kernel's module version (not its mind interface's design versions)
+        assert [r.name for r in sigs["organizer"].requires] == ["kernel.services", "env"]
+        assert [i.name for i in sigs["kernel"].provides] == ["kernel.events", "kernel.services", "mind", "context"]
         assert mind.harness.ctx is not None and mind.kernel.ctx is not None  # every member is started
         state = home.state_dir  # only environments get a state directory
         assert {p.name for p in state.iterdir() if p.is_dir()} <= {"design", "self", "time", "user"}
@@ -265,10 +279,12 @@ async def test_a_plan_that_does_not_compose_is_refused_when_proposed(home, journ
     await mind.start()
     try:
         design = mind.env.get("design")
-        out = await design.act("propose", {"add_envs": ["social"], "reason": "friends"})
-        assert out.is_error and "type check failed" in out.content and "requires identity" in out.content
-        out = await design.act("propose", {"add_envs": ["identity", "social"], "reason": "friends"})
-        assert not out.is_error and "(adding identity, social)" in out.content
+        out = await design.act("propose", {"add": ["social"], "reason": "friends"})
+        assert out.is_error and "does not compose" in out.content and "requires identity" in out.content
+        assert design.proposals == {}  # nothing to commit
+        out = await design.act("propose", {"add": ["identity", "social"], "reason": "friends"})
+        assert not out.is_error and "adding: identity, social" in out.content
+        assert mind.composition.get("social") is None  # a proposal changes nothing
     finally:
         await mind.stop()
 
@@ -277,40 +293,52 @@ async def test_a_plan_that_does_not_compose_is_refused_when_proposed(home, journ
 
 
 @pytest.mark.spec("S-5")
-async def test_the_kernel_is_three_interfaces_and_the_design_environment_sees_only_its_own(home, journal):
+async def test_the_kernel_is_three_interfaces_and_the_design_environment_sees_only_its_own(home, journal, ledger):
     set_envs(home, [*BASE, "design"], ["board"])
     assert KernelEvents.__protocol_attrs__ == {"events"}
     assert KernelServices.__protocol_attrs__ == {
         "mind", "clock", "ontology", "history", "journal", "ledger", "setting", "params", "current_wake"
     }  # fmt: skip
-    assert KernelDesign.__protocol_attrs__ == {
-        "genome", "genome_versions", "genome_version", "env_lists", "planned_envs", "bounds", "adopt_genome",
-        "dry_run", "members",
+    assert MindSelf.__protocol_attrs__ == {
+        "definition", "pending", "design_history", "design_version", "operator_source", "bounds", "check",
+        "dry_run", "trial", "adopt", "allow", "members",
     }  # fmt: skip
-    assert (KERNEL_EVENTS.name, KERNEL_SERVICES.name, KERNEL_DESIGN.name) == (
-        "kernel.events", "kernel.services", "kernel.design"
-    )  # fmt: skip
-    assert KERNEL_INTERFACES == (KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES)
+    assert (KERNEL_EVENTS.name, KERNEL_SERVICES.name, MIND_SELF.name) == ("kernel.events", "kernel.services", "mind")
+    assert KERNEL_INTERFACES == (KERNEL_EVENTS, KERNEL_SERVICES, MIND_SELF) and MIND_SELF.protocol is MindSelf
     assert Kernel.provides == (*KERNEL_INTERFACES, CONTEXT)  # and context@1 for any module (R1, [E-11])
-    # who requires what: the design environment exactly `kernel.design`, nothing with the mutable config in it
-    assert DesignEnv.requires == (Requirement("kernel.design", 1), NEEDS_CONTEXT) and not hasattr(DesignEnv(), "mind")
+    # who requires what: the design environment exactly `mind` (me), nothing with the mutable config in it
+    assert DesignEnv.requires == (Requirement("mind", 1), NEEDS_CONTEXT)
     assert [r.name for r in Organizer.requires] == ["kernel.services", "env"]
     assert [r.name for r in Harness.requires][:2] == ["kernel.services", "kernel.events"]
-    assert not any("config" in a for p in (KernelEvents, KernelServices, KernelDesign) for a in p.__protocol_attrs__)
+    assert not any("config" in a for p in (KernelEvents, KernelServices, MindSelf) for a in p.__protocol_attrs__)
     k = StubKernel(home, journal)
     design = DesignEnv()
     comp = Composite([design, k])  # the structural check accepts a stub that keeps the promise
     k.composition = comp.modules
-    assert isinstance(k, KernelDesign) and design.bound == {"kernel.design": k, "context": None} and design.kernel is k
-    shown = (await design.act("show", {})).content
-    assert "environments now: design" in shown and "you may add: time, user, self, board" in shown
-    out = await design.act("propose", {"add_envs": ["board"], "reason": "x"})
-    assert not out.is_error and "environments: time, user, self, design, board (adding board)" in out.content
-    assert "actions: 3 -> 4" in out.content and "context: ~40 -> ~48 tokens" in out.content
-    await design.act("commit", {"proposal": "p1"})
-    assert k.genome.version == 1 and k.genome.envs_added == ("board",)
-    assert "history: v1: x" in (await design.act("show", {})).content
-    assert "design version 2 = version 0" in (await design.act("rollback", {"version": 0})).content
+    assert isinstance(k, MindSelf) and design.bound == {"mind": k, "context": None} and design.me is k
+    assert [s.name for s in k.members()] == [m.name for m in comp.modules]
+    # all the design environment can do is ask `me`: a kernel without a design gives it nothing to show or change
+    assert design.observe() is None
+    for action, args in (("show", {}), ("propose", {"add": ["board"], "reason": "x"}), ("rollback", {"version": 0})):
+        out = await design.act(action, args)
+        assert out.is_error and "a stub kernel has no design" in out.content, action
+    # the mind's kernel serves its own design through the same interface
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        design = mind.env.get("design")
+        assert design.me is mind.kernel
+        shown = (await design.act("show", {})).content
+        assert "version: initial" in shown and "you may add: board" in shown
+        out = await design.act("propose", {"add": ["board"], "reason": "x"})
+        assert not out.is_error and "adding: board" in out.content
+        assert "commit" in (await design.act("commit", {"proposal": "p1"})).content
+        assert mind.kernel.pending.version == 1 and mind.kernel.definition.version == 0
+        assert "history: v1: x" in (await design.act("show", {})).content
+        assert "design version 2 = version 0" in (await design.act("rollback", {"version": 0})).content
+        assert mind.kernel.design_history() == [(1, "x"), (2, "rollback to v0")]
+    finally:
+        await mind.stop()
 
     class Pretender(Module):  # claims the interfaces but lacks part of them
         kind = "kernel"
@@ -328,7 +356,7 @@ async def test_the_kernel_is_three_interfaces_and_the_design_environment_sees_on
         provides = (KERNEL_EVENTS,)
         events: Stream[dict[str, Any]] = Stream()
 
-    with pytest.raises(CompositionError, match="requires kernel.design v1, which no module provides"):
+    with pytest.raises(CompositionError, match="requires mind v1, which no module provides"):
         Composite([DesignEnv(), EventsOnly()])
 
 
@@ -339,7 +367,7 @@ async def test_a_member_that_fails_to_start_rolls_the_design_back(home, journal,
     await mind.start()
     try:
         design = mind.env.get("design")
-        await design.act("propose", {"add_envs": ["board"], "reason": "board"})
+        await design.act("propose", {"add": ["board"], "reason": "board"})
         await design.act("commit", {"proposal": "p1"})
 
         class Broken(Module):
@@ -354,7 +382,8 @@ async def test_a_member_that_fails_to_start_rolls_the_design_back(home, journal,
         mind.catalog = Catalog([*others, Functor("board", Broken, lambda a: Broken())])
         notes = await mind.replan()
         assert any("could not be applied" in n and "back on the previous design (v2)" in n for n in notes)
-        assert mind.genome.version == 2 and mind.composition.get("board") is None
+        assert mind.definition.version == 2 and mind.designer.pending is None and mind.composition.get("board") is None
+        assert mind.definition.source == INITIAL and mind.designer.store.current() == 2
         assert mind.harness.bound["env"] == mind.composition.envs()  # the running members' bindings are restored
     finally:
         await mind.stop()
@@ -517,28 +546,25 @@ async def test_a_malformed_bind_or_instance_table_is_refused_as_a_whole(home, jo
 
 
 @pytest.mark.spec("S-7")
-async def test_a_stored_genome_that_no_longer_composes_falls_back_when_the_mind_is_built(home, journal, ledger):
+async def test_a_stored_design_that_no_longer_composes_falls_back_when_the_mind_is_built(home, journal, ledger):
     set_envs(home, [*BASE, "design"], ["identity", "social"])
     mind, _ = make(home, journal, ledger)
     await mind.start()
     try:
         design = mind.env.get("design")
-        await design.act("propose", {"add_envs": ["identity", "social"], "reason": "friends"})
+        await design.act("propose", {"add": ["identity", "social"], "reason": "friends"})
         await design.act("commit", {"proposal": "p1"})
         await mind.replan()
-        assert mind.composition.get("social") is not None and mind.genome.version == 1
+        assert mind.composition.get("social") is not None and mind.definition.version == 1
     finally:
         await mind.stop()
     set_envs(home, [*BASE, "design"], ["social"])  # the operator takes identity away: v1 no longer composes
     mind, _ = make(home, journal, ledger)  # builds all the same
     names = sorted(m.name for m in mind.composition.modules)
     assert "social" not in names and "identity" not in names and "design" in names
-    assert (
-        mind.genome.version == 2
-        and mind.genome.envs_added == ()
-        and mind.genome.reason.startswith("automatic rollback: v1 does not compose")
-    )
-    assert mind.genomes.current().version == 2
+    d = mind.definition
+    assert d.version == 2 and d.source == INITIAL and d.reason.startswith("automatic rollback: v1 ")
+    assert mind.designer.store.current() == 2 and mind.designer.pending is None
     await mind.start()
     try:
         notes = await mind.replan()  # the mind is told at its first wake boundary
@@ -549,7 +575,7 @@ async def test_a_stored_genome_that_no_longer_composes_falls_back_when_the_mind_
         assert await mind.replan() == []
     finally:
         await mind.stop()
-    # a design that is the operator's own (v0) and does not compose is the operator's error, not a fallback
+    # a design that is the operator's own and does not compose is the operator's error, not a fallback
     set_envs(home, [*BASE, "design", "social"], [])
     with pytest.raises(CompositionError, match="requires identity"):
         make(home, journal, ledger)
@@ -641,21 +667,23 @@ async def test_a_design_that_adds_identity_brings_the_body_it_was_missing(home, 
         await mind.start()
         try:
             assert await mind.replan() == []
-            design = Genome(envs_added=("identity",), reason="a key of my own")
-            dry = mind.dry_run(design)
-            assert set(dry.added) == {"identity", "xirang"} and dry.unavailable == ()
-            mind.adopt_genome(design)
+            d = mind.designer
+            key = "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[identity()])\n"
+            dry = d.dry_run(d.check(key))
+            assert set(dry.added) == {"identity", "xirang"} and not any("not available" in n for n in dry.notes)
+            d.adopt(key, "a key of my own")
             notes = await mind.replan()
             body = mind.composition.get("xirang")
             assert isinstance(body, XirangEnv) and body.bound["identity"] is mind.composition.get("identity")
             assert any(n.startswith("environment xirang attached") for n in notes) and body.online
-            back = Genome(reason="no key after all")
+            back = d.check(INITIAL)  # the operator's design type-checks (the body's identity is optional in its type)
             with pytest.raises(CompositionError, match="requires identity"):
-                mind.dry_run(back)
-            mind.adopt_genome(back)
+                d.dry_run(back)  # ... but the running body would lose its key
+            d.adopt(INITIAL, "no key after all")
             notes = await mind.replan()
             assert mind.composition.get("xirang") is body and mind.composition.get("identity") is not None
             assert any("refused" in n and "requires identity" in n for n in notes)
+            assert mind.definition.version == 3 and mind.definition.source == key.strip()  # rolled back to v1
         finally:
             await mind.stop()
 
@@ -672,7 +700,7 @@ def test_a_plan_resolves_statically_to_the_bindings_the_composition_makes(home, 
         for k, v in mind.composition.bindings.items()
     }
     assert static == actual
-    assert static[("design", "kernel.design")] == "kernel" and static[("router", "llm")] == ["llm"]
+    assert static[("design", "mind")] == "kernel" and static[("router", "llm")] == ["llm"]  # the knot
     assert static[("harness", "env")] == ["design", "self", "time", "user"]
     with pytest.raises(CompositionError, match="requires identity"):
         Composite.resolve_plan({**plan, "social": BUILTINS.get("social")})

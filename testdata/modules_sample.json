@@ -100,7 +100,7 @@
       "requires": [
         {
           "many": false,
-          "name": "kernel.design",
+          "name": "mind",
           "optional": false,
           "version": 1
         },
@@ -219,11 +219,6 @@
       "kind": "kernel",
       "provides": [
         {
-          "name": "kernel.design",
-          "protocol": "mindform.kernel.KernelDesign",
-          "version": 1
-        },
-        {
           "name": "kernel.events",
           "protocol": "mindform.kernel.KernelEvents",
           "version": 1
@@ -231,6 +226,11 @@
         {
           "name": "kernel.services",
           "protocol": "mindform.kernel.KernelServices",
+          "version": 1
+        },
+        {
+          "name": "mind",
+          "protocol": "mindform.definition.interface.MindSelf",
           "version": 1
         },
         {
@@ -472,7 +472,7 @@
       },
       {
         "instance": "design",
-        "interface": "kernel.design",
+        "interface": "mind",
         "to": "kernel"
       },
       {
@@ -920,11 +920,6 @@
         "name": "kernel",
         "provides": [
           {
-            "name": "kernel.design",
-            "protocol": "mindform.kernel.KernelDesign",
-            "version": 1
-          },
-          {
             "name": "kernel.events",
             "protocol": "mindform.kernel.KernelEvents",
             "version": 1
@@ -932,6 +927,11 @@
           {
             "name": "kernel.services",
             "protocol": "mindform.kernel.KernelServices",
+            "version": 1
+          },
+          {
+            "name": "mind",
+            "protocol": "mindform.definition.interface.MindSelf",
             "version": 1
           },
           {
@@ -966,16 +966,38 @@
           },
           {
             "confirm": false,
-            "description": "Propose a change to your design and dry-run it (nothing changes yet). Leave out what you keep. organizer: the complete new organizer.toml text, or empty to keep yours.",
+            "description": "Propose a new design and dry-run it (nothing changes yet). Either `definition`: a whole new program `def mind(me: Self) -> Mind: ...`; or a short change of your current one: `add` / `remove` environments by name, `tune` parameters ({\"key\": \"time.active_every\", \"value\": 2}), `bind` an instance's interface to a provider ({\"key\": \"social.identity\", \"provider\": \"id2\"}). `organizer`: the complete text of a new organizer policy (with either form).",
             "name": "propose",
             "params": {
               "additionalProperties": false,
               "properties": {
-                "add_envs": {
+                "add": {
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "bind": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "provider"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "definition": {
+                  "type": "string"
                 },
                 "organizer": {
                   "type": "string"
@@ -983,22 +1005,20 @@
                 "reason": {
                   "type": "string"
                 },
-                "remove_envs": {
+                "remove": {
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
-                "tunables": {
+                "tune": {
                   "items": {
                     "additionalProperties": false,
                     "properties": {
                       "key": {
                         "type": "string"
                       },
-                      "value": {
-                        "type": "number"
-                      }
+                      "value": {}
                     },
                     "required": [
                       "key",
@@ -1038,12 +1058,52 @@
           },
           {
             "confirm": false,
-            "description": "Show your current design (genome), what you may change, and its history.",
+            "description": "Show your definition (the one in effect, and one pending), your operator's design, what you may change and within which bounds, and your history.",
             "name": "show",
             "params": {
               "additionalProperties": false,
               "properties": {},
               "required": [],
+              "type": "object"
+            }
+          },
+          {
+            "confirm": false,
+            "description": "Try a proposal before committing: it and your current design answer the same probe situations on an isolated copy of you; nothing is said or done. Situations (at most 3) are optional: [{\"source\": \"owner\" | \"partner\" | \"heartbeat\", \"text\": \"...\"}].",
+            "name": "trial",
+            "params": {
+              "additionalProperties": false,
+              "properties": {
+                "proposal": {
+                  "type": "string"
+                },
+                "situations": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "source": {
+                        "enum": [
+                          "owner",
+                          "partner",
+                          "heartbeat"
+                        ],
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "source"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "proposal"
+              ],
               "type": "object"
             }
           }
@@ -1062,7 +1122,7 @@
         "requires": [
           {
             "many": false,
-            "name": "kernel.design",
+            "name": "mind",
             "optional": false,
             "version": 1
           },
@@ -2332,11 +2392,11 @@
       "xirang"
     ]
   },
-  "genome": {
+  "definition": {
     "codec": "meta",
-    "envs_added": [],
-    "envs_removed": [],
-    "reason": "",
+    "pending": null,
+    "reason": "the initial design (the operator's)",
+    "source": "def mind(me: Self) -> Mind:\n    return operator(me)",
     "tunables": {},
     "version": 0
   },

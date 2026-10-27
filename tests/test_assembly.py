@@ -11,15 +11,16 @@ from mindform.assembly import (
     AssemblyEnvFactory,
     binds_of,
     build_envs,
+    build_mind,
     functor_of,
     instances_of,
 )
 from mindform.config import MindConfig
+from mindform.definition.syntax import DefinitionError
 from mindform.env.base import ENV
 from mindform.env.compose import CompositionError
 from mindform.env.identity import IDENTITY
 from mindform.env.social import SocialEnv
-from mindform.genome import Genome, GenomeError
 from mindform.module import Requirement
 
 
@@ -91,24 +92,26 @@ def test_social_without_identity_does_not_compose(home):
         build_envs(home, config)
 
 
-def test_genome_static_check_refuses_social_without_identity():
-    enabled, available = ["time", "user", "self", "design"], ["social", "identity", "board"]
-    with pytest.raises(GenomeError, match="requires identity"):
-        Genome(envs_added=("social",)).checked(enabled, available, {}, catalog=BUILTINS)
-    ok = Genome(envs_added=("identity", "social", "board")).checked(enabled, available, {}, catalog=BUILTINS)
-    assert ok.envs_added == ("identity", "social", "board")
-    # without a catalog nothing changes (the M6 behaviour)
-    Genome(envs_added=("social",)).checked(enabled, available, {})
-    # renamed instances and explicit binds take part; unknown names (extra modules) are left out
-    plan = {"social_b": "social"}
-    with pytest.raises(GenomeError, match="requires identity"):
-        Genome().checked([*enabled, "social_b", "extra"], [], {}, catalog=BUILTINS, instances=plan)
-    Genome().checked(
-        [*enabled, "identity", "social_b"], [], {}, catalog=BUILTINS, instances=plan,
-        binds={("social_b", "identity"): "identity"},
-    )  # fmt: skip
-    with pytest.raises(GenomeError, match="not in the composition"):
-        Genome().checked(
-            [*enabled, "identity", "social_b"], [], {}, catalog=BUILTINS, instances=plan,
-            binds={("social_b", "identity"): "identity_b"},
-        )  # fmt: skip
+def test_a_definitions_static_check_refuses_social_without_identity(home):
+    _config(
+        home,
+        enabled=["time", "user", "self", "design"],
+        available=["social", "identity", "board", "social_b"],
+        instances={"social_b": {"functor": "social", "relay": "ws://127.0.0.1:1/relay"}},
+    )
+    check = build_mind(home, profile="test", heartbeat_seconds=0).designer.check
+
+    def program(body: str) -> str:
+        return f"def mind(me: Self) -> Mind:\n    return extend(operator(me), {body})\n"
+
+    with pytest.raises(CompositionError, match="requires identity"):
+        check(program("add=[social()]"))
+    ok = check(program("add=[identity(), social(), board()]"))
+    assert {"identity", "social", "board"} <= set(ok.run.envs())
+    # an operator's instance name and explicit binds take part
+    with pytest.raises(CompositionError, match="requires identity"):
+        check(program('add=[social(name="social_b")]'))
+    ok = check(program('add=[identity(), social(name="social_b")], bind={"social_b.identity": "identity"}'))
+    assert ok.run.members["social_b"].functor == "social"
+    with pytest.raises(DefinitionError, match="there is no instance 'identity_b'"):
+        check(program('add=[identity(), social(name="social_b")], bind={"social_b.identity": "identity_b"}'))

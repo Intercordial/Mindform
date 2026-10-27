@@ -13,10 +13,10 @@ Checks:
   1. the catalog lists every functor with its type (requires -> provides); the ids are assembly.BUILTINS and
      include the kernel members' functors (organizer, codecs, backends, router, harness)
   2. sora's full typed plan (Mind.static_plan: the catalog's functors, the kernel, the pre-built members) passes
-     the static check (Composite.check / Genome.checked) and the instantiated composition passes too; the two
+     the static check (Composite.check / the design's strict check) and the instantiated composition passes too; the two
      agree on the member set and on every binding (Composite.resolve_plan vs the composition's bindings)
-  3. a genome that adds `social` without `identity` is refused at propose time (design__propose and
-     Genome.checked), before any functor is applied
+  3. a definition that adds `social` without `identity` is refused at propose time (design.propose and the
+     design's strict check), before any functor is applied
   4. hot-plug of a member: the operator changes one instance's arguments ([envs.instances.user]), replan(): that
      member is replaced, every other member keeps its identity, the kernel too; one wake then goes out with the
      single `call` tool (the meta codec is the only encoding since R2)
@@ -52,8 +52,8 @@ from mindform.budget import Ledger
 from mindform.catalog import Args, Catalog, Functor
 from mindform.codec import META_TOOL
 from mindform.config import MindConfig
-from mindform.env.compose import Composite
-from mindform.genome import Genome, GenomeError
+from mindform.definition.edit import Edit, apply_edit
+from mindform.env.compose import Composite, CompositionError
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
@@ -171,7 +171,7 @@ class Scenario:
     # ---- 1. the catalog -------------------------------------------------------------------------------
     def check_catalog(self) -> None:
         ids = BUILTINS.ids()
-        data = report(BUILTINS, Composite(), genome=Genome())["catalog"]
+        data = report(BUILTINS, Composite(), definition={"version": 0})["catalog"]
         listed = [f["id"] for f in data]
         by_kind = {k: BUILTINS.ids(k) for k in ("env", *KERNEL_KINDS)}
         lines = [f"  {fid:<12} {BUILTINS.get(fid).kind:<10} {ftype(BUILTINS.get(fid))}" for fid in ids]
@@ -195,12 +195,11 @@ class Scenario:
         mind = build_mind(self.sora, journal=self.journal(self.sora), ledger=self.ledger, xirang=xirang_standin())
         plan = mind.plan()
         typed = mind.static_plan()  # the catalog's functors, the kernel and the pre-built members: one typed plan
-        enabled, available = mind.config.envs, list(mind.config.get("envs.available", []))
         problems: list[str] = []
         try:
-            mind.genome.checked(enabled, available, mind.tunables(), binds=mind.binds, plan=typed)
-        except GenomeError as exc:
-            problems.append(f"Genome.checked: {exc}")
+            mind.designer.check(mind.designer.target.definition.source)  # strict: the program, bounds and types
+        except (ValueError, CompositionError) as exc:
+            problems.append(f"the design's check: {exc}")
         try:
             Composite.check(typed, mind.binds)
         except ValueError as exc:
@@ -238,15 +237,15 @@ class Scenario:
 
     async def _check_refused_at_propose(self, mind, spy: SpyCatalog) -> None:
         design = mind.env.get("design")
-        out = await design.act("propose", {"add_envs": ["social"], "reason": "to talk with Yui and Nana"})
+        out = await design.act("propose", {"add": ["social"], "reason": "to talk with Yui and Nana"})
         applied_at_refusal = list(spy.applied)
         direct: str | None = None
         try:
-            Genome(envs_added=("social",)).checked(LAB_ENABLED, LAB_AVAILABLE, {}, catalog=spy)
-        except GenomeError as exc:
+            mind.designer.check(apply_edit(mind.definition.source, Edit(add=[("social", "social")])))
+        except (ValueError, CompositionError) as exc:
             direct = str(exc)
         applied_direct = list(spy.applied)
-        ok_both = await design.act("propose", {"add_envs": ["identity", "social"], "reason": "with identity"})
+        ok_both = await design.act("propose", {"add": ["identity", "social"], "reason": "with identity"})
         self.check(
             "3 social without identity is refused at propose time, before any instance",
             out.is_error
@@ -257,7 +256,7 @@ class Scenario:
             and not applied_direct
             and not ok_both.is_error
             and set(spy.applied) == {"identity", "social"},
-            f"design__propose: {out.content.splitlines()[0]!r}; Genome.checked: {direct!r}; functors applied "
+            f"design.propose: {out.content.splitlines()[0]!r}; the design's check: {direct!r}; functors applied "
             f"before the refusal: {applied_at_refusal or 'none'}; the dry run of identity+social then applied "
             f"{spy.applied}",
         )
@@ -338,7 +337,7 @@ class Scenario:
             identical and outs[0] == in_process and text.returncode == 0 and bool(order) and listed == order,
             f"{len(outs[0])} bytes x2 identical: {identical}; equals the in-process report: "
             f"{outs[0] == in_process}; {len(listed)}/{len(order)} members in the text form; "
-            f"genome v{data.get('genome', {}).get('version')}; stderr {runs[0].stderr.decode()[-200:]!r}",
+            f"design v{data.get('definition', {}).get('version')}; stderr {runs[0].stderr.decode()[-200:]!r}",
         )
 
     # ---- 7. the suite and ruff -----------------------------------------------------------------------------

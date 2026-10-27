@@ -5,9 +5,11 @@ import tomllib
 import tomli_w
 
 from mindform.assembly import BUILTINS, build_mind
+from mindform.catalog import functor_of
 from mindform.definition.runtime import DesignSpace
 from mindform.definition.store import INITIAL
 from mindform.kernel import KERNEL_INTERFACES, Kernel
+from mindform.mind import ROUTES, llm_names
 
 
 def space(mind) -> DesignSpace:
@@ -21,13 +23,35 @@ def space(mind) -> DesignSpace:
     )
 
 
+def m8_plan(mind) -> dict[str, tuple[str, dict]]:
+    """The member table M8 derived from the operator's configuration alone: the enabled instances (with what
+    `[envs.instances]` fixes), the organizer, the meta codec, one backend per distinct route spec, the router over
+    the routes and the harness."""
+    config = mind.config
+    table = {name: functor_of(config, name) for name in config.envs}
+    table["organizer"] = ("organizer", {})
+    table["codec"] = ("meta", {})
+    specs = {route: str(config.route_backend(route, mind.profile)) for route in ROUTES}
+    routes = llm_names([(route, specs[route]) for route in ROUTES])
+    for route, name in routes.items():
+        kind, _, model = specs[route].partition(":")
+        table.setdefault(name, (kind, {"model": model} if model else {}))
+    table["router"] = ("router", {"routes": dict(routes)})
+    table["harness"] = ("harness", {})
+    return dict(sorted(table.items()))
+
+
+def built(mind) -> dict[str, tuple[str, dict]]:
+    """The member table the mind builds (its target stage)."""
+    return {n: (a.functor, a.overrides) for n, a in mind.designer.target.table.items()}
+
+
 def test_the_initial_definition_composes_exactly_the_operators_m8_plan(home):
     mind = build_mind(home, profile="test", heartbeat_seconds=0)
     s = space(mind)
     checked = s.check(INITIAL, strict=True)
     table, binds = s.table(checked.run)
-    m8 = {n: (a.functor, a.overrides) for n, a in mind._plan().items()}
-    assert table == m8
+    assert table == m8_plan(mind) == built(mind)
     assert binds == {}
     assert KERNEL_INTERFACES  # the kernel's interfaces are known to the types
 
@@ -45,5 +69,5 @@ def test_the_prefab_and_an_instance_table_compose_as_in_m8(tmp_path):
         mind = build_mind(h, profile=profile, heartbeat_seconds=0)
         s = space(mind)
         table, binds = s.table(s.check(INITIAL, strict=True).run)
-        assert table == {n: (a.functor, a.overrides) for n, a in mind._plan().items()}, profile
+        assert table == m8_plan(mind) == built(mind), profile
         assert binds == {("social_b", "identity"): "identity"} == mind.binds

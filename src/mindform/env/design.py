@@ -341,7 +341,7 @@ class DesignEnv(Env):
         self._wake_allows_change()
         me = self.me
         try:
-            old = me.version(int(args.get("version", 0)))
+            old = me.design_version(int(args.get("version", 0)))
         except DefinitionError as exc:
             raise ActionError(str(exc)) from None
         if why := me.allow("commit"):

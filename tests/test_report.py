@@ -11,6 +11,7 @@ import tomli_w
 from mindform.assembly import BUILTINS, build_mind
 from mindform.cli import main
 from mindform.config import MindConfig
+from mindform.definition.store import INITIAL, INITIAL_REASON
 from mindform.env.base import Env
 from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Interface, Module, Requirement
@@ -49,7 +50,7 @@ def test_report_is_deterministic_and_complete(home):
     first = to_json(plan_mind(home, xirang=xirang_standin()))  # a deployment stands in: the house's composition
     assert first == to_json(plan_mind(home, xirang=xirang_standin()))
     data = json.loads(first)
-    assert set(data) == {"catalog", "composition", "genome", "mind"} and data["mind"] == "testmind"
+    assert set(data) == {"catalog", "composition", "definition", "mind"} and data["mind"] == "testmind"
     comp = data["composition"]
     assert set(comp) == {"absent", "bindings", "instances", "order", "services"}
     assert comp["order"] == [i["name"] for i in comp["instances"]] and set(comp["order"]) == {*ENABLED, *KERNEL}
@@ -60,7 +61,7 @@ def test_report_is_deterministic_and_complete(home):
     assert comp["absent"] == [] and comp["services"] == ["xirang"]
     by_binding = {(b["instance"], b["interface"]): b["to"] for b in comp["bindings"]}
     assert by_binding[("social", "identity")] == "identity" and by_binding[("social_b", "identity")] == "identity"
-    assert by_binding[("design", "kernel.design")] == "kernel" and by_binding[("harness", "organizer")] == "organizer"
+    assert by_binding[("design", "mind")] == "kernel" and by_binding[("harness", "organizer")] == "organizer"
     assert by_binding[("harness", "kernel.services")] == "kernel"
     assert by_binding[("xirang", "kernel.events")] == "kernel" and by_binding[("xirang", "identity")] == "identity"
     assert by_binding[("harness", "env")] == sorted(ENABLED) and by_binding[("router", "llm")] == ["llm"]
@@ -80,9 +81,10 @@ def test_report_is_deterministic_and_complete(home):
     assert social["config"] == sorted(BUILTINS.get("social").config)
     harness = next(f for f in data["catalog"] if f["id"] == "harness")
     assert {r["name"] for r in harness["requires"]} >= {"kernel.services", "organizer", "codec", "router", "env"}
-    assert data["genome"] == {
-        "version": 0, "codec": "meta", "envs_added": [], "envs_removed": [], "tunables": {}, "reason": ""
+    assert data["definition"] == {
+        "version": 0, "reason": INITIAL_REASON, "source": INITIAL, "pending": None, "tunables": {}, "codec": "meta"
     }  # fmt: skip
+    assert by_name["kernel"]["version"] == 1  # the kernel's module version
     assert '"ts":' not in first and '"id": "p-' not in first  # no timestamps, no perception ids
 
 
@@ -159,7 +161,8 @@ def test_the_sample_fixture_matches_the_prefab():
     """testdata/modules_sample.json is `mindform modules sora --json --profile test` of a fresh sora; the page's
     file picker and the published artifact read it."""
     sample = json.loads((ROOT / "testdata" / "modules_sample.json").read_text(encoding="utf-8"))
-    assert sample["mind"] == "sora" and set(sample) == {"catalog", "composition", "genome", "mind"}
+    assert sample["mind"] == "sora" and set(sample) == {"catalog", "composition", "definition", "mind"}
+    assert sample["definition"]["version"] == 0 and sample["definition"]["source"] == INITIAL
     assert [f["id"] for f in sample["catalog"]] == sorted([*BUILTINS.ids(), "kernel"])
     prefab = tomllib.loads((ROOT / "prefab" / "sora" / "mind.extra.toml").read_text(encoding="utf-8"))
     comp = sample["composition"]

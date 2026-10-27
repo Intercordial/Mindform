@@ -360,8 +360,14 @@ class Harness(Module):
         Requirement("env", 1, many=True),
     )
 
-    def __init__(self, name: str | None = None) -> None:
+    def __init__(
+        self, name: str | None = None, *, budgets: dict[str, float] | None = None, max_steps: int | None = None
+    ) -> None:
+        """`budgets` (route -> cost cap of one activation) and `max_steps` are what a definition set (R2: only
+        lower than the operator's, within its bounds); unset, the operator's settings apply."""
         super().__init__(name)
+        self.budgets = dict(budgets or {})
+        self.max_steps = max_steps
         self.kernel: KernelServices = None  # type: ignore[assignment]  # bound when the composition is formed
         self.events: KernelEvents = None  # type: ignore[assignment]
         self.organizer: Organizer = None  # type: ignore[assignment]
@@ -397,6 +403,8 @@ class Harness(Module):
 
     def activation_budget(self, route: str) -> float | None:
         """The cost cap of one activation on this (parameter) route."""
+        if route in self.budgets:
+            return float(self.budgets[route])  # the definition's (always > 0: its bounds)
         value = self.kernel.setting(f"llm.activation_budget_usd.{route}", ACTIVATION_BUDGET_USD.get(route))
         return float(value) if value else None  # 0 (like an absent llm.max_steps) means no cap
 
@@ -462,7 +470,8 @@ class Harness(Module):
         def on_step(kind: str, data: Any) -> None:
             events.events.publish({"type": kind, "mind": k.mind, "data": data})
 
-        max_steps = k.setting("llm.max_steps")  # optional: by default activations end on their own or by guards
+        # optional: by default activations end on their own or by guards; a definition may set a tighter limit
+        max_steps = self.max_steps if self.max_steps is not None else k.setting("llm.max_steps")
         try:
             await run_wake(
                 backend=backend,

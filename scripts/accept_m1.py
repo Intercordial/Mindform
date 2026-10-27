@@ -251,7 +251,8 @@ class Scenario:
         modules = [m.name for m in mind.env.modules]
         last = self.journals["sora"].last_calls(1)[0]
         stubs = next((s["content"] for s in last["segments"] if s["key"] == "actions"), "")
-        ok = "social" not in modules and "social." not in stubs and last["tools"] == ["call"] and bool(reply)
+        offered = re.findall(r"^([a-z_]+)\.[a-z_]+\(", stubs, re.M)  # the action stubs' environments
+        ok = "social" not in modules and "social" not in offered and last["tools"] == ["call"] and bool(reply)
         self.check("4 unplugged communication", ok, f"modules {modules}; reply: {reply}")
 
 

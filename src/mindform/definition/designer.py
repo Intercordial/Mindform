@@ -109,6 +109,13 @@ class Designer:
         }
         return Staged(Definition(version, checked.source, reason, checked), args, binds)
 
+    def _composing(self, version: int, source: str, reason: str) -> Staged:
+        """A stored stage, checked leniently, whose plan also composes from the functors' types (an operator's
+        change may leave a member without the provider it needs); raises CompositionError if not."""
+        staged = self._staged(version, source, reason)
+        Composite.check(self.mind._static_plan(staged.table), staged.binds)
+        return staged
+
     def _version(self, n: int) -> tuple[str, str]:
         return self.store.source(n), str(self.store.meta(n).get("reason", ""))
 
@@ -118,8 +125,8 @@ class Designer:
         adopted as a new version; the mind is told at its first wake boundary."""
         current = self.store.current()
         try:
-            return self._staged(current, *self._version(current))
-        except (DefinitionError, PolicyError, ValueError, KeyError) as exc:
+            return self._composing(current, *self._version(current))
+        except (DefinitionError, PolicyError, ValueError, KeyError) as exc:  # CompositionError is a ValueError
             if not current:
                 raise
             failed, why = current, exc
@@ -129,7 +136,7 @@ class Designer:
                 continue
             try:
                 source, _ = self._version(v)
-                self._staged(v, source, "")
+                self._composing(v, source, "")
             except (DefinitionError, PolicyError, ValueError, KeyError):
                 continue
             reason = f"automatic rollback: v{failed} is no longer valid under your operator's configuration"
@@ -287,7 +294,9 @@ class Designer:
 
         m = self.mind
         staged, members, _ = self._candidate(checked, fresh=True)
-        clone = Composite([m.kernel, *members], binds=staged.binds)  # fresh members only: nothing running is rebound
+        # fresh members only (and the pre-built ones that need nothing: backends): nothing running is rebound
+        providers = [x for x in m._extra if not x.requires]
+        clone = Composite([m.kernel, *providers, *members], binds=staged.binds)
         then = Side("then", Composite.view(clone.envs()), parse_policy(self.policy_text(staged.definition, blobs)),
                     self._background(staged))  # fmt: skip
         now = Side(

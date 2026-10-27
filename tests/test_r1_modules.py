@@ -288,7 +288,7 @@ async def test_design_and_self_request_a_reorganization(home, journal, ledger):
     asked = lambda: mind.organizer.reorganize_requested  # noqa: E731
     try:
         design, me = mind.env.get("design"), mind.env.get("self")
-        await design.act("propose", {"add_envs": ["board"], "reason": "board"})
+        await design.act("propose", {"add": ["board"], "reason": "board"})
         await design.act("commit", {"proposal": "p1"})
         assert asked() == "design version 1"
         await design.act("rollback", {"version": 0, "reason": "back"})
@@ -300,8 +300,13 @@ async def test_design_and_self_request_a_reorganization(home, journal, ledger):
         assert asked() == "self/soul.md changed"
         await me.act("write", {"path": "self/charter.md", "content": "be kind"})
         assert asked() == "self/charter.md changed"
-        await me.act("write", {"path": "organizer.toml", "content": BASE_POLICY})
-        assert asked() == "organizer.toml changed"
+        mind.organizer.reorganize_requested = None
+        out = await me.act("write", {"path": "organizer.toml", "content": BASE_POLICY})
+        assert out.is_error and "read-only" in out.content and asked() is None  # part of the design (R2)
+        out = await design.act("propose", {"organizer": BASE_POLICY, "reason": "a smaller context"})
+        assert not out.is_error, out.content
+        await design.act("commit", {"proposal": "p2"})
+        assert asked() == "design version 3"  # a new organizer policy comes with a new design
     finally:
         await mind.stop()
     # without a context provider (e.g. in a bare composition) they still work

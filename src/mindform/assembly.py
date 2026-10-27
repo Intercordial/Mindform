@@ -125,6 +125,29 @@ def _organizer_params(a: Args) -> dict[str, ParamSpec]:
                                 tunable=True)}  # fmt: skip
 
 
+def _harness_params(a: Args) -> dict[str, ParamSpec]:
+    """What a definition may set on the harness: each route's cost cap of one activation, only lower than the
+    operator's (and above 0, which in the operator's settings means "no cap"), and a step limit."""
+    from mindform.harness import ACTIVATION_BUDGET_USD
+
+    out: dict[str, ParamSpec] = {}
+    caps = {**ACTIVATION_BUDGET_USD, **(a.config.get("llm.activation_budget_usd") or {})}
+    for route, cap in sorted(caps.items()):
+        if cap:  # an operator without a cap gives no bound to lower from: not settable
+            out[f"budget_{route}"] = ParamSpec(f"budget_{route}", "float", float(cap), 0.01, float(cap),
+                                               description=f"cost cap of one {route} activation (USD)")  # fmt: skip
+    top = a.config.get("llm.max_steps")
+    out["max_steps"] = ParamSpec("max_steps", "int", top, 4, int(top) if top else 200,
+                                 description="the most model steps in one activation")  # fmt: skip
+    return out
+
+
+def _make_harness(a: Args) -> Harness:
+    budgets = {k.removeprefix("budget_"): float(v) for k, v in a.overrides.items() if k.startswith("budget_")}
+    steps = a.overrides.get("max_steps")
+    return Harness(budgets=budgets, max_steps=int(steps) if steps else None)
+
+
 def _make_time(a: Args) -> TimeEnv:
     hb = a.services.heartbeat_seconds
     return TimeEnv(
@@ -326,7 +349,7 @@ BUILTINS = Catalog(
         Functor("anthropic", AnthropicBackend, _make_anthropic, kind="llm", config=("model",), params=_model_params),
         Functor("deepseek", DeepSeekBackend, _make_deepseek, kind="llm", config=("model",), params=_model_params),
         Functor("router", Router, _make_router, kind="router", config=("routes",)),
-        Functor("harness", Harness, lambda a: Harness(), kind="harness"),
+        Functor("harness", Harness, _make_harness, kind="harness", params=_harness_params),
     ]
 )
 

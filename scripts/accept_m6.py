@@ -96,7 +96,7 @@ def fake(name: str):
             return FakeReply(calls=[("xirang__say", {"text": "写好啦：春风吹粉雪，池上落花轻。"})])
         if name == "sora" and "心跳" in p and "design__propose" in tools:
             return FakeReply(calls=[
-                ("design__propose", {"tunables": [{"key": "time.heartbeat_seconds", "value": 900}],
+                ("design__propose", {"tune": [{"key": "time.heartbeat_seconds", "value": 900}],
                                      "reason": "主人觉得心跳太频繁"}),
                 ("design__commit", {"proposal": "p1"}),
                 ("xirang__say", {"text": "改好啦，下次醒来起每 15 分钟一次。"}),
@@ -276,8 +276,9 @@ class Scenario:
                 hb = sora.env.get("time").heartbeat_seconds
                 self.check(
                     "5 redesign through the design environment",
-                    sora.genome.version >= 1 and hb == 900,
-                    f"actions {acts}; genome v{sora.genome.version} ({sora.genome.reason!r}); heartbeat now {hb:.0f} s",
+                    sora.definition.version >= 1 and hb == 900,
+                    f"actions {acts}; design v{sora.definition.version} ({sora.definition.reason!r}); "
+                    f"heartbeat now {hb:.0f} s",
                 )
 
                 # 6. Claude Code as an environment

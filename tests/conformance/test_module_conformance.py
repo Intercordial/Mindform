@@ -16,6 +16,7 @@ from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Args, Catalog, Functor, Services
 from mindform.codec import MetaCodec
 from mindform.config import MindConfig
+from mindform.definition.interface import MIND_SELF, MindSelf
 from mindform.env.base import ENV, ActionSpec, Env, Interface, Requirement, schema
 from mindform.env.compose import Composite, CompositionError
 from mindform.env.context import NEEDS_CONTEXT
@@ -23,10 +24,9 @@ from mindform.env.design import DesignEnv
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import SocialEnv
 from mindform.env.xirang import XirangEnv
-from mindform.genome import Genome, GenomeError
 from mindform.harness import Harness
 from mindform.identity import Signer
-from mindform.kernel import KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES, KernelDesign, KernelEvents, KernelServices
+from mindform.kernel import KERNEL_EVENTS, KERNEL_SERVICES, KernelEvents, KernelServices
 from mindform.module import Module, Signature
 from mindform.module import Requirement as Req
 from mindform.perception import Perception, StreamSpec, Trust
@@ -216,16 +216,13 @@ async def test_a_built_mind_is_one_composition_of_kernel_members_and_environment
         "kernel", "organizer", "codec", "llm", "router", "harness"
     }  # fmt: skip
     assert members["kernel"] is mind.kernel
-    assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, KernelDesign))
+    assert all(isinstance(mind.kernel, p) for p in (KernelEvents, KernelServices, MindSelf))
     assert members["llm"] is be  # a pre-built backend is a member like any other
-    # the design environment's whole power is the `kernel.design` interface
+    # the design environment's whole power is the `mind` interface: design(me), bound to the kernel
     design = members["design"]
-    assert (
-        DesignEnv.requires == (Requirement("kernel.design", 1), NEEDS_CONTEXT)
-        and KERNEL_DESIGN.protocol is KernelDesign
-    )
-    assert design.bound == {"kernel.design": mind.kernel, "context": mind.kernel}  # context@1 ([E-11])
-    assert isinstance(design.bound["kernel.design"], KernelDesign)
+    assert DesignEnv.requires == (Requirement("mind", 1), NEEDS_CONTEXT) and MIND_SELF.protocol is MindSelf
+    assert design.bound == {"mind": mind.kernel, "context": mind.kernel}  # context@1 ([E-11])
+    assert isinstance(design.bound["mind"], MindSelf)
     assert KERNEL_EVENTS.protocol is KernelEvents and KERNEL_SERVICES.protocol is KernelServices
     # the evaluator's bindings: everything a member gets comes from its context or its bindings
     assert mind.harness.bound["kernel.services"] is mind.kernel and mind.harness.bound["codec"] is members["codec"]
@@ -276,19 +273,24 @@ def test_environments_reach_the_mind_only_through_context_and_bindings():
 
 
 @pytest.mark.spec("S-6")
-def test_a_genome_whose_plan_does_not_compose_is_rejected_before_instantiation():
+def test_a_definition_whose_plan_does_not_compose_is_rejected_before_instantiation(home):
+    from dataclasses import replace
+
+    set_envs(home, ["time", "user", "self", "design"], ["social", "identity"])
+    mind = build_mind(home, profile="test", heartbeat_seconds=0)
     applied: list[str] = []
 
     def boom(a: Args) -> Module:
         applied.append(a.name)
         raise AssertionError("a functor was applied during a static check")
 
-    cat = Catalog([Functor(f.id, f.cls, boom, kind=f.kind) for f in (BUILTINS.get(i) for i in BUILTINS.ids())])
-    enabled, available = ["time", "user", "self", "design"], ["social", "identity"]
-    with pytest.raises(GenomeError, match="do not compose.*requires identity"):
-        Genome(envs_added=("social",)).checked(enabled, available, {}, catalog=cat)
-    ok = Genome(envs_added=("identity", "social")).checked(enabled, available, {}, catalog=cat)
-    assert ok.envs_added == ("identity", "social") and applied == []
+    mind.catalog = Catalog([replace(BUILTINS.get(i), make=boom) for i in BUILTINS.ids()])
+    mind.designer.invalidate()  # this run's design space, over the catalog that must not be applied
+    entry = "def mind(me: Self) -> Mind:\n    return extend(operator(me), add=[{}])\n"
+    with pytest.raises(CompositionError, match="requires identity"):
+        mind.designer.check(entry.format("social()"))
+    ok = mind.designer.check(entry.format("identity(), social()"))
+    assert {"identity", "social"} <= set(ok.run.envs()) and applied == []
 
 
 @pytest.mark.spec("S-6")
@@ -422,7 +424,8 @@ def test_the_report_lists_the_catalog_and_every_member_byte_identically(home, jo
     for m in mind.composition.modules:  # full signatures, as the members report them
         sig = m.signature().to_dict()
         assert all(by_name[m.name][k] == v for k, v in sig.items()), m.name
-    assert {"instance": "design", "interface": "kernel.design", "to": "kernel"} in comp["bindings"]
+    assert {"instance": "design", "interface": "mind", "to": "kernel"} in comp["bindings"]  # the knot
     assert {"instance": "harness", "interface": "kernel.services", "to": "kernel"} in comp["bindings"]
     assert {"instance": "router", "interface": "llm", "to": ["llm"]} in comp["bindings"]
-    assert data["genome"]["version"] == mind.genome.version
+    assert data["definition"]["version"] == mind.definition.version == 0
+    assert data["definition"]["source"] == mind.definition.source

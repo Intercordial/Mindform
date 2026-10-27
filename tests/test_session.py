@@ -319,8 +319,11 @@ async def test_reorganize_on_soul_edit_idle_new_day_and_request(home, journal, l
         day = await converse(mind, fe, "五")
         mind.organizer.request_reorganize("design version 2")
         asked = await converse(mind, fe, "六")
-        write_policy(home, "# a comment\n")
-        policy = await converse(mind, fe, "七")
+        write_policy(home, "# a hand edit\n")  # organizer.toml mirrors the design's policy (R2): not a change
+        mirrored = await converse(mind, fe, "七")
+        operator = home.ontology.root / "genome" / "operator.organizer.toml"  # the policy of `organizer()`
+        operator.write_text(operator.read_text(encoding="utf-8") + "\n# a comment\n", encoding="utf-8")
+        policy = await converse(mind, fe, "八")  # mirrored at the wake boundary: the policy in force changed
     finally:
         await mind.stop()
     assert "stable context changed" in soul["reorganized"] and soul["session"] != first["session"]
@@ -328,7 +331,9 @@ async def test_reorganize_on_soul_edit_idle_new_day_and_request(home, journal, l
     assert idle["reorganized"].startswith("idle for ")
     assert day["reorganized"].startswith("a new day")
     assert asked["reorganized"] == "requested: design version 2" and mind.organizer.reorganize_requested is None
+    assert mirrored["reorganized"] is None and mirrored["session"] == asked["session"]
     assert policy["reorganized"] == "organizer.toml changed"
+    assert home.ontology.read("organizer.toml") == operator.read_text(encoding="utf-8")
     soul_req = next(r for r in be.requests if any("NEW-SOUL" in s.content for s in r.segments))
     assert soul_req.turns == [] and soul_req.anchor == 0  # a new session is a fresh first request
 

@@ -262,7 +262,7 @@ function drawInstances(report) {
   const total = { w: compBox.w + 8, h: services.length ? sy + nodeH + 12 : compBox.y + compBox.h + 8 };
   let s = svgOpen(total.w, total.h);
   s += `<rect class="box" x="${compBox.x}" y="${compBox.y}" width="${compBox.w}" height="${compBox.h}" rx="10"/>`;
-  s += `<text class="box-title" x="${compBox.x + 10}" y="${compBox.y + 15}">composition of ${esc(report.mind || state.mind)} · genome v${esc(report.genome.version)} · codec ${esc(report.genome.codec)} · ${esc(comp.instances.length)} instances in start order</text>`;
+  s += `<text class="box-title" x="${compBox.x + 10}" y="${compBox.y + 15}">composition of ${esc(report.mind || state.mind)} · design v${esc(defn(report).version)} · codec ${esc(defn(report).codec || "meta")} · ${esc(comp.instances.length)} instances in start order</text>`;
   for (const b of bands) s += `<rect class="group" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="8"/><text class="group-title" x="${b.x + 10}" y="${b.y + 14}">${b.name}</text>`;
   if (services.length) s += `<text class="box-title" x="14" y="${sy - 8}">services outside the composition (constants in the functors' arguments)</text>`;
   for (const b of comp.bindings) {
@@ -281,6 +281,8 @@ function drawInstances(report) {
 }
 
 // ---- the signature panel ------------------------------------------------------------------------------
+// the stage in effect (R2); reports from before R2 carry a "genome" instead
+function defn(report) { return report.definition || { version: (report.genome || {}).version ?? 0, codec: (report.genome || {}).codec, tunables: (report.genome || {}).tunables }; }
 function kv(rows) { return `<table>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join("")}</table>`; }
 const reqText = (r) => `${esc(r.name)} v${esc(r.version)}${r.many ? '<span class="badge">many</span>' : ""}${r.optional ? '<span class="badge">optional</span>' : ""}`;
 function panelInstance(report, inst) {
@@ -292,7 +294,7 @@ function panelInstance(report, inst) {
   h += `<h3>requires</h3>${inst.requires.map((r) => `<div>${reqText(r)} → ${show(bound.get(r.name))}</div>`).join("") || "<i>nothing</i>"}`;
   const dependents = report.composition.bindings.filter((b) => (Array.isArray(b.to) ? b.to.includes(inst.name) : b.to === inst.name));
   if (dependents.length) h += `<h3>bound into</h3>${dependents.map((b) => `<div>${esc(b.instance)}.${esc(b.interface)}</div>`).join("")}`;
-  if (inst.tunables && inst.tunables.length) h += `<h3>tunables</h3><table><tr><th>name</th><th>default</th><th>range</th><th>now</th></tr>${inst.tunables.map((t) => `<tr><td>${esc(t.name)}<br><small>${esc(t.description || "")}</small></td><td>${esc(t.default)}</td><td>${esc(t.minimum)}–${esc(t.maximum)}</td><td>${esc(report.genome.tunables[`${t.env}.${t.name}`] ?? "—")}</td></tr>`).join("")}</table>`;
+  if (inst.tunables && inst.tunables.length) h += `<h3>tunables</h3><table><tr><th>name</th><th>default</th><th>range</th><th>now</th></tr>${inst.tunables.map((t) => `<tr><td>${esc(t.name)}<br><small>${esc(t.description || "")}</small></td><td>${esc(t.default)}</td><td>${esc(t.minimum)}–${esc(t.maximum)}</td><td>${esc((defn(report).tunables || {})[`${t.env}.${t.name}`] ?? "—")}</td></tr>`).join("")}</table>`;
   if (inst.actions && inst.actions.length) h += `<h3>actions (${esc(inst.actions.length)})</h3>` + inst.actions.map((a) => {
     const props = a.params && a.params.properties ? Object.keys(a.params.properties) : [];
     const req = new Set((a.params && a.params.required) || []);
@@ -313,10 +315,11 @@ function panelInterface(report, i) {
 function panelAbsent(name) { return `<h2>${esc(name)} <span class="kind" style="background:${color("other")}">absent</span></h2><p>Planned by the configuration, but its functor yielded nothing in this run (for example the world environments without a shared studio, or <code>claude_code</code> without the CLI).</p>`; }
 function panelService(name) { return `<h2>${esc(name)} <span class="kind" style="background:${color("service")}">service</span></h2><p>A service of the house outside any mind's composition: a constant in the functors' arguments, not a module (the shared world, the message relay, the owner's chat frontends, the heartbeat override).</p>`; }
 function panelOverview(report) {
-  const c = report.composition, g = report.genome;
+  const c = report.composition, d = defn(report);
   let h = `<h2>${esc(report.mind || state.mind)}</h2>` + kv([["instances", esc(c.instances.length)], ["bindings", esc(c.bindings.length)], ["absent", c.absent && c.absent.length ? c.absent.map(esc).join(", ") : "<i>none</i>"], ["services", c.services.length ? c.services.map(esc).join(", ") : "<i>none</i>"], ["functors", esc(report.catalog.length)]]);
-  h += `<h3>genome</h3>` + kv([["version", esc(g.version)], ["codec", esc(g.codec)], ["envs added", g.envs_added.map(esc).join(", ") || "<i>none</i>"], ["envs removed", g.envs_removed.map(esc).join(", ") || "<i>none</i>"], ["tunables", Object.keys(g.tunables).length ? Object.entries(g.tunables).map(([k, v]) => `<code>${esc(k)}</code>=${esc(v)}`).join(" ") : "<i>defaults</i>"], ["reason", esc(g.reason || "—")]]);
-  if (report.genomes) h += `<h3>versions</h3><p>${esc(report.genomes.length)} earlier versions in the report (diff not shown).</p>`;
+  const tun = d.tunables || {};
+  h += `<h3>definition</h3>` + kv([["version", esc(d.version) + (d.pending ? ` (v${esc(d.pending)} pending, from the next wake)` : "")], ["reason", esc(d.reason || "—")], ["tunables", Object.keys(tun).length ? Object.entries(tun).map(([k, v]) => `<code>${esc(k)}</code>=${esc(v)}`).join(" ") : "<i>defaults</i>"], ["fixed point", c.bindings.some((b) => b.interface === "mind") ? "<code>design(me)</code> is bound to the kernel's <code>mind</code> interface" : "<i>no design environment</i>"]]);
+  if (d.source) h += `<pre>${esc(d.source)}</pre>`;
   return h + `<p style="color:var(--muted)">Click a node for its signature.</p>`;
 }
 function renderPanel() {
@@ -334,7 +337,7 @@ function drawView() { if (state.view === "types") drawTypes(current()); else dra
 function render() {
   const report = current(); if (!report) return;
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.view === state.view));
-  $("meta").textContent = `${report.composition.instances.length} instances · ${report.catalog.length} functors · genome v${report.genome.version}`;
+  $("meta").textContent = `${report.composition.instances.length} instances · ${report.catalog.length} functors · design v${defn(report).version}`;
   drawView(); renderPanel();
 }
 $("svg").addEventListener("click", (e) => {

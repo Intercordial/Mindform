@@ -19,12 +19,15 @@ A functor's type is written like a function on signatures: `Social : (Identity) 
 `Harness : (Kernel, Organizer, Codec, Router, Env*) -> HARNESS`, where `X*` is a `many`
 requirement (all providers of `X`, possibly none). Functors are generative: every
 application makes a new instance, and sharing is reference — one member bound into
-several dependents. The mind is not a module but the **evaluator** of its composition:
-it builds the kernel, derives the instance table from its configuration and genome,
-applies the functors from the **catalog**, starts the members in dependency order and
-runs the wake loop over them. There are no higher-order functors and no sharing
-constraints; a functor's type is derived from its result class and never depends on
-the values of its arguments.
+several dependents. A mind is the fixed point of its **definition**, a program in the
+definition language ([definition.md](definition.md)), where functors are values: a def
+may take a functor (`Fn[A, B]`) and apply it, which makes the module language
+higher-order. The runtime is the **evaluator**: it builds the kernel, evaluates the
+definition to a plan (the instance table), applies the functors from the **catalog**,
+ties the knot (`design(me)` bound to the kernel's `mind` interface), starts the members
+in dependency order and runs the wake loop over them. There are no sharing
+constraints; a catalog functor's type is derived from its result class and never
+depends on the values of its arguments.
 
 Kernel members and the interfaces they provide and require (`env*`: all
 environments; every `Env` provides `env v1` by its base class):
@@ -77,9 +80,10 @@ The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
   in it passes the structural check.
 - **[S-5]** A mind is one composition: the kernel, organizer, codec, LLM
   backends, router, harness and the environments are members of the same
-  composition, and the wake loop is its evaluator. Everything a member gets
-  from the mind comes from its context or its bindings, and nothing else; the
-  design environment's power is the `kernel.design` interface.
+  composition, which is the fixed point of the mind's definition ([D-5]),
+  and the wake loop is its evaluator. Everything a member gets from the mind
+  comes from its context or its bindings, and nothing else; the design
+  environment's power is the `mind` interface, bound to `me`.
 - **[S-6]** A plan (instance name -> functor id, plus explicit bindings) can be
   checked statically from the catalog alone — name conflicts, missing,
   ambiguous and wrong-version requirements, and dependency cycles — without

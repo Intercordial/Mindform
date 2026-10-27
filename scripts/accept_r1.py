@@ -226,14 +226,26 @@ class Scenario:
         be = make_backend(MindConfig.load(self.home.config_path).route_backend("interactive", "accept"))
         return {"interactive": be, "background": be}
 
+    def read_policy(self) -> str:
+        """The operator's organizer policy: genome/operator.organizer.toml once the mind has been built (R2:
+        organizer.toml mirrors the policy of the design in effect), organizer.toml before."""
+        op = self.home.ontology.root / "genome" / "operator.organizer.toml"
+        return op.read_text(encoding="utf-8") if op.exists() else self.home.ontology.read("organizer.toml")
+
+    def write_policy(self, text: str) -> None:
+        op = self.home.ontology.root / "genome" / "operator.organizer.toml"
+        if op.exists():
+            op.write_text(text, encoding="utf-8")
+        (self.home.ontology.root / "organizer.toml").write_text(text, encoding="utf-8")  # in effect now (mirror)
+
     def set_session_policy(self, body: str) -> None:
-        """Replace the [session] table of organizer.toml (any change of the file reorganizes the next conversation)."""
-        text = self.home.ontology.read("organizer.toml")
+        """Replace the [session] table of the operator's policy (any change of it reorganizes the next conversation)."""
+        text = self.read_policy()
         if "[session]\n" in text:
             head, _, rest = text.partition("[session]\n")
             tail = rest.split("\n\n", 1)
             text = head + (tail[1] if len(tail) > 1 else "")
-        self.home.ontology.write("organizer.toml", text.rstrip("\n") + "\n\n[session]\n" + body)
+        self.write_policy(text.rstrip("\n") + "\n\n[session]\n" + body)
 
     def calls(self, wake_id: str) -> list[dict[str, Any]]:
         return [json.loads(x) for x in self.journal.llm_path.read_text(encoding="utf-8").splitlines() if wake_id in x]
@@ -265,14 +277,14 @@ class Scenario:
     # -- checks 1-9: one mind -----------------------------------------------------------------------------------
     async def main_mind(self) -> None:
         # the board has an open item, and the policy shows it through the board module's segment (check 8)
-        policy = self.home.ontology.read("organizer.toml")
+        policy = self.read_policy()
         policy = policy.replace(
             '[[segments]]\nkey = "mood"',
             '[[segments]]\nkey = "board"\ntier = "dynamic"\nsource = "module:board/open"\n'
             'title = "Open on the project board"\n\n[[segments]]\nkey = "mood"',
             1,
         )
-        self.home.ontology.write("organizer.toml", policy)
+        self.write_policy(policy)
         if not self.real:
             self.set_session_policy("idle_minutes = 1\n")  # 1 virtual minute = 2 s at 30x
         mic, bell, asker, fe = Mic(), Bell(), Asker(), QueueFrontend()
