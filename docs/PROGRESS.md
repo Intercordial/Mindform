@@ -19,6 +19,16 @@
   - 第 5 波：独立审查与修复，然后写报告。
 - 已知风险（设计第 19.4 节）：访客可以独占发言权、动作没有绑定 world、大批量建造会阻塞、资源包不随换手迁移。
 
+## 并行：R2 高阶函子与不动点，设计完成，语言核心已实现（2026-10-27，分支 `r2-fix`，worktree `.claude/worktrees/r2`）
+
+- 设计：`docs/design/R2.md`（第 13 节是独立设计审查的 17 条及处理）；决定：`docs/DECISIONS.md` 2026-10-27 的 R2 各条。
+- 已完成（W2）：`src/mindform/definition/`——语法子集与规范形式、类型（接口类型、交、`Fn`、`Mind` / `Self`、子类型）、
+  类型检查、符号求值到计划、上下界（严格 / 宽松）、版本存储与旧基因组迁移；`spec/definition.md` [D-1..5, 8, 10]；
+  `tests/test_definition.py`。
+- 等待：M7 第 3a/3b 波提交（Xirang-impl 完成后通知）；R1（`r1-m8`）合入 main（需要用户同意）。之后基于 main 做
+  W1（只留 meta）、W3（接入 Mind、内核 `mind v1`、design 环境重写）、W4（trial）、W5（验收、审查、报告），
+  在 M7 两波之间合入 main。
+
 ## 上一个状态：M8 模块系统，已交付并合并（2026-10-26）
 
 - 种子 `docs/SPEC-SEED/Module.md`，设计 `docs/design/M8.md`，报告 `docs/reports/M8.md`。
