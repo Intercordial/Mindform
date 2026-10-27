@@ -160,3 +160,8 @@
 - 选择：独立审查指出 `KernelProto` 远宽于"design 环境的权力"（world 只要事件流，却拿到可写的配置、本体、账本和基因组存储）。改为同一个 Kernel 成员提供三个接口：`kernel.events`（事件流；world 等表现层可选依赖）、`kernel.services`（时钟、本体、历史、日志、账本、只读配置；organizer 和 harness 用）、`kernel.design`（基因组读写、dry-run、planned_envs、tunable 边界、成员签名；design 环境只依赖这一个）。[S-5] 的措辞相应改为"design 环境的权力 = `kernel.design` 接口"。
 - 理由：接口就是权限声明；一个成员声明的 requires 应当恰好等于它用到的东西，可视化上也才诚实。
 - 改回：三个接口合并回一个 `kernel`，各成员的 `requires` 改名即可。
+
+## 2026-10-27 M11 模块工具与模块管理：范围
+- 选择：M8 的可视化页面改成一个分析工具（只读）：闭包模式（rests on / used by）、客户端静态检查（与参考实现在黄金集上逐字一致）、what-if 场景、组合与 genome 版本的 diff、接口视图、导出。视觉沿用 VisualProof 的语言；箭头堆叠用分层布局、`many` 总线、选中点亮其余退后来修。模块管理做到：清单（`module.toml`）、加载（内置 + entry points + `var/modules`，不得遮蔽）、五级检查、能力声明与运营者允许集（只声明与审阅，不强制）、签名分发（沿用 Xirang 的 canon 签名，用途 `module_package` / `module_index`）。进程外模块做一个最小的（JSON lines over stdio 的宿主，`library` 作示范；v1 无 requires、无 alarms、无隔离）。编号 M11（M9/M10 留给 Xirang）。设计：`docs/design/M11.md`。
+- 理由：模块边界本来就是消息形的，所以分发、沙箱化和外来代码的热插拔都落在"模块可以在进程外运行"上；工具与 `propose` 必须说同一种话，所以静态解析要有共享的黄金集。
+- 改回：工具是独立页面；加载器不加载任何来源时目录等于内置；`packages/library` 只是示范，进程内的 `library` 不变。

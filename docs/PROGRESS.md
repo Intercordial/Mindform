@@ -1,6 +1,12 @@
 # 进度
 
-## 当前：M7 Xirang，实现中（2026-10-26）
+## 当前：M11 模块工具与模块管理，实现中（2026-10-27，分支 `worktree-m11-modtool`）
+
+- 设计：`docs/design/M11.md`；决策：`docs/DECISIONS.md` 2026-10-27 "M11"。
+- 内容：分析工具（VisualProof 风格、闭包、what-if、diff、导出；TypeScript + Vite 单文件）；模块包清单、`Catalog.load`、五级检查、能力声明；签名分发（publish / install）；最小进程外模块宿主（`library` 示范）；报告 v2；规范 [S-9..14]。
+- 顺序：W1 后端 ∥ W2 工具 → W3 分发 + 宿主 → W4 规范、验收、审查、报告。
+
+## 上一个状态：M7 Xirang，实现中（2026-10-26）
 
 - 规范草案：`spec/draft/xirang.md`。标 (M7) 的条文是 M7 的范围；标 (M9)/(M10) 的是以后的设计（M8 是模块系统）。
 - 设计选择已和用户逐项确认，记录在 `docs/DECISIONS.md` 的 2026-10-26 "Xirang" 各条；讨论背景在 `docs/SPEC-SEED/Xirang.md`。
