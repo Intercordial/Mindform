@@ -9,8 +9,12 @@
   system perceptions (heartbeats, alarms) count against the global bound.
   Beyond the bound, perceptions are queued and a wake is scheduled for when
   the bound allows it again, so nothing is stranded.
-- **[M-3]** A mind processes one wake at a time. Perceptions arriving during a
-  wake are buffered (see [P-4], [P-5]) and handled by the next wake.
+- **[M-3]** A mind processes one activation at a time. Perceptions arriving
+  during an activation are buffered (see [P-4], [P-5]) and handled by the next
+  one. The exception is the owner on an interactive stream: then everything
+  buffered is delivered, between two steps, to a running conversation
+  activation (and becomes part of what caused it), or a background activation
+  ends after its current step ([M-8]).
 - **[M-4]** Every wake produces an episode record: the perceptions, the actions
   with their results, the inner monologue, usage and cost. The history source
   of the organizer reads these records.
@@ -25,4 +29,7 @@
   never) invites one small action of the mind's own — a step on its goals or
   projects, or something it enjoys in the world — and the others lean towards
   rest.
-
+- **[M-8]** A background activation yields to the owner: when the owner says
+  something on an interactive stream, it ends after its current step (without
+  an error; what it did so far is kept), and the conversation activation
+  starts right away.

@@ -16,7 +16,7 @@ import itertools
 import json
 import logging
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from enum import StrEnum
 from typing import Any
@@ -33,15 +33,22 @@ from mindform.harness import Harness, WakeOutcome
 from mindform.history import Episode, History
 from mindform.journal import Journal, dumps
 from mindform.kernel import KERNEL_FUNCTOR, DryRun, Kernel
-from mindform.llm.base import LLMBackend, Tier
+from mindform.llm.base import LLMBackend, Tier, UserTurn
 from mindform.llm.router import Router
 from mindform.module import Module, ModuleContext, check_name
 from mindform.ontology import MindHome
 from mindform.organizer import Organizer, WakeInput, parse_policy
 from mindform.perception import Perception, StreamSpec, Trust, new_id
 from mindform.rx import Buffer, Stream, make_buffer
+from mindform.session import Session
 
 log = logging.getLogger("mindform.mind")
+
+EPISODE_TEXT_CHARS = 2000  # per thought / text kept in an episode
+FLUSH_TEXT = (
+    "My context will be reorganized before my next wake; anything that lives only in this conversation should go "
+    "into my files now (notes, diary, goals). No need to speak."
+)
 
 
 class Decision(StrEnum):
@@ -164,6 +171,10 @@ class Inbox:
             self._triggers.add(seq)
         if wake:
             self.wake_event.set()
+
+    def has_trigger(self, pred: Callable[[Perception], bool]) -> bool:
+        """Whether a buffered perception that will cause a wake satisfies `pred`."""
+        return any(seq in self._triggers and pred(p) for buf in self.buffers.values() for seq, p in buf)
 
     def pending_count(self) -> int:
         return sum(len(b) for b in self.buffers.values())
@@ -861,15 +872,37 @@ class Mind:
         self._parked[str(decision)] += 1
         return True
 
-    def _requeue(self, batch: WakeInput) -> None:
-        """Put a batch back (front of the queue order is kept by arrival sequence) and retry with backoff."""
+    def _requeue(self, perceptions: list[Perception], causes: list[Perception]) -> None:
+        """Put perceptions back (keeping whether each one causes a wake) and retry with backoff."""
         self._failures += 1
-        causes = {id(p) for p in batch.causes}
-        for p in batch.perceptions:
+        cause_ids = {id(p) for p in causes}
+        for p in perceptions:
             if f"{p.source}.{p.stream}" in self.inbox.buffers:
-                self.inbox.put(p, wake=False, trigger=id(p) in causes)
+                self.inbox.put(p, wake=False, trigger=id(p) in cause_ids)
         if not self._stopping:
             self._wake_later(min(60.0 * 2 ** (self._failures - 1), 1800.0))
+
+    def _give_back(
+        self,
+        batch: WakeInput,
+        interruptions: list[tuple[int, WakeInput]],
+        steps: int,
+        everything: bool,
+        housekeeping: set[int],
+    ) -> bool:
+        """Requeue what an activation did not handle: everything when it failed before acting, else the
+        perceptions of interruptions that the model never saw (delivered after its last successful response).
+        Housekeeping perceptions (a flush's note) are never requeued. Returns whether anything was."""
+        if everything:
+            items, causes = batch.perceptions, batch.causes
+        else:
+            unseen = [more for seen_after, more in interruptions if steps <= seen_after]
+            items = [p for more in unseen for p in more.perceptions]
+            causes = [p for more in unseen for p in more.causes]
+        items = [p for p in items if id(p) not in housekeeping]
+        if items:
+            self._requeue(items, causes)
+        return bool(items)
 
     def _wake_later(self, delay: float) -> None:
         """A rate-limited perception still gets handled: wake once the limit allows."""
@@ -908,38 +941,99 @@ class Mind:
             except Exception:  # noqa: BLE001 - the loop must survive anything a wake does
                 log.exception("%s: wake %s failed", self.name, batch.wake_id)
 
+    def _is_owner_conversation(self, p: Perception) -> bool:
+        spec = self.streams.get(f"{p.source}.{p.stream}")
+        return spec is not None and spec.interactive and p.trust == Trust.OWNER
+
+    def _owner_waiting(self) -> bool:
+        """The owner said something on a conversation stream that has not reached an activation yet."""
+        return self.inbox.has_trigger(self._is_owner_conversation)
+
+    @property
+    def session(self) -> Session | None:
+        """The conversation session (kept by the organizer; None when there is none)."""
+        return self.organizer.session
+
+    def _interrupter(
+        self, batch: WakeInput, outcome: WakeOutcome, delivered: list[tuple[int, WakeInput]]
+    ) -> Callable[[], Awaitable[UserTurn | None]]:
+        """Between the steps of a conversation activation: when the owner said something meanwhile, everything
+        waiting in the inbox joins this activation (as a user turn after the step's tool results) instead of
+        waiting for the next one. Each delivery is recorded in `delivered` with the number of successful model
+        calls before it (the model has seen it once a later call succeeded)."""
+
+        async def interrupt() -> UserTurn | None:
+            if not self._owner_waiting():
+                return None
+            more = self.inbox.drain(batch.wake_id)
+            delivered.append((outcome.steps, more))
+            causes = list(batch.causes)  # before extending: `causes` may be `perceptions` itself
+            batch.perceptions.extend(more.perceptions)  # the running wake's provenance includes the new causes
+            batch.triggers = causes + more.causes
+            for total, extra in ((batch.coalesced, more.coalesced), (batch.dropped, more.dropped)):
+                for q, k in extra.items():
+                    total[q] = total.get(q, 0) + k
+            self.gate.owner_limiter.consume({"owner"})
+            self.journal.event("interrupt", wake_id=batch.wake_id, perceptions=[p.id for p in more.perceptions])
+            return UserTurn([self.organizer.interruption(more)])
+
+        return interrupt
+
     async def wake(self, batch: WakeInput) -> Episode:
-        """One wake: the gate's accounting, the harness over the composition, the episode, the listeners."""
+        """One activation for a drained batch; when it left the conversation too long, a flush activation follows
+        on the same session (its own episode) before the context is reorganized."""
+        ep, flush = await self._activate(batch)
+        if flush:
+            note = Perception(
+                "context", "reorganize", "reorganize", {"text": FLUSH_TEXT}, trust=Trust.SYSTEM, ts=self.clock.now()
+            )
+            await self._activate(WakeInput(new_id("w"), [note]), flush=True)
+        return ep
+
+    async def _activate(self, batch: WakeInput, *, flush: bool = False) -> tuple[Episode, bool]:
+        """One activation: the gate's accounting, the harness over the composition, what goes back to the inbox,
+        the episode, the listeners. Returns the episode and whether a flush activation should follow."""
         self.busy = True
         self.current_batch = batch
         self._set_status("thinking")
         started = self.clock.now()
-        if any(p.trust == Trust.OWNER for p in batch.perceptions):
-            self.gate.owner_limiter.consume({"owner"})  # owner conversations don't use up the shared bounds
-        else:
-            self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
+        if not flush:  # (a flush is the mind's own housekeeping: no rate limit applies)
+            if any(p.trust == Trust.OWNER for p in batch.perceptions):
+                self.gate.owner_limiter.consume({"owner"})  # owner conversations don't use up the shared bounds
+            else:
+                self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
         outcome = WakeOutcome()
         error: str | None = None
-        requeue = False
+        failed_before_acting = False
+        interruptions: list[tuple[int, WakeInput]] = []
+        housekeeping = {id(p) for p in batch.perceptions} if flush else set()  # a flush's note is never requeued
         try:
-            outcome = await self.harness.wake(batch, out=outcome)
+            route = "interactive" if flush else self.harness.route(batch)
+            outcome = await self.harness.wake(
+                batch,
+                out=outcome,
+                route=route,
+                interrupt=self._interrupter(batch, outcome, interruptions),
+                should_yield=self._owner_waiting,
+                flush=flush,
+            )
             if outcome.budget_exceeded:
                 self.paused_reason = outcome.error
                 log.error("%s: %s", self.name, outcome.error)
             # nothing was done (e.g. the provider was down): give the perceptions back and try again later
             # (also on budget exhaustion: the perceptions wait in the inbox while the mind is paused)
-            requeue = bool(outcome.error) and not outcome.actions
+            failed_before_acting = bool(outcome.error) and not outcome.actions
         except asyncio.CancelledError:
             error = "interrupted (the mind was stopped during this wake)"
-            requeue = not outcome.actions
+            failed_before_acting = not outcome.actions
             raise
         except Exception as exc:  # noqa: BLE001 - recorded in the episode, the mind keeps running
             log.exception("%s: wake %s crashed", self.name, batch.wake_id)
             error = f"internal error: {type(exc).__name__}: {exc}"
-            requeue = not outcome.actions
+            failed_before_acting = not outcome.actions
         finally:
-            if requeue:
-                self._requeue(batch)
+            # what the model never got to handle goes back to the inbox (interruptions it did not see included)
+            requeue = self._give_back(batch, interruptions, outcome.steps, failed_before_acting, housekeeping)
             ep = Episode(
                 wake_id=batch.wake_id,
                 started=started,
@@ -948,13 +1042,18 @@ class Mind:
                 model=outcome.model,
                 perceptions=[p.to_json() for p in batch.perceptions],
                 actions=outcome.actions,
-                thoughts=outcome.thoughts,
+                thoughts=[t[:EPISODE_TEXT_CHARS] for t in outcome.thoughts],
                 usage=outcome.usage.to_json(),
                 cost_usd=outcome.cost_usd,
                 steps=outcome.steps,
                 error=_describe_error(error or outcome.error, requeue),
                 coalesced=batch.coalesced,
                 dropped=batch.dropped,
+                texts=[t[:EPISODE_TEXT_CHARS] for t in outcome.texts],
+                session=outcome.session,
+                reorganized=outcome.reorganized,
+                yielded=outcome.yielded,
+                interrupts=outcome.interrupts,
             )
             if not requeue:
                 self._failures = 0
@@ -966,6 +1065,8 @@ class Mind:
                 steps=ep.steps,
                 cost_usd=ep.cost_usd,
                 error=ep.error,
+                yielded=ep.yielded,
+                interrupts=ep.interrupts,
                 duration_s=round(ep.ended - ep.started, 3),
             )
             self.busy = False
@@ -976,4 +1077,5 @@ class Mind:
                 fn(ep)
             except Exception:  # noqa: BLE001
                 log.exception("wake listener failed")
-        return ep
+        flush_next = outcome.flush_next and error is None and not self._stopping and not self.paused_reason
+        return ep, flush_next

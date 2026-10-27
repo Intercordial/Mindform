@@ -34,6 +34,30 @@
 - 种子 `docs/SPEC-SEED/Module.md`，设计 `docs/design/M8.md`，报告 `docs/reports/M8.md`。
 - 真实验收 ALL PASS（$0.0463）。
 
+## 并行：R1 运行时，已移植到 M8（分支 `r1-m8`，worktree `.claude/worktrees/r1`），待合并
+
+- 设计：`docs/design/R1.md`（移植结果见 §12.1）；报告：`docs/reports/R1.md`；决定：`docs/DECISIONS.md` 2026-10-26/27 的 R1 各条。
+- `r1-m8` = M8 分支（含 main 的 M7 第 1 波）+ R1。合入顺序：先合 M8（快进），再合 `r1-m8`；也可以直接合 `r1-m8`，它已经包含 M8。
+- 内容：
+  - 对话会话（跨唤醒复用上下文，按策略重组，长度触发前 flush）；
+  - 可打断的激活与后台让出；
+  - 用保护条件代替步数上限；
+  - 思维即独白；
+  - 内核提供 `context@1`；
+  - 模块上下文段（`module:<m>/<s>`）；
+  - 免提注意力与打断（假设戴耳机）。
+- 验收：`scripts/accept_r1.py`，fake 10/10；真实结果见报告。
+- **与 M7 第 3 波的配合：**
+  - `world.py` 里的注意力和打断要搬进 `gateway.py`，见 R1.md §8.4。要搬的东西：
+    - `Attention` 的构造；
+    - `_dispatch_utterance(text, hands_free)`；
+    - `user_say(..., to=...)`；
+    - `barge_in(agent)` 和 `_on_air`；
+    - 只在 say 广播之后登记可打断的那句话；
+    - `World.addressed(..., strict=...)`。
+  - `XirangEnv` 如果想在换地块后让对话重新组织，可选依赖 `context@1`（`NEEDS_CONTEXT` + `ask_reorganize`）。
+- 需要主人做的：按 R1.md §9 更新宪章的措辞（宪章由主人手写）。
+
 ## 上一个状态：M6 完成（2026-10-26），已交付
 
 - M0–M5：2026-10-25 交付，报告在 `docs/reports/`，总结在 `docs/reports/FINAL.md`。

@@ -70,7 +70,28 @@ class ToolResultsTurn:
     results: list[ToolResult]
 
 
-Turn = AssistantTurn | ToolResultsTurn
+@dataclass
+class UserTurn:
+    """New user content in a session (a later activation's context) or mid-activation (an interruption).
+
+    Rendered as the text/image blocks of one user message; right after a ToolResultsTurn (or another user content)
+    it joins that message, after the tool_result blocks, never inside them."""
+
+    segments: list[Segment]  # dynamic-tier segments; images allowed
+
+
+@dataclass
+class EffortTurn:
+    """Change effort from the next user turn on without touching the cached prefix.
+
+    Anthropic: an effort-only system message {"role": "system", "content": [], "output_config": {"effort": ...}}
+    with the beta header mid-conversation-output-config-2026-07-01 (Opus 5.5 / Opus 5 / Sonnet 5.5 / Haiku 5.5 /
+    Fable 5.1, thinking on). Backends or models without support drop it (logged)."""
+
+    effort: str
+
+
+Turn = AssistantTurn | ToolResultsTurn | UserTurn | EffortTurn
 
 
 @dataclass
@@ -87,6 +108,28 @@ class LLMRequest:
     turns: list[Turn]
     tools: list[ToolSpec]
     params: LLMParams = field(default_factory=LLMParams)
+    anchor: int | None = None  # session mode: index in `turns` where the current activation begins
+    moving_ttl: str = "5m"  # TTL of the moving breakpoint ("1h" in session mode)
+
+    @property
+    def current_turns(self) -> list[Turn]:
+        """The turns of the current activation (after `anchor`; all of them outside a session)."""
+        return self.turns[self.anchor or 0 :]
+
+    @property
+    def first_step(self) -> bool:
+        """True for the first model call of an activation: nothing but its opening EffortTurn/UserTurn so far."""
+        return all(isinstance(t, UserTurn | EffortTurn) for t in self.current_turns)
+
+    def latest(self, key: str) -> Segment | None:
+        """The newest segment with this key: from the last UserTurn that has it, else from `segments`.
+        (Fake policies use this to find e.g. the current perceptions in both modes.)"""
+        for turn in reversed(self.turns):
+            if isinstance(turn, UserTurn):
+                for seg in reversed(turn.segments):
+                    if seg.key == key:
+                        return seg
+        return next((s for s in reversed(self.segments) if s.key == key), None)
 
 
 @dataclass

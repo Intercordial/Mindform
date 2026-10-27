@@ -36,9 +36,9 @@ CHECK = "你现在还记得歌单里第一首是什么吗？不用读文件，�
 
 
 def fake(req: LLMRequest) -> FakeReply:
-    if req.turns:
+    if not req.first_step:
         return FakeReply()
-    text = req.segments[-1].content
+    text = req.latest("perceptions").content
     if "organizer" in text:
         return FakeReply(calls=[
             ("self__write", {"path": "self/songs.md", "content": "# 我的歌单\n\n1. 小星星\n2. 世界第一的公主殿下\n"}),

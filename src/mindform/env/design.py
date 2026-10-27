@@ -29,6 +29,7 @@ from typing import Any
 
 from mindform.env.base import ActionError, ActionSpec, Env, Requirement, schema
 from mindform.env.compose import CompositionError
+from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
 from mindform.genome import CODECS, PINNED, Genome, GenomeError
 from mindform.kernel import KernelDesign
 from mindform.module import Module
@@ -51,7 +52,7 @@ class Proposal:
 
 class DesignEnv(Env):
     name = "design"
-    requires = (Requirement("kernel.design", 1),)
+    requires = (Requirement("kernel.design", 1), NEEDS_CONTEXT)  # context@1: a new design starts a fresh context
 
     def __init__(self) -> None:
         super().__init__()
@@ -265,6 +266,7 @@ class DesignEnv(Env):
         self._rate_limit()
         self._dry_run(prop.genome, prop.organizer)  # the world may have changed since the proposal
         saved = self.kernel.adopt_genome(prop.genome, prop.organizer)
+        ask_reorganize(self, f"design version {saved.version}")
         self._commits.append(time.time())
         self.proposals.clear()
         return f"committed as design version {saved.version}; it takes effect when you next wake"
@@ -286,6 +288,7 @@ class DesignEnv(Env):
         reason = str(args.get("reason") or "").strip()[:300] or f"rollback to v{old.version}"
         self._dry_run(old, organizer)
         saved = k.adopt_genome(replace(old, reason=reason), organizer)
+        ask_reorganize(self, f"design version {saved.version}")
         self._commits.append(time.time())
         self.proposals.clear()
         return f"design version {saved.version} = version {old.version}; it takes effect when you next wake"

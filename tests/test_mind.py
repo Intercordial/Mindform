@@ -15,9 +15,9 @@ from mindform.perception import Perception, Trust
 
 def reply_policy(req):
     """Say what the perceptions contained, once per wake."""
-    if req.turns:
+    if not req.first_step:
         return FakeReply()
-    text = req.segments[-1].content
+    text = req.latest("perceptions").content
     msgs = [line.split("«", 1)[1].rsplit("»", 1)[0] for line in text.splitlines() if "user.message" in line]
     if msgs:
         return FakeReply(calls=[("user__say", {"text": "收到: " + " | ".join(msgs)})])
@@ -74,7 +74,7 @@ async def test_owner_message_wakes_and_reply_goes_to_frontend(home, journal, led
 
 @pytest.mark.spec("P-5")
 @pytest.mark.spec("M-3")
-async def test_messages_during_a_wake_merge_into_one_next_wake(home, journal, ledger):
+async def test_owner_messages_during_a_conversation_join_it_between_steps(home, journal, ledger):
     mind, fe, be = make(home, journal, ledger, slow=0.3)
     await mind.start()
     try:
@@ -83,12 +83,33 @@ async def test_messages_during_a_wake_merge_into_one_next_wake(home, journal, le
         await wait_for(lambda: mind.busy)
         for i in range(5):
             fe.send(f"m{i}")
+        await wait_for(lambda: mind.wakes == 1 and not mind.busy, timeout=10)
+        await asyncio.sleep(0.5)
+        assert mind.wakes == 1  # no extra wake: the burst joined the running conversation, in order
+        ep = mind.history.recent(1)[0]
+        assert [p["payload"]["text"] for p in ep["perceptions"]] == ["first"] + [f"m{i}" for i in range(5)]
+        assert ep["interrupts"] == 1
+    finally:
+        await mind.stop()
+
+
+@pytest.mark.spec("P-5")
+@pytest.mark.spec("M-3")
+async def test_other_perceptions_during_a_wake_wait_for_one_next_wake(home, journal, ledger):
+    mind, fe, be = make(home, journal, ledger, slow=0.3)
+    await mind.start()
+    try:
+        await wait_for(lambda: fe._on_message is not None)
+        fe.send("first")
+        await wait_for(lambda: mind.busy)
+        for i in range(5):  # a partner, not the owner: buffered while the mind is busy
+            mind.perceive(Perception("user", "message", "m", {"text": f"k{i}", "sender": "yui"}, trust=Trust.KNOWN))
         await wait_for(lambda: mind.wakes == 2, timeout=10)
         await asyncio.sleep(0.5)
         assert mind.wakes == 2  # exactly one extra wake for the burst
-        second = mind.history.recent(1)[0]
-        texts = [p["payload"]["text"] for p in second["perceptions"]]
-        assert texts == [f"m{i}" for i in range(5)]
+        first, second = mind.history.all()
+        assert first["interrupts"] == 0 and second["route"] == "background"
+        assert [p["payload"]["text"] for p in second["perceptions"]] == [f"k{i}" for i in range(5)]
     finally:
         await mind.stop()
 
@@ -139,8 +160,8 @@ async def test_heartbeat_wakes_and_coalesces(home, journal, ledger):
     seen = []
 
     def policy(req):
-        if not req.turns:
-            seen.append(req.segments[-1].content)
+        if req.first_step:
+            seen.append(req.latest("perceptions").content)
         return FakeReply()
 
     # 60x clock, 30 s heartbeat -> a beat every 0.5 s real time; a slow backend makes beats pile up
@@ -162,9 +183,9 @@ async def test_alarm_set_by_the_mind_fires_later(home, journal, ledger):
     state = {"set": False}
 
     def policy(req):
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        text = req.segments[-1].content
+        text = req.latest("perceptions").content
         if "user.message" in text and not state["set"]:
             state["set"] = True
             return FakeReply(calls=[("time__set_alarm", {"delay_seconds": 120, "at": "", "note": "喝水"})])

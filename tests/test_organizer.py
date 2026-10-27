@@ -15,10 +15,10 @@ def _org(home):
     clock = Clock()
     env = compose(TimeEnv(heartbeat_seconds=600), UserEnv("Tester", "测试体"), SelfEnv(home.ontology))
     # observe() needs a context for time; give modules a minimal one
-    from mindform.env.base import EnvContext
+    from mindform.env.base import ModuleContext
 
     for m in env.modules:
-        m.ctx = EnvContext(mind="t", emit=lambda p: None, clock=clock, state_dir=home.state_dir)
+        m.ctx = ModuleContext(mind="t", emit=lambda p: None, clock=clock, state_dir=home.state_dir)
     m = env.get("time")
     m._started_at = clock.now()
     return Organizer(home.ontology, env, History(home.history_dir), clock)
@@ -35,6 +35,27 @@ def test_default_policy_is_valid():
     pol = default_policy()
     assert pol.segments[0].source == "asset:constitution"
     assert not pol.warnings
+    assert {"module:instructions", "module:observe"} <= {sp.source for sp in pol.segments}
+
+
+def test_legacy_env_sources_are_aliases_of_the_module_sources(home):
+    """`env:instructions` / `env:observe` (from when modules were called environments) still parse, as the
+    canonical `module:*` sources, so the tier rules and the rendered context are the same."""
+    legacy = (
+        '[[segments]]\nkey="m"\ntier="stable"\nsource="env:instructions"\n'
+        '[[segments]]\nkey="s"\ntier="dynamic"\nsource="env:observe"\n'
+        '[[segments]]\nkey="p"\ntier="dynamic"\nsource="wake:perceptions"\n'
+    )
+    pol = parse_policy(legacy)
+    assert [sp.source for sp in pol.segments[1:3]] == ["module:instructions", "module:observe"]
+    with pytest.raises(PolicyError, match="module:observe"):  # still dynamic-only under its old name
+        parse_policy('[[segments]]\nkey="x"\ntier="semi"\nsource="env:observe"\n' + legacy)
+    org = _org(home)
+    wake = WakeInput("w", [_msg("hi")])
+    old = [(s.key, s.content) for s in org.organize(wake, pol)]
+    new = [(s.key, s.content) for s in org.organize(wake, parse_policy(legacy.replace('"env:', '"module:')))]
+    assert old == new
+    assert any("## time" in content for key, content in old if key == "m")
 
 
 @pytest.mark.spec("O-2")

@@ -496,7 +496,7 @@ async def test_a_full_wake_in_meta_mode_with_the_fake_backend(journal):
         codec=codec,
         env=env,
     )
-    assert out.error is None and out.steps == 3 and out.thoughts == ["let me greet", "done"]
+    assert out.error is None and out.steps == 3 and out.texts == ["let me greet", "done"]
     assert w.log == [("say", {"text": "hello"}), ("move_to", {"zone": "sofa"})]
     assert n.log == [{"title": "greeted", "tags": ["log"]}]
     assert [a.name for a in out.actions] == ["world.say", "notes.add", "world.move_to"]

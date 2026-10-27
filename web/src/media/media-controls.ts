@@ -3,7 +3,7 @@ import type { TranscriptEntry } from '../world/world-view';
 import { ICONS } from './icons';
 import { SpeechPlayer } from './speech-player';
 import { CaptureCancelled, cancelOneShotCaptures, captureOnce, visionSupport, Watcher } from './vision';
-import { VoiceInput, type VoiceState } from './voice-input';
+import { VoiceInput, type VoiceMode, type VoiceState } from './voice-input';
 import './media.css';
 
 /** What the live caption under/over the input shows. */
@@ -41,8 +41,10 @@ const GLANCE_COOLDOWN_MS = 3200;
 const WATCH_CONFIRM_MS = 5000;
 /** Observation survives a short disconnection (paused); after this the source is released. */
 const WATCH_DISCONNECT_GRACE_MS = 15_000;
-/** Hands-free: drop phrases that overlapped her own voice by this margin (speaker echo). */
+/** Hands-free without headphones: drop phrases that overlapped her own voice by this margin (speaker echo). */
 const ECHO_MARGIN_MS = 800;
+/** localStorage: 'off' when the owner listens on speakers (default: headphones, so no echo and barge-in works). */
+const HEADPHONES_KEY = 'mf.headphones';
 
 /**
  * Microphone (push-to-talk and hands-free), speech audio toggle, "让她看看"
@@ -79,9 +81,14 @@ export class MediaControls {
   private chainLen = 0;
   /** Bumped on every connect and disconnect: queued lines only go out on the connection they were said on. */
   private connEpoch = 0;
+  private headphonesOn = true;
 
   constructor(private readonly opts: MediaControlsOptions) {
     const pet = opts.variant === 'pet';
+    // `?headphones=0|1` sets and remembers the setting
+    const hp = new URLSearchParams(location.search).get('headphones');
+    if (hp === '0' || hp === '1') store(HEADPHONES_KEY, hp === '1' ? 'on' : 'off');
+    this.headphonesOn = load(HEADPHONES_KEY) !== 'off';
     const label = (text: string) => (pet ? '' : `<span class="mf-tool-label">${text}</span>`);
     this.micButton = document.createElement('button');
     this.micButton.type = 'button';
@@ -132,6 +139,7 @@ export class MediaControls {
       onState: (s) => this.renderVoice(s),
       onInterim: (text) => this.caption(text ? { kind: 'interim', text } : this.voice.active ? { kind: 'listening', text: '' } : null),
       onFinal: (text, info) => this.sendVoice(text, info),
+      onSpeechStart: (mode) => this.bargeIn(mode),
       onError: (msg) => this.flash({ kind: 'error', text: msg }, 4000),
       onConfig: (enabled) => {
         this.micButton.hidden = !enabled;
@@ -180,6 +188,21 @@ export class MediaControls {
       if (document.visibilityState === 'hidden') this.cancelCaptures('页面被隐藏，持续观察已停止');
     });
     window.addEventListener('pagehide', () => this.cancelCaptures('持续观察已关闭'));
+  }
+
+  /** The owner wears headphones (default): hands-free hears no echo of her, and talking over her interrupts her. */
+  get headphones(): boolean {
+    return this.headphonesOn;
+  }
+
+  set headphones(on: boolean) {
+    this.headphonesOn = on;
+    store(HEADPHONES_KEY, on ? 'on' : 'off');
+  }
+
+  /** Server `speech_cut`: the owner talked over this character (from any viewer); stop its speech here too. */
+  speechCut(agent: string): void {
+    this.player.stop(agent);
   }
 
   /** Fetch the voice config; restore a remembered audio choice where autoplay is allowed. */
@@ -299,13 +322,23 @@ export class MediaControls {
     }
   }
 
-  private sendVoice(text: string, info: { offsetMs: number; startedAt: number; lang: string }): void {
-    if (this.voice.handsFreeOn && this.player.playedSince(info.startedAt - ECHO_MARGIN_MS)) {
+  /** Hands-free with headphones: the owner starting to talk over her speech cuts it off, here and everywhere. */
+  private bargeIn(mode: VoiceMode): void {
+    if (mode !== 'handsfree' || !this.headphonesOn) return;
+    // only the characters playing here: the server cuts the same ones for every viewer
+    for (const agent of this.player.speakingAgents) {
+      this.player.stop(agent);
+      this.opts.send({ type: 'barge_in', agent });
+    }
+  }
+
+  private sendVoice(text: string, info: { offsetMs: number; startedAt: number; lang: string; mode: VoiceMode }): void {
+    if (info.mode === 'handsfree' && !this.headphonesOn && this.player.playedSince(info.startedAt - ECHO_MARGIN_MS)) {
       // probably her own voice from the speakers
       this.flash({ kind: 'error', text: '她说话时听到的声音没有发送' }, 2500);
       return;
     }
-    const msg = { type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs } as const;
+    const msg = { type: 'voice', text, final: true, lang: info.lang, offset_ms: info.offsetMs, mode: info.mode } as const;
     const unsent = () => this.flash({ kind: 'error', text: '连接断开了，这句话没有发出去' }, 3500);
     const ok = this.say(() => this.opts.send(msg), unsent);
     this.flash(ok ? { kind: 'sent', text } : { kind: 'error', text: '还没连上房间，这句话没有发出去' }, 2500);

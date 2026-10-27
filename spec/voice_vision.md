@@ -3,9 +3,9 @@
 - **[V-1]** Speech from the owner's microphone is recognized outside the mind
   and merged into utterances by pauses (a quiet window with a maximum wait)
   before it becomes a perception: one wake per thing said, not per recognized
-  fragment. An utterance wakes the addressed mind (or the host) on the
-  interactive `voice.utterance` stream; without a voice module it still
-  reaches the room as owner speech.
+  fragment. An utterance wakes the mind it is for ([V-5]) on the interactive
+  `voice.utterance` stream; without a voice module it still reaches the room
+  as owner speech.
 - **[V-2]** Vision comes from two separate modules: `glance` (a frame the owner
   chose to show, waking) and `watch` (continuous observation the owner turned
   on, latest frame only, never waking, stopped when the last viewer leaves).
@@ -18,4 +18,33 @@
   expression). It is rendered with a matching speaking style when the mind's
   voice has one, and otherwise suggested with speaking rate and pitch; every
   value placed in the synthesis markup is escaped.
-
+- **[V-5]** Attention decides whom an utterance is for. The minds named in it
+  get it; otherwise the mind engaged in a conversation with the owner, if any;
+  otherwise, with push-to-talk, the host mind, and in hands-free mode (the
+  microphone always on) nobody. A mind becomes engaged when the owner
+  addresses it, by voice or typed (typed speech that names nobody goes to the
+  host and engages it), and addressing others ends it; the engagement lasts a
+  window (75 s by default) after the owner last addressed it or it last
+  spoke; an unnamed follow-up it receives does not extend it. Speech that is
+  for nobody reaches every mind as overheard and wakes none. An utterance is
+  hands-free only if all of its segments were. Names written in Latin letters
+  count as whole words only. In hands-free speech a name other than the full
+  display name counts only where it calls someone (at the start of the speech
+  or after a pause, followed by a pause, the end or "you"; or followed by a
+  comma and more words, if it is longer than one character and not a
+  possessed noun), so words that merely contain a name ("未来几天", "门铃")
+  wake nobody; push-to-talk, typed and mind-to-mind speech match names
+  anywhere.
+- **[V-6]** Barge-in: in hands-free mode with headphones (so what the
+  microphone hears is not her voice from the speakers), the owner starting to
+  talk while speech audio plays stops the characters playing there and tells
+  the server which. The server cuts that character's last line if its floor
+  window (with a slack of 2 s for the viewer playing behind the server) still
+  contains the present, or, if the viewer named none, the line whose floor
+  window contains the present: every viewer is told to stop that mind's
+  speech audio, never before the line itself reached it, the rest of its
+  floor is released (a line of another mind already queued behind it keeps
+  its turn; a line of the same mind that was waiting is not said, and the
+  mind is told so), and the next owner speech that reaches that mind within
+  two minutes carries a one-shot note for the mind that it was interrupted
+  while saying that (clipped) line and may not have been heard to the end.

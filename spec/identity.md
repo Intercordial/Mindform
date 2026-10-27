@@ -6,8 +6,8 @@ mind's inside: it is held by a **Signer** that only hands out capabilities.
 ```
 Signer       = { public_key, handle(caller) -> SignerHandle }
 SignerHandle = { public_key, sign(data, purpose), seal(recipient, plaintext), open(sender, ciphertext) }
-Identity : (Signer) -> ENV          -- the identity environment
-Social   : (Identity) -> ENV        -- the communication environment depends on it
+Identity : (Signer) -> MODULE       -- the identity module
+Social   : (Identity) -> MODULE     -- the communication module depends on it
 ```
 
 - **[I-1]** The private key is generated inside the mind at birth and stored

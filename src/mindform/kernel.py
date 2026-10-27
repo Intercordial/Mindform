@@ -3,7 +3,7 @@
 The mind is the evaluator of a composition (kernel ⊕ organizer ⊕ codec ⊕ llm… ⊕
 router ⊕ harness ⊕ env…). The kernel is the one member the mind constructs
 itself, and it is what the other members may know of the mind. It provides
-three interfaces, each the power one kind of member needs and nothing more:
+four interfaces, each the power one kind of member needs and nothing more:
 
 - `kernel.events v1` (`KernelEvents`): the mind's status / thought / action
   events, for presentation layers that mirror them (the world's body);
@@ -14,6 +14,9 @@ three interfaces, each the power one kind of member needs and nothing more:
   (plan, bounds, adopt, dry-run, the stored versions), the members and a
   read-only view of the operator's environment lists — exactly the power of
   the design environment ([G-1], [S-5]).
+- `context v1` (`ContextService`, env/context.py): ask for a reorganization of
+  the context and read the current conversation session (R1); any module may
+  require it, which is why the kernel (which requires nothing) provides it.
 
 Nothing else of the mind is reachable from a member: no mutable config, no
 file writes outside the genome store, no other member.
@@ -27,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from mindform.budget import Ledger
 from mindform.catalog import Functor
 from mindform.clock import Clock
+from mindform.env.context import CONTEXT
 from mindform.genome import Genome, Tunable
 from mindform.history import History
 from mindform.journal import Journal
@@ -111,16 +115,23 @@ KERNEL_INTERFACES = (KERNEL_DESIGN, KERNEL_EVENTS, KERNEL_SERVICES)
 
 
 class Kernel(Module):
-    """The mind's core as a member: a facade over the mind, exposing exactly the three kernel interfaces."""
+    """The mind's core as a member: a facade over the mind, exposing exactly the four kernel interfaces."""
 
     kind = "kernel"
     name = "kernel"
-    provides = KERNEL_INTERFACES
+    provides = (*KERNEL_INTERFACES, CONTEXT)  # context@1: what any module may ask of the context organizer
 
     def __init__(self, mind: Mind) -> None:
         super().__init__()
         self._mind = mind
         self.events: Stream[dict[str, Any]] = Stream()
+
+    # ---- context@1 (the organizer keeps the conversation session; R1) ---------------------
+    def request_reorganize(self, reason: str) -> None:
+        self._mind.organizer.request_reorganize(reason)
+
+    def session_info(self) -> dict[str, Any] | None:
+        return self._mind.organizer.session_info()
 
     # ---- kernel.services -------------------------------------------------------------
     @property
