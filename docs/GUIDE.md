@@ -408,19 +408,35 @@ rm -rf var/xirang
   - `llm.params` 等参数也会在下次醒来时生效；换模型后端需要重启。
   - 息壤环境叫 `xirang`，它需要 `identity`。旧配置里写的 `world` 会在加载时自动当作 `xirang`，`[world]` 一节当作 `[xirang]` 的后备，文件本身不改。
   - `[xirang]` 一节可以设 `aliases`（别名，用于点名）、`avatar`（例如 `char/sora`）、`home`（例如 `"0,0"`）和 `zone`（启动时站的位置）。
-- **让她自己改（design 环境）**：
-  - 她能改的只有这些：
-    - 从你允许的 `[envs] available` 里加环境；
-    - 去掉非核心环境；
-    - 调有上下界的参数（例如心跳间隔 300 到 3600 秒）；
-    - 换动作编码方式；
-    - 改组织器。
-  - 流程：先提议，系统做类型检查和干跑，报告上下文大小、工具数和缓存影响；她提交后，从下一次醒来时生效。
-  - 每个版本都存在 `ontology/genome/`，可以随时回滚。应用失败会自动回滚。
-  - time、user、self、design 是核心，去不掉，所以"改造自己的能力"始终保留。
-  - 只有你在场、或者她自己主动的时候才能提交；伙伴的消息不能让她改造自己。
-- **动作编码**：`mind.toml` 的 `[llm] tools = "meta"` 换成 deep embedding 编码：只给模型一个 `call` 工具，动作写成 `env.action(...)` 代码，由我们解析并做类型检查。默认是 `native`，每个动作一个原生工具。
-  - 实测（Sonnet，10 个任务）：两种都 10/10 完成；meta 便宜约 18%，快约 20%。
+- **让她自己改（design 环境）**：她的设计是一段小程序，叫她的**定义**。她就是这段定义的不动点。
+  - 定义是 Python 的一个小子集，只解析、从不执行，最后一个函数是 `def mind(me: Self) -> Mind`。`me` 是她自己；`operator(me)` 是你在 `mind.toml` 里给她的设计。最初的定义就是：
+
+    ```python
+    def mind(me: Self) -> Mind:
+        return operator(me)
+    ```
+
+  - 常见的改法是在你的设计上做函数式更新，例如加书架、调心跳、换组织器策略：
+
+    ```python
+    def mind(me: Self) -> Mind:
+        return extend(operator(me), add=[library()], tune={"time.active_every": 2})
+    ```
+
+  - 她也可以自己写函数，函数可以接受另一个函子作参数（高阶），例如用同一个函子造两个实例。类型错误会精确到行和列。
+  - 她能改的范围（你在 `mind.toml` 里定上下界）：
+    - 环境：只能用 `[envs] enabled` 和 `available` 里列出的；每个函子默认最多一个实例，`[definition.instances] library = 2` 可以放宽；
+    - 参数：只有函子声明为可设的参数，在上下界内（例如心跳 300 到 3600 秒）；其他参数（例如电脑的联网设置）由你固定；
+    - 模型：每个路由只能用 `[llm.allowed]` 白名单里的模型，默认就是现在配置的那个，所以不会因此多花钱；
+    - 花费：每次醒来的花费上限和 effort、max_tokens 只能调低；
+    - 组织器策略：只能经 design 改。`ontology/organizer.toml` 现在是只读的镜像，显示正在生效的策略。
+    - 宪章、信任闸门、预算、密钥、沙箱策略和动作编码（meta）都在定义之外，她改不了。time、user、self、design 去不掉，所以"改造自己的能力"始终保留。
+  - 流程：`design.show` 看自己的定义和能改什么 → `design.propose` 提议（整段新定义，或者 `add` / `remove` / `tune` / `bind` 这样的简便写法），系统检查并干跑，返回规范化后的新定义 → 可选 `design.trial` 试运行 → `design.commit` 提交，从下一次醒来时生效 → 随时可以 `design.rollback`。
+  - **试运行**：把新定义和现在的设计放在一个隔离的副本里，对同样几个情境（你打招呼、空闲心跳、伙伴来信）各跑一步，并排给她看。副本里的动作只做类型检查、不执行，什么也不会说出去、不写日记，花费记入预算。demo profile 下一次约 $0.01，每天最多 6 次。
+  - 每个版本都存在 `ontology/genome/`（`v<n>.mf` 是程序）。看她现在的定义和历史：`uv run mindform design sora`。应用失败会自动回滚；你后来收紧了上下界，存储的定义里用不上的部分会跳过并告诉她，版本本身不变。
+  - 只有你在场、或者她自己主动的时候才能提交、回滚和试运行；伙伴的消息不能让她改造自己。每天最多提交 12 次。
+  - 你自己的组织器策略在 `ontology/genome/operator.organizer.toml`：没有自己写策略的定义用它。
+- **动作编码**：只有 meta 一种：模型只有一个 `call` 工具，动作写成 `env.action(...)` 代码，由我们解析并做类型检查。旧配置里的 `[llm] tools = "native"` 会被忽略，并在日志里记一条警告。
 
 ## 15. Claude Code 外包（用你的订阅）
 
@@ -443,6 +459,7 @@ uv run mindform modules sora             # 她由哪些模块组成、怎么连�
 uv run mindform cost                     # 花费
 uv run mindform modules sora             # 模块组合：实例、谁依赖谁（绑定）、函子目录、设计版本、模块提供的上下文段
 uv run mindform modules sora --json      # 同样的内容，给可视化页面用
+uv run mindform design sora              # 她的定义（她是它的不动点）和历史版本
 ```
 
 - house 运行时，在主人窗口的地址后面加 `/modules`（例如 http://localhost:8770/modules），可以看三个心智体此刻的组成图。
@@ -451,9 +468,9 @@ uv run mindform modules sora --json      # 同样的内容，给可视化页面�
   - `self/charter.md`：纲领
   - `memory/notes/`：记忆笔记
   - `memory/episodic/`：日记
-  - `organizer.toml`：上下文组织器，也就是她们自己的"DNA"，她们可以自己改。
+  - `organizer.toml`：上下文组织器策略的只读镜像。策略是她们定义的一部分，要经 design 改（见第 14 节）。
     - 模块可以提供自己的上下文段，写法是 `module:<模块>/<段>`。`mindform modules` 会列出每个模块提供的段。
-    - 例如项目板提供 `module:board/open`（进行中的事项，只列标题）。默认不启用；想让她一直看到项目板，就在 `organizer.toml` 里加一段。标题是伙伴和你写的，属于外来的文字，所以这个段只能放在 dynamic 层；放进 stable 或 semi 层会被跳过，并提示她。在连续的对话里，只有项目板变了，她才会再看到这一段：
+    - 例如项目板提供 `module:board/open`（进行中的事项，只列标题）。默认不启用；想让她一直看到项目板，就在你的策略 `genome/operator.organizer.toml` 里加一段（或者让她用 design 改自己的策略）。标题是伙伴和你写的，属于外来的文字，所以这个段只能放在 dynamic 层；放进 stable 或 semi 层会被跳过，并提示她。在连续的对话里，只有项目板变了，她才会再看到这一段：
 
       ```toml
       [[segments]]

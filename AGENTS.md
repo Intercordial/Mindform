@@ -29,7 +29,7 @@ src/mindform/
     voice.py vision.py        microphone utterances; glance / watch (both through the Gateway)
     board.py library.py           shared project board; public-domain library with bookmarks
     claude_code.py                the owner's Claude Code CLI as a restricted headless contractor
-    design.py                     the Redesign functor: propose / dry-run / commit / rollback of the genome
+    design.py                     Redesign : Fn[Self, Env] — show / propose / trial / commit / rollback of the definition
   xirang/             Xirang (息壤), the world of plots; the wire contract is docs/design/M7.md:
     canon.py geometry.py sky.py   canonical JSON, digests, domain-separated signatures, ScopedSigner; plots; daylight
     records.py registry.py        registry record grammar; Genesis and the deterministic state machine
@@ -40,8 +40,13 @@ src/mindform/
     seed.py deps.py               local deployment (keys, genesis, records, seeding, certificates); XirangDeps
   organizer.py        context organizer (policy = ontology/organizer.toml)
   harness.py          tool-calling loop of one wake
-  codec.py schema_check.py  action encodings (native tools / one "meta" call tool) and the shared schema checker
-  genome.py config.py the mind-changeable, versioned design; mind.toml (legacy env names migrated on load)
+  definition/         a mind's design as a program (R2): the mind is the fixed point of `def mind(me: Self) -> Mind`
+    syntax.py types.py check.py eval.py   Python subset (parsed, never run); types with Fn and width subtyping; plans
+    bounds.py operator.py runtime.py      the operator's bounds; operator(me) from mind.toml; plan -> member table
+    store.py edit.py designer.py interface.py  versions, blobs, M6 migration; short edits; the mind's side; mind v1
+  trial.py            trial runs of a proposed design on an isolated clone (nothing executed)
+  codec.py schema_check.py  the action encoding (one "meta" call tool, the only one since R2) and the schema checker
+  genome.py config.py legacy names (world -> xirang) and Tunable; mind.toml (legacy env names migrated on load)
   music.py            melody notation for xirang.play
   mind.py             trust gate, inbox, wake scheduling, episodes, hot-plug at wake boundaries
   llm/                backends: fake (tests), anthropic, deepseek; router; pricing
@@ -53,7 +58,7 @@ src/mindform/
   assets/             constitution.md (immutable), default organizer and mind config
 prefab/<id>/          persona prefabs (ontology seed + prefab.toml + mind.extra.toml)
 tests/                unit, integration, conformance tests; tests/xirang/ (fixtures.xirang_world: a whole deployment)
-scripts/              accept_m0..m8.py (fake by default, --real for paid APIs; accept_m7 = Xirang), up.sh,
+scripts/              accept_m0..m8.py, accept_r1.py, accept_r2.py (fake by default, --real for paid APIs; accept_m7 = Xirang), up.sh,
                       world_mock.py (a mock Gateway speaking viewer protocol v2), soak.py, smoke_llm.py
 web/                  three.js + three-vrm owner's window (plots rendered by kind), pet page, modules page (Vite)
 pet/                  Electron desktop pet (runs on the owner's laptop)
@@ -80,6 +85,7 @@ uv run mindform up sora yui nana [--chat sora] [--host 127.0.0.1] [--world-port 
     [--registry-port 8772] [--plot-port 8773] [--xirang-public] [--tailscale] [--allow-host NAME] [--no-world]
 uv run mindform xirang plots | log [-n N]   # read-only views of var/xirang (registry state, registry log)
 uv run mindform modules sora [--json]    # composition report (also /modules under `mindform up`)
+uv run mindform design sora [--version N]   # the definition a mind is the fixed point of, and its history
 uv run mindform prompt-dump sora [--full|--raw]   # exact context + tools of the last LLM call
 uv run mindform cost                     # real spend vs the cap
 cd web && npm install && npm run build   # owner's window; ?offline renders world/plots without a server
