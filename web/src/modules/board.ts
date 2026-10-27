@@ -282,13 +282,18 @@ export class Board {
     this.events.onView();
   }
 
+  /** Space the chrome covers at the host's edges (the legend, the controls), kept clear by `fit`. */
+  insets = { top: 0, right: 0, bottom: 0, left: 0 };
+
   fit(): void {
     if (!this.layout) return;
     const r = this.host.getBoundingClientRect();
-    const t = fitTransform(this.layout.bounds, r.width, r.height, 32);
+    const w = Math.max(50, r.width - this.insets.left - this.insets.right);
+    const h = Math.max(50, r.height - this.insets.top - this.insets.bottom);
+    const t = fitTransform(this.layout.bounds, w, h, 32);
     this.k = t.k;
-    this.tx = t.tx;
-    this.ty = t.ty;
+    this.tx = t.tx + this.insets.left;
+    this.ty = t.ty + this.insets.top;
     this.apply();
   }
 

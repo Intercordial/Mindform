@@ -1,6 +1,7 @@
 /* Mindform Modules — tokens after VisualProof (docs/design/M11.md §1.4). The board paints with the same
    values from theme.ts; this file dresses the chrome. */
 :root {
+  color-scheme: light;
   --canvas: #f5f5f7;
   --surface: rgba(255, 255, 255, 0.78);
   --surface-solid: #ffffff;
@@ -21,6 +22,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
+    color-scheme: dark;
     --canvas: #141416;
     --surface: rgba(30, 30, 34, 0.78);
     --surface-solid: #1e1e22;
@@ -36,6 +38,7 @@
   }
 }
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --canvas: #141416;
   --surface: rgba(30, 30, 34, 0.78);
   --surface-solid: #1e1e22;
@@ -271,8 +274,13 @@ table.grid tr.desc td { color: var(--muted); font-size: 12px; padding-bottom: 8p
 /* phone: panels become a bottom sheet, the board stays pannable */
 .sheet-bar { display: none; }
 @media (max-width: 760px) {
-  :root { --top-h: 44px; }
-  .top { gap: 6px; padding: 0 10px; }
+  :root { --top-h: 44px; --gutter-l: max(16px, env(safe-area-inset-left, 0px)); --gutter-r: max(16px, env(safe-area-inset-right, 0px)); }
+  .top { gap: 6px; padding: 0 var(--gutter-r) 0 var(--gutter-l); }
+  .panel { padding-left: var(--gutter-l); padding-right: var(--gutter-r); }
+  .table-host { padding: 14px var(--gutter-r) 70px var(--gutter-l); }
+  .sheet-bar { padding-left: var(--gutter-l); padding-right: var(--gutter-r); }
+  .legend { left: var(--gutter-l); }
+  .controls { right: var(--gutter-r); }
   .status, .source .src { display: none; }
   .body { grid-template-columns: minmax(0, 1fr); }
   .panel {

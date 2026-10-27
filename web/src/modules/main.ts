@@ -48,6 +48,7 @@ let currentLayout: Layout | null = null;
 let currentGraph: Graph | null = null;
 let currentAnalysis: Analysis | null = null;
 let layoutKey = '';
+let fitted = false;
 let legendItems: LegendItem[] = [];
 
 // ---- derived -------------------------------------------------------------------------------------------
@@ -160,10 +161,15 @@ function render(): void {
     const key = `${st.view}|${st.mind}|${JSON.stringify(scenarioOf(m.name))}|${st.diffA}|${st.diffB}`;
     if (key !== layoutKey) {
       layoutKey = key;
-      board.fit();
+      fitted = false;
     }
     legendItems = legendFor(graph, palette);
     renderLegend(chrome, legendItems, st, actions);
+    board.insets = { top: 8, right: 0, bottom: (st.legendOpen ? chrome.legend.offsetHeight : chrome.controls.offsetHeight) + 24, left: 0 };
+    if (key === layoutKey && !fitted) {
+      fitted = true;
+      board.fit(); // the first fit happened before the legend had a size
+    }
     applyHighlight();
   }
   // left panel
@@ -457,7 +463,7 @@ function currentSvg(): string | null {
 
 // ---- boot ---------------------------------------------------------------------------------------------
 function boot(): void {
-  applyTheme(st.theme);
+  if (params.get('theme') || !followHostTheme()) applyTheme(st.theme);
   chrome = buildChrome(app, actions);
   board = new Board(chrome.boardHost, {
     onSelect: (id, additive) => actions.select(id, additive),
@@ -499,9 +505,34 @@ function boot(): void {
   });
   render();
   const src = params.get('src');
-  if (location.protocol === 'file:' && !src) fail('Opened from a file: pick a report with File, paste one, or give ?src=<url>.');
-  else void loadUrl(src || '/modules.json');
+  const embedded = document.getElementById('report'); // the Artifact build carries its report in the page
+  if (src) void loadUrl(src);
+  else if (embedded) {
+    st.source = 'embedded sample';
+    try {
+      setReport(JSON.parse(embedded.textContent ?? ''), 'embedded sample');
+    } catch (e) {
+      fail(`embedded report: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  } else if (location.protocol === 'file:') fail('Opened from a file: pick a report with File, paste one, or give ?src=<url>.');
+  else void loadUrl('/modules.json');
   if (sandboxed()) document.documentElement.dataset.sandboxed = '1';
+}
+
+/** A host (the artifact page) may set data-theme on the root itself: follow it, now and when it changes. */
+function followHostTheme(): boolean {
+  const root = document.documentElement;
+  const read = (): 'light' | 'dark' | null => (root.dataset.theme === 'dark' || root.dataset.theme === 'light' ? root.dataset.theme : null);
+  const initial = read();
+  new MutationObserver(() => {
+    const t = read() ?? 'system';
+    if (t === st.theme) return;
+    st.theme = t;
+    if (st.report) render();
+  }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  if (initial === null) return false;
+  st.theme = initial;
+  return true;
 }
 
 boot();
