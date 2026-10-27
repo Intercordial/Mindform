@@ -27,7 +27,7 @@ export class Chat {
       'beforeend',
       `<section class="chat" aria-label="房间对话">
         <div class="transcript" tabindex="0" aria-label="对话记录">
-          <p class="transcript-empty">在下面写一句话，房间里的三个人都会听到。</p>
+          <p class="transcript-empty">在下面写一句话，这块地上的她们都会听到。</p>
           <ol class="transcript-list" aria-live="polite"></ol>
         </div>
         <div class="chat-bar">
@@ -149,6 +149,16 @@ export class Chat {
       }
     }
     for (const e of entries.slice(start)) this.add(e);
+  }
+
+  /** How many of the house's minds are on the plot the window shows: the empty transcript says who will hear. */
+  setHearers(n: number): void {
+    this.empty.textContent =
+      n === 0
+        ? '她们都不在这块地上：在这里说的话，她们听不到。'
+        : n === 1
+          ? '在下面写一句话，这块地上的她会听到。'
+          : '在下面写一句话，这块地上的她们都会听到。';
   }
 
   add(e: TranscriptEntry): void {

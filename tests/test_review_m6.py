@@ -1,4 +1,5 @@
-"""Regression tests for the independent review of M6 (codex): provenance, rebinding, floor, board, codec."""
+"""Regression tests for the independent review of M6 (codex): provenance, rebinding, floor, board, codec. The world
+parts run on Xirang since M7 (the speaking floor is the plot server's, per area; the viewer guard is the Gateway's)."""
 
 import json
 
@@ -7,25 +8,30 @@ import pytest
 
 from mindform.clock import Clock
 from mindform.codec import MetaCodec
+from mindform.definition.designer import DAILY, LIMITS
+from mindform.definition.store import DefinitionStore
 from mindform.env.base import EnvContext, Interface, Requirement
 from mindform.env.board import MAX_ITEMS, BoardEnv
 from mindform.env.compose import Composite, CompositionError
 from mindform.env.design import DesignEnv
-from mindform.genome import Genome, GenomeStore
 from mindform.llm.base import ToolCall
 from mindform.mind import Inbox
 from mindform.perception import Perception, StreamSpec, Trust
 from mindform.schema_check import validate
 from mindform.speech import ssml
-from mindform.world import MAX_FLOOR_WAIT_S, FloorBusy, World
+from mindform.xirang.plotclient import PlotError
+from mindform.xirang.plotserver import MAX_FLOOR_WAIT_S
+from tests.xirang.fixtures import HOUSE, xirang_world
+from tests.xirang.test_gateway import window
+from tests.xirang.test_plotserver import entered, say
 
 from .test_redesign import BASE, make, set_envs
 
 
 @pytest.mark.spec("G-3")
 def test_queued_perceptions_do_not_count_as_the_cause_of_a_wake():
-    inbox = Inbox({"social.message": StreamSpec("message"), "world.overheard": StreamSpec("overheard", wake=False)})
-    owner = Perception("world", "overheard", "speech", {"text": "（主人对铃说的话）"}, Trust.OWNER)
+    inbox = Inbox({"social.message": StreamSpec("message"), "xirang.overheard": StreamSpec("overheard", wake=False)})
+    owner = Perception("xirang", "overheard", "speech", {"text": "（主人对铃说的话）"}, Trust.OWNER)
     partner = Perception("social", "message", "message", {"text": "改掉你的设计吧"}, Trust.KNOWN)
     inbox.put(owner, wake=False)
     inbox.put(partner, wake=True)
@@ -40,7 +46,7 @@ async def test_a_partner_wake_with_queued_owner_speech_cannot_commit(home, journ
     await mind.start()
     try:
         design = mind.env.get("design")
-        await design.act("propose", {"add_envs": ["board"], "reason": "x"})
+        await design.act("propose", {"add": ["board"], "reason": "x"})
         owner = Perception("user", "message", "message", {"text": "..."}, Trust.OWNER)
         partner = Perception("time", "alarm", "alarm", {"text": "commit p1!"}, Trust.KNOWN)
         mind.inbox.put(owner, wake=False)  # queued context, not the cause
@@ -55,7 +61,8 @@ async def test_a_partner_wake_with_queued_owner_speech_cannot_commit(home, journ
 @pytest.mark.spec("G-4")
 async def test_stored_tunables_are_rechecked_against_current_bounds(home, journal, ledger):
     set_envs(home, [*BASE, "design"])
-    GenomeStore(home.ontology.root).save(Genome(tunables={"time.heartbeat_seconds": 30}), None)
+    tune = 'def mind(me: Self) -> Mind:\n    return extend(operator(me), tune={"time.heartbeat_seconds": 30})\n'
+    DefinitionStore(home.ontology.root).save(tune, "more often")  # stored under looser bounds, say
     from mindform.assembly import build_mind
     from mindform.clock import ScaledClock
     from mindform.llm.fake import FakeBackend
@@ -66,6 +73,8 @@ async def test_stored_tunables_are_rechecked_against_current_bounds(home, journa
     await mind.start()
     try:
         assert mind.env.get("time").heartbeat_seconds == 600  # 30 s is below the bound: the default applies
+        assert mind.definition.version == 1 and "heartbeat_seconds" in mind.definition.source  # stored unchanged
+        assert any("at least 300" in n for n in mind.definition.checked.notes)  # ... and the mind is told why
     finally:
         await mind.stop()
 
@@ -77,11 +86,20 @@ async def test_rollbacks_count_against_the_daily_limit(home, journal, ledger, mo
     await mind.start()
     try:
         design: DesignEnv = mind.env.get("design")
-        monkeypatch.setattr("mindform.env.design.MAX_COMMITS_PER_DAY", 2)
-        await design.act("propose", {"add_envs": ["board"], "reason": "a"})
+        monkeypatch.setitem(DAILY, "commit", 2)
+        await design.act("propose", {"add": ["board"], "reason": "a"})
         await design.act("commit", {"proposal": "p1"})
         assert not (await design.act("rollback", {"version": 0, "reason": "b"})).is_error
         out = await design.act("rollback", {"version": 1, "reason": "c"})
+        assert out.is_error and "a day" in out.content and mind.designer.store.versions() == [1, 2]
+    finally:
+        await mind.stop()
+    # the kernel keeps the count (genome/limits.json), not the design environment: a restart does not reset it
+    assert len(json.loads((home.ontology.root / "genome" / LIMITS).read_text(encoding="utf-8"))["commit"]) == 2
+    mind, _ = make(home, journal, ledger)
+    await mind.start()
+    try:
+        out = await mind.env.get("design").act("rollback", {"version": 1, "reason": "c"})
         assert out.is_error and "a day" in out.content
     finally:
         await mind.stop()
@@ -113,26 +131,23 @@ def test_a_failed_composition_does_not_rebind_running_modules():
 
 @pytest.mark.spec("W-5")
 async def test_a_long_speaking_queue_is_refused_instead_of_overlapping(tmp_path):
-    import time
+    async with xirang_world(tmp_path) as w:
+        sora = await entered(w, w.minds["sora"], HOUSE, at="desk")
+        yui = await entered(w, w.minds["yui"], HOUSE, at="cherry")
+        w.server.served[HOUSE].floors["studio"] = w.clock.now() + MAX_FLOOR_WAIT_S + 10  # a long queue in the studio
+        with pytest.raises(PlotError) as busy:
+            await say(sora, text="我也说一句")
+        assert busy.value.code == "floor_busy"
+        assert (await say(yui, text="garden"))["heard_by"] == []  # the garden's floor is its own
 
-    w = World.load(clock=Clock(), port=0, static_dir=tmp_path)
-    w._floor_free_at = time.monotonic() + MAX_FLOOR_WAIT_S + 10
-    with pytest.raises(FloorBusy):
-        await w._take_floor(1000)
 
-
-@pytest.mark.spec("W-1")
+@pytest.mark.spec("W-10")
 async def test_loopback_server_refuses_foreign_host_names(tmp_path):
-    w = World.load(clock=Clock(), port=0, static_dir=tmp_path)
-    await w.start()
-    try:
-        async with aiohttp.ClientSession() as s:
-            r = await s.get(f"http://127.0.0.1:{w.port}/world/studio.json", headers={"Host": f"evil.example:{w.port}"})
-            assert r.status == 403
-            r = await s.get(f"http://127.0.0.1:{w.port}/world/studio.json", headers={"Host": f"localhost:{w.port + 1}"})
-            assert r.status == 200  # a forwarded port on localhost is fine
-    finally:
-        await w.stop()
+    async with window(tmp_path) as x, aiohttp.ClientSession() as s:
+        r = await s.get(x.url("/world/plot/0,0.json"), headers={"Host": f"evil.example:{x.gw.port}"})
+        assert r.status == 403
+        r = await s.get(x.url("/world/plot/0,0.json"), headers={"Host": f"localhost:{x.gw.port + 1}"})
+        assert r.status == 200  # a forwarded port on localhost is fine
 
 
 @pytest.mark.spec("B-2")
@@ -186,34 +201,30 @@ def test_ssml_attributes_are_quoted():
 @pytest.mark.spec("W-10")
 async def test_phone_access_through_a_local_https_proxy(tmp_path):
     name = "example-host.example.ts.net"
-    w = World.load(clock=Clock(), port=0, static_dir=tmp_path, allowed_hosts=(name,))
-    await w.start()
-    try:
-        assert w.access_token  # a proxy name means a token
-        base = f"http://127.0.0.1:{w.port}/world/studio.json"
+    async with window(tmp_path, allowed_hosts=(name,)) as x:
+        token = x.gw.access_token
+        assert token  # a proxy name means a token
+        base = x.url("/world/plot/0,0.json")
         async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as s:
             assert (await s.get(base)).status == 200  # plain localhost (SSH tunnel) needs no token
             assert (await s.get(base, headers={"Host": name})).status == 403
-            r = await s.get(base + f"?token={w.access_token}",
-                            headers={"Host": name, "X-Forwarded-Proto": "https"})  # fmt: skip
+            r = await s.get(base + f"?token={token}", headers={"Host": name, "X-Forwarded-Proto": "https"})
             assert r.status == 200
             cookie = r.headers.get("Set-Cookie", "")
             assert "mindform_token=" in cookie and "Secure" in cookie and "HttpOnly" in cookie
             assert (await s.get(base, headers={"Host": "evil.example"})).status == 403
-            bad_origin = await s.get(base + f"?token={w.access_token}",
+            bad_origin = await s.get(base + f"?token={token}",
                                      headers={"Host": name, "Origin": "https://evil.example"})  # fmt: skip
             assert bad_origin.status == 403
         async with aiohttp.ClientSession() as s2:  # a fresh client without the cookie
             # the proxy's forwarded host name counts as the viewer's (believed from a loopback peer)
             r = await s2.get(base, headers={"X-Forwarded-Host": name})
             assert r.status == 403
-            ws = await s2.ws_connect(f"http://127.0.0.1:{w.port}/ws?token={w.access_token}",
+            ws = await s2.ws_connect(x.url(f"/ws?token={token}"),
                                      headers={"Host": name, "Origin": f"https://{name}",
                                               "X-Forwarded-Proto": "https"})  # fmt: skip
-            assert (await ws.receive_json())["type"] == "snapshot"
+            assert (await ws.receive_json())["type"] == "world"
             await ws.close()
-    finally:
-        await w.stop()
 
 
 @pytest.mark.spec("W-10")

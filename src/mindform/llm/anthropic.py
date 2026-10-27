@@ -11,9 +11,20 @@ Request mapping (see docs/design/M0.md section 5):
   to an unchanged, append-only prefix). Turns from another provider are
   reconstructed from text + tool_use blocks. A ToolResultsTurn is one user
   message holding every tool_result block.
-- With turns present, a moving 5-minute breakpoint goes on the last cacheable
-  block of the last message. At most 4 breakpoints are sent, and a 5-minute
-  breakpoint never precedes a 1-hour one (the API requires longer TTLs first).
+- A UserTurn (a later activation's context in a session, or perceptions that
+  arrived mid-activation) renders as text/image blocks; right after a user
+  message (tool results) it joins that message after the tool_result blocks,
+  never inside them. An EffortTurn renders as an effort-only system message
+  (beta header `mid-conversation-output-config-2026-07-01`), which changes
+  effort from the next user turn on without invalidating the cached prefix;
+  for models without it, it is dropped (logged). The top-level effort is the
+  caller's (pinned for a whole session).
+- With turns present, a moving breakpoint (`moving_ttl`, 5m by default) goes on
+  the last cacheable block of the last message. In session mode (`anchor` set)
+  a 1h anchor breakpoint goes on the last cacheable block before the current
+  activation. At most 4 breakpoints are sent (the anchor and the moving one are
+  kept), and a 5-minute breakpoint never precedes a 1-hour one (the API
+  requires longer TTLs first).
 - Thinking is `{"type": "adaptive"}` (Opus 5.5 cannot disable it; Haiku 5.5 is
   adaptive by default). Effort goes in `output_config.effort`. No
   temperature/top_p/top_k: SDK 2.x sends anthropic-version 2026-10-21, where
@@ -47,7 +58,9 @@ import anthropic as sdk
 from mindform.journal import register_secret
 from mindform.llm import pricing
 from mindform.llm.base import (
+    LLM,
     AssistantTurn,
+    EffortTurn,
     LLMError,
     LLMRequest,
     LLMResponse,
@@ -57,9 +70,11 @@ from mindform.llm.base import (
     ToolResult,
     ToolResultsTurn,
     Usage,
+    UserTurn,
     ordered,
 )
 from mindform.llm.pricing import price_for
+from mindform.module import Module
 
 log = logging.getLogger("mindform.llm.anthropic")
 
@@ -69,6 +84,11 @@ FAST_BETA = "fast-mode-2026-02-01"
 FAST_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"}
 FAST_PRICE_MULTIPLIER = 2.0  # fast mode on Opus 5.5 is $8 / $40 per MTok, twice the standard rates
 DISPLAY_UPDATES_BETA = "thinking-display-updates-2026-08-18"
+EFFORT_BETA = "mid-conversation-output-config-2026-07-01"
+# Models that accept an effort-only system message mid-conversation (with adaptive thinking, which we always send).
+EFFORT_TURN_MODELS = frozenset(
+    {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"}
+)
 # Models that get the server-side refusal fallback by default.
 FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"})
 # Block types that may carry cache_control (thinking blocks may not).
@@ -152,14 +172,26 @@ def _last_cacheable(content: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
-def _enforce_breakpoint_rules(system: list[dict[str, Any]], messages: list[dict[str, Any]], moving: bool) -> None:
+def _cacheable_before(messages: list[dict[str, Any]], at: tuple[int, int]) -> dict[str, Any] | None:
+    """The last cacheable block before position `at` = (message index, block count in that message)."""
+    mi, count = at
+    for i in range(mi, -1, -1):
+        block = _last_cacheable(messages[i]["content"][:count] if i == mi else messages[i]["content"])
+        if block is not None:
+            return block
+    return None
+
+
+def _enforce_breakpoint_rules(
+    system: list[dict[str, Any]], messages: list[dict[str, Any]], keep: list[dict[str, Any]]
+) -> None:
     """At most 4 breakpoints; no 5m breakpoint before a 1h one (render order: system, then messages)."""
     sys_bps = [b for b in system if "cache_control" in b]
     msg_bps = [b for m in messages for b in m["content"] if "cache_control" in b]
     while len(sys_bps) + len(msg_bps) > MAX_BREAKPOINTS:
-        # Drop a non-moving message breakpoint first (5m ones before 1h ones, earliest first), keeping the moving
-        # one (the last) while possible; only then the earliest system breakpoint.
-        candidates = msg_bps[:-1] if moving else list(msg_bps)
+        # Drop a message breakpoint other than the moving one and the session anchor first (5m ones before 1h
+        # ones, earliest first); only then the earliest system breakpoint.
+        candidates = [b for b in msg_bps if not any(b is k for k in keep)]
         if candidates:
             victim = next((b for b in candidates if _ttl_of(b) == "5m"), candidates[0])
             msg_bps.remove(victim)
@@ -177,7 +209,7 @@ def _enforce_breakpoint_rules(system: list[dict[str, Any]], messages: list[dict[
 
 
 # The API accepts at most this many strict tools per request; beyond it every tool is sent non-strict and the
-# environment handlers' own argument checks (error results) take over.
+# module handlers' own argument checks (error results) take over.
 MAX_STRICT_TOOLS = 20
 
 
@@ -203,21 +235,44 @@ def build_request(
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": first_user or [{"type": "text", "text": EMPTY_USER_TEXT}]}
     ]
-    for turn in req.turns:
+    effort_turns = False
+    anchor_at: tuple[int, int] | None = None
+    for i, turn in enumerate(req.turns):
+        if i == req.anchor:
+            anchor_at = (len(messages) - 1, len(messages[-1]["content"]))
         if isinstance(turn, AssistantTurn):
             messages.append({"role": "assistant", "content": _assistant_content(turn, name)})
         elif isinstance(turn, ToolResultsTurn):
             messages.append({"role": "user", "content": [_tool_result(r) for r in turn.results]})
+        elif isinstance(turn, UserTurn):
+            blocks = [b for seg in turn.segments for b in _segment_blocks(seg, allow_images=True)]
+            blocks = blocks or [{"type": "text", "text": EMPTY_USER_TEXT}]
+            if messages[-1]["role"] == "user":
+                messages[-1]["content"].extend(blocks)  # after the tool_result blocks, never inside them
+            else:
+                messages.append({"role": "user", "content": blocks})
+        elif isinstance(turn, EffortTurn):
+            if model in EFFORT_TURN_MODELS:
+                messages.append({"role": "system", "content": [], "output_config": {"effort": turn.effort}})
+                effort_turns = True
+            else:
+                log.info("%s cannot change effort mid-conversation; effort %r dropped", model, turn.effort)
         else:  # pragma: no cover - defensive
             raise TypeError(f"unknown turn type {type(turn).__name__}")
+    if req.anchor is not None and anchor_at is None:  # the activation has no turns yet
+        anchor_at = (len(messages) - 1, len(messages[-1]["content"]))
 
-    moving = False
+    keep: list[dict[str, Any]] = []
     if req.turns:
-        last = _last_cacheable(messages[-1]["content"])
-        if last is not None:
-            last["cache_control"] = _cache_control("5m")
-            moving = True
-    _enforce_breakpoint_rules(system, messages, moving)
+        last_message = next(m for m in reversed(messages) if m["role"] != "system")
+        moving = _last_cacheable(last_message["content"])
+        if moving is not None:
+            _set_breakpoint(moving, req.moving_ttl)
+            keep.append(moving)
+    if anchor_at is not None and (anchor := _cacheable_before(messages, anchor_at)) is not None:
+        anchor["cache_control"] = _cache_control("1h")
+        keep.append(anchor)
+    _enforce_breakpoint_rules(system, messages, keep)
 
     p = req.params
     thinking: dict[str, Any] = {"type": "adaptive"}
@@ -247,6 +302,8 @@ def build_request(
         kwargs["fallbacks"] = "default"
     if p.thinking_display == "updates":
         betas.append(DISPLAY_UPDATES_BETA)
+    if effort_turns:
+        betas.append(EFFORT_BETA)
     if p.speed == "fast" and model in FAST_MODELS:
         kwargs["speed"] = "fast"
         betas.append(FAST_BETA)
@@ -338,14 +395,18 @@ def parse_response(model: str, raw: dict[str, Any], *, at: datetime | None = Non
 # backend
 
 
-class AnthropicBackend:
+class AnthropicBackend(Module):
+    kind = "llm"
+    name = "anthropic"
+    provides = (LLM,)
     is_real = True
 
     def __init__(self, model: str, api_key_env: str = "ANTHROPIC_API_KEY_MAIN", **opts: Any) -> None:
         """Options: max_retries (3), timeout (SDK default), fallback (None = per model),
         strict_tools (True), http_client (an anthropic.DefaultAsyncHttpxClient, for tests)."""
+        super().__init__()
         self.model = model
-        self.name = f"anthropic:{model}"
+        self.label = f"anthropic:{model}"
         self.api_key_env = api_key_env
         self.max_retries: int = opts.pop("max_retries", 3)
         self.timeout: float | None = opts.pop("timeout", None)
@@ -361,7 +422,7 @@ class AnthropicBackend:
         if self._client is None:
             key = os.environ.get(self.api_key_env, "")
             if not key:
-                raise LLMError(f"{self.api_key_env} is not set; cannot call {self.name}")
+                raise LLMError(f"{self.api_key_env} is not set; cannot call {self.label}")
             register_secret(key)
             kw: dict[str, Any] = {"api_key": key, "max_retries": self.max_retries}
             if self.timeout is not None:
@@ -394,11 +455,11 @@ class AnthropicBackend:
                 kwargs = {k: v for k, v in kwargs.items() if k != "betas"} | ({"betas": betas} if betas else {})
                 resp = await self._send(kwargs)
         except sdk.APIStatusError as e:
-            raise LLMError(f"{self.name}: HTTP {e.status_code}: {e.message}") from e
+            raise LLMError(f"{self.label}: HTTP {e.status_code}: {e.message}") from e
         except sdk.APITimeoutError as e:
-            raise LLMError(f"{self.name}: request timed out after retries") from e
+            raise LLMError(f"{self.label}: request timed out after retries") from e
         except sdk.APIConnectionError as e:
-            raise LLMError(f"{self.name}: connection error after retries: {e}") from e
+            raise LLMError(f"{self.label}: connection error after retries: {e}") from e
         raw = resp.to_dict(mode="json")
         out = parse_response(self.model, raw, at=at)
         out.wire_request = kwargs

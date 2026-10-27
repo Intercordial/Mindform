@@ -8,6 +8,7 @@ ordered stable -> semi -> dynamic, with cache breakpoints at tier ends.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -18,41 +19,75 @@ from pathlib import Path
 from typing import Any
 
 from mindform.clock import Clock
-from mindform.env.compose import Composite
+from mindform.env.base import NAME_RE, WIRE_SEP, allowed_in
+from mindform.env.compose import EMPTY, Composite
 from mindform.history import History
-from mindform.journal import redact
-from mindform.llm.base import Segment, Tier, ordered
+from mindform.journal import Journal, redact
+from mindform.llm.base import EffortTurn, LLMParams, Segment, Tier, ToolSpec, Turn, UserTurn, ordered
+from mindform.module import Interface, Module, Requirement
 from mindform.ontology import ORGANIZER_PATH, Ontology
 from mindform.paths import assets_dir
 from mindform.perception import Modality, Perception
+from mindform.session import Session, SessionPolicy, reorganize_reason, segment_digest
 
 log = logging.getLogger("mindform.organizer")
 
-SOURCE_KINDS = ("asset", "file", "glob", "env", "diary", "history", "recall", "wake")
+ORGANIZER = Interface("organizer", 1)
+
+SOURCE_KINDS = ("asset", "file", "glob", "module", "diary", "history", "recall", "wake")
 SOURCES = {
     "asset:constitution",
-    "env:instructions",
-    "env:observe",
+    "module:instructions",
+    "module:observe",
     "diary:recent",
     "diary:today",
     "history:recent",
     "recall:notes",
     "wake:perceptions",
 }
+# Legacy source names (from when modules were called environments), normalized when a policy is parsed.
+SOURCE_ALIASES = {"env:instructions": "module:instructions", "env:observe": "module:observe"}
 TTLS = (None, "5m", "1h")
 # Sources whose content changes every wake or comes from outside: never in the system prompt.
-DYNAMIC_ONLY = {"wake:perceptions", "env:observe", "recall:notes", "diary:today"}
+DYNAMIC_ONLY = {"wake:perceptions", "module:observe", "recall:notes", "diary:today"}
 NOT_STABLE = {"history:recent"}
 INT_PARAMS = {"min", "max", "days", "limit"}
+# Providers allow four breakpoints per request. A one-shot activation uses the fourth as the tool loop's moving
+# breakpoint. A conversation session needs two (an anchor before the current activation and the moving one), so
+# from its second request on the Anthropic backend drops one of the first user message's breakpoints (a 5m one,
+# else the earliest; the anchor's cache entry covers that prefix within the session).
 MAX_BREAKPOINTS = 3
 MAX_IMAGES = 3
 STALE_FRAME_S = 180
 CONSTITUTION = "asset:constitution"
 PERCEPTIONS = "wake:perceptions"
+SESSION_FLAGS = ("enabled", "new_day", "flush")
+SESSION_BOUNDS = {"idle_minutes": (1, 1440), "max_tokens": (8000, 400000)}
+INTERRUPT_TITLE = "New while I was acting"
+MEANWHILE_KEY = "meanwhile"
+MEANWHILE_TITLE = "While I was away from this conversation (my other wakes)"
+MEANWHILE_MAX = 20  # at most this many other wakes are told
 
 
 class PolicyError(ValueError):
     pass
+
+
+class SourceSkipped(Exception):
+    """A source that cannot be placed this wake (e.g. a module segment in a tier it does not allow): the segment is
+    left out and the mind is told in the organizer note."""
+
+
+def module_segment(source: str) -> tuple[str, str] | None:
+    """`module:<module>/<segment>` -> (module, segment); None if `source` is not of that form."""
+    kind, _, arg = source.partition(":")
+    module, slash, segment = arg.partition("/")
+    if kind != "module" or not slash:
+        return None
+    for name in (module, segment):
+        if not NAME_RE.match(name) or WIRE_SEP in name:
+            return None
+    return module, segment
 
 
 @dataclass(frozen=True)
@@ -73,6 +108,32 @@ class Policy:
     semi_ttl: str | None
     segments: tuple[SegmentSpec, ...]
     warnings: tuple[str, ...] = ()
+    session: SessionPolicy = SessionPolicy()
+
+    @property
+    def perceptions_key(self) -> str:
+        """The key of the segment that carries the perceptions (every policy has one)."""
+        return next(sp.key for sp in self.segments if sp.source == PERCEPTIONS)
+
+
+def parse_session(raw: Any) -> SessionPolicy:
+    """The `[session]` table: absent means the defaults (sessions on). Raises PolicyError."""
+    if raw is None:
+        return SessionPolicy()
+    if not isinstance(raw, dict):
+        raise PolicyError("[session] must be a table")
+    for k, v in raw.items():
+        if k in SESSION_FLAGS:
+            if not isinstance(v, bool):
+                raise PolicyError(f"session.{k} must be true or false")
+        elif k in SESSION_BOUNDS:
+            lo, hi = SESSION_BOUNDS[k]
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                raise PolicyError(f"session.{k} must be an integer from {lo} to {hi}")
+        else:
+            known = ", ".join((*SESSION_FLAGS, *SESSION_BOUNDS))
+            raise PolicyError(f"session.{k} is not a setting (known: {known})")
+    return SessionPolicy(**raw)
 
 
 def parse_policy(text: str) -> Policy:
@@ -97,6 +158,7 @@ def parse_policy(text: str) -> Policy:
         if not isinstance(s, dict):
             raise PolicyError(f"segment #{i} is not a table")
         key, tier, source = s.get("key"), s.get("tier"), s.get("source")
+        source = SOURCE_ALIASES.get(source, source) if isinstance(source, str) else source
         if not key or not isinstance(key, str):
             raise PolicyError(f"segment #{i} has no key")
         if key in keys:
@@ -144,11 +206,12 @@ def parse_policy(text: str) -> Policy:
     elif specs[0].source != CONSTITUTION or const[0].tier != Tier.STABLE or len(const) > 1:
         warnings.append("asset:constitution must be the first stable segment; it was moved there")
     first = SegmentSpec(const[0].key, Tier.STABLE, CONSTITUTION)
-    return Policy(int(data.get("version", 1)), stable_ttl, semi_ttl, (first, *rest), tuple(warnings))
+    session = parse_session(data.get("session"))
+    return Policy(int(data.get("version", 1)), stable_ttl, semi_ttl, (first, *rest), tuple(warnings), session)
 
 
 def _valid_source(source: str) -> bool:
-    if source in SOURCES:
+    if source in SOURCES or module_segment(source) is not None:
         return True
     kind, _, arg = source.partition(":")
     return kind in ("file", "glob") and bool(arg.strip())
@@ -172,14 +235,99 @@ class WakeInput:
         return self.perceptions if self.triggers is None else self.triggers
 
 
-class Organizer:
-    def __init__(self, ontology: Ontology, env: Composite, history: History, clock: Clock) -> None:
-        self.ontology = ontology
-        self.env = env
-        self.history = history
-        self.clock = clock
+class Organizer(Module):
+    """A module of kind "organizer" over the kernel's services (ontology, history, clock) and all environments
+    (`env*`). Built directly, `Organizer(ontology, env, history, clock)` takes what the bindings would give it."""
+
+    kind = "organizer"
+    name = "organizer"
+    provides = (ORGANIZER,)
+    requires = (Requirement("kernel.services", 1), Requirement("env", 1, many=True))
+
+    def __init__(
+        self,
+        ontology: Ontology | None = None,
+        env: Composite | None = None,
+        history: History | None = None,
+        clock: Clock | None = None,
+    ) -> None:
+        super().__init__()
+        self.ontology: Ontology = ontology  # type: ignore[assignment]  # None until bound to a kernel
+        self.env: Composite = env if env is not None else EMPTY
+        self.history: History = history  # type: ignore[assignment]
+        self.clock: Clock = clock  # type: ignore[assignment]
         self._last_good: Policy | None = None
         self.policy_problem: str | None = None
+        # stable/semi segment key -> {"digest", "renders", "changes"}: how often each cached segment changes
+        self.churn: dict[str, dict[str, Any]] = {}
+        self.session: Session | None = None  # the conversation session (interactive route), in memory only
+        self.reorganize_requested: str | None = None  # set through context@1; the next conversation starts anew
+        self._journal: Journal | None = None
+
+    def bind(self, name: str, provider: Module | list[Module] | None) -> None:
+        super().bind(name, provider)
+        if name == "kernel.services" and provider is not None:
+            self.ontology, self.history, self.clock = provider.ontology, provider.history, provider.clock  # type: ignore[attr-defined]
+            self._journal = provider.journal  # type: ignore[attr-defined]
+        elif name == "env":
+            self.env = Composite.view(provider if isinstance(provider, list) else [])
+
+    # ---- reorganization requests (what the kernel's context@1 forwards) ----------
+    def request_reorganize(self, reason: str) -> None:
+        """Ask for a fresh context: the next conversational activation reorganizes instead of continuing."""
+        self.reorganize_requested = reason
+        if self._journal is not None:
+            self._journal.event("reorganize_requested", reason=reason)
+
+    def session_info(self) -> dict[str, Any] | None:
+        return self.session.info() if self.session is not None else None
+
+    # ---- conversation sessions (docs/design/R1.md section 4) ------------------------
+    def begin_activation(
+        self,
+        fresh: list[Segment],
+        policy: Policy,
+        *,
+        backend: str,
+        encoding: str,
+        tools: list[ToolSpec],
+        params: LLMParams,
+        now: float,
+        flush: bool = False,
+    ) -> tuple[Session, str | None, dict[str, Any]]:
+        """The session a conversation activation runs in, why it is new (None: continued), and the run_wake
+        arguments for it. `fresh` is the context organized just now (after the codec); `backend` is the model's
+        label. A flush continues the current session whatever its size."""
+        fresh_session = Session.begin(
+            backend=backend,
+            codec=encoding,
+            params=params,
+            segments=fresh,
+            tools=tools,
+            policy_text=self.ontology.read_or(ORGANIZER_PATH),
+            day=self.clock.local(now).date().isoformat(),
+            now=now,
+        )
+        current = self.session
+        reason = None
+        if not (flush and current is not None):
+            reason = reorganize_reason(current, fresh_session, policy.session, self.reorganize_requested)
+        if reason is not None or current is None:
+            self.session = fresh_session
+            self.reorganize_requested = None
+            return fresh_session, reason, {"anchor": True}
+        first: list[Turn] = []
+        if not flush and params.effort and params.effort != current.current_effort:
+            first.append(EffortTurn(params.effort))  # e.g. typed after spoken: the cached prefix stays valid
+            current.current_effort = params.effort
+        meanwhile = self.meanwhile(current.last_active)
+        first.append(UserTurn(session_delta(fresh, policy, current.shown, meanwhile)))
+        run = {"segments": current.segments, "params": current.pin(params), "prefix": current.turns, "first": first}
+        return current, None, {**run, "anchor": True}
+
+    def end_session(self) -> None:
+        """Conversation sessions are off (the policy says so): drop any session."""
+        self.session = None
 
     # ---- policy ------------------------------------------------------------
     def policy(self) -> Policy:
@@ -196,30 +344,41 @@ class Organizer:
         self._last_good = pol
         return pol
 
+    @property
+    def last_policy(self) -> Policy | None:
+        """The policy in force at the last organization (None before the first); reading it has no side effects."""
+        return self._last_good
+
     # ---- synthesis -----------------------------------------------------------
-    def organize(self, wake: WakeInput, policy: Policy | None = None) -> list[Segment]:
-        """The context of a wake (`policy` overrides organizer.toml, e.g. for a dry run of a new design)."""
+    def organize(self, wake: WakeInput, policy: Policy | None = None, *, count: bool | None = None) -> list[Segment]:
+        """The context of a wake (`policy` overrides organizer.toml, e.g. for a dry run of a new design). Churn is
+        counted for the mind's own wakes: by default only when no policy is passed (a dry run passes one)."""
         pol = policy or self.policy()
+        count = policy is None if count is None else count
         built: list[tuple[SegmentSpec, str]] = []
         problems: list[str] = []
         for spec in pol.segments:
             try:
                 body = self._source(spec, wake)
+            except SourceSkipped as exc:
+                problems.append(f"segment {spec.key} was left out: {exc}")
+                continue
             except Exception as exc:  # noqa: BLE001 - one broken source must not break the wake
                 log.warning("segment %s failed: %s", spec.key, exc)
                 problems.append(f"segment {spec.key} could not be built ({type(exc).__name__}: {exc})")
                 continue
+            start = len(built)
             if isinstance(body, list):  # multi-part source: one segment per part, title on the first
                 for i, (sub, text) in enumerate(body):
                     sub_spec = SegmentSpec(f"{spec.key}/{sub}", spec.tier, spec.source)
                     head = f"# {spec.title}\n\n" if spec.title and i == 0 else ""
                     built.append((sub_spec, head + text.rstrip("\n")))
-                continue
-            if body is None or not body.strip():
-                continue
-            body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
-            content = f"# {spec.title}\n\n{body}" if spec.title else body
-            built.append((spec, content))
+            elif body is not None and body.strip():
+                body = _truncate(body.rstrip("\n"), spec.max_chars, spec.truncate)
+                content = f"# {spec.title}\n\n{body}" if spec.title else body
+                built.append((spec, content))
+            if count and spec.tier != Tier.DYNAMIC:
+                self._count(spec.key, [content for _, content in built[start:]])
         if self.policy_problem or problems:
             text = "; ".join(([self.policy_problem] if self.policy_problem else []) + problems)
             note = SegmentSpec("organizer_note", Tier.DYNAMIC, "wake:perceptions")
@@ -239,6 +398,54 @@ class Organizer:
             ]
         )
         return _place_breakpoints(segs, pol)
+
+    def _count(self, key: str, contents: list[str]) -> None:
+        """Churn of a cached segment (all parts of a multi-part one together; absent counts as empty)."""
+        digest = hashlib.sha256("\x00".join(contents).encode("utf-8")).hexdigest()[:16]
+        entry = self.churn.get(key)
+        if entry is None:
+            self.churn[key] = {"digest": digest, "renders": 1, "changes": 0}
+            return
+        entry["renders"] += 1
+        if entry["digest"] != digest:
+            entry["digest"] = digest
+            entry["changes"] += 1
+
+    def _module_segment(self, spec: SegmentSpec, module: str, name: str) -> str | None:
+        """A segment a module declares; skipped silently while the module is not attached (hot-plug)."""
+        m = self.env.get(module)
+        if m is None:
+            return None
+        decl = next((d for d in m.segments() if d.name == name), None)
+        if decl is None:
+            have = ", ".join(d.name for d in m.segments()) or "none"
+            raise SourceSkipped(f"module {module} has no segment {name!r} (its segments: {have})")
+        if not allowed_in(decl.tier, spec.tier):
+            raise SourceSkipped(
+                f"{module}/{name} may only be placed in the {decl.tier} tier or a less stable one, not {spec.tier}"
+            )
+        out = decl.render()
+        if out is not None and not isinstance(out, str):
+            raise TypeError(f"{module}/{name} rendered {type(out).__name__}, not text")
+        return out
+
+    def interruption(self, wake: WakeInput, policy: Policy | None = None) -> Segment:
+        """Perceptions delivered in the middle of an activation: one dynamic segment with the key (and length cap)
+        of the policy's perceptions segment, so `LLMRequest.latest` finds the newest perceptions."""
+        pol = policy or self._last_good or default_policy()
+        spec = next(sp for sp in pol.segments if sp.source == PERCEPTIONS)
+        body = _truncate(self._perceptions(wake, since="while I was acting"), spec.max_chars, spec.truncate)
+        return Segment(Tier.DYNAMIC, spec.key, redact(f"# {INTERRUPT_TITLE}\n\n{body}"), None, self._images(wake))
+
+    def meanwhile(self, since: float) -> Segment | None:
+        """My other (non-conversation) wakes that started at or after `since`, for a session's next activation."""
+        eps = [ep for ep in self.history.all() if ep["started"] >= since and ep.get("route") != "interactive"]
+        if not eps:
+            return None
+        shown = eps[-MEANWHILE_MAX:]
+        lines = [f"({len(eps) - len(shown)} earlier wakes not shown)"] if len(eps) > len(shown) else []
+        lines += [render_episode(ep, self.clock) for ep in shown]
+        return Segment(Tier.DYNAMIC, MEANWHILE_KEY, redact(f"# {MEANWHILE_TITLE}\n\n" + "\n".join(lines)))
 
     def _images(self, wake: WakeInput) -> tuple[dict[str, str], ...]:
         """Pictures carried by this wake's perceptions (newest last, at most MAX_IMAGES), as image blocks."""
@@ -272,10 +479,12 @@ class Organizer:
             for p in self.ontology.files(arg)[:limit]:
                 parts.append(f"## {self.ontology.relpath(p)}\n\n{p.read_text(encoding='utf-8').rstrip()}")
             return "\n\n".join(parts)
-        if src == "env:instructions":
+        if src == "module:instructions":
             return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.instructions())
-        if src == "env:observe":
+        if src == "module:observe":
             return "\n\n".join(f"## {name}\n\n{text.strip()}" for name, text in self.env.observe())
+        if (ms := module_segment(src)) is not None:
+            return self._module_segment(spec, *ms)
         if src == "diary:recent":
             return self._diary_recent(int(spec.params.get("days", 3)))
         if src == "diary:today":
@@ -319,9 +528,9 @@ class Organizer:
         scored.sort()
         return "\n\n".join(f"## {rel}\n\n{_truncate(text.rstrip(), 1500, 'head')}" for _, rel, text in scored[:limit])
 
-    def _perceptions(self, wake: WakeInput) -> str:
+    def _perceptions(self, wake: WakeInput, since: str = "since my last wake") -> str:
         n = len(wake.perceptions)
-        out = [f"{n} perception{'s' if n != 1 else ''} since my last wake:"]
+        out = [f"{n} perception{'s' if n != 1 else ''} {since}:"]
         for p in sorted(wake.perceptions, key=lambda p: p.ts):
             out.append("- " + render_perception(p, self.clock))
         for stream, k in sorted(wake.coalesced.items()):
@@ -331,6 +540,28 @@ class Organizer:
             if k:
                 out.append(f"(warning: {k} {stream} perceptions were dropped because the buffer was full)")
         return "\n".join(out)
+
+
+def session_delta(
+    fresh: list[Segment], policy: Policy, shown: dict[str, str], meanwhile: Segment | None = None
+) -> list[Segment]:
+    """What a session's next activation is told (the content of its UserTurn), in policy order: the dynamic segments
+    of `fresh` whose content changed since they were last shown (`shown` is updated), the perceptions always, and
+    `meanwhile` (my other wakes) right before them. Stable and semi segments are never re-sent."""
+    key = policy.perceptions_key
+    out: list[Segment] = []
+    for seg in fresh:
+        if seg.tier != Tier.DYNAMIC:
+            continue
+        if seg.key == key:
+            out += [meanwhile, seg] if meanwhile else [seg]
+            meanwhile = None
+            continue
+        d = segment_digest(seg)
+        if shown.get(seg.key) != d:
+            shown[seg.key] = d
+            out.append(seg)
+    return out + ([meanwhile] if meanwhile else [])
 
 
 # ---- rendering helpers ---------------------------------------------------------

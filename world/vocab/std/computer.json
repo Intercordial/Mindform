@@ -1,0 +1,55 @@
+{
+  "id": "std/computer@1",
+  "label": "Computer",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {
+      "on": {
+        "type": "boolean"
+      },
+      "title": {
+        "type": "string",
+        "maxLength": 60
+      },
+      "text": {
+        "type": "string",
+        "maxLength": 800
+      }
+    },
+    "additionalProperties": false,
+    "required": ["on", "title", "text"]
+  },
+  "initial": {
+    "on": true,
+    "title": "terminal",
+    "text": ""
+  },
+  "bbox": [1.4, 1.25, 0.7],
+  "uses": [
+    {
+      "id": "show",
+      "label": "Show something on the screen",
+      "args": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 800
+          }
+        },
+        "additionalProperties": false,
+        "required": ["text"]
+      },
+      "who": "members"
+    }
+  ]
+}

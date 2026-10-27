@@ -6,6 +6,7 @@ import pytest
 
 from mindform.llm.base import (
     AssistantTurn,
+    EffortTurn,
     LLMError,
     LLMParams,
     LLMRequest,
@@ -15,6 +16,7 @@ from mindform.llm.base import (
     ToolResult,
     ToolResultsTurn,
     ToolSpec,
+    UserTurn,
 )
 from mindform.llm.deepseek import EMPTY_USER_TEXT, TOOL_ERROR_PREFIX, DeepSeekBackend, build_request, parse_response
 
@@ -115,6 +117,31 @@ def test_images_make_user_content_parts():
             ],
         }
     ]
+
+
+@pytest.mark.spec("H-9")
+def test_a_user_turn_is_a_user_message_after_the_tool_messages():
+    turns = [*loop_turns(), UserTurn([seg("dynamic", "perceptions", "the owner: wait!")])]
+    body = build_request(MODEL, LLMRequest(SEGMENTS, turns, []))
+    roles = [m["role"] for m in body["messages"]]
+    assert roles == ["system", "user", "assistant", "tool", "tool", "user"]
+    assert body["messages"][-1] == {"role": "user", "content": "the owner: wait!"}
+    assert all("wait" not in m["content"] for m in body["messages"] if m["role"] == "tool")
+    img = {"media_type": "image/png", "data": "AAAA"}
+    body = build_request(MODEL, LLMRequest(SEGMENTS, [UserTurn([seg("dynamic", "p", "look", images=(img,))])], []))
+    assert [p["type"] for p in body["messages"][-1]["content"]] == ["image_url", "text"]
+
+
+def test_an_effort_turn_sets_this_requests_reasoning_effort():
+    final = AssistantTurn("done", [], {"role": "assistant", "content": "done", "reasoning_content": ""}, NAME)
+    turns = [final, EffortTurn("low"), UserTurn([seg("dynamic", "perceptions", "typed now")])]
+    body = build_request(MODEL, LLMRequest(SEGMENTS, turns, [], LLMParams(effort="medium")))
+    assert [m["role"] for m in body["messages"]] == ["system", "user", "assistant", "user"]  # no message for it
+    assert body["reasoning_effort"] == "low"
+    assert (
+        build_request(MODEL, LLMRequest(SEGMENTS, turns[:1], [], LLMParams(effort="medium")))["reasoning_effort"]
+        == "high"
+    )
 
 
 def test_no_dynamic_segments_still_sends_user_message():
@@ -227,7 +254,7 @@ async def test_complete_end_to_end_with_retry(monkeypatch):
     assert r.tool_calls == [ToolCall("call_1", "user__say", {"text": "hi"})]
     assert r.wire_request == body and r.wire_response["id"] == "abc"
     assert r.cost_usd > 0
-    assert backend.name == NAME and backend.is_real
+    assert backend.label == NAME and backend.name == "deepseek" and backend.is_real
 
 
 @pytest.mark.asyncio

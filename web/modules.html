@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Mindform Modules</title>
+    <meta name="description" content="Mindform module analysis: compositions, types, packages, what-if scenarios and diffs of a mind's module system." />
+    <meta name="color-scheme" content="light dark" />
+    <!--
+      The module analysis tool (docs/design/M11.md §1). Vite entry; `npm run build:modules` produces the
+      single-file web/dist/modules.html (CSS and JS inlined, no external requests), which the house serves at
+      /modules and which can be published as an Artifact. Source: ?src=<same-origin url> (default /modules.json),
+      the file picker or pasted text; report values only ever reach the DOM as text nodes and attributes.
+    -->
+  </head>
+  <body>
+    <div id="app" class="app"></div>
+    <script type="module" src="./src/modules/main.ts"></script>
+  </body>
+</html>

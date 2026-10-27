@@ -1,8 +1,5 @@
-"""Tool codecs (native / meta), the meta parser, and their integration in the harness."""
+"""The meta codec (the only wire encoding since R2), its parser, and its integration in the harness."""
 
-import importlib.util
-import sys
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,13 +11,11 @@ from mindform.codec import (
     Call,
     CodecError,
     MetaCodec,
-    NativeCodec,
     apply_codec,
     make_codec,
     parse_calls,
-    wire_schema,
 )
-from mindform.env.base import ActionError, ActionSpec, Env, schema
+from mindform.env.base import ActionError, ActionResult, ActionSpec, Env, schema
 from mindform.env.compose import compose
 from mindform.harness import MAX_RESULT_CHARS, run_wake
 from mindform.llm.base import LLMParams, Segment, Tier, ToolCall
@@ -101,14 +96,15 @@ def _actions(env):
 
 
 @pytest.mark.spec("T-1")
-def test_both_codecs_decode_to_the_same_internal_calls():
+def test_meta_decodes_to_the_internal_calls_and_is_the_only_codec():
     env, _, _ = _env()
-    native = NativeCodec().decode(ToolCall("1", "world__say", {"text": "hi", "tone": "cheerful"}), env)
     meta = MetaCodec().decode(ToolCall("2", META_TOOL, {"code": 'world.say(text="hi", tone="cheerful")'}), env)
-    assert native == meta == [Call("world.say", {"text": "hi", "tone": "cheerful"})]
-    assert make_codec("native").name == "native" and make_codec("meta").name == "meta"
-    with pytest.raises(ValueError, match="native, meta"):
-        make_codec("xml")
+    assert meta == [Call("world.say", {"text": "hi", "tone": "cheerful"})]
+    assert make_codec("meta").encoding == "meta"
+    with pytest.raises(ValueError, match="expected one of meta"):
+        make_codec("native")
+    wrong = MetaCodec().decode(ToolCall("3", "world__say", {"text": "hi"}), env)  # a model calling a native tool
+    assert isinstance(wrong, CodecError) and "write `world.say(...)` inside its code" in wrong.message
 
 
 @pytest.mark.spec("T-1")
@@ -123,24 +119,6 @@ def test_encode_and_decode_round_trip():
 
 
 # ---- type checking (T-2) ------------------------------------------------------------------------------------
-
-
-@pytest.mark.spec("T-2")
-def test_native_schemas_drop_strict_unsupported_keywords_into_descriptions():
-    env, _, _ = _env()
-    tools = {t.name: t for t in NativeCodec().tools(env)}
-    assert list(tools) == sorted(tools)
-    add = tools["notes__add"].input_schema
-    assert "maxLength" not in add["properties"]["title"]
-    assert add["properties"]["title"]["description"] == "a short title (maxLength 40)"
-    assert add["properties"]["tags"]["description"] == "(minItems 1)"
-    prio = add["properties"]["meta"]["properties"]["priority"]
-    assert prio == {"type": "integer", "description": "(minimum 1, maximum 5)"}
-    say = env.actions()["world.say"][1].params
-    assert tools["world__say"].input_schema == say  # nothing to drop: unchanged
-    assert wire_schema({"properties": {"minimum": {"type": "integer"}}}) == {
-        "properties": {"minimum": {"type": "integer"}}
-    }
 
 
 async def _wake(journal, replies, codec=None, env=None, **kw):
@@ -167,7 +145,7 @@ def _results(out):
 
 
 @pytest.mark.spec("T-2")
-async def test_native_calls_are_type_checked_before_they_run(journal):
+async def test_calls_are_type_checked_before_they_run(journal):
     env, w, n = _env()
     replies = [
         FakeReply(calls=[("world__say", {"text": 5}), ("notes__add", {"title": "t", "tags": [], "meta": {}})]),
@@ -175,25 +153,14 @@ async def test_native_calls_are_type_checked_before_they_run(journal):
     ]
     out, be, steps = await _wake(journal, replies, env=env)
     r = _results(out)
-    assert r[0].is_error and r[0].content.startswith(
-        "invalid arguments for world.say: text: expected string, got integer"
-    )
-    assert "Nothing was executed" in r[0].content
+    assert r[0].is_error and r[0].content.startswith("Type check failed, so nothing was executed.")
+    assert "invalid arguments for world.say: text: expected string, got integer" in r[0].content
     assert r[1].is_error and "tags: has 0 items, fewer than the minimum 1" in r[1].content
     assert 'meta: missing required key "priority"' in r[1].content
-    assert not r[2].is_error and r[2].content == "said hi"
+    assert not r[2].is_error and r[2].content == "[1] world.say: said hi"  # one numbered result per call
     assert w.log == [("say", {"text": "hi", "tone": "cheerful"})] and n.log == []
     assert [s for s in steps if s[0] == "action"] == [("action", {"name": "world.say", "args": w.log[0][1]})]
-    assert be.requests[0].tools == NativeCodec().tools(env)
-
-
-@pytest.mark.spec("T-2")
-async def test_native_without_env_checks_against_the_tool_schemas(journal):
-    env, w, _ = _env()
-    replies = [FakeReply(calls=[("world__move_to", {"zone": "roof"})])]
-    out, _, _ = await _wake(journal, replies, tools=NativeCodec().tools(env), act=env.act)
-    assert out.actions[0].is_error and 'expected one of "desk", "sofa"; got "roof"' in out.actions[0].result
-    assert w.log == []
+    assert be.requests[0].tools == MetaCodec().tools(env)
 
 
 # ---- the meta tool set and the signature segment (T-3, T-4) ---------------------------------------------------
@@ -207,7 +174,6 @@ def test_meta_tools_do_not_depend_on_the_environments():
     assert meta.tools(env) == meta.tools(small) == meta.tools(compose())
     [tool] = meta.tools(env)
     assert tool.name == META_TOOL and tool.input_schema["required"] == ["code"]
-    assert NativeCodec().tools(env) != NativeCodec().tools(small)
     assert meta.segments(env) != meta.segments(small)  # hot-plugging changes the segment instead
 
 
@@ -253,7 +219,6 @@ def test_signature_segment_is_deterministic_and_takes_the_stable_breakpoint():
     out = apply_codec(segs, env, MetaCodec())
     assert [s.key for s in out] == ["constitution", "environments", "actions", "memory", "perceptions"]
     assert [s.cache_ttl for s in out] == [None, None, "1h", "1h", None]
-    assert apply_codec(segs, env, NativeCodec()) == segs
     assert [s.key for s in apply_codec(segs[2:], env, MetaCodec())] == ["actions", "memory", "perceptions"]
 
 
@@ -453,9 +418,15 @@ async def test_meta_keeps_the_truncation_and_invalid_json_guards(journal):
     assert w.log == [] and "not valid JSON" in out2.actions[0].result
 
 
-async def test_meta_needs_the_environment(journal):
-    with pytest.raises(ValueError, match="needs `env`"):
-        await _wake(journal, [], codec=MetaCodec(), tools=[], act=None)
+async def test_without_an_environment_calls_go_to_act_unchecked(journal):
+    seen = []
+
+    async def act(name, args):
+        seen.append((name, args))
+        return ActionResult(f"ran {name}")
+
+    out, _, _ = await _wake(journal, [FakeReply(calls=[("any.thing", {"x": 1})])], tools=[], act=act)
+    assert seen == [("any.thing", {"x": 1})] and out.actions[0].result == "ran any.thing"
 
 
 @pytest.mark.spec("T-3")
@@ -496,7 +467,7 @@ async def test_a_full_wake_in_meta_mode_with_the_fake_backend(journal):
         codec=codec,
         env=env,
     )
-    assert out.error is None and out.steps == 3 and out.thoughts == ["let me greet", "done"]
+    assert out.error is None and out.steps == 3 and out.texts == ["let me greet", "done"]
     assert w.log == [("say", {"text": "hello"}), ("move_to", {"zone": "sofa"})]
     assert n.log == [{"title": "greeted", "tags": ["log"]}]
     assert [a.name for a in out.actions] == ["world.say", "notes.add", "world.move_to"]
@@ -504,21 +475,3 @@ async def test_a_full_wake_in_meta_mode_with_the_fake_backend(journal):
         assert a.segments == b.segments and a.tools == b.tools and b.turns[: len(a.turns)] == a.turns
     logged = journal.last_calls(3)
     assert all(c["tools"] == [META_TOOL] for c in logged)
-
-
-async def test_the_codec_experiment_runs_offline(journal):
-    """scripts/exp_codec.py with scripted fake replies: every task passes in both codecs."""
-    path = Path(__file__).resolve().parents[1] / "scripts" / "exp_codec.py"
-    spec = importlib.util.spec_from_file_location("exp_codec", path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["exp_codec"] = mod
-    try:
-        spec.loader.exec_module(mod)
-        fake = lambda task, codec: mod.FakeExpBackend(mod.scripted(task, codec))  # noqa: E731
-        runs = [await mod.run_one(t, c, fake, journal, None) for t in mod.TASKS for c in mod.CODECS]
-    finally:
-        del sys.modules["exp_codec"]
-    assert [(r.task.id, r.codec) for r in runs if not r.ok] == []
-    assert len(mod.Composite(mod.build_envs(mod.House(), True)).actions()) > 20
-    assert {r.codec: r.invalid for r in runs if r.task.id == "recover"} == {"native": 1, "meta": 1}
-    assert "| **total** | 10 tasks | **meta** | **10/10** |" in mod.table(runs, list(mod.CODECS))

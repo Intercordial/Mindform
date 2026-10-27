@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { characterStyle } from '../characters';
 import type { Caption } from '../media/media-controls';
 import type { ConnectionState } from '../net/world-client';
 import type { TranscriptEntry } from '../world/world-view';
@@ -46,10 +45,6 @@ const CAPTION_Y = 448;
 const STATUS_Y = 492;
 const BUTTONS_Y = 532;
 const BUTTON_H = 84;
-
-/** Short names for the in-world lines ("正对着铃", "→ 天野"). */
-const SHORT: Record<string, string> = { sora: '天野', yui: '铃', nana: '奈奈' };
-const shortName = (id: string) => (Object.hasOwn(SHORT, id) ? SHORT[id] : characterStyle(id).name);
 
 type ButtonId = 'audio' | 'handsfree' | 'recentre' | 'exit' | 'debug' | 'reload';
 
@@ -311,6 +306,11 @@ export class XRPanel implements XRModule, XRSurface {
     }
   }
 
+  /** A character's name, as the house names her (ids are the browser's: fingerprints online). */
+  private nameOf(id: string): string {
+    return this.ctx.view.memberStyle(id).name;
+  }
+
   /** Sound is on but the context does not run (visionOS suspends it at times). */
   private get audioStalled(): boolean {
     const ac = this.ctx.media.player.context;
@@ -438,7 +438,7 @@ export class XRPanel implements XRModule, XRSurface {
   /** Name (coloured), microphone mark, addressees, then the text. */
   private prefix(g: CanvasRenderingContext2D, e: TranscriptEntry, x: number, cy: number, draw: boolean): number {
     if (e.kind === 'note') return x;
-    const accent = e.kind === 'user' ? YOU : (e.color ?? characterStyle(e.who).color);
+    const accent = e.kind === 'user' ? YOU : (e.color ?? this.ctx.view.memberStyle(e.who).color);
     if (draw) {
       g.beginPath();
       g.arc(x + 6, cy, 6, 0, Math.PI * 2);
@@ -460,7 +460,7 @@ export class XRPanel implements XRModule, XRSurface {
       x += 26;
     }
     if (e.to?.length) {
-      const to = `→ ${e.to.map(shortName).join('、')}`;
+      const to = `→ ${e.to.map((id) => this.nameOf(id)).join('、')}`;
       g.font = font(TEXT_PX - 2, 700);
       if (draw) {
         g.fillStyle = YOU;
@@ -559,8 +559,8 @@ export class XRPanel implements XRModule, XRSurface {
     const { media, presence } = this.ctx;
     const talking = media.talkingTo;
     const left =
-      talking ? `正在对${shortName(talking)}说…`
-      : presence.facing ? `正对着${shortName(presence.facing)}`
+      talking ? `正在对${this.nameOf(talking)}说…`
+      : presence.facing ? `正对着${this.nameOf(presence.facing)}`
       : '';
     const right =
       !media.voiceEnabled ? '语音没有配置'

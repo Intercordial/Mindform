@@ -1,0 +1,17 @@
+{
+  "id": "std/wall_clock@1",
+  "label": "Wall clock",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [0.36, 0.36, 0.06],
+  "uses": []
+}

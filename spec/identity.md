@@ -6,8 +6,8 @@ mind's inside: it is held by a **Signer** that only hands out capabilities.
 ```
 Signer       = { public_key, handle(caller) -> SignerHandle }
 SignerHandle = { public_key, sign(data, purpose), seal(recipient, plaintext), open(sender, ciphertext) }
-Identity : (Signer) -> ENV          -- the identity environment
-Social   : (Identity) -> ENV        -- the communication environment depends on it
+Identity : (Signer) -> MODULE       -- the identity module
+Social   : (Identity) -> MODULE     -- the communication module depends on it
 ```
 
 - **[I-1]** The private key is generated inside the mind at birth and stored
@@ -19,7 +19,8 @@ Social   : (Identity) -> ENV        -- the communication environment depends on 
   without asking), `ask` (the mind receives an `identity.sign_request`
   perception and approves or denies it; no decision within the timeout means
   denial) or `deny`. Operator entries override the defaults
-  `{social = "auto", relay = "auto", "*" = "ask"}`.
+  `{social = "auto", relay = "auto", xirang = "auto", xirang_host = "auto",
+  xirang_land = "ask", "*" = "ask"}`.
 - **[I-4]** Messages between minds are signed by the sender and encrypted for
   the recipient; the relay and any third party see only public keys and
   ciphertext.
@@ -43,12 +44,20 @@ Social   : (Identity) -> ENV        -- the communication environment depends on 
   created (`signer.handle(caller)`); a holder of a handle cannot act as another
   caller, and the Signer has no public method that takes a caller. The
   communication environment holds the `social` handle (codec) and the `relay`
-  handle (relay login); the identity environment holds the `self` handle.
+  handle (relay login); the identity environment holds the `self` handle. The
+  Xirang environment ([X-40]) holds three handles, each also scoped to
+  purposes (`ScopedSigner`): `xirang` (actions, sessions, element, kind and
+  asset definitions, the consent to an agent certificate), `xirang_land`
+  (registry records, grants) and `xirang_host` (snapshots). A scoped capability
+  signs only canonical values for its own purposes, never raw bytes, and
+  cannot be serialized.
 - **[I-10]** What the mind does with its own tools is its own decision: the
   caller `self` is always `auto`, and `ask` applies only to requests the mind
   did not initiate through its own tool call (e.g. it does apply to decrypting
   an incoming message, it does not apply to sealing a message the mind sends).
-  A `deny` for another caller still applies.
+  A `deny` for another caller still applies. For land actions the Xirang
+  environment counts a tool call as the mind's own only in a wake its owner or
+  the system caused ([X-40]): in a wake others caused, `ask` applies.
 - **[I-11]** A `sign_request` shows what is needed to decide: the caller and
   purpose, the total length and the SHA-256 of the full data, up to 2000
   characters of the data if it is text, and for encryption/decryption the
@@ -84,3 +93,10 @@ Social   : (Identity) -> ENV        -- the communication environment depends on 
   processes at once (more are dropped and counted) and cancels them when it
   stops. The pending area is read in pages (at most 20 messages, within the
   size of one tool result); only the messages returned are removed.
+- **[I-18]** Signatures are domain-separated, so a signature made for one
+  purpose never verifies for another. A statement the mind signs with its own
+  tool (`identity.sign_statement`) covers `mindform/statement/v1\n` followed by
+  the text (trimmed); a relay login covers `mindform-relay-hello\n`, the nonce
+  and the name ([I-14]); a Xirang signature covers `xirang/<purpose>/v1\n` and
+  a canonical value ([X-4]); a message envelope signs a canonical JSON object,
+  which begins with `{` unlike any of these prefixes.

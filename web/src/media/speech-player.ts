@@ -11,6 +11,8 @@ export interface SpeechHandlers {
 }
 
 interface Job {
+  /** Who says it (the browser's id of the character): what barge-in stops. */
+  agent: string;
   url: string;
   handlers: SpeechHandlers;
   buffer: Promise<AudioBuffer>;
@@ -84,15 +86,16 @@ export class SpeechPlayer {
 
   /**
    * Send each channel's sound somewhere else than the speakers (null: back to
-   * the speakers). Speech uses the agent id as its channel; the instruments
-   * use 'piano' / 'koto', ambient sounds 'wind_chime' / 'bird'. Sounds that
+   * the speakers). Speech uses its speaker's id as the channel (not the queue:
+   * the room's lines share one); the instruments name what is played
+   * (`InstrumentPlayer`), ambient sounds 'wind_chime' / 'bird'. Sounds that
    * are playing now move to the new output at once.
    */
   setRoute(route: AudioRoute | null): void {
     this.route = route;
-    for (const [agent, p] of this.playing) {
+    for (const p of this.playing.values()) {
       p.analyser.disconnect();
-      const out = this.destinationFor(agent);
+      const out = this.destinationFor(p.job.agent);
       if (out) p.analyser.connect(out);
     }
     for (const fn of this.routeListeners) fn();
@@ -161,6 +164,23 @@ export class SpeechPlayer {
     return this.on;
   }
 
+  /** The characters audibly speaking now. */
+  get speakingAgents(): string[] {
+    return [...new Set([...this.playing.values()].map((p) => p.job.agent))];
+  }
+
+  /**
+   * Cut speech off (barge-in): stop what `agent` is saying and drop its waiting lines, without the
+   * silent-bubble fallback (the transcript still has them); a shared queue goes on with the others' lines.
+   */
+  stop(agent: string): void {
+    for (const [queue, q] of this.queues) {
+      for (let i = q.length - 1; i >= 0; i--) if (q[i].agent === agent) q.splice(i, 1)[0].abort.abort(new Error('cut off'));
+      if (this.playing.get(queue)?.job.agent === agent) this.stopAgent(queue);
+      if (!this.playing.has(queue) && q.length) void this.next(queue); // (a second call for the same line is a no-op)
+    }
+  }
+
   /** Stop everything; queued lines fall back to silent bubbles and their downloads are aborted. */
   disable(): void {
     this.on = false;
@@ -169,8 +189,11 @@ export class SpeechPlayer {
     for (const q of this.queues.values()) for (const job of q.splice(0)) this.drop(job, new Error('audio off'));
   }
 
-  /** Queue `url` for `agent`; returns false when audio is off (the caller falls back to a silent bubble). */
-  enqueue(agent: string, url: string, handlers: SpeechHandlers): boolean {
+  /**
+   * Queue `url` in queue `agent` (by default the speaker's own), said by `speaker`; returns false when audio is
+   * off (the caller falls back to a silent bubble).
+   */
+  enqueue(agent: string, url: string, handlers: SpeechHandlers, speaker: string = agent): boolean {
     const ctx = this.ctx;
     if (!this.on || !ctx) return false;
     let q = this.queues.get(agent);
@@ -198,7 +221,7 @@ export class SpeechPlayer {
         return buf;
       });
     buffer.catch(() => undefined); // reported when the job runs
-    const job: Job = { url, handlers, buffer, abort, queuedAt };
+    const job: Job = { agent: speaker, url, handlers, buffer, abort, queuedAt };
     q.push(job);
     if (!this.playing.has(agent) && q.length === 1) void this.next(agent);
     return true;
@@ -256,7 +279,7 @@ export class SpeechPlayer {
     analyser.smoothingTimeConstant = 0.35;
     // the analyser sits before the route, so the mouth follows the signal wherever it is played
     source.connect(analyser);
-    analyser.connect(this.destinationFor(agent) ?? ctx.destination);
+    analyser.connect(this.destinationFor(job.agent) ?? ctx.destination);
     const mouth = mouthFromAnalyser(analyser);
     const playing: Playing = { job, source, analyser };
     this.playing.set(agent, playing);

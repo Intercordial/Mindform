@@ -10,11 +10,12 @@ operator. The genome holds what the mind may redesign itself:
 - environment changes relative to the operator's list (`envs_added` from the
   operator's `available`, `envs_removed` except pinned ones);
 - `tunables`: bounded parameters that environments declare;
-- `codec`: how actions are encoded on the wire ("native" or "meta").
+- `codec`: how actions are encoded on the wire: always "meta" since R2 (a stored "native" is read as "meta").
 
 Versions are kept in ontology/genome/ (v<n>.toml plus a copy of the organizer
 policy), read-only to the mind's file access: the design environment is the
-only way to change them.
+only way to change them. Legacy environment names in a stored genome are
+migrated when it is read (`world` is `xirang` since M7), as in mind.toml.
 """
 
 from __future__ import annotations
@@ -22,11 +23,34 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import tomli_w
 
-CODECS = ("native", "meta")
+if TYPE_CHECKING:
+    from mindform.catalog import Catalog, Functor
+
+CODECS = ("meta",)
+LEGACY_ENVS = {"world": "xirang"}  # old environment (functor and instance) name -> its successor (mind.toml too)
+
+
+def env_name(name: Any) -> Any:
+    """The current name of an environment named in an old configuration or genome (anything else unchanged)."""
+    return LEGACY_ENVS.get(name, name) if isinstance(name, str) else name
+
+
+def env_names(names: Any) -> Any:
+    """A list of environment names with the legacy ones renamed (a later duplicate dropped); other values as given
+    (the code that reads them reports what is malformed)."""
+    if not isinstance(names, list | tuple):
+        return names
+    out: list[Any] = []
+    for n in map(env_name, names):
+        if n not in out:
+            out.append(n)
+    return out if isinstance(names, list) else tuple(out)
+
+
 PINNED = ("time", "user", "self", "design")  # never removed by the mind (design keeps redesign reachable)
 GENOME_DIR = "genome"
 
@@ -64,8 +88,20 @@ class Genome:
     envs_added: tuple[str, ...] = ()
     envs_removed: tuple[str, ...] = ()
     tunables: dict[str, int | float] = field(default_factory=dict)
-    codec: str = "native"
+    codec: str = "meta"
     reason: str = ""
+
+    def __post_init__(self) -> None:  # legacy environment names (and their tunables) migrated
+        object.__setattr__(self, "envs_added", tuple(env_names(tuple(self.envs_added))))
+        object.__setattr__(self, "envs_removed", tuple(env_names(tuple(self.envs_removed))))
+        if any(k.partition(".")[0] in LEGACY_ENVS for k in self.tunables if isinstance(k, str)):
+            moved = {}
+            for k, v in self.tunables.items():
+                env, dot, rest = k.partition(".") if isinstance(k, str) else (k, "", "")
+                new = f"{LEGACY_ENVS.get(env, env)}{dot}{rest}" if isinstance(k, str) else k
+                if new not in moved or new == k:
+                    moved[new] = v
+            object.__setattr__(self, "tunables", moved)
 
     def to_toml(self) -> str:
         data: dict[str, Any] = {
@@ -89,7 +125,7 @@ class Genome:
             envs_added=tuple(envs.get("added", ())),
             envs_removed=tuple(envs.get("removed", ())),
             tunables=dict(data.get("tunables", {})),
-            codec=str(data.get("codec", "native")),
+            codec="meta",  # the only encoding since R2; older genomes may say "native"
             reason=str(data.get("reason", "")),
         )
 
@@ -105,8 +141,22 @@ class Genome:
         enabled: list[str],
         available: list[str],
         tunables: dict[str, Tunable],
+        *,
+        catalog: Catalog | None = None,
+        instances: dict[str, str] | None = None,
+        binds: dict[tuple[str, str], str] | None = None,
+        plan: dict[str, Functor] | None = None,
     ) -> Genome:
-        """Type-check against the kernel's bounds; returns the genome with normalized values."""
+        """Type-check against the kernel's bounds; returns the genome with normalized values.
+
+        With a `catalog`, the environments this genome yields are also checked statically as a composition
+        (names, dependencies, versions, explicit `binds`, DAG) from the functors' types, before anything is
+        instantiated: adding `social` without `identity` fails here. `instances` maps instance names to functor
+        ids: renamed instances (`[envs.instances]`) and, from a mind, its whole plan (the kernel members); the
+        kernel itself is always a member. Names the catalog does not know (extra modules) are left out. A mind
+        passes its full typed `plan` instead (`Mind.static_plan(genome)`: the catalog's functors, the kernel and
+        its pre-built members), so the proposal is checked against exactly what the wake boundary composes.
+        """
         allowed = set(enabled) | set(available)
         for e in self.envs_added:
             if e not in allowed:
@@ -124,6 +174,21 @@ class Genome:
             if key not in tunables:
                 raise GenomeError(f"unknown tunable {key!r} (tunables: {', '.join(sorted(tunables)) or 'none'})")
             values[key] = tunables[key].check(value)
+        if plan is None and catalog is not None:
+            from mindform.kernel import KERNEL_FUNCTOR
+
+            table = dict(instances or {})
+            for n in self.effective_envs(enabled, available):
+                table.setdefault(n, n)
+            plan = {n: catalog.get(f) for n, f in table.items() if f in catalog}
+            plan.setdefault("kernel", KERNEL_FUNCTOR)
+        if plan is not None:
+            from mindform.env.compose import Composite
+
+            try:
+                Composite.check(plan, binds)
+            except ValueError as exc:  # CompositionError
+                raise GenomeError(f"the environments do not compose: {exc}") from None
         return replace(self, tunables=values)
 
 

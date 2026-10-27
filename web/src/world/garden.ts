@@ -6,12 +6,12 @@ import { MusicNotes } from './furniture';
 import { Kit, mergeStatic } from './kit';
 import { buildLanterns } from './lanterns';
 import { toon } from './materials';
+import type { PickShape } from './pick';
 import { CHERRY, CHERRY_SMALL, GROUND_Y, KOTO, LANTERNS, WATER_Y, blossomClearance, overWater, paintGardenNav, type NavPainter } from './plan';
 import { buildSakura } from './sakura';
 import { buildTerrain, groundHeight } from './terrain';
 import { REFLECT_LAYER, buildPond } from './water';
 import { QUALITY, type RuntimeQuality } from './quality';
-import type { PickShape } from './stage';
 import { gust, updateWind } from './wind';
 
 /**
@@ -36,8 +36,8 @@ export interface Garden {
   footprints: GardenFootprint[];
   /** Look-at points by object kind. */
   anchors: Record<'cherry' | 'pond' | 'lanterns' | 'koto' | 'bridge', THREE.Vector3>;
-  /** Analytic pick shapes (XR pointing) by layout object kind. */
-  shapes: Record<'weeping_cherry' | 'koi_pond' | 'stone_lantern' | 'koto', PickShape[]>;
+  /** Analytic pick shapes (XR pointing) of the parts the garden kinds bind to, garden frame. */
+  shapes: Record<'cherry' | 'pond' | 'lanterns' | 'koto', PickShape[]>;
   paintNav(nav: NavPainter): void;
   setRoof(k: number): void;
   /** Pond reflections on (garden view) or off (studio view). */
@@ -47,18 +47,23 @@ export interface Garden {
   setLanterns(lit: boolean, instant?: boolean): void;
   feed(at?: THREE.Vector3): void;
   ambient(effect: AmbientEffect): void;
-  /** Where an effect's sound comes from (the chime under the eave, the bird's last perch); null for silent ones. */
-  soundAt(effect: AmbientEffect): THREE.Vector3 | null;
+  /** Where an effect's sound comes from (the chime under the eave, the bird's last perch), garden frame; null for silent ones. */
+  soundAt(effect: string): THREE.Vector3 | null;
   setKotoPlaying(on: boolean): void;
   /** Pixel scale for point sprites (half the drawing-buffer height). */
   setPixelScale(px: number): void;
-  /** Runtime quality: reflection, petal and firefly counts. */
+  /** Runtime quality: reflection, petal and firefly counts, the trees' shadows. */
   setQuality(q: RuntimeQuality): void;
+  /** World position (x, z) of the garden's origin (the pond shader works in the garden's frame). */
+  setOrigin(x: number, z: number): void;
+  /** A neighbour plot seen from afar: no point lights, no falling petals, fireflies or bird. */
+  setLowDetail(on: boolean): void;
   update(dt: number): void;
   dispose(): void;
 }
 
-function buildKoto(): { group: THREE.Group; notes: MusicNotes } {
+/** The koto on the pavilion floor (at KOTO; move the group to place it elsewhere). */
+export function buildKoto(): { group: THREE.Group; notes: MusicNotes } {
   const k = new Kit();
   const wood = toon('#a8743f');
   const dark = toon('#5b3a22');
@@ -117,6 +122,9 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
   tree2.uniforms.uNight = tree.uniforms.uNight;
   tree2.uniforms.uSunDir = tree.uniforms.uSunDir;
   tree2.uniforms.uSunColor = tree.uniforms.uSunColor;
+  // the cherry trees' shadow casters (`RuntimeQuality.treeShadows`: alpha-tested blossom is dear in the shadow map)
+  const treeCasters: THREE.Object3D[] = [];
+  for (const t of [tree.group, tree2.group]) t.traverse((o) => (o.castShadow ? treeCasters.push(o) : undefined));
 
   const lanterns = buildLanterns(LANTERNS.map((l) => ({ ...l, y: groundHeight(l.x, l.z) + (l.kind === 'yukimi' ? 0.02 : 0.05) })));
   group.add(lanterns.group);
@@ -177,6 +185,7 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
 
   let time = 0;
   let gustRipples = 0;
+  let low = false;
   const night = new THREE.Color('#7d86c4');
   const day = new THREE.Color('#ffffff');
   const petalLight = new THREE.Color();
@@ -193,12 +202,12 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
   // the water inside the shore, each lantern's stone, the koto lying on the pavilion floor
   const boxOf = (b: THREE.Box3): PickShape => ({ type: 'box', centre: b.getCenter(new THREE.Vector3()), half: b.getSize(new THREE.Vector3()).multiplyScalar(0.5), yaw: 0 });
   const shapes: Garden['shapes'] = {
-    weeping_cherry: [
+    cherry: [
       { type: 'cylinder', base: new THREE.Vector3(CHERRY.x, GROUND_Y - 0.05, CHERRY.z), r: tree.trunkRadius + 0.06, h: 2.4 },
       { type: 'sphere', centre: new THREE.Vector3(CHERRY.x, GROUND_Y + CHERRY.height * 0.7, CHERRY.z), r: CHERRY.radius * 0.55 },
     ],
-    koi_pond: [{ type: 'surface', y: WATER_Y, inside: overWater }],
-    stone_lantern: lanterns.bounds.map(boxOf),
+    pond: [{ type: 'surface', y: WATER_Y, inside: overWater }],
+    lanterns: lanterns.bounds.map(boxOf),
     koto: [{ type: 'box', centre: new THREE.Vector3(KOTO.x, 0.16, KOTO.z), half: new THREE.Vector3(0.15, 0.16, 0.92), yaw: 0 }],
   };
 
@@ -218,6 +227,7 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
       pond.setSky(skyTop, skyLow, d, sunDir, sunColor);
       lanterns.setDaylight(d);
       fireflies.setNight(nightK);
+      if (low) fireflies.points.visible = false;
       petalLight.lerpColors(night, day, THREE.MathUtils.smoothstep(d, 0.05, 0.6));
       falling.setLight(petalLight);
     },
@@ -237,6 +247,7 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
           pond.splash();
           break;
         case 'bird': {
+          if (low) break;
           const perch = tree.perches[Math.floor(Math.random() * tree.perches.length)];
           if (perch) birdAt.copy(perch);
           bird.visit(perch);
@@ -262,10 +273,20 @@ export function buildGarden(renderer: THREE.WebGLRenderer | null): Garden {
     setPixelScale(px) {
       fireflies.setScale(px);
     },
+    setOrigin(x, z) {
+      pond.setOrigin(x, z);
+    },
+    setLowDetail(on) {
+      low = on;
+      lanterns.setLowDetail(on);
+      falling.mesh.visible = !on;
+      if (on) fireflies.points.visible = false;
+    },
     setQuality(q) {
       pond.setReflectQuality(q.reflectScale, q.reflectSamples);
       falling.mesh.geometry.setDrawRange(0, Math.min(1500, q.petals) * 6);
       fireflies.points.geometry.setDrawRange(0, Math.min(46, q.fireflies));
+      for (const o of treeCasters) o.castShadow = q.treeShadows;
     },
     update(dt) {
       time += dt;

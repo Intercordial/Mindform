@@ -1,35 +1,59 @@
 """Environment modules.
 
 An environment module is everything outside the mind that it can perceive or
-act on. A module declares a name (its namespace), the modules it depends on
-(functor parameters: injected at construction, or required by interface and
-bound when a composition is formed), actions (tools), perception streams
-(pushed, with an overflow policy), stable usage instructions and a dynamic
-state snapshot.
+act on. It is a module (`mindform.module`) with one port shape: actions
+(tools) in, perception streams (pushed, with an overflow policy) out, stable
+usage instructions, a dynamic state snapshot, and context segments of its own
+that the organizer policy may place (`SegmentDecl`, `module:<name>/<segment>`). Every environment provides the
+interface `env v1`; the modules it depends on are functor parameters, declared
+as required interfaces and bound when a composition is formed.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
-import logging
-import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
-from mindform.clock import Clock
-from mindform.genome import Tunable
+from mindform.llm.base import TIER_ORDER, Tier
+from mindform.module import (
+    NAME_RE,
+    WIRE_SEP,
+    ActionSig,
+    EnvContext,
+    Interface,
+    Module,
+    ModuleContext,
+    Requirement,
+    Signature,
+    check_name,
+)
 from mindform.perception import Modality, Perception, StreamSpec, Trust
 
-NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-WIRE_SEP = "__"
-
-
-def check_name(kind: str, name: str) -> str:
-    if not NAME_RE.match(name) or WIRE_SEP in name:
-        raise ValueError(f"invalid {kind} name {name!r}: use lowercase letters, digits and single underscores")
-    return name
+__all__ = [
+    "NAME_RE",
+    "WIRE_SEP",
+    "ENV",
+    "ActionError",
+    "ActionResult",
+    "ActionSpec",
+    "Env",
+    "EnvContext",
+    "Handler",
+    "Interface",
+    "Module",
+    "ModuleContext",
+    "Requirement",
+    "SegmentDecl",
+    "allowed_in",
+    "assert_segments_deterministic",
+    "check_name",
+    "from_wire",
+    "schema",
+    "to_wire",
+]
 
 
 def to_wire(qualified: str) -> str:
@@ -76,75 +100,55 @@ def schema(properties: dict[str, Any] | None = None, required: list[str] | None 
     }
 
 
-@dataclass(frozen=True)
-class Interface:
-    """A named, versioned capability a module provides: the signature type its dependents ask for."""
-
-    name: str
-    version: int = 1  # major version: a requirement of version v is met only by a provider of version v
-    protocol: type | None = None  # a runtime_checkable Protocol the provider must satisfy (structural check)
+ENV = Interface("env", 1)  # what every environment provides
 
 
 @dataclass(frozen=True)
-class Requirement:
-    """A capability a module needs from another member of its composition."""
+class SegmentDecl:
+    """A piece of context an environment offers; an organizer policy places it with the source
+    `module:<module>/<name>`.
 
-    name: str
-    version: int = 1
-    optional: bool = False
+    `tier` is the most stable tier the content may be placed in. A STABLE or SEMI segment must render
+    deterministically (the same state gives the same bytes: no timestamps, ids or unordered collections);
+    text written by others belongs in the dynamic tier ([O-8])."""
 
+    name: str  # lowercase id, unique within the module
+    tier: Tier
+    description: str
+    render: Callable[[], str | None]
 
-@dataclass
-class EnvContext:
-    """What a running module gets from the mind: a push channel and services."""
-
-    mind: str
-    emit: Callable[[Perception], None]
-    clock: Clock
-    state_dir: Path
-    log: logging.Logger = field(default_factory=lambda: logging.getLogger("mindform.env"))
-    # the wake in progress (its perceptions = the provenance of any action), or None between wakes
-    current_wake: Callable[[], Any] = field(default=lambda: None)
+    def __post_init__(self) -> None:
+        check_name("segment", self.name)
 
 
-class Env:
+def allowed_in(declared: Tier, placed: Tier) -> bool:
+    """A segment may be placed in the tier it declares or in a less stable one."""
+    return TIER_ORDER[placed] >= TIER_ORDER[declared]
+
+
+class Env(Module):
     """Base class for environment modules. Subclasses override what they need."""
 
-    name: str = ""
-    version: int = 1
-    provides: tuple[Interface, ...] = ()
-    requires: tuple[Requirement, ...] = ()
+    kind = "env"
+    provides = (ENV,)
 
-    def __init__(self, name: str | None = None) -> None:
-        if name is not None:
-            self.name = name
-        check_name("environment", self.name)
-        self.ctx: EnvContext | None = None
-        self.bound: dict[str, Env | None] = {}
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        own = cls.__dict__.get("provides")
+        if own is not None and ENV not in own:  # a subclass's own interfaces come after `env`
+            cls.provides = (ENV, *own)
 
     # ---- signature -------------------------------------------------------
-    def deps(self) -> list[Env]:
-        """Modules this one depends on (functor parameters): by default the providers bound to its requirements."""
-        return [p for p in getattr(self, "bound", {}).values() if p is not None]
-
-    def tunables(self) -> list[Tunable]:
-        """Parameters the mind may tune within bounds through its genome (design environment)."""
-        return []
-
-    def tune(self, name: str, value: Any) -> None:
-        """Apply a tunable value (already checked against its bounds)."""
-        raise KeyError(name)
-
-    def bind(self, name: str, provider: Env | None) -> None:
-        """Receive the provider of required interface `name` (None: an absent optional one). Called when a
-        composition is formed; override to use the provider, or raise CompositionError to refuse it."""
-        self.bound[name] = provider
-
     def actions(self) -> list[ActionSpec]:
         return []
 
     def streams(self) -> list[StreamSpec]:
         return []
+
+    def signature(self) -> Signature:
+        base = super().signature()
+        actions = tuple(ActionSig(a.name, a.description, a.params, a.confirm) for a in self.actions())
+        return dataclasses.replace(base, actions=actions, streams=tuple(self.streams()))
 
     # ---- context contributions -----------------------------------------
     def instructions(self) -> str | None:
@@ -155,12 +159,11 @@ class Env:
         """Dynamic state snapshot for the current wake."""
         return None
 
-    # ---- lifecycle -------------------------------------------------------
-    async def start(self, ctx: EnvContext) -> None:
-        self.ctx = ctx
-
-    async def stop(self) -> None:
-        pass
+    def segments(self) -> list[SegmentDecl]:
+        """Context segments this module offers to the organizer policy (`module:<name>/<segment>`). Called when a
+        composition is formed (names are checked there): return declarations only, without touching bindings or
+        ctx; the `render` functions run later, at organize time."""
+        return []
 
     # ---- helpers -----------------------------------------------------------
     def emit(
@@ -204,3 +207,12 @@ class Env:
 
 class ActionError(Exception):
     """Raised by handlers for expected failures; becomes an error tool result."""
+
+
+def assert_segments_deterministic(module: Env) -> None:
+    """Test helper: every STABLE/SEMI segment of `module` renders byte-identically twice in a row."""
+    for decl in module.segments():
+        if decl.tier == Tier.DYNAMIC:
+            continue
+        first, second = decl.render(), decl.render()
+        assert first == second, f"segment {module.name}/{decl.name} ({decl.tier}) is not deterministic"

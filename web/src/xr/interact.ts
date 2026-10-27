@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { PickShape } from '../world/stage';
+import type { PlotId } from '../protocol';
+import type { PickShape } from '../world/pick';
 import type { XRInput } from './input';
 import type { Picker } from './pick';
 import type { HitKind, XRContext, XRModule, XRPointerEvent, XRSurface } from './types';
@@ -17,6 +18,8 @@ interface Hold {
   pointerId: number;
   kind: HitKind;
   id: string | null;
+  /** Object holds: the element's plot. */
+  plot: PlotId | null;
   startedAt: number;
   /** UI: the pressed surface and the last uv on it. */
   surface: XRSurface | null;
@@ -83,8 +86,8 @@ export class Interact implements XRModule {
     this.root.removeFromParent();
   }
 
-  stageChanged(): void {
-    // pulses are built from the old stage's shapes
+  layoutChanged(): void {
+    // pulses are built from the old plot's shapes
     for (const p of this.pulseList) {
       p.group.removeFromParent();
       p.group.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -101,7 +104,7 @@ export class Interact implements XRModule {
       const av = this.ctx.view.avatarOf(this.talkAgent);
       if (av) {
         av.root.getWorldPosition(this.tmp);
-        this.talkRing.position.set(this.tmp.x, this.ctx.view.stage.floorY(this.tmp.x, this.tmp.z) + 0.02, this.tmp.z);
+        this.talkRing.position.set(this.tmp.x, this.ctx.view.floorY(this.tmp.x, this.tmp.z) + 0.02, this.tmp.z);
       }
       (this.talkRing.material as THREE.MeshBasicMaterial).opacity = 0.4 + 0.2 * Math.sin(this.time * 4);
     }
@@ -143,10 +146,14 @@ export class Interact implements XRModule {
 
   private begin(e: XRPointerEvent): void {
     const hit = e.startHit;
-    const h = this.free.pop() ?? { pointerId: 0, kind: 'none', id: null, startedAt: 0, surface: null, uv: new THREE.Vector2(), talking: false, hasTarget: false, target: new THREE.Vector3(), marker: null };
+    const h =
+      this.free.pop() ??
+      { pointerId: 0, kind: 'none', id: null, plot: null, startedAt: 0, surface: null, uv: new THREE.Vector2(), talking: false, hasTarget: false, target: new THREE.Vector3(), marker: null };
     h.pointerId = e.pointerId;
     h.kind = hit.kind;
     h.id = hit.id;
+    // an element: its plot; a character: the plot she is in (the focus plot)
+    h.plot = hit.plot ?? (hit.kind === 'agent' ? this.ctx.view.focus : null);
     h.startedAt = performance.now();
     h.surface = null;
     h.talking = false;
@@ -193,11 +200,11 @@ export class Interact implements XRModule {
         break;
       case 'agent':
         if (h.talking) this.stopTalk();
-        else if (e.holdMs < HOLD_MS && h.id) this.ctx.presence.pointAt(h.id);
+        else if (e.holdMs < HOLD_MS && h.id && h.plot) this.ctx.presence.pointAt(h.plot, h.id);
         break;
       case 'object':
-        if (h.id) {
-          this.ctx.presence.pointAt(h.id);
+        if (h.id && h.plot) {
+          this.ctx.presence.pointAt(h.plot, h.id);
           this.pulse(h.id, e.startHit.point);
         }
         break;
@@ -286,8 +293,8 @@ export class Interact implements XRModule {
       const group = new THREE.Group();
       group.name = `xr-pulse:${id}`;
       const mats: THREE.MeshBasicMaterial[] = [];
-      for (const pk of this.ctx.view.stage.pickables) {
-        if (pk.id !== id) continue;
+      for (const pk of this.ctx.view.focusView()?.pickables() ?? []) {
+        if (pk.element !== id) continue;
         const mat = new THREE.MeshBasicMaterial({ color: '#fff4d6', transparent: true, opacity: 0, depthWrite: false });
         mats.push(mat);
         group.add(shapeMesh(pk.shape, mat));

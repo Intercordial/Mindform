@@ -1,4 +1,5 @@
-"""M4 acceptance: the web world view (three.js) with Sora and her partners.
+"""M4 acceptance: the web world view (three.js) with Sora and her partners — on Xirang since M7 (the house runs a
+local registry, a plot server with Sora's house and the owner's window, the Gateway).
 
     uv run python scripts/accept_m4.py                       # fake backend
     bash -ic 'uv run python scripts/accept_m4.py --real'     # Claude Opus 5.5
@@ -8,7 +9,7 @@ Checks (docs/instruction.md, M4):
      changing expressions according to the minds' actions (a WebSocket viewer checks the messages; headless
      Chrome renders a screenshot into the run directory)
   2. what the user types on the web page enters the mind as a perception and the reply appears in the world
-  3. the world is an environment module: without it the mind still runs under the CLI
+  3. the world is an environment module (`xirang`): without it the mind still runs under the CLI
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.user import QueueFrontend
 from mindform.house import House
+from mindform.identity import fingerprint
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
@@ -41,19 +43,19 @@ SAY = "小空，到窗边来看看外面的天色吧，顺便跟奈奈打个招�
 
 def fake(name: str):
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        percs = req.segments[-1].content
-        if name == "sora" and "world.speech" in percs and "窗边" in percs:
+        percs = req.latest("perceptions").content
+        if name == "sora" and "xirang.speech" in percs and "窗边" in percs:
             return FakeReply(calls=[
-                ("world__move_to", {"zone": "window"}),
-                ("world__look_at", {"target": "viewer"}),
-                ("world__emote", {"expression": "happy", "gesture": "wave"}),
-                ("world__say", {"text": "外面是傍晚的颜色呢！奈奈姐，下午好～"}),
+                ("xirang__move_to", {"zone": "window"}),
+                ("xirang__look", {"target": "viewer"}),
+                ("xirang__emote", {"expression": "happy", "gesture": "wave"}),
+                ("xirang__say", {"text": "外面是傍晚的颜色呢！奈奈姐，下午好～"}),
             ])  # fmt: skip
-        if name == "nana" and "world.speech" in percs:
-            return FakeReply(calls=[("world__emote", {"expression": "relaxed", "gesture": "nod"}),
-                                    ("world__say", {"text": "下午好，你今天也很有精神。"})])  # fmt: skip
+        if name == "nana" and "xirang.speech" in percs:
+            return FakeReply(calls=[("xirang__emote", {"expression": "relaxed", "gesture": "nod"}),
+                                    ("xirang__say", {"text": "下午好，你今天也很有精神。"})])  # fmt: skip
         if "user.message" in percs:
             return FakeReply(calls=[("user__say", {"text": "我在呢，现在是在终端里和你说话。"})])
         return FakeReply()
@@ -93,17 +95,20 @@ class Scenario:
     async def run(self) -> bool:
         house = House([self.homes[n] for n in self.names], relay_port=0, heartbeat_seconds=0, clock=Clock(),
                       backends={n: self.backends(n) for n in self.names}, journals=self.journals,
-                      ledger=self.ledger, world_port=0)  # fmt: skip
+                      ledger=self.ledger, world_port=0, registry_port=0, plot_port=0)  # fmt: skip
         await house.start()
         t = 600 if self.real else 20
         seen: list[dict] = []
         try:
-            world = house.world
-            assert world is not None
-            url = f"http://127.0.0.1:{world.port}"
-            async with aiohttp.ClientSession() as s, s.ws_connect(url + "/ws") as ws:
-                snap = await ws.receive_json()
-                agents = {a["id"]: a["zone"] for a in snap["agents"]}
+            gateway = house.gateway
+            assert gateway is not None
+            url = f"http://127.0.0.1:{gateway.port}"
+            ids = {fingerprint(env.key): n for n, env in gateway.minds.items()}  # the browser's ids of the minds
+            async with aiohttp.ClientSession() as s, s.ws_connect(url + "/ws", origin=url) as ws:  # as the page does
+                hello = await ws.receive_json()
+                plots = {tuple(m["plot"]): m for m in [await ws.receive_json() for _ in range(9)]}
+                house_plot = plots[tuple(hello["home"])]
+                agents = {ids[a["id"]]: a["zone"] for a in house_plot.get("presences", []) if a["id"] in ids}
                 index = await (await s.get(url + "/")).text()
                 sora = house.minds["sora"]
                 n0 = sora.wakes
@@ -119,9 +124,11 @@ class Scenario:
                 await settle(house, t)
                 await asyncio.sleep(1)
                 task.cancel()
-            mine = [m for m in seen if m.get("agent") == "sora"]
+            me = next(i for i, n in ids.items() if n == "sora")
+            mine = [m for m in seen if agent_of(m) == me]
             kinds = sorted({m["type"] for m in mine})
-            others = sorted({f"{m['agent']}:{m['type']}" for m in seen if m.get("agent") not in (None, "sora")})
+            others = sorted({f"{ids.get(a, 'someone')}:{m['type']}" for m in seen
+                             if (a := agent_of(m)) not in (None, me)})  # fmt: skip
             shot = await self.screenshot(url)
             self.check(
                 "1 studio shows the minds acting",
@@ -137,11 +144,11 @@ class Scenario:
                 (
                     e
                     for e in sora.history.all()[n0:]
-                    if any(p["source"] == "world" and p["trust"] == "owner" for p in e["perceptions"])
+                    if any(p["source"] == "xirang" and p["trust"] == "owner" for p in e["perceptions"])
                 ),
                 None,
             )
-            said_after = [m["text"] for m in seen if m["type"] == "say" and m["agent"] == "sora"]
+            said_after = [m["text"] for m in seen if m["type"] == "say" and agent_of(m) == me]
             echoed = any(m["type"] == "user_said" and m["text"] == SAY for m in seen)
             self.check(
                 "2 web message -> perception -> reply in the world",
@@ -153,7 +160,7 @@ class Scenario:
         finally:
             await house.stop()
 
-        # 3. without the world module, the mind still runs under the CLI
+        # 3. without Xirang (no window port), the mind still runs under the CLI
         fe = QueueFrontend()
         solo = House([self.homes["sora"]], relay_port=0, heartbeat_seconds=0, clock=Clock(),
                      frontends={"sora": [fe]}, backends={"sora": self.backends("sora")},
@@ -168,7 +175,7 @@ class Scenario:
             await solo.stop()
         self.check(
             "3 world unplugged, CLI still works",
-            "world" not in modules and bool(reply),
+            "xirang" not in modules and bool(reply),
             f"modules {modules}; reply: {reply}",
         )
 
@@ -186,7 +193,7 @@ class Scenario:
         return ok
 
     async def screenshot(self, url: str) -> str | None:
-        """Render the studio in headless Chrome (async: the world server runs on this same event loop)."""
+        """Render the studio in headless Chrome (async: the Gateway runs on this same event loop)."""
         chrome = shutil.which("google-chrome") or shutil.which("chromium")
         if not chrome:
             return None
@@ -204,6 +211,12 @@ class Scenario:
             proc.kill()
             await proc.wait()
         return str(out) if out.exists() else None
+
+
+def agent_of(msg: dict) -> str | None:
+    """The browser id of who a viewer message is about (`joined` carries the whole presence)."""
+    a = msg.get("agent")
+    return a.get("id") if isinstance(a, dict) else a
 
 
 async def settle(house: House, timeout: float) -> None:

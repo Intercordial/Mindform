@@ -15,10 +15,10 @@ def _org(home):
     clock = Clock()
     env = compose(TimeEnv(heartbeat_seconds=600), UserEnv("Tester", "测试体"), SelfEnv(home.ontology))
     # observe() needs a context for time; give modules a minimal one
-    from mindform.env.base import EnvContext
+    from mindform.env.base import ModuleContext
 
     for m in env.modules:
-        m.ctx = EnvContext(mind="t", emit=lambda p: None, clock=clock, state_dir=home.state_dir)
+        m.ctx = ModuleContext(mind="t", emit=lambda p: None, clock=clock, state_dir=home.state_dir)
     m = env.get("time")
     m._started_at = clock.now()
     return Organizer(home.ontology, env, History(home.history_dir), clock)
@@ -35,6 +35,27 @@ def test_default_policy_is_valid():
     pol = default_policy()
     assert pol.segments[0].source == "asset:constitution"
     assert not pol.warnings
+    assert {"module:instructions", "module:observe"} <= {sp.source for sp in pol.segments}
+
+
+def test_legacy_env_sources_are_aliases_of_the_module_sources(home):
+    """`env:instructions` / `env:observe` (from when modules were called environments) still parse, as the
+    canonical `module:*` sources, so the tier rules and the rendered context are the same."""
+    legacy = (
+        '[[segments]]\nkey="m"\ntier="stable"\nsource="env:instructions"\n'
+        '[[segments]]\nkey="s"\ntier="dynamic"\nsource="env:observe"\n'
+        '[[segments]]\nkey="p"\ntier="dynamic"\nsource="wake:perceptions"\n'
+    )
+    pol = parse_policy(legacy)
+    assert [sp.source for sp in pol.segments[1:3]] == ["module:instructions", "module:observe"]
+    with pytest.raises(PolicyError, match="module:observe"):  # still dynamic-only under its old name
+        parse_policy('[[segments]]\nkey="x"\ntier="semi"\nsource="env:observe"\n' + legacy)
+    org = _org(home)
+    wake = WakeInput("w", [_msg("hi")])
+    old = [(s.key, s.content) for s in org.organize(wake, pol)]
+    new = [(s.key, s.content) for s in org.organize(wake, parse_policy(legacy.replace('"env:', '"module:')))]
+    assert old == new
+    assert any("## time" in content for key, content in old if key == "m")
 
 
 @pytest.mark.spec("O-2")
@@ -103,16 +124,21 @@ def test_invalid_policy_on_disk_falls_back_and_tells_the_mind(home):
 @pytest.mark.spec("O-1")
 @pytest.mark.spec("O-4")
 @pytest.mark.spec("N-4")
-async def test_self_env_rejects_invalid_policy_and_applies_valid_next_wake(home):
+async def test_self_env_rejects_policy_writes_and_the_policy_on_disk_applies_next_wake(home):
+    """Since R2 the policy is part of the mind's design: written through the self module it is refused (an invalid
+    one with the reason), the file unchanged; organizer.toml, which the kernel writes when a design takes effect,
+    is read again at the next wake."""
     org = _org(home)
     env = org.env
     before = home.ontology.read("organizer.toml")
     res = await env.act("self.write", {"path": "organizer.toml", "content": "[[segments]]\nkey='x'\n"})
-    assert res.is_error and home.ontology.read("organizer.toml") == before
+    assert res.is_error and "not a valid policy" in res.content and home.ontology.read("organizer.toml") == before
     home.ontology.write("self/extra.md", "EXTRA-CONTEXT-MARKER")
     new = before + '\n[[segments]]\nkey = "extra"\ntier = "semi"\nsource = "file:self/extra.md"\n'
     res = await env.act("self.write", {"path": "organizer.toml", "content": new})
-    assert not res.is_error
+    assert res.is_error and "design.propose(organizer=" in res.content
+    assert home.ontology.read("organizer.toml") == before
+    home.ontology.write("organizer.toml", new)  # as the kernel mirrors a design with this policy at a wake boundary
     segs = org.organize(WakeInput("w3", [_msg("c")]))
     assert any("EXTRA-CONTEXT-MARKER" in s.content and s.tier == Tier.SEMI for s in segs)
 

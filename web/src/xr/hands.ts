@@ -1,58 +1,11 @@
 import * as THREE from 'three';
 import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+import { WaveTracker } from './logic';
 import type { XRContext, XRModule } from './types';
 
-/** A wave: the wrist above head height minus this, swinging sideways. */
+/** A wave: the wrist above head height minus this, swinging sideways (the swing itself: logic.ts WaveTracker). */
 const RAISED_BELOW_HEAD = 0.25;
-/** Direction reversals needed, within this window, each swing at least this wide. */
-const REVERSALS = 3;
-const WINDOW_MS = 1500;
-const AMPLITUDE = 0.08;
-/** Movement smaller than this does not count as turning back (tracking jitter). */
-const DEADBAND = 0.025;
 const COOLDOWN_MS = 4000;
-
-/** Lateral swing tracker for one hand (positions along the head's right axis, metres). */
-export class WaveTracker {
-  private dir = 0;
-  /** The furthest point of the current swing, and the turning point before it. */
-  private extreme = 0;
-  private lastTurn = 0;
-  private readonly turns: number[] = [];
-  private started = false;
-
-  reset(): void {
-    this.started = false;
-    this.dir = 0;
-    this.turns.length = 0;
-  }
-
-  /** Feed one lateral position; true when the last swings make a wave. */
-  push(x: number, t: number): boolean {
-    if (!this.started) {
-      this.started = true;
-      this.extreme = this.lastTurn = x;
-      return false;
-    }
-    const d = x - this.extreme;
-    if (this.dir === 0) {
-      if (Math.abs(d) > DEADBAND) {
-        this.dir = Math.sign(d);
-        this.extreme = x;
-      }
-    } else if (d * this.dir > 0) {
-      this.extreme = x; // still going the same way
-    } else if (-d * this.dir > DEADBAND) {
-      // turned back: count it if the swing that just ended was wide enough
-      if (Math.abs(this.extreme - this.lastTurn) > AMPLITUDE) this.turns.push(t);
-      this.lastTurn = this.extreme;
-      this.extreme = x;
-      this.dir = -this.dir;
-    }
-    while (this.turns.length && t - this.turns[0] > WINDOW_MS) this.turns.shift();
-    return this.turns.length >= REVERSALS;
-  }
-}
 
 /**
  * `?hands=1` (experimental): with the 'hand-tracking' feature the system no

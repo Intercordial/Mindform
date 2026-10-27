@@ -1,0 +1,28 @@
+{
+  "id": "std/tree@1",
+  "label": "Tree",
+  "params": {
+    "type": "object",
+    "properties": {
+      "height": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 12
+      },
+      "seed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000
+      }
+    },
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [12, 12, 12],
+  "uses": []
+}

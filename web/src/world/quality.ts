@@ -80,7 +80,10 @@ export class FrameBudget {
   private last = 0;
   private waitUntil: number;
 
-  constructor(private readonly onSlow: () => boolean, startDelayMs = 4000) {
+  private readonly onSlow: () => boolean;
+
+  constructor(onSlow: () => boolean, startDelayMs = 4000) {
+    this.onSlow = onSlow;
     this.waitUntil = performance.now() + startDelayMs;
   }
 
@@ -111,7 +114,7 @@ export function xrFramebufferScale(param: string | null): number {
   return Number.isFinite(v) && v > 0 ? Math.min(1, Math.max(0.5, v)) : XR_FRAMEBUFFER_SCALE;
 }
 
-/** The immersive runtime quality: the stage's settings plus how the characters are drawn (applied by the XR mode). */
+/** The immersive runtime quality: the world's settings plus how the characters are drawn (applied by the XR mode). */
 export interface XRQuality extends RuntimeQuality {
   /** The characters' toon outlines: MToon draws a second hull of every mesh, in both eyes and in the shadow map. */
   outlines: boolean;
@@ -205,7 +208,12 @@ export class XRFrameBudget {
   private waitUntil = Infinity;
   private reference = Infinity;
 
-  constructor(private readonly onSlow: (median: number, reference: number) => boolean) {}
+  private readonly onSlow: (median: number, reference: number) => boolean;
+
+  /** (A plain field, not a parameter property: Node's type stripping loads this module in web/test.) */
+  constructor(onSlow: (median: number, reference: number) => boolean) {
+    this.onSlow = onSlow;
+  }
 
   /** Session start (`now` on the frame clock), with the session's nominal frame rate if it reports one: settle 5 s before judging. */
   start(now: number, nominalHz?: number): void {

@@ -3,7 +3,7 @@
 The library is an environment module (`library`) that gives a mind books to
 read: public-domain poetry (Tang and Song poetry, the Book of Songs, the Ogura
 Hyakunin Isshu, Bashō's haiku) and a few short handbooks written for the house
-(among them the composition handbook that documents the `world.play` notation).
+(among them the composition handbook that documents the `xirang.play` notation).
 It has no perception streams; it contributes stable instructions, a bookmark in
 `observe`, and three actions:
 
@@ -27,7 +27,7 @@ into parts by `## ` headings; text before the first heading belongs to part 1.
   than about 2500 characters; the catalog is sorted by shelf, then id. Works
   written for the library say so (source `original`, licence `CC0`).
 - **[L-7]** Every melody example in the library (a fenced block tagged `notes`
-  with its `bpm=`) is accepted by the `world.play` notation
+  with its `bpm=`) is accepted by the `xirang.play` notation
   (`mindform.music.parse`) at that tempo, i.e. it stays within the notation's
   limits on tokens, duration, tempo and pitch.
 

@@ -1,0 +1,2572 @@
+{
+  "catalog": [
+    {
+      "cls": "mindform.llm.anthropic.AnthropicBackend",
+      "config": [
+        "model"
+      ],
+      "id": "anthropic",
+      "kind": "llm",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "llm",
+          "protocol": "mindform.llm.base.LLMBackend",
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.board.BoardEnv",
+      "config": [],
+      "id": "board",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.claude_code.ClaudeCodeEnv",
+      "config": [
+        "binary",
+        "max_turns",
+        "model",
+        "per_hour",
+        "timeout_s",
+        "web"
+      ],
+      "id": "claude_code",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.computer.ComputerEnv",
+      "config": [
+        "cpus",
+        "memory",
+        "network"
+      ],
+      "id": "computer",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.llm.deepseek.DeepSeekBackend",
+      "config": [
+        "model"
+      ],
+      "id": "deepseek",
+      "kind": "llm",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "llm",
+          "protocol": "mindform.llm.base.LLMBackend",
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.design.DesignEnv",
+      "config": [],
+      "id": "design",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": [
+        {
+          "many": false,
+          "name": "mind",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "context",
+          "optional": true,
+          "version": 1
+        }
+      ]
+    },
+    {
+      "cls": "mindform.llm.fake.FakeBackend",
+      "config": [],
+      "id": "fake",
+      "kind": "llm",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "llm",
+          "protocol": "mindform.llm.base.LLMBackend",
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.vision.GlanceEnv",
+      "config": [],
+      "id": "glance",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.harness.Harness",
+      "config": [],
+      "id": "harness",
+      "kind": "harness",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "harness",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": [
+        {
+          "many": false,
+          "name": "kernel.services",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "kernel.events",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "organizer",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "codec",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "router",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": true,
+          "name": "env",
+          "optional": false,
+          "version": 1
+        }
+      ]
+    },
+    {
+      "cls": "mindform.env.identity.IdentityEnv",
+      "config": [
+        "policy"
+      ],
+      "id": "identity",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        },
+        {
+          "name": "identity",
+          "protocol": "mindform.env.identity.KeyProvider",
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.kernel.Kernel",
+      "config": [],
+      "id": "kernel",
+      "kind": "kernel",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "kernel.events",
+          "protocol": "mindform.kernel.KernelEvents",
+          "version": 1
+        },
+        {
+          "name": "kernel.services",
+          "protocol": "mindform.kernel.KernelServices",
+          "version": 1
+        },
+        {
+          "name": "mind",
+          "protocol": "mindform.definition.interface.MindSelf",
+          "version": 1
+        },
+        {
+          "name": "context",
+          "protocol": "mindform.env.context.ContextService",
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.library.LibraryEnv",
+      "config": [],
+      "id": "library",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.codec.MetaCodec",
+      "config": [],
+      "id": "meta",
+      "kind": "codec",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "codec",
+          "protocol": "mindform.codec.Codec",
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.organizer.Organizer",
+      "config": [],
+      "id": "organizer",
+      "kind": "organizer",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "organizer",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": [
+        {
+          "many": false,
+          "name": "kernel.services",
+          "optional": false,
+          "version": 1
+        },
+        {
+          "many": true,
+          "name": "env",
+          "optional": false,
+          "version": 1
+        }
+      ]
+    },
+    {
+      "cls": "mindform.env.presence.PresenceEnv",
+      "config": [],
+      "id": "presence",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.llm.router.Router",
+      "config": [
+        "routes"
+      ],
+      "id": "router",
+      "kind": "router",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "router",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": [
+        {
+          "many": true,
+          "name": "llm",
+          "optional": false,
+          "version": 1
+        }
+      ]
+    },
+    {
+      "cls": "mindform.env.self.SelfEnv",
+      "config": [],
+      "id": "self",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": [
+        {
+          "many": false,
+          "name": "context",
+          "optional": true,
+          "version": 1
+        }
+      ]
+    },
+    {
+      "cls": "mindform.env.social.SocialEnv",
+      "config": [
+        "allow_unverified",
+        "contacts",
+        "relay"
+      ],
+      "id": "social",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": [
+        {
+          "many": false,
+          "name": "identity",
+          "optional": false,
+          "version": 1
+        }
+      ]
+    },
+    {
+      "cls": "mindform.env.time.TimeEnv",
+      "config": [
+        "active_every",
+        "heartbeat_min",
+        "heartbeat_seconds"
+      ],
+      "id": "time",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.user.UserEnv",
+      "config": [
+        "display_name",
+        "owner",
+        "owner_language"
+      ],
+      "id": "user",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.voice.VoiceEnv",
+      "config": [],
+      "id": "voice",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.vision.WatchEnv",
+      "config": [],
+      "id": "watch",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": []
+    },
+    {
+      "cls": "mindform.env.xirang.XirangEnv",
+      "config": [
+        "aliases",
+        "avatar",
+        "home",
+        "zone"
+      ],
+      "id": "xirang",
+      "kind": "env",
+      "origin": "builtin",
+      "provides": [
+        {
+          "name": "env",
+          "protocol": null,
+          "version": 1
+        }
+      ],
+      "requires": [
+        {
+          "many": false,
+          "name": "identity",
+          "optional": true,
+          "version": 1
+        },
+        {
+          "many": false,
+          "name": "kernel.events",
+          "optional": true,
+          "version": 1
+        }
+      ]
+    }
+  ],
+  "minds": {
+    "sora": {
+      "composition": {
+        "absent": [],
+        "bindings": [
+          {
+            "instance": "design",
+            "interface": "context",
+            "to": "kernel"
+          },
+          {
+            "instance": "design",
+            "interface": "mind",
+            "to": "kernel"
+          },
+          {
+            "instance": "harness",
+            "interface": "codec",
+            "to": "codec"
+          },
+          {
+            "instance": "harness",
+            "interface": "env",
+            "to": [
+              "board",
+              "claude_code",
+              "computer",
+              "design",
+              "glance",
+              "identity",
+              "library",
+              "presence",
+              "self",
+              "social",
+              "time",
+              "user",
+              "voice",
+              "watch",
+              "xirang"
+            ]
+          },
+          {
+            "instance": "harness",
+            "interface": "kernel.events",
+            "to": "kernel"
+          },
+          {
+            "instance": "harness",
+            "interface": "kernel.services",
+            "to": "kernel"
+          },
+          {
+            "instance": "harness",
+            "interface": "organizer",
+            "to": "organizer"
+          },
+          {
+            "instance": "harness",
+            "interface": "router",
+            "to": "router"
+          },
+          {
+            "instance": "organizer",
+            "interface": "env",
+            "to": [
+              "board",
+              "claude_code",
+              "computer",
+              "design",
+              "glance",
+              "identity",
+              "library",
+              "presence",
+              "self",
+              "social",
+              "time",
+              "user",
+              "voice",
+              "watch",
+              "xirang"
+            ]
+          },
+          {
+            "instance": "organizer",
+            "interface": "kernel.services",
+            "to": "kernel"
+          },
+          {
+            "instance": "router",
+            "interface": "llm",
+            "to": [
+              "llm"
+            ]
+          },
+          {
+            "instance": "self",
+            "interface": "context",
+            "to": "kernel"
+          },
+          {
+            "instance": "social",
+            "interface": "identity",
+            "to": "identity"
+          },
+          {
+            "instance": "xirang",
+            "interface": "identity",
+            "to": "identity"
+          },
+          {
+            "instance": "xirang",
+            "interface": "kernel.events",
+            "to": "kernel"
+          }
+        ],
+        "instances": [
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Put a new idea or project on the board (it starts as 'idea').",
+                "name": "add",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Show the board: open items (idea, doing) by default, or one status, or 'all'.",
+                "name": "list",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "status": {
+                      "enum": [
+                        "open",
+                        "all",
+                        "idea",
+                        "doing",
+                        "done",
+                        "dropped"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Change an item's status and/or add a progress note (e.g. 'doing' when you take it up).",
+                "name": "update",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "idea",
+                        "doing",
+                        "done",
+                        "dropped"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.board.BoardEnv",
+            "functor": "board",
+            "kind": "env",
+            "name": "board",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "segments": [
+              {
+                "description": "the open items on the project board (titles only)",
+                "name": "open",
+                "tier": "dynamic"
+              }
+            ],
+            "streams": [
+              {
+                "description": "others changed the board",
+                "interactive": false,
+                "modality": "text",
+                "name": "changes",
+                "overflow": "keep_all:30",
+                "wake": false
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Give Claude Code (a strong coding and research assistant) a task. It works on its own in your contractor workspace (files only; it cannot run programs) and the result wakes you later. Describe the task completely; continue_job continues an earlier job's conversation ('' = new).",
+                "name": "ask",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "continue_job": {
+                      "type": "string"
+                    },
+                    "task": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "task"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Stop the running job.",
+                "name": "cancel",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "List the files in the contractor workspace.",
+                "name": "files",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "List your recent Claude Code jobs.",
+                "name": "jobs",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Read a file from the contractor workspace.",
+                "name": "read",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.claude_code.ClaudeCodeEnv",
+            "functor": "claude_code",
+            "kind": "env",
+            "name": "claude_code",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "a job you gave Claude Code ended",
+                "interactive": false,
+                "modality": "text",
+                "name": "result",
+                "overflow": "keep_all:10",
+                "wake": true
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.codec.MetaCodec",
+            "functor": "meta",
+            "kind": "codec",
+            "name": "codec",
+            "provides": [
+              {
+                "name": "codec",
+                "protocol": "mindform.codec.Codec",
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "List a directory of your sandbox workspace ('' for the root).",
+                "name": "list_files",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "path inside /workspace (relative, or absolute under /workspace)",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Read a text file from your sandbox workspace.",
+                "name": "read_file",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "path inside /workspace (relative, or absolute under /workspace)",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Run a bash command in your sandbox computer (cwd /workspace). Returns exit code and output. Commands that look destructive must be confirmed: repeat them with confirm=true after the warning.",
+                "name": "run",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "type": "string"
+                    },
+                    "confirm": {
+                      "description": "true only to confirm a destructive command",
+                      "type": "boolean"
+                    },
+                    "timeout_s": {
+                      "description": "1..600, 0 = default",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "timeout_s",
+                    "confirm"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Restore the workspace to how it was before your last wake that changed it.",
+                "name": "undo",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Create or overwrite a text file in your sandbox workspace.",
+                "name": "write_file",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "path inside /workspace (relative, or absolute under /workspace)",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.computer.ComputerEnv",
+            "functor": "computer",
+            "kind": "env",
+            "name": "computer",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.kernel.Kernel",
+            "functor": "kernel",
+            "kind": "kernel",
+            "name": "kernel",
+            "provides": [
+              {
+                "name": "kernel.events",
+                "protocol": "mindform.kernel.KernelEvents",
+                "version": 1
+              },
+              {
+                "name": "kernel.services",
+                "protocol": "mindform.kernel.KernelServices",
+                "version": 1
+              },
+              {
+                "name": "mind",
+                "protocol": "mindform.definition.interface.MindSelf",
+                "version": 1
+              },
+              {
+                "name": "context",
+                "protocol": "mindform.env.context.ContextService",
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Adopt a proposal; it takes effect when you next wake.",
+                "name": "commit",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "proposal": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "proposal"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Propose a new design and dry-run it (nothing changes yet). Either `definition`: a whole new program `def mind(me: Self) -> Mind: ...`; or a short change of your current one: `add` / `remove` environments by name, `tune` parameters ({\"key\": \"time.active_every\", \"value\": 2}), `bind` an instance's interface to a provider ({\"key\": \"social.identity\", \"provider\": \"id2\"}). `organizer`: the complete text of a new organizer policy (with either form).",
+                "name": "propose",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "add": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "bind": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "provider"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "definition": {
+                      "type": "string"
+                    },
+                    "organizer": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "remove": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "tune": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "value": {}
+                        },
+                        "required": [
+                          "key",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Return to an earlier version of your design (as a new version).",
+                "name": "rollback",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reason": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Show your definition (the one in effect, and one pending), your operator's design, what you may change and within which bounds, and your history.",
+                "name": "show",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Try a proposal before committing: it and your current design answer the same probe situations on an isolated copy of you; nothing is said or done. Situations (at most 3) are optional: [{\"source\": \"owner\" | \"partner\" | \"heartbeat\", \"text\": \"...\"}].",
+                "name": "trial",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "proposal": {
+                      "type": "string"
+                    },
+                    "situations": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "source": {
+                            "enum": [
+                              "owner",
+                              "partner",
+                              "heartbeat"
+                            ],
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "source"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "proposal"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.design.DesignEnv",
+            "functor": "design",
+            "kind": "env",
+            "name": "design",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [
+              {
+                "many": false,
+                "name": "mind",
+                "optional": false,
+                "version": 1
+              },
+              {
+                "many": false,
+                "name": "context",
+                "optional": true,
+                "version": 1
+              }
+            ],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.env.vision.GlanceEnv",
+            "functor": "glance",
+            "kind": "env",
+            "name": "glance",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "",
+                "interactive": false,
+                "modality": "image",
+                "name": "image",
+                "overflow": "keep_all:3",
+                "wake": true
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Approve a pending request to use your identity key.",
+                "name": "approve_signature",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "request_id"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Deny a pending request to use your identity key.",
+                "name": "deny_signature",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "request_id"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Sign a statement with your identity key (to prove it was you).",
+                "name": "sign_statement",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Show your public identity key and its fingerprint.",
+                "name": "whoami",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.identity.IdentityEnv",
+            "functor": "identity",
+            "kind": "env",
+            "name": "identity",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              },
+              {
+                "name": "identity",
+                "protocol": "mindform.env.identity.KeyProvider",
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "someone asks to use your identity key",
+                "interactive": false,
+                "modality": "text",
+                "name": "sign_request",
+                "overflow": "keep_all:50",
+                "wake": true
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "List the library's shelves (shelf = ''), or the works on one shelf (40 per page).",
+                "name": "list",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "page": {
+                      "description": "page of a long shelf, from 1",
+                      "type": "integer"
+                    },
+                    "shelf": {
+                      "description": "shelf name, or '' for all shelves",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "shelf",
+                    "page"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Read one part of a work (your bookmark moves there).",
+                "name": "read",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "description": "work id from list or search, e.g. tang-011",
+                      "type": "string"
+                    },
+                    "part": {
+                      "description": "part number, from 1",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "part"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Find works whose title, author or text contains a word or phrase.",
+                "name": "search",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "limit": {
+                      "description": "how many results, 1-30 (e.g. 10)",
+                      "type": "integer"
+                    },
+                    "query": {
+                      "description": "a title, an author or a few words of a line",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query",
+                    "limit"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.library.LibraryEnv",
+            "functor": "library",
+            "kind": "env",
+            "name": "library",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.env.presence.PresenceEnv",
+            "functor": "presence",
+            "kind": "env",
+            "name": "presence",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "your owner has been looking at you for a few seconds",
+                "interactive": false,
+                "modality": "event",
+                "name": "attention",
+                "overflow": "latest",
+                "wake": false
+              },
+              {
+                "description": "your owner made a gesture at you (e.g. waved)",
+                "interactive": true,
+                "modality": "event",
+                "name": "gesture",
+                "overflow": "keep_all:5",
+                "wake": true
+              },
+              {
+                "description": "your owner in person: arriving, leaving, changing area, coming close or stepping away",
+                "interactive": false,
+                "modality": "event",
+                "name": "near",
+                "overflow": "latest",
+                "wake": false
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Append text to one of your files (creates it if missing).",
+                "name": "append",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "path relative to your ontology root",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Delete one of your files (not directories).",
+                "name": "delete",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "path relative to your ontology root",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "List a directory of your ontology ('' for the root).",
+                "name": "list",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "path relative to your ontology root",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Read one of your files.",
+                "name": "read",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "path relative to your ontology root",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Search your files for a word or phrase (case-insensitive).",
+                "name": "search",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Create or overwrite one of your files.",
+                "name": "write",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "path relative to your ontology root",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Append a timestamped entry to today's diary.",
+                "name": "write_diary",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "entry": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "entry"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.self.SelfEnv",
+            "functor": "self",
+            "kind": "env",
+            "name": "self",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [
+              {
+                "many": false,
+                "name": "context",
+                "optional": true,
+                "version": 1
+              }
+            ],
+            "streams": [
+              {
+                "description": "your modules or your design changed (applied at this wake)",
+                "interactive": false,
+                "modality": "text",
+                "name": "changed",
+                "overflow": "keep_all:20",
+                "wake": false
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "List your contacts and who is online.",
+                "name": "contacts",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Read messages from unknown senders waiting in your pending area (up to 20 per call; the messages returned are removed from the pending area).",
+                "name": "read_pending",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Send a message to another mind in your contacts (by name). It is delivered when they are online.",
+                "name": "send",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "contact name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "to",
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.social.SocialEnv",
+            "functor": "social",
+            "kind": "env",
+            "name": "social",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [
+              {
+                "many": false,
+                "name": "identity",
+                "optional": false,
+                "version": 1
+              }
+            ],
+            "streams": [
+              {
+                "description": "messages from other minds",
+                "interactive": false,
+                "modality": "text",
+                "name": "message",
+                "overflow": "keep_all:100",
+                "wake": true
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Cancel a pending alarm by id.",
+                "name": "cancel_alarm",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "alarm_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "alarm_id"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "List pending alarms.",
+                "name": "list_alarms",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Set an alarm that wakes you later with your note. Give exactly one of delay_seconds (from now) or at (local ISO time like 2026-10-25T18:30). Use 0 / empty string for the one you don't use.",
+                "name": "set_alarm",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "description": "local ISO datetime, or empty",
+                      "type": "string"
+                    },
+                    "delay_seconds": {
+                      "description": "seconds from now, or 0",
+                      "type": "integer"
+                    },
+                    "note": {
+                      "description": "what the alarm is for",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "delay_seconds",
+                    "at",
+                    "note"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.time.TimeEnv",
+            "functor": "time",
+            "kind": "env",
+            "name": "time",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "alarms you set yourself",
+                "interactive": false,
+                "modality": "event",
+                "name": "alarm",
+                "overflow": "keep_all",
+                "wake": true
+              },
+              {
+                "description": "periodic free time",
+                "interactive": false,
+                "modality": "event",
+                "name": "heartbeat",
+                "overflow": "latest",
+                "wake": true
+              }
+            ],
+            "tunables": [
+              {
+                "default": 3,
+                "description": "every n-th daytime heartbeat is an active one (0: never)",
+                "env": "time",
+                "maximum": 12,
+                "minimum": 0,
+                "name": "active_every"
+              },
+              {
+                "default": 600,
+                "description": "seconds between your heartbeats (free time)",
+                "env": "time",
+                "maximum": 3600,
+                "minimum": 300,
+                "name": "heartbeat_seconds"
+              }
+            ],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Say something to your owner in the terminal chat. Plain spoken text, no markdown.",
+                "name": "say",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.user.UserEnv",
+            "functor": "user",
+            "kind": "env",
+            "name": "user",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "messages from your owner",
+                "interactive": true,
+                "modality": "text",
+                "name": "message",
+                "overflow": "keep_all:200",
+                "wake": true
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.env.voice.VoiceEnv",
+            "functor": "voice",
+            "kind": "env",
+            "name": "voice",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "what your owner said to you by voice (speech recognition)",
+                "interactive": true,
+                "modality": "audio",
+                "name": "utterance",
+                "overflow": "keep_all:50",
+                "wake": true
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.env.vision.WatchEnv",
+            "functor": "watch",
+            "kind": "env",
+            "name": "watch",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [
+              {
+                "description": "",
+                "interactive": false,
+                "modality": "image",
+                "name": "frame",
+                "overflow": "latest",
+                "wake": false
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [
+              {
+                "confirm": false,
+                "description": "Accept a plot offered to you; your house serves it from then on.",
+                "name": "accept",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Build where you may (your land, your owner's, or a region granted to you): a blueprint {origin: [x, y, z], yaw?, areas?, floors?, zones?, elements: [{id?, kind, pos: [x, y, z] relative to origin, yaw?, params?, area?, zone?}]}. Kinds are standard ('std/<name>@<n>') or the plot's own. You are the author of what you place.",
+                "name": "build",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "blueprint": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "blueprint"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Claim free land next to held land (or an open ruin); your house serves it.",
+                "name": "claim",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Show a facial expression and/or a gesture.",
+                "name": "emote",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "expression": {
+                      "enum": [
+                        "neutral",
+                        "happy",
+                        "sad",
+                        "angry",
+                        "surprised",
+                        "relaxed"
+                      ],
+                      "type": "string"
+                    },
+                    "gesture": {
+                      "enum": [
+                        "none",
+                        "wave",
+                        "nod",
+                        "shake_head",
+                        "think",
+                        "bow",
+                        "cheer",
+                        "clap",
+                        "stretch",
+                        "dance",
+                        "shy",
+                        "laugh"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Let someone build (and/or deploy scripts) in a region [x0, z0, x1, z1] of a plot you hold.",
+                "name": "grant",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    },
+                    "region": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 4,
+                      "minItems": 4,
+                      "type": "array"
+                    },
+                    "rights": {
+                      "items": {
+                        "enum": [
+                          "build",
+                          "script"
+                        ],
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "to": {
+                      "description": "a contact's name or a public key",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot",
+                    "to",
+                    "region",
+                    "rights"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Look around (no target: the whole plot, and what strangers said here lately) or turn to someone or something (a name, a zone, a thing's id, or 'viewer' for your owner's window) and describe it.",
+                "name": "look",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "target": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Walk to a zone (a named place) of the plot you are in.",
+                "name": "move_to",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "zone": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "zone"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Play a short piece on an instrument here (you walk to it first; default: one in your area). Notation: notes separated by spaces, pitch + optional ':beats' (default 1), e.g. 'E4 G4 A4:2 | G4:0.5 E4:0.5 D4:2'; R = rest; chords 'C4+E4+G4:2'; at most 64 notes and 30 s.",
+                "name": "play",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "bpm": {
+                      "maximum": 200,
+                      "minimum": 40,
+                      "type": "integer"
+                    },
+                    "element": {
+                      "type": "string"
+                    },
+                    "instrument": {
+                      "type": "string"
+                    },
+                    "notes": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "notes"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Give up a plot you hold: it becomes an open ruin anyone may claim.",
+                "name": "release",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Remove a thing (by id) from the plot you are in, where you may build.",
+                "name": "remove",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "element": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "element"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Take back a plot of yours that lapsed into a ruin, during its grace period; your house serves it again.",
+                "name": "restore",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Take back what you granted someone in a plot you hold.",
+                "name": "revoke",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "a contact's name or a public key",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot",
+                    "to"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Say something out loud. Everyone in your area hears it (and your owner, when watching); naming someone addresses them. Short, spoken, no markdown. `tone` colours your voice (default: from your facial expression).",
+                "name": "say",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "tone": {
+                      "enum": [
+                        "neutral",
+                        "cheerful",
+                        "excited",
+                        "gentle",
+                        "sad",
+                        "serious",
+                        "shy",
+                        "angry",
+                        "fearful"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Offer a plot you hold to someone; it is theirs only when they accept.",
+                "name": "transfer",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "a contact's name or a public key",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot",
+                    "to"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Go to another plot: a neighbouring one through the gate between them, a farther one at its entrance. If it refuses you, you stay where you are.",
+                "name": "travel",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "plot": {
+                      "description": "a plot as 'i,j', e.g. '1,0'",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "plot"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "confirm": false,
+                "description": "Use a thing of the plot you are in (you walk to it first): its id and one of its uses, with arguments if the use takes any.",
+                "name": "use",
+                "params": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "args": {
+                      "type": "object"
+                    },
+                    "element": {
+                      "type": "string"
+                    },
+                    "use": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "element",
+                    "use"
+                  ],
+                  "type": "object"
+                }
+              }
+            ],
+            "cls": "mindform.env.xirang.XirangEnv",
+            "functor": "xirang",
+            "kind": "env",
+            "name": "xirang",
+            "provides": [
+              {
+                "name": "env",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [
+              {
+                "many": false,
+                "name": "identity",
+                "optional": true,
+                "version": 1
+              },
+              {
+                "many": false,
+                "name": "kernel.events",
+                "optional": true,
+                "version": 1
+              }
+            ],
+            "streams": [
+              {
+                "description": "small things happening by themselves in your area",
+                "interactive": false,
+                "modality": "text",
+                "name": "ambient",
+                "overflow": "keep_all:10",
+                "wake": false
+              },
+              {
+                "description": "your owner came back to the window after a while away",
+                "interactive": false,
+                "modality": "text",
+                "name": "arrival",
+                "overflow": "latest",
+                "wake": true
+              },
+              {
+                "description": "registry news about your land and offers to you; outcomes of land actions",
+                "interactive": false,
+                "modality": "text",
+                "name": "land",
+                "overflow": "keep_all:50",
+                "wake": false
+              },
+              {
+                "description": "talk and music in your area that is not addressed to you",
+                "interactive": false,
+                "modality": "text",
+                "name": "overheard",
+                "overflow": "keep_all:50",
+                "wake": false
+              },
+              {
+                "description": "people coming, going, moving, using and building things where you are",
+                "interactive": false,
+                "modality": "text",
+                "name": "presence",
+                "overflow": "keep_all:50",
+                "wake": false
+              },
+              {
+                "description": "someone in your area speaks to you (names you, or says it to you)",
+                "interactive": true,
+                "modality": "text",
+                "name": "speech",
+                "overflow": "keep_all:100",
+                "wake": true
+              }
+            ],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.organizer.Organizer",
+            "functor": "organizer",
+            "kind": "organizer",
+            "name": "organizer",
+            "provides": [
+              {
+                "name": "organizer",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [
+              {
+                "many": false,
+                "name": "kernel.services",
+                "optional": false,
+                "version": 1
+              },
+              {
+                "many": true,
+                "name": "env",
+                "optional": false,
+                "version": 1
+              }
+            ],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.llm.fake.FakeBackend",
+            "functor": "fake",
+            "kind": "llm",
+            "name": "llm",
+            "provides": [
+              {
+                "name": "llm",
+                "protocol": "mindform.llm.base.LLMBackend",
+                "version": 1
+              }
+            ],
+            "requires": [],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.llm.router.Router",
+            "functor": "router",
+            "kind": "router",
+            "name": "router",
+            "provides": [
+              {
+                "name": "router",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [
+              {
+                "many": true,
+                "name": "llm",
+                "optional": false,
+                "version": 1
+              }
+            ],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          },
+          {
+            "actions": [],
+            "cls": "mindform.harness.Harness",
+            "functor": "harness",
+            "kind": "harness",
+            "name": "harness",
+            "provides": [
+              {
+                "name": "harness",
+                "protocol": null,
+                "version": 1
+              }
+            ],
+            "requires": [
+              {
+                "many": false,
+                "name": "kernel.services",
+                "optional": false,
+                "version": 1
+              },
+              {
+                "many": false,
+                "name": "kernel.events",
+                "optional": false,
+                "version": 1
+              },
+              {
+                "many": false,
+                "name": "organizer",
+                "optional": false,
+                "version": 1
+              },
+              {
+                "many": false,
+                "name": "codec",
+                "optional": false,
+                "version": 1
+              },
+              {
+                "many": false,
+                "name": "router",
+                "optional": false,
+                "version": 1
+              },
+              {
+                "many": true,
+                "name": "env",
+                "optional": false,
+                "version": 1
+              }
+            ],
+            "streams": [],
+            "tunables": [],
+            "version": 1
+          }
+        ],
+        "order": [
+          "board",
+          "claude_code",
+          "codec",
+          "computer",
+          "kernel",
+          "design",
+          "glance",
+          "identity",
+          "library",
+          "presence",
+          "self",
+          "social",
+          "time",
+          "user",
+          "voice",
+          "watch",
+          "xirang",
+          "organizer",
+          "llm",
+          "router",
+          "harness"
+        ],
+        "services": [
+          "xirang"
+        ]
+      },
+      "definition": {
+        "codec": "meta",
+        "pending": null,
+        "reason": "the initial design (the operator's)",
+        "source": "def mind(me: Self) -> Mind:\n    return operator(me)",
+        "tunables": {},
+        "version": 0
+      },
+      "definitions": [
+        {
+          "error": null,
+          "plan": {
+            "binds": {},
+            "instances": {
+              "board": "board",
+              "claude_code": "claude_code",
+              "codec": "meta",
+              "computer": "computer",
+              "design": "design",
+              "glance": "glance",
+              "harness": "harness",
+              "identity": "identity",
+              "kernel": "kernel",
+              "library": "library",
+              "llm": "fake",
+              "organizer": "organizer",
+              "presence": "presence",
+              "router": "router",
+              "self": "self",
+              "social": "social",
+              "time": "time",
+              "user": "user",
+              "voice": "voice",
+              "watch": "watch",
+              "xirang": "xirang"
+            }
+          },
+          "reason": "the initial design (the operator's)",
+          "version": 0
+        }
+      ],
+      "plan": {
+        "binds": {},
+        "instances": {
+          "board": "board",
+          "claude_code": "claude_code",
+          "codec": "meta",
+          "computer": "computer",
+          "design": "design",
+          "glance": "glance",
+          "harness": "harness",
+          "identity": "identity",
+          "kernel": "kernel",
+          "library": "library",
+          "llm": "fake",
+          "organizer": "organizer",
+          "presence": "presence",
+          "router": "router",
+          "self": "self",
+          "social": "social",
+          "time": "time",
+          "user": "user",
+          "voice": "voice",
+          "watch": "watch",
+          "xirang": "xirang"
+        }
+      }
+    }
+  },
+  "packages": [],
+  "schema": 2,
+  "services": [
+    "xirang"
+  ]
+}

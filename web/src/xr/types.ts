@@ -1,13 +1,15 @@
 import type * as THREE from 'three';
 import type { MediaControls, Caption } from '../media/media-controls';
 import type { ConnectionState } from '../net/world-client';
-import type { ClientMsg } from '../protocol';
+import type { ClientMsg, PlotId } from '../protocol';
 import type { TranscriptEntry, WorldView } from '../world/world-view';
 
 /**
  * Contracts shared by the XR modules (docs/design/XR.md §4). Everything in
- * world space is in metres, y up; yaw is atan2(x, z) of a horizontal direction
- * (the same convention as the layout's view azimuths).
+ * world space is in the render frame (metres, y up, the home plot's centre at
+ * the origin); yaw is atan2(x, z) of a horizontal direction (the same
+ * convention as the views' azimuths). While immersed the owner stays in the
+ * focus plot (docs/design/XR.md, port to M7: D3).
  */
 
 /** A ray in world space (`dir` is normalised). */
@@ -21,8 +23,10 @@ export type HitKind = 'ui' | 'agent' | 'object' | 'floor' | 'none';
 /** What a ray points at, nearest first: UI surfaces, characters, objects, walkable floor. */
 export interface PickHit {
   kind: HitKind;
-  /** Agent id, object id or surface id; null for floor and none. */
+  /** Agent id (browser id), element id or surface id; null for floor and none. */
   id: string | null;
+  /** For `object` hits: the plot of the element. */
+  plot?: PlotId;
   /** World point of the hit (floor: the target on the ground). */
   point: THREE.Vector3 | null;
   distance: number;
@@ -74,7 +78,7 @@ export interface PlayerRig {
   headForward(out: THREE.Vector3): THREE.Vector3;
   /** Heading of the head, atan2(fx, fz). */
   headYaw(): number;
-  /** Area the head is in ('studio' / 'garden' / ...). */
+  /** Area of the focus plot the head is in (by geometry; '' when none). */
   area(): string;
   /** Move so the head stands above (x, z), optionally turning to face `yaw`. */
   teleport(x: number, z: number, yaw?: number): void;
@@ -84,8 +88,8 @@ export interface PlayerRig {
 
 /** What the interaction layer asks of the presence layer (`presence.ts`). */
 export interface PresenceApi {
-  /** A deliberate pinch on an object or a character (deixis). */
-  pointAt(id: string): void;
+  /** A deliberate pinch on an element of a plot or on a character (her browser id): deixis. */
+  pointAt(plot: PlotId, target: string): void;
   /** Push-to-talk to one character started (pinch-and-hold on her). */
   beginTalk(agentId: string): void;
   /** Push-to-talk released. */
@@ -145,7 +149,11 @@ export class XRFeed {
   }
 }
 
-/** Everything an XR module may use. Built once by `XRMode`; `view.stage` may be rebuilt (read it each time). */
+/**
+ * Everything an XR module may use. Built once by `XRMode`. The world view's
+ * plots come and go (a reset, a rebuilt plot, a new focus): read
+ * `view.focusPlot` each time and drop what was cached from it in `layoutChanged`.
+ */
 export interface XRContext {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -177,6 +185,6 @@ export interface XRModule {
   start?(session: XRSession): void;
   end?(): void;
   update?(dt: number, now: number, frame: XRFrame | undefined): void;
-  /** The stage was rebuilt (new layout): drop references into the old one. */
-  stageChanged?(): void;
+  /** The focus plot was rebuilt, replaced or reset (new layout): drop references into the old one. */
+  layoutChanged?(): void;
 }

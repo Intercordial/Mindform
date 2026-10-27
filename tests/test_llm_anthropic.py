@@ -7,6 +7,7 @@ import pytest
 
 from mindform.llm.anthropic import (
     DISPLAY_UPDATES_BETA,
+    EFFORT_BETA,
     EMPTY_USER_TEXT,
     FALLBACK_BETA,
     AnthropicBackend,
@@ -15,6 +16,7 @@ from mindform.llm.anthropic import (
 )
 from mindform.llm.base import (
     AssistantTurn,
+    EffortTurn,
     LLMError,
     LLMParams,
     LLMRequest,
@@ -24,6 +26,7 @@ from mindform.llm.base import (
     ToolResult,
     ToolResultsTurn,
     ToolSpec,
+    UserTurn,
 )
 from mindform.llm.pricing import cost_usd
 
@@ -251,6 +254,158 @@ def test_request_is_byte_stable():
     assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
+# --------------------------------------------------------------------------- sessions and interruptions
+
+FINAL = [{"type": "thinking", "thinking": "", "signature": "sig-2"}, {"type": "text", "text": "Done."}]
+
+
+def final_turn():
+    return AssistantTurn("Done.", [], copy.deepcopy(FINAL), NAME)
+
+
+def news(text="NEW", key="perceptions", images=()):
+    return UserTurn([seg("dynamic", key, text, images=images)])
+
+
+def blocks(kwargs):
+    """Every message block in send order, without cache markers (what the prefix cache compares)."""
+    out = []
+    for m in kwargs["messages"]:
+        out.append(("message", m["role"], json.dumps(m.get("output_config"), sort_keys=True)))
+        out += [json.dumps({k: v for k, v in b.items() if k != "cache_control"}, sort_keys=True) for b in m["content"]]
+    return out
+
+
+@pytest.mark.spec("H-9")
+def test_a_user_turn_after_tool_results_joins_that_message_after_the_results():
+    kw = build_request(OPUS, LLMRequest(default_segments(), [*loop_turns(), news("the owner: wait!")], []))
+    assert len(kw["messages"]) == 3
+    user = kw["messages"][2]
+    assert user["role"] == "user"
+    assert [b["type"] for b in user["content"]] == ["tool_result", "text"]
+    assert user["content"][0] == {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok", "is_error": False}
+    assert user["content"][1]["text"] == "the owner: wait!"  # a text block of its own, never inside a tool_result
+
+
+def test_a_user_turn_after_an_assistant_turn_opens_a_user_message_images_first():
+    img = {"media_type": "image/png", "data": "AAAA"}
+    kw = build_request(OPUS, LLMRequest(default_segments(), [*loop_turns(), final_turn(), news(images=(img,))], []))
+    assert kw["messages"][-1]["role"] == "user"
+    assert [b["type"] for b in kw["messages"][-1]["content"]] == ["image", "text"]
+    empty = build_request(OPUS, LLMRequest(default_segments(), [final_turn(), UserTurn([])], []))
+    assert empty["messages"][-1]["content"][0]["text"] == EMPTY_USER_TEXT
+
+
+def test_an_effort_turn_is_an_effort_only_system_message_with_its_beta():
+    params = LLMParams(effort="low", thinking_display="summarized")
+    turns = [*loop_turns(), final_turn(), EffortTurn("medium"), news()]
+    kw = build_request(OPUS, LLMRequest(default_segments(), turns, [], params, anchor=3, moving_ttl="1h"))
+    assert kw["messages"][4] == {"role": "system", "content": [], "output_config": {"effort": "medium"}}
+    assert kw["messages"][5]["role"] == "user"
+    assert kw["output_config"] == {"effort": "low"}  # the top-level effort stays what the session pinned
+    assert kw["betas"] == [FALLBACK_BETA, EFFORT_BETA]
+    sonnet = build_request("claude-sonnet-5-5", LLMRequest(default_segments(), turns, [], params, anchor=3))
+    assert sonnet["messages"][4]["role"] == "system" and EFFORT_BETA in sonnet["betas"]
+    assert "betas" not in build_request(HAIKU, LLMRequest(default_segments(), turns[:3], [], params))  # no change
+
+
+def test_an_effort_turn_is_dropped_for_models_without_it(caplog):
+    turns = [final_turn(), EffortTurn("medium"), news()]
+    with caplog.at_level("INFO", logger="mindform.llm.anthropic"):
+        kw = build_request("claude-sonnet-5", LLMRequest(default_segments(), turns, [], anchor=1))
+    assert [m["role"] for m in kw["messages"]] == ["user", "assistant", "user"]
+    assert "betas" not in kw and "cannot change effort" in caplog.text
+
+
+@pytest.mark.spec("O-10")
+def test_session_mode_puts_a_1h_anchor_before_the_activation_and_a_1h_moving_breakpoint():
+    prefix = [*loop_turns(), final_turn()]
+    req = LLMRequest(default_segments(), [*prefix, news()], [], anchor=len(prefix), moving_ttl="1h")
+    kw = build_request(OPUS, req)
+    # the anchor goes on the last cacheable block before the activation (the final text, not the thinking block)
+    assert kw["messages"][3]["content"][1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in kw["messages"][3]["content"][0]
+    assert breakpoints(kw) == [
+        ("system[1]", "1h"),
+        ("messages[0][0]", "1h"),
+        ("messages[3][1]", "1h"),
+        ("messages[4][0]", "1h"),
+    ]
+    # the stored turns are untouched
+    assert prefix[2].raw == FINAL
+
+
+def test_session_anchor_of_a_new_session_is_the_first_message():
+    kw = build_request(OPUS, LLMRequest(default_segments(), [], [], anchor=0, moving_ttl="1h"))
+    assert breakpoints(kw) == [("system[1]", "1h"), ("messages[0][0]", "1h"), ("messages[0][2]", "1h")]
+    later = build_request(OPUS, LLMRequest(default_segments(), loop_turns(), [], anchor=0, moving_ttl="1h"))
+    assert breakpoints(later) == [
+        ("system[1]", "1h"),
+        ("messages[0][0]", "1h"),
+        ("messages[0][2]", "1h"),
+        ("messages[2][0]", "1h"),
+    ]
+
+
+def test_session_anchor_looks_further_back_when_the_message_has_no_cacheable_block():
+    only_thinking = AssistantTurn("", [], [{"type": "thinking", "thinking": "", "signature": "s"}], NAME)
+    turns = [*loop_turns(), only_thinking, news()]
+    kw = build_request(OPUS, LLMRequest(default_segments(), turns, [], anchor=3, moving_ttl="1h"))
+    assert ("messages[2][0]", "1h") in breakpoints(kw)  # the tool results before the thinking-only message
+
+
+def test_session_keeps_the_anchor_and_the_moving_breakpoint_within_four():
+    segs = [
+        seg("stable", "c", "C", ttl="1h"),
+        seg("semi", "d", "DIARY", ttl="1h"),
+        seg("semi", "h", "HISTORY", ttl="1h"),
+        seg("dynamic", "p", "P"),
+    ]
+    prefix = [*loop_turns(), final_turn()]
+    turns = [*prefix, news(), *loop_turns()]
+    kw = build_request(OPUS, LLMRequest(segs, turns, [], anchor=len(prefix), moving_ttl="1h"))
+    # the earliest breakpoint of the first user message goes; what the anchor covers is cached by the anchor
+    assert breakpoints(kw) == [
+        ("system[0]", "1h"),
+        ("messages[0][1]", "1h"),
+        ("messages[3][1]", "1h"),
+        ("messages[6][0]", "1h"),
+    ]
+
+
+def test_session_5m_breakpoints_before_the_1h_anchor_are_upgraded():
+    segs = [seg("stable", "c", "C", ttl="5m"), seg("dynamic", "p", "P")]
+    kw = build_request(OPUS, LLMRequest(segs, [final_turn(), news()], [], anchor=1, moving_ttl="1h"))
+    assert breakpoints(kw) == [("system[0]", "1h"), ("messages[1][1]", "1h"), ("messages[2][0]", "1h")]
+
+
+@pytest.mark.spec("O-10")
+def test_a_continued_session_is_append_only_on_the_wire():
+    """Each request's blocks are a prefix of the next one's: activation 1, its tool loop, activation 2 with an effort
+    change, and an interruption that joins a tool-results message."""
+    params = LLMParams(effort="low")
+    act1 = [*loop_turns(), final_turn()]
+    reqs = [
+        LLMRequest(default_segments(), [], [], params, anchor=0, moving_ttl="1h"),
+        LLMRequest(default_segments(), loop_turns(), [], params, anchor=0, moving_ttl="1h"),
+        LLMRequest(default_segments(), [*act1, EffortTurn("medium"), news("2")], [], params, 3, "1h"),
+        LLMRequest(default_segments(), [*act1, EffortTurn("medium"), news("2"), *loop_turns()], [], params, 3, "1h"),
+        LLMRequest(
+            default_segments(),
+            [*act1, EffortTurn("medium"), news("2"), *loop_turns(), news("wait")],
+            [],
+            params,
+            3,
+            "1h",
+        ),
+    ]
+    sent = [build_request(OPUS, r) for r in reqs]
+    for a, b in zip(sent, sent[1:], strict=False):
+        assert a["system"] == b["system"] and a["output_config"] == b["output_config"]
+        assert blocks(b)[: len(blocks(a))] == blocks(a)
+        assert len([1 for _ in breakpoints(b)]) <= 4
+
+
 # --------------------------------------------------------------------------- response parsing
 
 
@@ -390,7 +545,7 @@ async def test_complete_through_sdk_uses_main_key_beta_path_and_parses(monkeypat
     assert r.text == "done" and r.stop_reason == "end_turn" and r.tool_calls == []
     assert r.wire_request["model"] == OPUS and r.wire_response["id"] == "msg_1"
     assert r.cost_usd > 0
-    assert backend.name == "anthropic:claude-opus-5-5" and backend.is_real
+    assert backend.label == "anthropic:claude-opus-5-5" and backend.name == "anthropic" and backend.is_real
 
 
 @pytest.mark.asyncio

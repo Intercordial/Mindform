@@ -1,4 +1,5 @@
 import type { PlayMsg, PlayNote } from '../protocol';
+import { playChannel } from './channels';
 import type { SpeechPlayer } from './speech-player';
 
 /**
@@ -328,7 +329,7 @@ interface Active {
   /** echo-suppression token from the speech player */
   token: number;
   music: boolean;
-  /** Output channel of the speech player's route ('piano', 'koto', 'wind_chime', 'bird'). */
+  /** Output channel of the speech player's route (`playChannel(msg)`, 'wind_chime', 'bird'). */
   channel: string;
 }
 
@@ -380,7 +381,7 @@ export class InstrumentPlayer {
         // superseded while rendering, or sound turned off (even if turned on again meanwhile)
         if (this.pending || epoch !== this.epoch || !this.speech.enabled) continue;
         this.stopMusic();
-        this.start(buf, 0.9, true, next.instrument);
+        this.start(buf, 0.9, true, playChannel(next));
       }
     } finally {
       this.rendering = false;

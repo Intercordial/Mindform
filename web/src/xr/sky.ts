@@ -17,6 +17,7 @@ const REPAINT_EVERY = 4000;
 /** The distant ground: a disc under the whole board, fading into the sky at its rim. */
 const GROUND_Y = -1.32;
 const GROUND_R = 70;
+const ZERO = new THREE.Vector3();
 
 /**
  * The sky while immersed: the 2D page draws its sky with CSS behind a
@@ -63,8 +64,20 @@ export class XRSky implements XRModule {
 
   start(): void {
     this.active = true;
-    this.paint(this.ctx.view.stage.daylight, performance.now());
+    this.paint(this.ctx.view.currentDaylight, performance.now());
+    this.placeGround();
     this.ctx.scene.add(this.ground);
+  }
+
+  layoutChanged(): void {
+    if (this.active) this.placeGround();
+  }
+
+  /** Under the focus plot (for the house, under its garden board). */
+  private placeGround(): void {
+    const plot = this.ctx.view.focusView();
+    const g = this.ground.position.set(0, GROUND_Y, plot?.site ? -5 : 0);
+    if (plot) g.add(plot.offset).add(plot.site ? plot.siteOrigin : ZERO);
   }
 
   end(): void {
@@ -79,7 +92,7 @@ export class XRSky implements XRModule {
 
   update(_dt: number, now: number): void {
     if (!this.active) return;
-    const d = this.ctx.view.stage.daylight;
+    const d = this.ctx.view.currentDaylight;
     if (Math.abs(d - this.painted) > REPAINT_DELTA && now - this.paintedAt > REPAINT_EVERY) this.paint(d, now);
   }
 

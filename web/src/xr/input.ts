@@ -30,6 +30,8 @@ export interface PointerSummary {
 export interface HitSummary {
   kind: PickHit['kind'];
   id: string | null;
+  /** For element hits: their plot. */
+  plot?: [number, number];
   point: [number, number, number] | null;
   walkable?: boolean;
 }
@@ -279,6 +281,7 @@ function summary(h: PickHit): HitSummary {
   return {
     kind: h.kind,
     id: h.id,
+    ...(h.plot ? { plot: [h.plot[0], h.plot[1]] as [number, number] } : {}),
     point: p ? [Number(p.x.toFixed(3)), Number(p.y.toFixed(3)), Number(p.z.toFixed(3))] : null,
     walkable: h.walkable,
   };

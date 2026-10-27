@@ -1,7 +1,8 @@
-# XR：用 Vision Pro 走进世界（实验分支 `xr`）
+# XR：用 Vision Pro 走进世界
 
-状态：探索轮（XR-1），在 worktree 分支 `xr` 上进行，不进 main 的 M7（Xirang）主线。
-来源：`PRIVATE/XRSupport.md`（用户与 agent 的讨论，第 6、7、9 节），以及本轮的代码阅读和平台调研（2026-10-26）。
+状态：XR-1 在分支 `xr` 上完成（基于 M7 之前的 a98c1d6），XR-2 把它移植到 Xirang 之后的 main（分支 `xr-into-main`，见第 11 节）。
+来源：`docs/SPEC-SEED/XRSupport.md`（用户与 agent 的讨论，第 6、7、9 节），以及代码阅读和平台调研（2026-10-26）。
+第 1–10 节写于 XR-1，当时的服务器是 `World`；现在的对应关系见第 11 节。
 
 ## 1. 目标与范围
 
@@ -188,6 +189,44 @@ xr_debug  {type:"xr_debug", event, data}                                遥测�
 3. 看着地面捏合：传送；看着 Sora 捏住不放说话：她回答；看着灯笼捏一下再说"把这盏点亮"。
 4. 打开面板的调试页，读实际帧率；`runs/xr/` 里会有完整记录，告诉我文件名即可。
 5. 如果声音没有了：在面板上点"声音"重新开启，并记下当时的情况。
+
+## 11. 移植到 main（分支 `xr-into-main`，2026-10-27）
+
+决定见 `docs/DECISIONS.md` 2026-10-27 "XR 合入 main"。
+
+服务器侧：
+
+M7 删掉了 `World`，上面第 5、6 节说的"服务器"现在是主人窗口（`gateway.py`），协议是观看者协议 v2（`docs/design/world-protocol.md` 的 XR 部分）。做法和 R1 的移植相同（R1.md §8.4.1）：逻辑留在 `presence.py`（纯）和 `xr.py`（`XRHub(gateway)`），`gateway.py` 只加钩子。
+
+| 旧（`World`） | 现在 |
+|---|---|
+| `presence {area, pos, yaw, facing}`，世界坐标，角色 id | `xr_pose {plot, xr, pos, yaw, facing}`：地块内坐标（x、z 在 0..128），`facing` 是浏览器里的 id（指纹）；区域由服务器按地块的楼层多边形算（第一个包含头部的），位置是该区域的 zone |
+| `Places(layout)`：布局文件的区域、zone、物体 | `Places(info)`：焦点地块的 PlotInfo（楼层、zone、区域标签）；只在主人和心智体的地块上用持有者写的标签，别处只用 id |
+| 心智体的位置 = 所在 zone 的位置 | Gateway 视图里自家心智体 presence 的 `pos` 和 `area` |
+| `World.xr`、`World.presences` | `Gateway.xr`、`Gateway.presences`；`_viewer_message` 分发 XR 消息，`_handle_ws` 结束时 `xr.gone`，`stop` 时 `xr.stop` |
+| 点名 `choose_addressees`（名字 > 捏合 > 朝向 > 最近 > 主持） | 和 R1 的注意力合并（R-3）：捏合 ∪ 名字 > 名字 > 朝向 > 进行中的对话 > 按键说话（或打字）时最近的一位 / 没有身体时主心智体；免提：谁都不是。被捏合、朝向、最近选中的心智体进入对话 |
+| `WorldEnv.hear(..., note=)` | 附注留在心智体的 Xirang 环境上（`XirangEnv.note_for(text, note)`），只跟着那一句话走：语音路径由 `take_note(text)` 取，经地块的 say 由 `_on_said` 取；和 R1 的打断提示合在一起 |
+| `point` 指布局里的物体 | 只在主人和心智体的地块上：元素 id（说法取词表里类型的名字）或在场者的指纹；别处忽略 |
+| 主人的身体在世界里 | 只在 Gateway 里：窗口 presence 不变，不发给地块服务器，别的 house 和访客看不到；只限焦点地块，身体在时不跟随主心智体、不接受焦点请求，焦点变了身体就结束 |
+| `heard.to`：角色 id | 浏览器 id（指纹） |
+| `PresenceEnv(world, agent_id)`，需要 `world` | `PresenceEnv(gateway, agent_id)`，M8 函子 `presence`：没有 Gateway 或计划里没有 `xirang` 时不产生；心智体的身体没接到 Gateway 时不感知 |
+
+网页侧（`web/`）：M7 删掉了 `Stage`，现在每块地是一个 `PlotView`，渲染坐标 = 本地 − 64 + 128·(地块 − home)；home 地块上和原来的工作室坐标一致，所以 `plan.ts` 的常量（樱花、池塘、桥）照用。
+
+| 旧（`Stage` / 旧 `WorldView`） | 现在 |
+|---|---|
+| `stage.floorY`、`areaAt` | `WorldView.floorY` / `areaAt`（经焦点地块，缓存，不在步进里拼字符串）；`PlotView.areaAt`：工作室矩形里是房间的区域，其余是庭院，别的地块按楼层多边形 |
+| `stage.nav`（`isFree` / `nearestFree`） | `PlotView.walkable` / `nearestFree`：自家地块用场地的导航格子（平移到渲染坐标），别的地块用楼层的栅格；近景只认场地的格子（`grounds` 楼层看不见） |
+| `stage.pickables` | 新的 `world/pick.ts`（形状和射线计算，纯函数）；`ElementInstance.pick`：家具在合并网格之前按自身包围盒，窗户只在关着时挡射线，其余种类按包围盒（`kinds/pickbox.ts`）；樱花、池塘、灯笼、筝和工作室的墙来自场地；`PlotView.pickables()` 在渲染坐标里，id 是 `{plot, element}` |
+| `stage.anchors`、`soundAt` | `PlotView.anchor(id)`、`PlotView.soundAt(effect)` |
+| `stage.views` | 焦点地块的 `view.views()`（不含 `@map`） |
+| `setViewBlend`、屋顶常开 | `view.setViewBlend(k, 0, 0)`；`HouseSite.setRoofOverride`（`setMode` 之后仍然有效） |
+| 旧 `WorldView` 的 `agentArea`、`overlayOf`、`glanceAtViewer`、`setViewArea` | 新加 `agentsVersion`、`overlayOf`、`agentArea`、`agentPlot`、`agentShown`（不可见地块里的角色不参与拾取、朝向和标签）、`glanceAtViewer`；`setViewArea` 改叫 `setView` |
+| `stageChanged` | `layoutChanged`：沉浸时 `relayout()` 不动相机（2D 的地图视角会把 near/far 设成 2/6000），焦点变化留到退出之后 |
+| 语音按队列名路由 | R1 之后同一个队列里有几个说话者，路由按每一句话的说话者（`job.agent`）；乐器的声道是 `play\|i,j\|元素\|乐器`（`media/channels.ts`） |
+| 灯笼的灯光 | `!lowDetail && intensity > 0.01`（main 的低细节和 XR-1 的"白天关灯"合在一起） |
+| 角色 id `sora` / `yui` / `nana` | 浏览器里的 id（在线是指纹，离线是名字），名字一律取 `view.memberStyle(id)` |
+| 可测的逻辑 | `xr/logic.ts`（朝向追踪、朝向历史、姿态发送节流、挥手）、`world/pick.ts`、`quality.ts` 的帧预算，都有 `web/test/*.test.ts` |
 
 ## 参考来源
 

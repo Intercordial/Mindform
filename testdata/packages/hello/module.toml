@@ -1,0 +1,25 @@
+# A module package: the fixture of tests/test_packages.py and `mindform module check testdata/packages/hello`.
+id = "hello"
+version = "0.1.0"
+kind = "env"
+entry = "mindform_hello:HelloEnv"
+make = "mindform_hello:make"
+description = "Says hello: a tiny environment packaged outside the repository's builtins."
+author = "tests"
+licence = "MIT"
+
+[config]
+greeting = { type = "string", default = "hello", description = "what `hello.greet` answers" }
+
+[services]
+needs = []
+
+[capabilities]
+needs = []
+
+[host]
+out_of_process = false
+
+[signature]
+provides = [{ name = "env", version = 1 }, { name = "hello", version = 1 }]
+requires = [{ name = "identity", version = 1, optional = true, many = false }]

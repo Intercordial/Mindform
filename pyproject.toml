@@ -11,6 +11,7 @@ dependencies = [
     "anthropic>=2.3.0",
     "httpx>=0.28.1",
     "pynacl>=1.6.2",
+    "quickjs>=1.19.4",
     "tomli-w>=1.2.0",
 ]
 

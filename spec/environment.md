@@ -20,9 +20,10 @@ sig ENV = {
 }
 ```
 
-A module with parameters is a functor: `Social : (Identity) -> ENV`. In the
-reference implementation a functor is just a class whose constructor takes the
-modules it depends on; no module type system is implemented.
+A module with parameters is a functor: `Social : (Identity) -> ENV`. Signatures,
+functors, instances and compositions are defined for all of a mind's modules in
+[module.md](module.md); environments are the modules with the port shape above
+(actions in, perceptions out).
 
 - **[E-1]** Module, action and stream names are lowercase identifiers
   (`[a-z][a-z0-9_]*`) without a double underscore. Actions are addressed by
@@ -61,7 +62,11 @@ module's.
   structural check; a missing, ambiguous, wrong-version or structurally
   incompatible provider is a composition error, and an absent optional one is
   bound as nothing. Providers start before the modules bound to them. A dry
-  run checks a composition without binding anything.
+  run checks a composition without binding anything. A requirement declared
+  `many` is instead bound to all providers of its interface, sorted by
+  instance name, possibly none ([S-4]). An explicit binding names the member
+  an instance's requirement is bound to; it replaces the search by interface
+  but not the version and structural checks ([S-3]).
 - **[E-9]** Environments can be plugged in and out while a mind runs (from the
   operator's config or the mind's genome). A change is applied only between
   wakes: the new composition is checked first, added modules start before
@@ -72,4 +77,13 @@ module's.
 - **[E-10]** Within one wake the set of tools and streams is fixed, so the
   transcript of a wake stays consistent (and provider-side caches and thinking
   blocks stay valid); changes made during a wake apply at the next boundary.
+- **[E-11]** Every mind's kernel provides the interface `context@1`: ask for a
+  reorganization of the mind's context (the next conversation starts a new
+  session from the files instead of continuing), and read the current
+  conversation session's info. The organizer keeps the session and the
+  request; the kernel provides the interface because it requires nothing, so
+  any module may require `context@1` without a dependency cycle (the organizer
+  requires every environment). Modules that change what the context is made
+  of (the design and self environments) require it optionally and ask for a
+  reorganization after such a change.
 

@@ -1,0 +1,294 @@
+{
+ "title": "East meadow",
+ "utc_offset": 480,
+ "spawn": "path",
+ "areas": [
+  {
+   "id": "meadow",
+   "label": "East meadow",
+   "kind": "outdoor",
+   "note": "an open meadow east of Sora's house, with an old well and a bench under the trees"
+  }
+ ],
+ "floors": [
+  {
+   "area": "meadow",
+   "polygon": [
+    [
+     0,
+     0
+    ],
+    [
+     128,
+     0
+    ],
+    [
+     128,
+     128
+    ],
+    [
+     0,
+     128
+    ]
+   ],
+   "y": 0
+  }
+ ],
+ "zones": [
+  {
+   "id": "west_gate",
+   "label": "At the west gate (to Sora's house)",
+   "pos": [
+    0.6,
+    0,
+    58.0
+   ],
+   "face": [
+    -1.0,
+    1.2,
+    58.0
+   ],
+   "gate": "west",
+   "area": "meadow",
+   "links": [
+    "path"
+   ]
+  },
+  {
+   "id": "path",
+   "label": "On the path by the signpost",
+   "pos": [
+    8.0,
+    0,
+    58.0
+   ],
+   "face": [
+    9.0,
+    1.2,
+    56.0
+   ],
+   "area": "meadow",
+   "links": [
+    "bench",
+    "center",
+    "tree",
+    "well",
+    "west_gate"
+   ]
+  },
+  {
+   "id": "center",
+   "label": "In the middle of the meadow",
+   "pos": [
+    40.0,
+    0,
+    60.0
+   ],
+   "face": [
+    46.0,
+    1.2,
+    64.0
+   ],
+   "area": "meadow",
+   "links": [
+    "bench",
+    "path",
+    "tree",
+    "well"
+   ]
+  },
+  {
+   "id": "well",
+   "label": "By the old well",
+   "pos": [
+    36.0,
+    0,
+    66.0
+   ],
+   "face": [
+    36.0,
+    0.8,
+    68.0
+   ],
+   "area": "meadow",
+   "links": [
+    "bench",
+    "center",
+    "path",
+    "tree"
+   ]
+  },
+  {
+   "id": "bench",
+   "label": "On the bench under the trees",
+   "pos": [
+    46.0,
+    0,
+    54.0
+   ],
+   "face": [
+    46.0,
+    1.1,
+    60.0
+   ],
+   "posture": "sit",
+   "hands": "lap",
+   "seat": [
+    46.0,
+    0.45,
+    53.4
+   ],
+   "slots": 2,
+   "slot_spacing": 0.6,
+   "area": "meadow",
+   "links": [
+    "center",
+    "path",
+    "tree",
+    "well"
+   ]
+  },
+  {
+   "id": "tree",
+   "label": "Under the big tree",
+   "pos": [
+    30.0,
+    0,
+    50.0
+   ],
+   "face": [
+    28.0,
+    2.0,
+    48.0
+   ],
+   "area": "meadow",
+   "links": [
+    "bench",
+    "center",
+    "path",
+    "well"
+   ]
+  }
+ ],
+ "elements": [
+  {
+   "id": "well",
+   "kind": "std/well@1",
+   "pos": [
+    36.0,
+    0,
+    68.0
+   ],
+   "yaw": 0,
+   "area": "meadow",
+   "zone": "well",
+   "params": {
+    "label": "Old stone well"
+   }
+  },
+  {
+   "id": "bench",
+   "kind": "std/bench@1",
+   "pos": [
+    46.0,
+    0,
+    53.2
+   ],
+   "yaw": 0,
+   "area": "meadow",
+   "zone": "bench",
+   "params": {
+    "label": "Wooden bench"
+   }
+  },
+  {
+   "id": "big_tree",
+   "kind": "std/tree@1",
+   "pos": [
+    28.0,
+    0,
+    47.5
+   ],
+   "yaw": 0,
+   "area": "meadow",
+   "zone": "tree",
+   "params": {
+    "label": "Big camphor tree",
+    "height": 9.0,
+    "seed": 1
+   }
+  },
+  {
+   "id": "tree_2",
+   "kind": "std/tree@1",
+   "pos": [
+    52.0,
+    0,
+    50.0
+   ],
+   "yaw": 40,
+   "area": "meadow",
+   "params": {
+    "height": 6.5,
+    "seed": 2
+   }
+  },
+  {
+   "id": "tree_3",
+   "kind": "std/tree@1",
+   "pos": [
+    41.0,
+    0,
+    46.0
+   ],
+   "yaw": 110,
+   "area": "meadow",
+   "params": {
+    "height": 5.5,
+    "seed": 3
+   }
+  },
+  {
+   "id": "signpost",
+   "kind": "std/sign@1",
+   "pos": [
+    9.0,
+    0,
+    56.0
+   ],
+   "yaw": 0,
+   "area": "meadow",
+   "zone": "path",
+   "params": {
+    "text": "East meadow / 东边的草地"
+   }
+  },
+  {
+   "id": "meadow_path",
+   "kind": "std/path@1",
+   "pos": [
+    20.45,
+    0,
+    59.0
+   ],
+   "yaw": 0,
+   "area": "meadow",
+   "params": {
+    "points": [
+     [
+      -19.55,
+      -1.0
+     ],
+     [
+      19.55,
+      1.0
+     ]
+    ],
+    "width": 1.4
+   }
+  }
+ ],
+ "kinds": [],
+ "assets": [],
+ "grants": []
+}

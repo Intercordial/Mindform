@@ -74,9 +74,9 @@ class TimeEnv(Env):
         if self.configured_heartbeat <= 0:
             return []  # heartbeats switched off by the operator
         return [
-            Tunable("time", "heartbeat_seconds", int(self.configured_heartbeat), int(self.heartbeat_min), 3600,
+            Tunable(self.name, "heartbeat_seconds", int(self.configured_heartbeat), int(self.heartbeat_min), 3600,
                     "seconds between your heartbeats (free time)"),
-            Tunable("time", "active_every", self.configured_active_every, 0, 12,
+            Tunable(self.name, "active_every", self.configured_active_every, 0, 12,
                     "every n-th daytime heartbeat is an active one (0: never)"),
         ]  # fmt: skip
 
@@ -125,7 +125,7 @@ class TimeEnv(Env):
             f"Heartbeats (time.heartbeat) wake you about every {minutes:g} minutes: that is free time. "
             "If anything happened since your last diary entry, write one; tend your memory; plan with alarms; "
             "otherwise just rest (end the wake without tools). "
-            f"Alarms you set with time__set_alarm (between {MIN_ALARM_S} s and 30 days ahead) come back as "
+            f"Alarms you set with time.set_alarm (between {MIN_ALARM_S} s and 30 days ahead) come back as "
             "time.alarm perceptions carrying your note. Pending alarms survive restarts."
         )
 

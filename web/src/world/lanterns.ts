@@ -43,6 +43,8 @@ export interface Lanterns {
   setDaylight(d: number): void;
   /** A few seconds of guttering flames (the `lantern_flicker` ambient effect). */
   flicker(): void;
+  /** Seen from afar (a neighbour plot): the fires glow but light nothing. */
+  setLowDetail(low: boolean): void;
   update(dt: number): void;
 }
 
@@ -254,6 +256,7 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
   let flickerT = 0;
   let t = 0;
   let igniteT = 0;
+  let low = false;
 
   const apply = () => {
     const dusk = 0.25 + 0.75 * nightK;
@@ -266,8 +269,8 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
       p.glow.scale.setScalar(p.glowSize * (0.9 + 0.1 * fl));
       if (p.light) {
         p.light.intensity = p.lightBase * v * nightK;
-        // by day or unlit the light costs nothing (as in room.ts; toggling recompiles shaders, but only at dusk, dawn or lighting)
-        p.light.visible = p.light.intensity > 0.01;
+        // by day, unlit or from afar the light costs nothing (toggling recompiles shaders, but only at dusk, dawn or lighting)
+        p.light.visible = !low && p.light.intensity > 0.01;
       }
     }
     poolMat.opacity = level * nightK * 0.75;
@@ -293,6 +296,10 @@ export function buildLanterns(specs: LanternSpec[]): Lanterns {
     },
     flicker() {
       flickerT = 3.5;
+    },
+    setLowDetail(on) {
+      low = on;
+      apply();
     },
     update(dt) {
       t += dt;

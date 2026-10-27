@@ -1,0 +1,24 @@
+{
+  "id": "std/fairy_lights@1",
+  "label": "Fairy lights",
+  "params": {
+    "type": "object",
+    "properties": {
+      "span": {
+        "type": "number",
+        "minimum": 0.5,
+        "maximum": 6.4,
+        "description": "length of the string of lights in metres (outside a room; at most the box's 6.4 m)"
+      }
+    },
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [6.4, 0.3, 0.2],
+  "uses": []
+}

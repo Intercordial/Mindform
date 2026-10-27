@@ -53,7 +53,9 @@ async def test_provider_outage_requeues_the_perceptions_and_retries(home, journa
                 raise LLMError("503 overloaded")
             return await super().complete(req)
 
-    be = Flaky(lambda req: FakeReply() if req.turns else FakeReply(calls=[("user__say", {"text": "终于好了"})]))
+    be = Flaky(
+        lambda req: FakeReply() if not req.first_step else FakeReply(calls=[("user__say", {"text": "终于好了"})])
+    )
     mind, fe = _mind(home, journal, ledger, be)
     await mind.start()
     try:
@@ -83,7 +85,7 @@ async def test_interrupted_wake_hands_its_perceptions_to_the_next_run(home, jour
     await mind.stop()  # cancels the wake mid-flight
     assert "interrupted" in mind.history.recent(1)[0]["error"]
     seen = []
-    be2 = FakeBackend(lambda req: seen.append(req.segments[-1].content) or FakeReply())
+    be2 = FakeBackend(lambda req: seen.append(req.latest("perceptions").content) or FakeReply())
     mind2, _ = _mind(home, journal, ledger, be2)
     await mind2.start()
     try:
@@ -105,11 +107,11 @@ async def test_truncated_or_invalid_tool_calls_are_not_executed(journal):
     class Cut(FakeBackend):
         async def complete(self, req):
             r = await super().complete(req)
-            if not req.turns:
+            if req.first_step:
                 r.stop_reason = "max_tokens"
             return r
 
-    be = Cut(lambda req: FakeReply() if req.turns else FakeReply(calls=[("t__go", {"x": "partial"})]))
+    be = Cut(lambda req: FakeReply() if not req.first_step else FakeReply(calls=[("t__go", {"x": "partial"})]))
     out = await run_wake(
         backend=be,
         segments=[Segment(Tier.DYNAMIC, "p", "x")],
@@ -122,7 +124,9 @@ async def test_truncated_or_invalid_tool_calls_are_not_executed(journal):
         mind="t",
     )
     assert ran == [] and out.actions[0].is_error and "cut off" in out.actions[0].result
-    be2 = FakeBackend(lambda req: FakeReply() if req.turns else FakeReply(calls=[("t__go", {"__invalid_json__": "{"})]))
+    be2 = FakeBackend(
+        lambda req: FakeReply() if not req.first_step else FakeReply(calls=[("call", {"__invalid_json__": "{"})])
+    )
     out2 = await run_wake(
         backend=be2,
         segments=[Segment(Tier.DYNAMIC, "p", "x")],

@@ -339,12 +339,17 @@ class Label implements OverlayMirror {
   k = 1;
   lift = 0;
 
+  /** The name the tag shows now (repainted when the presence's name changes). */
+  private painted = '';
+
   constructor(
     readonly id: string,
     readonly overlay: AvatarOverlay,
     geometry: THREE.BufferGeometry,
     anisotropy: number,
     private readonly fontsReady: () => boolean,
+    /** Her name and accent colour now (the world view's `memberStyle`). */
+    readonly style: () => { name: string; color: string },
   ) {
     this.group.name = `xr-label:${id}`;
     this.tag = new CanvasSurface(TAG_W, TAG_H, anisotropy);
@@ -415,6 +420,7 @@ class Label implements OverlayMirror {
 
   /** Advance the bubble (reveal, repaint, pop and fade); `t` on the performance.now() clock. */
   tick(t: number, away: boolean): void {
+    if (!this.tagDirty && this.style().name !== this.painted) this.tagDirty = true;
     if (this.tagDirty && this.fontsReady()) this.paintTag();
     const tagOpacity = away ? 0.5 : 1;
     this.tag.material.opacity = tagOpacity;
@@ -468,7 +474,8 @@ class Label implements OverlayMirror {
   private paintTag(): void {
     this.tagDirty = false;
     const g = this.tag.g;
-    const { name, color } = this.overlay.style;
+    const { name, color } = this.style();
+    this.painted = name;
     const status = this.statusNow;
     const label = STATUS_LABEL[status] ?? '';
     g.clearRect(0, 0, TAG_W, TAG_H);
@@ -532,7 +539,7 @@ class Label implements OverlayMirror {
     g.save();
     // offset shadow in the accent colour, body, tail
     roundRect(g, x0 + sx, y0 + sy, bw, bh, r);
-    g.fillStyle = this.overlay.style.color;
+    g.fillStyle = this.style().color;
     g.fill();
     roundRect(g, x0, y0, bw, bh, r);
     g.fillStyle = look.paper ?? '#ffffff';
@@ -663,7 +670,7 @@ export class XRLabels implements XRModule {
     this.version = -1;
     this.sync();
     // the tags paint once the name glyphs are loaded (bubbles wait for their own text)
-    const names = [...this.labels.values()].map((l) => l.overlay.style.name).join('') || '天野';
+    const names = [...this.labels.values()].map((l) => l.style().name).join('') || '天野';
     void Promise.all([ensureFont(font(34, 700), names), ensureFont(font(26), '思考中睡着了用电脑'), ensureFont(font(30, 700), 'z')]).then(() => {
       this.fontsLoaded = true;
     });
@@ -680,8 +687,9 @@ export class XRLabels implements XRModule {
     this.away.clear();
   }
 
-  stageChanged(): void {
-    // labels live in the scene, not the stage: nothing to drop
+  layoutChanged(): void {
+    // labels live in the scene, not in a plot: only the characters may have changed
+    this.version = -1;
   }
 
   update(): void {
@@ -700,19 +708,20 @@ export class XRLabels implements XRModule {
     const head = rig.headPosition(this.head);
     const yaw = rig.headYaw();
     const ownerArea = rig.area();
-    const stage = view.stage;
+    const plot = view.focusView();
     const vis = this.vis;
     vis.length = 0;
     for (let i = 0; i < this.list.length; i++) {
       const l = this.list[i];
-      const av = view.avatarOf(l.id);
-      if (!av) {
+      // only characters drawn in the focus plot (the overlay is hidden for the others, as in 2D)
+      const av = plot && !l.overlay.hidden && view.agentPlot(l.id) === plot.key && view.agentShown(l.id) ? view.avatarOf(l.id) : null;
+      if (!av || !plot) {
         l.group.visible = false;
         l.visible = false;
         continue;
       }
       const p = av.getHeadAnchor(this.anchor, 0.2);
-      const away = stage.areaAt(av.position.x, av.position.z) !== ownerArea;
+      const away = (view.agentArea(l.id) ?? plot.areaAt(av.position.x, av.position.z)) !== ownerArea;
       this.away.set(l, away);
       const dx = p.x - head.x;
       const dy = p.y - head.y;
@@ -784,12 +793,13 @@ export class XRLabels implements XRModule {
       if (this.labels.has(id)) continue;
       const overlay = this.ctx.view.overlayOf(id);
       if (!overlay) continue;
-      const l = new Label(id, overlay, this.geometry, aniso, () => this.fontsLoaded);
+      const view = this.ctx.view;
+      const l = new Label(id, overlay, this.geometry, aniso, () => this.fontsLoaded, () => view.memberStyle(id));
       this.labels.set(id, l);
       this.ctx.scene.add(l.group);
       overlay.setMirror(l);
       // a character who arrives later may need other glyphs than the ones loaded at the start
-      if (this.fontsLoaded) void ensureFont(font(34, 700), overlay.style.name).then((ready) => ready || l.refresh());
+      if (this.fontsLoaded) void ensureFont(font(34, 700), l.style().name).then((ready) => ready || l.refresh());
     }
     this.list = [...this.labels.values()];
   }

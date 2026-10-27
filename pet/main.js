@@ -1,10 +1,10 @@
 'use strict';
 // Mindform desktop pet: a small transparent, frameless, always-on-top window
-// showing one character from the world server's pet page (web/pet.html). The
-// page speaks the same WebSocket protocol as the studio, so both show the same
-// mind at the same moment.
+// showing one of the house's minds from the pet page (web/pet.html) of the owner's
+// window (the house's Gateway). The page speaks the same viewer protocol as the
+// window's main page, so both show the same mind at the same moment.
 //
-//   MINDFORM_URL    world server (default http://localhost:8770, e.g. via `ssh -L 8770:localhost:8770 <server>`);
+//   MINDFORM_URL    the owner's window (default http://localhost:8770, e.g. via `ssh -L 8770:localhost:8770 <server>`);
 //                   must be https://, or http:// to this machine: speech, frames and the token travel over it
 //   MINDFORM_AGENT  which character (default sora)
 //   MINDFORM_TOKEN  access token, only needed when the server listens beyond localhost
@@ -162,7 +162,7 @@ function menuTemplate() {
         refreshTray();
       },
     },
-    { label: '在浏览器中打开工作室 (Open the studio in the browser)', click: () => openExternal(STUDIO_URL) },
+    { label: '在浏览器中打开窗口 (Open the window in the browser)', click: () => openExternal(STUDIO_URL) },
     { type: 'separator' },
     { label: '重新载入 (Reload)', click: () => load() },
     { type: 'separator' },

@@ -1,0 +1,13 @@
+# A package that declares a capability the operator has to allow (no allowed.toml here: refused).
+id = "greedy"
+version = "0.2.0"
+kind = "env"
+entry = "mindform_greedy:GreedyEnv"
+description = "Wants the network."
+
+[capabilities]
+needs = ["network"]
+
+[signature]
+provides = [{ name = "env", version = 1 }]
+requires = []

@@ -12,13 +12,13 @@ import './pet.css';
 import './ui/tones.css';
 import * as THREE from 'three';
 import { Avatar, AvatarOverlay, OverlayLayer, loadVRM, tintHair } from './character';
-import { characterStyle, resolveModelUrls } from './characters';
+import { CHARACTERS, avatarCharacter, characterStyle, resolveModelUrls } from './characters';
 import { ICONS } from './media/icons';
 import { InstrumentPlayer } from './media/instruments';
 import { MediaControls, type Caption } from './media/media-controls';
 import { presentSay } from './media/present';
 import { WorldClient, resolveHttpBase, resolveWorldUrl, stripTokenFromAddress, type ConnectionState } from './net/world-client';
-import type { Activity, AgentInfo, Gesture, ServerMsg } from './protocol';
+import { plotKey, type Activity, type AgentInfo, type Gesture, type ServerMsg } from './protocol';
 
 /** Bridge exposed by pet/preload.js when running inside the Electron app. */
 interface PetBridge {
@@ -106,6 +106,10 @@ const connText = connEl.querySelector('.pet-conn-text') as HTMLElement;
 const watchEl = document.querySelector('.pet-watch') as HTMLElement;
 const captionEl = document.querySelector('.pet-caption') as HTMLElement;
 const flashEl = document.querySelector('.pet-flash') as HTMLElement;
+const awayEl = document.createElement('p');
+awayEl.className = 'pet-away';
+awayEl.hidden = true;
+document.body.append(awayEl);
 const bar = document.querySelector('.pet-bar') as HTMLElement;
 
 function showConnection(s: ConnectionState): void {
@@ -213,68 +217,128 @@ function loadModel(model?: string): void {
 }
 
 const agent: Partial<AgentInfo> = {};
-let firstSnapshot = true;
+let firstWorld = true;
+/** Her presence id and plot once found ([design §8.1]: by `mine` and name, never by avatar alone). */
+let myId: string | null = null;
+let myPlot = '';
+/** Her plot was seen on this connection: from now on only `joined` moves her (a late snapshot may still list her old plot). */
+let settled = false;
+let focusKey = '';
+/** Her name as this page knows it: the URL's id, and the known character's display name. */
+const names = new Set([id.toLowerCase(), (CHARACTERS[id]?.name ?? id).toLowerCase()]);
+
+/**
+ * Whether a presence is this pet's character: one of this house's minds
+ * (`mine`, identified by key on the server) with her name. Anyone can declare
+ * any avatar, so the avatar only decides among the house's own minds.
+ */
+function isMe(a: AgentInfo): boolean {
+  if (!a.mine || a.window) return false;
+  return names.has(a.name.toLowerCase()) || avatarCharacter(a.avatar) === id;
+}
 
 function applyInfo(info: AgentInfo): void {
   Object.assign(agent, info);
   if (info.name && info.name !== style.name) {
-    style = characterStyle(id, info.name);
-    overlay.el.querySelector('.mf-tag-name')!.textContent = style.name;
+    style = characterStyle(avatarCharacter(info.avatar) ?? id, info.name);
+    overlay.setName(style.name);
     document.title = `${style.name} | Mindform`;
   }
+  overlay.setAgent(info.agent);
   overlay.setStatus(info.status ?? 'idle');
   speaker.avatar?.setStatus(info.status ?? 'idle');
   if (info.expression) speaker.avatar?.emote(info.expression);
-  loadModel(info.model);
+  loadModel(avatarCharacter(info.avatar) ?? id);
+}
+
+/** She is in another plot than the one the window shows (or nowhere it can see). */
+function showWhere(): void {
+  const away = !myId || myPlot !== focusKey;
+  awayEl.hidden = !away;
+  awayEl.textContent = !myId ? '不在这里' : `不在这里 · 在 (${myPlot})`;
+}
+
+function found(a: AgentInfo, plot: string): void {
+  myId = a.id;
+  myPlot = plot;
+  settled = true;
+  applyInfo(a);
+  showWhere();
 }
 
 function handle(msg: ServerMsg): void {
-  if ('agent' in msg && msg.agent !== id) return; // another character's event
   switch (msg.type) {
-    case 'snapshot': {
-      // authoritative state after a (re)connect: nothing from before keeps playing
+    case 'world': {
+      // a fresh world after a (re)connect: nothing from before keeps playing
+      focusKey = plotKey(msg.focus);
       instruments.stop();
       window.clearTimeout(activityTimer);
       setActivity(null);
-      const info = msg.agents.find((a) => a.id === id);
-      if (info) applyInfo(info);
-      else {
-        console.warn(`[pet] no agent "${id}" in the room`);
-        echo(`房间里没有 ${id}`);
-        loadModel();
-      }
       if (typeof msg.watching === 'boolean') media.setWatching(msg.watching);
       // after a (re)load, show what she said last (no bubble or audio replay)
-      const last = firstSnapshot ? msg.transcript?.filter((t) => t.type === 'say' && t.agent === id).pop() : undefined;
+      const last = firstWorld ? msg.transcript?.filter((t) => t.type === 'say' && (t.agent === myId || (t.name && names.has(t.name.toLowerCase())))).pop() : undefined;
       if (last) echo(`${style.name}：${last.text}`);
-      firstSnapshot = false;
+      firstWorld = false;
+      showWhere();
       break;
     }
+    case 'plot': {
+      const key = plotKey(msg.plot);
+      const me = msg.presences?.find(isMe);
+      // enter first, leave after ([X-19]): a snapshot of the plot she just left may still list her
+      if (me && (!settled || me.id !== myId || key === myPlot)) found(me, key);
+      else if (!me && msg.presences && myPlot === key) {
+        myId = null; // she is not here any more (and has not been seen elsewhere yet)
+        showWhere();
+      }
+      if (!modelRequested && !myId) loadModel();
+      break;
+    }
+    case 'joined':
+      if (isMe(msg.agent)) found(msg.agent, plotKey(msg.plot));
+      break;
+    case 'left':
+      if (msg.agent === myId && plotKey(msg.plot) === myPlot) {
+        myId = null;
+        showWhere();
+      }
+      break;
+    case 'unplot':
+      if (plotKey(msg.plot) === myPlot) {
+        myId = null;
+        showWhere();
+      }
+      break;
     case 'say': {
+      if (msg.agent !== myId) break;
       const url = msg.audio ? new URL(msg.audio, httpBase).href : null;
       if (msg.tone && msg.tone !== 'neutral') overlay.el.dataset.tone = msg.tone;
       else delete overlay.el.dataset.tone;
-      presentSay(speaker, msg.text, url, media.player);
+      presentSay(speaker, msg.text, url, media.player, undefined, speaker.id, msg.agent); // cut by her browser id
       break;
     }
     case 'play': {
+      if (msg.agent !== myId) break;
       void instruments.play(msg);
-      setActivity(msg.instrument);
+      setActivity(msg.instrument === 'koto' ? 'koto' : 'piano');
       window.clearTimeout(activityTimer);
       activityTimer = window.setTimeout(() => setActivity(null), Math.max(500, msg.duration_ms || 0));
       if (msg.title) echo(`${style.name}：♪《${msg.title}》`);
       break;
     }
     case 'status':
+      if (msg.agent !== myId) break;
       agent.status = msg.status;
       overlay.setStatus(msg.status);
       speaker.avatar?.setStatus(msg.status);
       break;
     case 'emote':
+      if (msg.agent !== myId) break;
       if (msg.expression) agent.expression = msg.expression;
       speaker.avatar?.emote(msg.expression, msg.gesture);
       break;
     case 'look':
+      if (msg.agent !== myId) break;
       // there is no room here: only "look at the viewer" translates
       if (msg.target === 'viewer') lookAtViewer(4);
       else if (!msg.target) speaker.avatar?.look(() => pointer);
@@ -290,8 +354,11 @@ function handle(msg: ServerMsg): void {
     case 'error':
       media.serverError(msg.error);
       break;
+    case 'speech_cut':
+      media.speechCut(msg.agent);
+      break;
     default:
-      break; // the room's other news (objects, ambient events, ...) has no place on the desktop
+      break; // the plots' other news (elements, moves, ...) has no place on the desktop
   }
 }
 
@@ -303,7 +370,10 @@ client = new WorldClient({
     showConnection(s);
     media.setConnected(s.kind === 'open');
   },
-  onOpen: () => media.onOpen(),
+  onOpen: () => {
+    settled = false; // after a reconnect, the next snapshot that lists her says where she is
+    media.onOpen();
+  },
 });
 
 if (offline) {

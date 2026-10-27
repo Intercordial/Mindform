@@ -3,9 +3,10 @@
     bash -ic 'uv run python scripts/soak.py --minutes 30 --heartbeat 120'      # demo profile (real APIs)
     uv run python scripts/soak.py --profile test --minutes 2 --heartbeat 20      # offline
 
-The owner leaves one message at the start and is otherwise absent. Afterwards the script prints, per mind: wakes
-by cause, actions, messages exchanged, diary entries, notes written, errors and cost, so behaviour over time (spam,
-loops, forgetting, cost) can be judged.
+The minds live in the house's local Xirang (Sora's house, plot (0, 0)); no viewer opens the owner's window. The
+owner leaves one message at the start (in the terminal) and is otherwise absent. Afterwards the script prints, per
+mind: wakes by cause, actions, messages exchanged, diary entries, notes written, errors and cost, so behaviour over
+time (spam, loops, forgetting, cost) can be judged.
 """
 
 from __future__ import annotations
@@ -37,14 +38,18 @@ async def main(a) -> int:
     if a.timezone:  # e.g. to see daytime behaviour while it is night here
         for h in homes:
             text = h.config_path.read_text(encoding="utf-8")
-            h.config_path.write_text(f'timezone = "{a.timezone}"\n' + "\n".join(
-                line for line in text.splitlines() if not line.startswith("timezone =")) + "\n", encoding="utf-8")
+            h.config_path.write_text(
+                f'timezone = "{a.timezone}"\n'
+                + "\n".join(line for line in text.splitlines() if not line.startswith("timezone ="))
+                + "\n",
+                encoding="utf-8",
+            )
     ledger = Ledger()
     spend0 = ledger.total()
     fe = QueueFrontend()
     house = House(homes, profile=a.profile, relay_port=0, heartbeat_seconds=a.heartbeat, clock=Clock(a.timezone),
                   frontends={"sora": [fe]}, journals={n: Journal(n, root=runs) for n in names}, ledger=ledger,
-                  world_port=0)  # fmt: skip
+                  world_port=0, registry_port=0, plot_port=0)  # fmt: skip
     await house.start()
     try:
         while fe._on_message is None:
@@ -81,7 +86,7 @@ async def main(a) -> int:
                 errors.append(ep["error"][:120])
         sent = [(ep["started"], act["args"].get("to"), act["args"].get("text"))
                 for ep in eps for act in ep["actions"] if act["name"] == "social.send"]  # fmt: skip
-        said = [act["args"].get("text") for ep in eps for act in ep["actions"] if act["name"] == "world.say"]
+        said = [act["args"].get("text") for ep in eps for act in ep["actions"] if act["name"] == "xirang.say"]
         diary = "\n".join(p.read_text(encoding="utf-8") for p in m.home.ontology.files("memory/episodic/**/*.md"))
         notes = [p.name for p in m.home.ontology.files("memory/notes/**/*.md")]
         cost = sum(ep.get("cost_usd", 0) for ep in eps)

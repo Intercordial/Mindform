@@ -1,3 +1,4 @@
+import { isoOffset, plotDate } from '../daylight';
 import type { ConnectionState } from '../net/world-client';
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -25,6 +26,7 @@ export class Hud {
   private state: ConnectionState = { kind: 'connecting', attempt: 0 };
   /** Server clock minus local clock, so the label follows the room's time. */
   private clockOffset = 0;
+  private plotOffset: number | null = null; // minutes east of UTC of the focus plot (from the server's time)
 
   constructor(root: HTMLElement, private readonly onRetry: () => void) {
     root.insertAdjacentHTML(
@@ -70,10 +72,12 @@ export class Hud {
     document.title = `${title} | Mindform`;
   }
 
-  /** Server time (ISO) when known, so the label matches the room's light. */
+  /** Server time (ISO, with the focus plot's UTC offset) when known, so the label matches the room's light: the
+   * plot's time of day, not the viewer's. */
   setTime(iso?: string): void {
     const t = iso ? Date.parse(iso) : NaN;
     this.clockOffset = Number.isNaN(t) ? 0 : t - Date.now();
+    this.plotOffset = iso && !Number.isNaN(t) ? isoOffset(iso) : null;
     this.renderTime();
   }
 
@@ -122,7 +126,7 @@ export class Hud {
   }
 
   private renderTime(): void {
-    const d = new Date(Date.now() + this.clockOffset);
+    const d = plotDate(this.plotOffset, Date.now() + this.clockOffset);
     const hh = d.getHours();
     const mm = String(d.getMinutes()).padStart(2, '0');
     this.time.textContent = `${WEEKDAYS[d.getDay()]} ${partOfDay(hh)} ${hh}:${mm}`;

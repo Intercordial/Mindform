@@ -1,0 +1,17 @@
+{
+  "id": "std/bookshelf@1",
+  "label": "Bookshelf",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [1.3, 1.95, 0.34],
+  "uses": []
+}

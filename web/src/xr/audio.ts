@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AmbientEffect } from '../protocol';
+import { parsePlayChannel } from '../media/channels';
 import type { XRContext, XRModule } from './types';
 
 /** Distance model (docs/design/XR.md §9): linear from 1.5 m to silence at 14 m. */
@@ -15,9 +15,8 @@ const OTHER_AREA_GAIN = 0.35;
 const AREA_GAIN_TAU = 0.25;
 /** Voice height relative to the head bone (about the mouth). */
 const MOUTH_ABOVE_HEAD = 0.05;
-
-const INSTRUMENT_KIND: Record<string, string> = { piano: 'keyboard_instrument', koto: 'koto' };
-const AMBIENT: Record<string, AmbientEffect> = { wind_chime: 'wind_chime', bird: 'bird' };
+/** The instruments' route channels (`playChannel`) and the ambient sounds (InstrumentPlayer). */
+const AMBIENT = new Set(['wind_chime', 'bird']);
 
 interface Source {
   channel: string;
@@ -32,8 +31,9 @@ interface Source {
 /**
  * Spatial audio while immersed: the speech player's output is routed into one
  * `PositionalAudio` per channel (HRTF, linear distance falloff), placed at the
- * speaking character's head, the instrument being played, or where an
- * ambient effect happened; the listener rides on the XR camera. The page's
+ * speaking character's head (speech is routed by its speaker, whatever queue
+ * it waited in), the element being played, or where an ambient effect of the
+ * focus plot happened; the listener rides on the XR camera. The page's
  * AudioContext is shared with three (one context). Also a watchdog that
  * resumes the context when visionOS suspends it (three#27779).
  */
@@ -46,7 +46,7 @@ export class XRAudio implements XRModule {
   private watched: AudioContext | null = null;
   private presenting = false;
   private ownerArea = '';
-  /** Instrument positions of the current stage (cleared when it is rebuilt). */
+  /** Instrument positions (render frame) by channel, for the current plots (cleared on a new layout). */
   private readonly anchors = new Map<string, THREE.Vector3 | null>();
 
   constructor(private readonly ctx: XRContext) {}
@@ -82,7 +82,7 @@ export class XRAudio implements XRModule {
     this.listener = null;
   }
 
-  stageChanged(): void {
+  layoutChanged(): void {
     this.anchors.clear();
   }
 
@@ -117,7 +117,7 @@ export class XRAudio implements XRModule {
     if (!listener) return null;
     let s = this.sources.get(channel);
     if (!s) {
-      const kind = Object.hasOwn(INSTRUMENT_KIND, channel) ? 'instrument' : Object.hasOwn(AMBIENT, channel) ? 'ambient' : 'voice';
+      const kind = parsePlayChannel(channel) ? 'instrument' : AMBIENT.has(channel) ? 'ambient' : 'voice';
       const ac = listener.context;
       const input = ac.createGain();
       const audio = new THREE.PositionalAudio(listener);
@@ -131,6 +131,11 @@ export class XRAudio implements XRModule {
       if (kind === 'voice') audio.setDirectionalCone(CONE_INNER, CONE_OUTER, CONE_OUTER_GAIN);
       audio.setNodeSource(input);
       this.ctx.scene.add(audio);
+      // an ambient sound the plot does not place: the middle of its first view
+      if (kind === 'ambient') {
+        const first = Object.values(this.ctx.view.focusView()?.views() ?? {})[0];
+        if (first) audio.position.copy(first.focus);
+      }
       s = { channel, kind, input, audio, areaGain: 1 };
       this.sources.set(channel, s);
       this.list.push(s);
@@ -149,39 +154,46 @@ export class XRAudio implements XRModule {
     return s.input;
   }
 
-  /** Put a source where its sound comes from; quieter when that is in another area. */
+  /** Put a source where its sound comes from; quieter when that is in another area (or plot) than the owner. */
   private place(s: Source): void {
     const { view } = this.ctx;
-    const stage = view.stage;
     const audio = s.audio;
     if (s.kind === 'voice') {
       const av = view.avatarOf(s.channel);
       if (av) {
         av.getHeadAnchor(audio.position, MOUTH_ABOVE_HEAD);
         audio.rotation.set(0, av.root.rotation.y, 0); // the cone faces where she faces
+      } else {
+        // a speaker who is not drawn (a window, a stranger past the figure budget): beside the owner
+        this.ctx.rig.headPosition(audio.position);
       }
     } else if (s.kind === 'instrument') {
       const at = this.instrumentAt(s.channel);
       if (at) audio.position.copy(at);
     } else {
-      // where the stage says it happens (the chime under the eave, the bird's perch), else the garden's middle
-      const at = stage.soundAt(AMBIENT[s.channel]) ?? stage.views.garden?.focus ?? null;
+      // where the house says it happens (the chime under the eave, the bird's perch); else it stays where it started
+      const at = view.focusView()?.soundAt(s.channel);
       if (at) audio.position.copy(at);
     }
     const p = audio.position;
-    const target = stage.areaAt(p.x, p.z) === this.ownerArea ? 1 : OTHER_AREA_GAIN;
+    const plot = view.focusView();
+    const same = !!plot && plot.containsXZ(p.x, p.z) && (plot.areaAt(p.x, p.z) ?? '') === this.ownerArea;
+    const target = same ? 1 : OTHER_AREA_GAIN;
     if (target !== s.areaGain) {
       s.areaGain = target;
       s.input.gain.setTargetAtTime(target, s.input.context.currentTime, AREA_GAIN_TAU);
     }
   }
 
+  /** The element being played (named, else the plot's first with that instrument), render frame. */
   private instrumentAt(channel: string): THREE.Vector3 | null {
     if (this.anchors.has(channel)) return this.anchors.get(channel) ?? null;
-    const { view } = this.ctx;
-    const obj = view.layout.objects.find((o) => o.kind === INSTRUMENT_KIND[channel]);
-    const at = (obj && view.stage.anchors.get(obj.id)) ?? null;
-    this.anchors.set(channel, at ? at.clone() : null);
+    const c = parsePlayChannel(channel);
+    const view = this.ctx.view;
+    const plot = c?.plot ? view.plots.get(c.plot) : view.focusView();
+    const el = c && plot ? plot.instrumentElement(c.element || undefined, c.instrument) : null;
+    const at = el && plot ? plot.anchor(el) : null;
+    this.anchors.set(channel, at);
     return at;
   }
 

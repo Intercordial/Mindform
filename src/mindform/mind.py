@@ -1,4 +1,15 @@
-"""The mind runtime: trust gate, inbox, wake scheduling, and episodes."""
+"""The mind runtime: the evaluator of a mind's composition — trust gate, inbox, wake scheduling, episodes.
+
+A mind is the fixed point of its definition (`spec/definition.md` [D-5]): one
+composition of the kernel (built here) and the codec with what its definition
+says — organizer, LLM backends, router, harness and environments, within the
+operator's bounds. The mind plans the member table from the stage in effect
+(`definition/designer.py`), applies the functors, forms the composition with its
+explicit bindings (`design` bound to the kernel's `mind` interface: the knot),
+starts it in dependency order and runs the wake loop over it; between wakes it
+applies the next stage, if one was committed, and hot-plugs any member but the
+kernel ([S-7], [D-7]).
+"""
 
 from __future__ import annotations
 
@@ -8,28 +19,39 @@ import itertools
 import json
 import logging
 from collections import deque
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
 from typing import Any
 
 from mindform.budget import Ledger
+from mindform.catalog import Args, Catalog, Functor, Services
 from mindform.clock import Clock
-from mindform.codec import apply_codec, make_codec
+from mindform.codec import Codec
 from mindform.config import MindConfig
-from mindform.env.base import Env, EnvContext
-from mindform.env.compose import Composite, CompositionError
-from mindform.genome import Genome, GenomeError, GenomeStore
-from mindform.harness import WakeOutcome, run_wake
+from mindform.definition.designer import Designer, Staged
+from mindform.env.base import Env
+from mindform.env.compose import Binds, Composite, CompositionError
+from mindform.genome import Tunable
+from mindform.harness import Harness, WakeOutcome
 from mindform.history import Episode, History
 from mindform.journal import Journal, dumps
-from mindform.llm.base import LLMBackend
+from mindform.kernel import KERNEL_FUNCTOR, Kernel
+from mindform.llm.base import LLMBackend, UserTurn
+from mindform.llm.router import Router
+from mindform.module import Module, ModuleContext, check_name
 from mindform.ontology import MindHome
 from mindform.organizer import Organizer, WakeInput
-from mindform.perception import Modality, Perception, StreamSpec, Trust, new_id
+from mindform.perception import Perception, StreamSpec, Trust, new_id
 from mindform.rx import Buffer, Stream, make_buffer
+from mindform.session import Session
 
 log = logging.getLogger("mindform.mind")
+
+EPISODE_TEXT_CHARS = 2000  # per thought / text kept in an episode
+FLUSH_TEXT = (
+    "My context will be reorganized before my next wake; anything that lives only in this conversation should go "
+    "into my files now (notes, diary, goals). No need to speak."
+)
 
 
 class Decision(StrEnum):
@@ -153,6 +175,10 @@ class Inbox:
         if wake:
             self.wake_event.set()
 
+    def has_trigger(self, pred: Callable[[Perception], bool]) -> bool:
+        """Whether a buffered perception that will cause a wake satisfies `pred`."""
+        return any(seq in self._triggers and pred(p) for buf in self.buffers.values() for seq, p in buf)
+
     def pending_count(self) -> int:
         return sum(len(b) for b in self.buffers.values())
 
@@ -183,62 +209,78 @@ def _describe_error(error: str | None, requeued: bool) -> str | None:
     return error
 
 
-@dataclass
-class Router:
-    """Chooses a backend per wake: interactive (owner conversation) or background."""
-
-    backends: dict[str, LLMBackend]  # route -> backend
-
-    def pick(self, route: str) -> LLMBackend:
-        return self.backends[route]
+ROUTES = ("interactive", "background")
 
 
-class EnvFactory:
-    """Builds environment modules by name for hot-plugging (provided by the assembly)."""
+def apply_without(config: MindConfig, without: list[str]) -> None:
+    """Leave the operator-excluded environments out of both lists of mind.toml (e.g. `xirang` in a run without a
+    Xirang deployment), so every plan drawn from the config agrees."""
+    if not without:
+        return
+    envs = config.data.setdefault("envs", {})
+    envs["enabled"] = [e for e in config.envs if e not in without]
+    envs["available"] = [e for e in config.get("envs.available", []) if e not in without]
 
-    names: frozenset[str] = frozenset()
 
-    def __call__(self, name: str) -> Env | None:  # None: not available in this run (e.g. no shared world)
-        raise NotImplementedError
+def llm_names(keys: list[tuple[str, Any]]) -> dict[str, str]:
+    """route -> instance name of its backend, for (route, backend key) pairs in route order: one instance per
+    distinct key (the same spec, or the same pre-built object), named `llm` when every route shares it, else
+    `llm_<route>` after the first route that uses it."""
+    first: dict[Any, str] = {}
+    for route, key in keys:
+        first.setdefault(key, route)
+    if len(first) == 1:
+        return {route: "llm" for route, _ in keys}
+    return {route: check_name("llm", f"llm_{first[key]}") for route, key in keys}
+
+
+def _prebuilt(args: Args) -> Module | None:
+    raise ValueError("a pre-built member is not applied from the catalog")
+
+
+Applied = tuple[str, str]  # what an application is: (functor id, its arguments, serialized deterministically)
 
 
 class Mind:
+    """The evaluator of a composition: builds the kernel, plans and applies the members, runs the wake loop."""
+
     def __init__(
         self,
         home: MindHome,
         config: MindConfig,
-        env: Composite,
-        router: Router,
         *,
+        catalog: Catalog,
+        services: Services | None = None,
         clock: Clock | None = None,
         journal: Journal | None = None,
         ledger: Ledger | None = None,
-        env_factory: EnvFactory | None = None,
+        backends: dict[str, LLMBackend] | None = None,
+        extra: list[Module] | None = None,
+        profile: str | None = None,
         without: list[str] | None = None,
+        read_only: bool = False,
     ) -> None:
+        """`backends` (route -> pre-built backend, e.g. a fake one in tests) replaces the backends the config's
+        routes would yield; `extra` are pre-built members that stay through every replan; `profile` picks the
+        config's LLM profile; `without` excludes environments the operator named (e.g. `world` without one);
+        `read_only`: a mind built for a report, which writes nothing to its stored design."""
         self.home = home
         self.config = config
         self.name = config.name
-        self.env = env
-        self.router = router
+        self.catalog = catalog
+        self.services = services if services is not None else Services()
+        self.profile = profile
         self.clock = clock or Clock(config.timezone)
         self.journal = journal or Journal(self.name)
         self.ledger = ledger if ledger is not None else Ledger()
         self.history = History(home.history_dir)
-        self.organizer = Organizer(home.ontology, env, self.history, self.clock)
-        self.streams = env.streams()
-        self.inbox = Inbox(self.streams)
-        self.gate = TrustGate(
-            self.streams,
-            RateLimiter(
-                int(config.get("gate.per_source_wakes_per_hour", 30)),
-                int(config.get("gate.global_wakes_per_hour", 60)),
-                self.clock,
-            ),
-        )
-        self.coalesce_seconds = float(config.get("gate.coalesce_seconds", 0.5))
-        self.max_steps = int(config.get("llm.max_steps", 12))
-        self.events: Stream[dict[str, Any]] = Stream()  # status/thought/action events for presentation layers
+        self.without = list(without or [])
+        if config.get("llm.tools") not in (None, "meta"):  # the native codec is gone (R2)
+            log.warning(
+                "%s: [llm] tools = %r is ignored: actions are always meta-encoded", self.name, config.get("llm.tools")
+            )
+        apply_without(self.config, self.without)
+        self.kernel = Kernel(self)
         self.status = "idle"
         self.busy = False
         self.wakes = 0
@@ -252,26 +294,166 @@ class Mind:
         self._park_limiter = RateLimiter(PARK_PER_SENDER_PER_HOUR, PARK_GLOBAL_PER_HOUR, self.clock)
         self._stopping = False
         self.wake_listeners: list[Callable[[Episode], None]] = []
-        # hot-plug and the genome (M6): environments change only at wake boundaries
-        self.env_factory = env_factory
-        self.without = list(without or [])
-        self.genomes = GenomeStore(home.ontology.root)
-        try:
-            self.genome = self.genomes.current()
-        except (GenomeError, ValueError) as exc:
-            log.error("%s: unreadable genome, using the operator's design: %s", self.name, exc)
-            self.genome = Genome()
         self._config_mtime = self._mtime()
-        self._unavailable: set[str] = set()
-        self._failed_plan: tuple[tuple[str, ...], int] | None = None
+        self._unavailable: set[str] = set()  # planned members whose functor yields nothing in this run
+        self._silent_missing: set[str] = set()  # ... that were already reported before the config changed
+        self._failed_plan: tuple[Any, float, int] | None = None
         self._tuned: dict[str, object] = {}
-        self._applied_genome = self.genome
+        self._pending_notes: list[str] = []  # told to the mind at its first wake boundary
+        # pre-built members: the operator's extra modules and, when given, the backends (named here)
+        self._extra: list[Module] = list(extra or [])
+        self._routes: dict[str, str] | None = None
+        if backends is not None:
+            routes = [*(r for r in ROUTES if r in backends), *sorted(r for r in backends if r not in ROUTES)]
+            self._routes = llm_names([(r, id(backends[r])) for r in routes])
+            for route in routes:
+                b = backends[route]
+                b.name = check_name("llm", self._routes[route])
+                if not any(b is m for m in self._extra):
+                    self._extra.append(b)
+        # the design (R2): the definition of the stage in effect; members change only at wake boundaries
+        self.designer = Designer(self, read_only=read_only)
+        self.designer.migrate_policy()
+        # the composition
+        self._applied: dict[str, Applied] = {}  # instance name -> what was applied, for the members the catalog built
+        built, missing, self._applied = self._instantiate(self._checked_plan())
+        self._unavailable = set(missing)
+        self.composition = self._compose(built)
+        self.streams = self.env.streams()
+        self.inbox = Inbox(self.streams)
+        self.gate = TrustGate(
+            self.streams,
+            RateLimiter(
+                int(config.get("gate.per_source_wakes_per_hour", 30)),
+                int(config.get("gate.global_wakes_per_hour", 60)),
+                self.clock,
+            ),
+        )
+        self.coalesce_seconds = float(config.get("gate.coalesce_seconds", 0.5))
+
+    # ---- the composition -----------------------------------------------------------
+    @property
+    def env(self) -> Composite:
+        """The environment members, in start order (a view: the organizer's sources, the codecs, the gate)."""
+        return Composite.view(m for m in self.composition.modules if isinstance(m, Env))
+
+    @property
+    def organizer(self) -> Organizer:
+        return self.composition.get("organizer")  # type: ignore[return-value]
+
+    @property
+    def codec(self) -> Codec:
+        return self.composition.get("codec")  # type: ignore[return-value]
+
+    @property
+    def router(self) -> Router:
+        return self.composition.get("router")  # type: ignore[return-value]
+
+    @property
+    def harness(self) -> Harness:
+        return self.composition.get("harness")  # type: ignore[return-value]
+
+    @property
+    def events(self) -> Stream[dict[str, Any]]:
+        """Status / thought / action events for presentation layers (the kernel's stream)."""
+        return self.kernel.events
+
+    @property
+    def binds(self) -> Binds:
+        """The explicit bindings of the latest decision (the target stage)."""
+        return self.designer.target.binds
+
+    @property
+    def definition(self):
+        """The stage in effect: its version, canonical program and plan."""
+        return self.designer.applied.definition
+
+    def planned_envs(self) -> list[str]:
+        """The environment names of the target stage under the operator's current config."""
+        return [n for n, m in self.designer.target.definition.checked.run.members.items() if m.kind == "env"]
+
+    def plan(self, staged: Staged | None = None) -> dict[str, str]:
+        """Instance name -> functor id of every member the catalog builds (the kernel and pre-built members
+        excepted), for `staged` (default: the target stage)."""
+        return {name: a.functor for name, a in (staged or self.designer.target).table.items()}
+
+    def static_plan(self, staged: Staged | None = None) -> dict[str, Functor]:
+        """The whole plan typed for a static check (`Composite.check` / `Composite.resolve_plan`): the catalog's
+        functors for the planned members, the kernel, and the pre-built members typed by their classes — exactly
+        what a wake boundary composes."""
+        return self._static_plan((staged or self.designer.target).table)
+
+    def _args(
+        self,
+        name: str,
+        functor: str,
+        overrides: dict[str, Any] | None,
+        config: MindConfig,
+        plan: Mapping[str, str] | None = None,
+    ) -> Args:
+        return Args(name, config, self.home, self.services, functor=functor, overrides=dict(overrides or {}),
+                    plan=plan)  # fmt: skip
+
+    def _key(self, name: str, a: Args, staged: Staged | None = None) -> Applied:
+        """What a member is, for hot-plug: its functor, fixed arguments and explicit bindings. Its tunable
+        arguments are applied in place (Module.tune), not by replacing it."""
+        binds = {iface: p for (inst, iface), p in (staged or self.designer.target).binds.items() if inst == name}
+        return a.functor, self.designer.space().key(a.functor, a.overrides, binds)
+
+    def _static_plan(self, table: dict[str, Args]) -> dict[str, Functor]:
+        """The plan typed for a static check: the catalog's functors, the kernel, and the pre-built members
+        typed by their classes. Raises ValueError for an unknown functor."""
+        plan: dict[str, Functor] = {}
+        for name, a in table.items():
+            if a.functor not in self.catalog:
+                raise ValueError(f"member {name!r}: unknown functor {a.functor!r}")
+            plan[name] = self.catalog.get(a.functor)
+        plan["kernel"] = KERNEL_FUNCTOR
+        for m in self._extra:
+            plan.setdefault(m.name, Functor(m.name, type(m), _prebuilt, kind=m.kind))
+        return plan
+
+    def _checked_plan(self) -> dict[str, Args]:
+        """The target stage's table, statically checked against the catalog (nothing instantiated). Raises
+        CompositionError or ValueError."""
+        table = self.designer.target.table
+        Composite.check(self._static_plan(table), self.binds)
+        return table
+
+    def _instantiate(self, table: dict[str, Args]) -> tuple[list[Module], list[str], dict[str, Applied]]:
+        """Apply the functors of a plan: (the members, the names whose functor yields nothing in this run, what
+        was applied by name). Nothing of the mind is changed: the caller adopts the result once it composes."""
+        built: list[Module] = []
+        missing: list[str] = []
+        applied: dict[str, Applied] = {}
+        for name, a in table.items():
+            if a.functor not in self.catalog:
+                raise ValueError(f"member {name!r}: unknown functor {a.functor!r}")
+            m = self.catalog.apply(a.functor, a)
+            if m is None:
+                missing.append(name)
+                continue
+            applied[name] = self._key(name, a)
+            built.append(m)
+        return built, missing, applied
+
+    def _compose(self, members: list[Module]) -> Composite:
+        return Composite([self.kernel, *self._extra, *members], binds=self.binds)
+
+    def _restore_bindings(self) -> None:
+        """Bind the running members again as they were, with the explicit binds in force (not a new config's)."""
+        with contextlib.suppress(CompositionError):
+            Composite(self.composition.modules, binds=self.composition.binds)
+
+    def _what(self, name: str, kind: str) -> str:
+        return f"environment {name}" if kind == "env" else f"the {kind}"
 
     # ---- lifecycle -------------------------------------------------------------
-    def _make_ctx(self, module: Any) -> EnvContext:
+    def _make_ctx(self, module: Module) -> ModuleContext:
         state = self.home.state_dir / module.name
-        state.mkdir(parents=True, exist_ok=True)
-        return EnvContext(
+        if isinstance(module, Env):  # only environments keep state; the kernel members get no directory
+            state.mkdir(parents=True, exist_ok=True)
+        return ModuleContext(
             mind=self.name,
             emit=self.perceive,
             clock=self.clock,
@@ -280,24 +462,25 @@ class Mind:
             current_wake=lambda: self.current_batch,
         )
 
-    def _attach(self, module: Env) -> None:
-        attach = getattr(module, "attach", None)
-        if callable(attach):
-            attach(self.events)  # e.g. the world mirrors thinking and computer use
-
     async def start(self) -> None:
         self.home.ensure_dirs()
         self._restore_inbox()
         try:
-            await self.env.start(self._make_ctx)
+            await self.composition.start(self._make_ctx)
+            for problem in self._apply_tunables():
+                log.warning("%s: %s", self.name, problem)
+            if problem := self.designer.mirror_policy():
+                self._pending_notes.append(problem)
         except BaseException:
-            await self.env.stop()  # stop the modules that did start
+            await self.composition.stop()  # stop the modules that did start
             raise
-        for m in self.env.modules:
-            self._attach(m)
-        for problem in self._apply_tunables():
-            log.warning("%s: %s", self.name, problem)
-        self.journal.event("start", envs=[m.name for m in self.env.modules], genome=self.genome.version)
+        self.kernel.ready = True  # from now on `me` may be used ([D-6])
+        self.journal.event(
+            "start",
+            envs=[m.name for m in self.env.modules],
+            members=[m.name for m in self.composition.modules],
+            design=self.definition.version,
+        )
         self._task = asyncio.create_task(self._loop(), name=f"mind:{self.name}")
 
     # ---- hot-plug ------------------------------------------------------------------
@@ -307,55 +490,60 @@ class Mind:
         except OSError:
             return 0.0
 
-    def _reload_config(self) -> None:
-        """The operator may edit mind.toml while the mind runs: environments and parameters follow at the next
-        wake (backends need a restart)."""
+    def _reload_config(self) -> str | None:
+        """The operator may edit mind.toml while the mind runs: members and parameters follow at the next wake
+        (a changed LLM route replaces the backend and the router). A file that does not load, or whose instance
+        or bind tables are malformed, is refused as a whole: the running config is kept and the note returned."""
         mtime = self._mtime()
         if mtime == self._config_mtime:
-            return
+            return None
         self._config_mtime = mtime
+        old = self.config
         try:
             config = MindConfig.load(self.home.config_path)
+            apply_without(config, self.without)
+            self.config = config
+            self.designer.invalidate()  # the bounds, the operator's design and the stages follow the new config
         except Exception as exc:  # noqa: BLE001 - a broken edit must not stop the mind
+            self.config = old
+            with contextlib.suppress(Exception):
+                self.designer.invalidate()
             log.error("%s: mind.toml could not be reloaded, keeping the running config: %s", self.name, exc)
-            return
-        if self.without:
-            config.data.setdefault("envs", {})["enabled"] = [e for e in config.envs if e not in self.without]
-        self.config = config
-        if self.env_factory is not None and hasattr(self.env_factory, "config"):
-            self.env_factory.config = config  # modules built from now on use the new settings
+            self.journal.event("config_refused", error=str(exc))
+            return f"the configuration change was refused ({exc}); the running configuration is kept"
+        # a changed configuration may make a member available (a fixed PATH, a new setting): try them again
+        self._retry_unavailable()
         self.journal.event("config_reloaded")
+        return None
 
-    def planned_envs(self, genome: Genome | None = None) -> list[str]:
-        """The environment names a genome yields under the operator's current config."""
-        available = [e for e in self.config.get("envs.available", []) if e not in self.without]
-        return (genome or self.genome).effective_envs(self.config.envs, available)
+    def _retry_unavailable(self) -> None:
+        """Apply the functors that yielded nothing again at the next re-plan (as the dry run of a design does);
+        those that still yield nothing stay silent: they were reported before."""
+        if self._unavailable:
+            self._silent_missing = set(self._unavailable)
+            self._unavailable.clear()
 
-    def codec_name(self) -> str:
-        """How actions are encoded on the wire: the genome's choice once it has one, else the operator's."""
-        if self.genome.version:
-            return self.genome.codec
-        return str(self.config.get("llm.tools", "native"))
-
-    def tunables(self) -> dict[str, Any]:
-        return {t.key: t for m in self.env.modules for t in m.tunables()}
+    def tunables(self) -> dict[str, Tunable]:
+        return {t.key: t for m in self.composition.modules for t in m.tunables()}
 
     def _apply_tunables(self) -> list[str]:
-        """Apply the genome's tunables, each checked against the bounds the modules declare now (the operator may
-        have tightened them since the genome was written). Returns problems; on a failure nothing is changed."""
-        plan: list[tuple[Env, Any, Any]] = []
-        problems: list[str] = []
-        for key, t in self.tunables().items():
-            value = self.genome.tunables.get(key, t.default)
-            try:
-                value = t.check(value)
-            except GenomeError as exc:
-                problems.append(f"{exc}; using {t.default}")
-                value = t.default
-            module = self.env.get(t.env)
-            if module is not None and self._tuned.get(key) != value:
-                plan.append((module, t, value))
-        done: list[tuple[Env, Any, Any]] = []
+        """Apply the tunable arguments of the target stage in place (the time environment's heartbeat, ...): only
+        those a member declares now (none, e.g., when the operator switched heartbeats off). All or nothing:
+        returns problems, and on a failure nothing is changed."""
+        plan: list[tuple[Module, Tunable, Any]] = []
+        members = self.designer.target.definition.checked.run.members
+        for module in self.composition.modules:
+            member = members.get(module.name)
+            if member is None:
+                continue
+            tunable = self.designer.space().tunable(member.functor)
+            for t in module.tunables():
+                if t.name not in tunable:
+                    continue
+                value = member.args.get(t.name, t.default)
+                if self._tuned.get(t.key, t.default) != value:
+                    plan.append((module, t, value))
+        done: list[tuple[Module, Tunable, Any]] = []
         try:
             for module, t, value in plan:
                 old = self._tuned.get(t.key, t.default)
@@ -367,134 +555,130 @@ class Mind:
                 with contextlib.suppress(KeyError, ValueError, TypeError):
                     module.tune(t.name, old)
                 self._tuned[t.key] = old
-            problems.append(f"tunables could not be applied: {exc}")
-            return problems
-        return problems
-
-    def adopt_genome(self, genome: Genome, organizer: str | None = None) -> Genome:
-        """Store a (checked) genome as the next version and make it current; it applies at the next wake.
-        `organizer` replaces organizer.toml (validated by the caller); the version keeps a copy of the policy."""
-        from mindform.ontology import ORGANIZER_PATH
-
-        if organizer is not None:
-            if not self.genomes.versions():  # keep the operator's original policy, to return to it if needed
-                self.genomes.save_baseline(self.home.ontology.read_or(ORGANIZER_PATH) or None)
-            self.home.ontology.write(ORGANIZER_PATH, organizer)
-        saved = self.genomes.save(genome, self.home.ontology.read_or(ORGANIZER_PATH) or None)
-        self.genome = saved
-        self.journal.event("genome", version=saved.version, reason=saved.reason)
-        return saved
-
-    def _revert_genome(self, why: str) -> str | None:
-        """A genome that could not be applied falls back to the last one that was (as a new version)."""
-        if self.genome.version == self._applied_genome.version:
-            return None
-        failed = self.genome.version
-        back = replace(self._applied_genome, reason=f"automatic rollback: v{failed} could not be applied")
-        if self._applied_genome.version:
-            _, organizer = self.genomes.load(self._applied_genome.version)
-        else:
-            organizer = self.genomes.baseline()
-        saved = self.adopt_genome(back, organizer)
-        self._applied_genome = saved
-        return (
-            f"your design v{failed} could not be applied ({why}); you are back on the previous design "
-            f"(v{saved.version})"
-        )
+            return [f"tunables could not be applied: {exc}"]
+        return []
 
     def _tell_self(self, text: str) -> None:
         me = self.env.get("self")
         if me is not None and me.ctx is not None and "self.changed" in self.streams:
-            me.emit("changed", "event", {"text": text})
+            me.emit("changed", "event", {"text": text})  # type: ignore[attr-defined]
 
     async def replan(self) -> list[str]:
         """Bring the composition in line with the operator's config and the genome. Runs between wakes only, so
         one wake always sees one fixed set of tools and streams. Returns notes (also told to the mind)."""
-        self._reload_config()
-        notes: list[str] = []
-        if self.env_factory is not None:
-            notes, ok = await self._replug()
-            if not ok and (back := self._revert_genome(notes[-1] if notes else "refused")):
-                notes.append(back)
-                more, _ = await self._replug()
-                notes += more
+        notes = list(self._pending_notes)
+        self._pending_notes.clear()
+        if refused := self._reload_config():
+            notes.append(refused)
+        d = self.designer
+        notes += d.notes  # a fallback while reloading the operator's configuration, ...
+        d.notes.clear()
+        if d.pending is not None:
+            self._retry_unavailable()  # a new design may bring a member's partner (xirang its identity)
+        more, ok = await self._replug()
+        notes += more
+        if not ok and (back := d.revert(more[-1] if more else "refused")):
+            notes.append(back)
+            more, _ = await self._replug()
+            notes += more
         problems = self._apply_tunables()
-        failed = [x for x in problems if x.startswith("tunables could not be applied")]
-        if failed and (back := self._revert_genome(failed[0])):
-            problems += [back, *self._apply_tunables()]
+        if problems and (back := d.revert(problems[0])):
+            problems.append(back)
+            more, _ = await self._replug()  # the members the failed stage attached go too
+            problems += [*more, *self._apply_tunables()]
         notes += problems
-        if self.genome.version != self._applied_genome.version:
-            notes.append(f"design version {self.genome.version} is in effect: {self.genome.reason}")
-            self._applied_genome = self.genome
+        if d.pending is not None:
+            target = d.target.definition
+            notes.append(f"design version {target.version} is in effect: {target.reason}")
+        d.applied = d.target  # what runs now (also the same version restaged under a new configuration)
+        notes += [f"in this run: {n}" for n in d.stage_notes()]
+        if problem := d.mirror_policy():
+            notes.append(problem)
         for n in notes:
             self._tell_self(n)
         return notes
 
     async def _replug(self) -> tuple[list[str], bool]:
-        """(notes, ok): ok is False when a wanted change was refused or failed."""
-        assert self.env_factory is not None
-        target = [n for n in self.planned_envs() if n not in self._unavailable]
-        current = [m.name for m in self.env.modules]
-        add = [n for n in target if n not in current]
-        remove = [n for n in current if n not in target and n in self.env_factory.names]
+        """Diff the whole composition (the kernel and pre-built members excepted) against the plan; a member
+        whose functor or arguments changed (the codec, a model, a route table) is replaced. (notes, ok): ok is
+        False when a wanted change was refused or failed — and then nothing of the mind has changed: the applied
+        table, the members and their bindings are as they were."""
+        try:
+            table = {n: a for n, a in self.designer.target.table.items() if n not in self._unavailable}
+            binds = self.binds
+        except ValueError as exc:  # a malformed instance or bind table (of the config or a genome's instance)
+            return [f"the composition could not be planned: {exc}"], False
+        current = {m.name: m for m in self.composition.modules}
+        fixed = {self.kernel.name, *(m.name for m in self._extra)}
+        add = [n for n in table if n not in current or self._applied.get(n) != self._key(n, table[n])]
+        remove = [n for n in current if n not in fixed and (n not in table or n in add)]
         if not add and not remove:
             return [], True
-        plan = (tuple(target), int(self._config_mtime * 1000) + self.genome.version)
+        plan = (
+            tuple((n, self._key(n, a)) for n, a in table.items()),
+            self._config_mtime,
+            self.designer.target.definition.version,
+        )
         if plan == self._failed_plan:
             return [], True  # already tried and refused; wait for the next change
         notes: list[str] = []
-        added: list[Env] = []
+        added: list[Module] = []
         try:
-            for name in add:
-                module = self.env_factory(name)
-                if module is None:
-                    self._unavailable.add(name)
-                    notes.append(f"environment {name} is not available in this run")
-                    continue
-                added.append(module)
-            keep = [m for m in self.env.modules if m.name not in remove]
-            new = Composite([*keep, *added])
+            Composite.check(self._static_plan(table), binds)  # from the functors' types, before building
+            added, missing, applied = self._instantiate({n: table[n] for n in add})
+            for name in missing:
+                self._unavailable.add(name)
+                if name not in self._silent_missing:
+                    kind = self.catalog.get(table[name].functor).kind
+                    notes.append(f"{self._what(name, kind)} is not available in this run")
+            keep = [m for m in self.composition.modules if m.name not in remove]
+            new = Composite([*keep, *added], binds=binds)
         except (CompositionError, ValueError, KeyError) as exc:
             self._failed_plan = plan
-            log.error("%s: environment change refused: %s", self.name, exc)
+            self._restore_bindings()
+            log.error("%s: composition change refused: %s", self.name, exc)
             self.journal.event("replan_failed", add=add, remove=remove, error=str(exc))
             change = f"add {add or '-'}, remove {remove or '-'}"
             return [*notes, f"the environment change ({change}) was refused: {exc}"], False
-        started: list[Env] = []  # every module whose start was attempted (a failing start may have half-started)
+        started: list[Module] = []  # every module whose start was attempted (a failing start may have half-started)
         try:
             for m in new.modules:  # dependency order
-                if m in added:
+                if any(m is a for a in added):
                     started.append(m)
                     await m.start(self._make_ctx(m))
         except BaseException as exc:
             for m in reversed(started):
                 with contextlib.suppress(Exception):
                     await m.stop()
-            with contextlib.suppress(CompositionError):
-                Composite(self.env.modules)  # restore the running modules' bindings
+            self._restore_bindings()
             if not isinstance(exc, Exception):
                 raise  # cancelled (the mind is stopping): cleaned up, now let it through
             self._failed_plan = plan
-            log.exception("%s: an added environment failed to start", self.name)
+            log.exception("%s: an added member failed to start", self.name)
             self.journal.event("replan_failed", add=add, remove=remove, error=str(exc))
             return [*notes, f"attaching {', '.join(m.name for m in added)} failed: {exc}"], False
-        for m in reversed(self.env.modules):
+        for m in reversed(self.composition.modules):
             if m.name in remove:
                 with contextlib.suppress(Exception):
                     await m.stop()
-        self.env = new
-        self.organizer.env = new
-        self.streams = new.streams()
+        self.composition = new
+        merged = {**self._applied, **applied}
+        self._applied = {m.name: k for m in new.modules if (k := merged.get(m.name))}
+        self.streams = self.env.streams()
         self.gate.streams = self.streams
         lost = self.inbox.set_streams(self.streams)
+        self.journal.event("replan", added=[m.name for m in started], removed=remove, lost=lost)
         for m in started:
-            self._attach(m)
-        done_add = [m.name for m in started]
-        self.journal.event("replan", added=done_add, removed=remove, lost=lost)
-        for m in started:
-            notes.append(f"environment {m.name} attached" + (f": {m.instructions()}" if m.instructions() else ""))
+            if isinstance(m, Env):
+                notes.append(f"environment {m.name} attached" + (f": {m.instructions()}" if m.instructions() else ""))
+            else:
+                notes.append(f"the {m.kind} is now {table[m.name].functor}")
+        replaced = {m.name for m in started}
         for name in remove:
-            notes.append(f"environment {name} detached" + (f" ({lost} buffered perceptions dropped)" if lost else ""))
+            if name in replaced:
+                continue
+            what = self._what(name, current[name].kind)
+            notes.append(f"{what} detached" + (f" ({lost} buffered perceptions dropped)" if lost else ""))
         return notes, True
 
     async def stop(self) -> None:
@@ -504,7 +688,7 @@ class Mind:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await t
-        await self.env.stop()
+        await self.composition.stop()
         self._persist_inbox()
         self.journal.event("stop")
 
@@ -590,15 +774,37 @@ class Mind:
         self._parked[str(decision)] += 1
         return True
 
-    def _requeue(self, batch: WakeInput) -> None:
-        """Put a batch back (front of the queue order is kept by arrival sequence) and retry with backoff."""
+    def _requeue(self, perceptions: list[Perception], causes: list[Perception]) -> None:
+        """Put perceptions back (keeping whether each one causes a wake) and retry with backoff."""
         self._failures += 1
-        causes = {id(p) for p in batch.causes}
-        for p in batch.perceptions:
+        cause_ids = {id(p) for p in causes}
+        for p in perceptions:
             if f"{p.source}.{p.stream}" in self.inbox.buffers:
-                self.inbox.put(p, wake=False, trigger=id(p) in causes)
+                self.inbox.put(p, wake=False, trigger=id(p) in cause_ids)
         if not self._stopping:
             self._wake_later(min(60.0 * 2 ** (self._failures - 1), 1800.0))
+
+    def _give_back(
+        self,
+        batch: WakeInput,
+        interruptions: list[tuple[int, WakeInput]],
+        steps: int,
+        everything: bool,
+        housekeeping: set[int],
+    ) -> bool:
+        """Requeue what an activation did not handle: everything when it failed before acting, else the
+        perceptions of interruptions that the model never saw (delivered after its last successful response).
+        Housekeeping perceptions (a flush's note) are never requeued. Returns whether anything was."""
+        if everything:
+            items, causes = batch.perceptions, batch.causes
+        else:
+            unseen = [more for seen_after, more in interruptions if steps <= seen_after]
+            items = [p for more in unseen for p in more.perceptions]
+            causes = [p for more in unseen for p in more.causes]
+        items = [p for p in items if id(p) not in housekeeping]
+        if items:
+            self._requeue(items, causes)
+        return bool(items)
 
     def _wake_later(self, delay: float) -> None:
         """A rate-limited perception still gets handled: wake once the limit allows."""
@@ -637,94 +843,119 @@ class Mind:
             except Exception:  # noqa: BLE001 - the loop must survive anything a wake does
                 log.exception("%s: wake %s failed", self.name, batch.wake_id)
 
-    def _params_route(self, batch: WakeInput, route: str) -> str:
-        """Spoken conversation may use its own parameters (e.g. lower effort for latency), same backend."""
-        if route == "interactive" and self.config.get("llm.params.voice"):
-            if any(p.modality == Modality.AUDIO and p.trust == Trust.OWNER for p in batch.perceptions):
-                return "voice"
-        return route
+    def _is_owner_conversation(self, p: Perception) -> bool:
+        spec = self.streams.get(f"{p.source}.{p.stream}")
+        return spec is not None and spec.interactive and p.trust == Trust.OWNER
 
-    def _route(self, batch: WakeInput) -> str:
-        for p in batch.perceptions:
-            spec = self.streams.get(f"{p.source}.{p.stream}")
-            if spec is not None and spec.interactive and p.trust == Trust.OWNER:
-                return "interactive"
-        return "background"
+    def _owner_waiting(self) -> bool:
+        """The owner said something on a conversation stream that has not reached an activation yet."""
+        return self.inbox.has_trigger(self._is_owner_conversation)
+
+    @property
+    def session(self) -> Session | None:
+        """The conversation session (kept by the organizer; None when there is none)."""
+        return self.organizer.session
+
+    def _interrupter(
+        self, batch: WakeInput, outcome: WakeOutcome, delivered: list[tuple[int, WakeInput]]
+    ) -> Callable[[], Awaitable[UserTurn | None]]:
+        """Between the steps of a conversation activation: when the owner said something meanwhile, everything
+        waiting in the inbox joins this activation (as a user turn after the step's tool results) instead of
+        waiting for the next one. Each delivery is recorded in `delivered` with the number of successful model
+        calls before it (the model has seen it once a later call succeeded)."""
+
+        async def interrupt() -> UserTurn | None:
+            if not self._owner_waiting():
+                return None
+            more = self.inbox.drain(batch.wake_id)
+            delivered.append((outcome.steps, more))
+            causes = list(batch.causes)  # before extending: `causes` may be `perceptions` itself
+            batch.perceptions.extend(more.perceptions)  # the running wake's provenance includes the new causes
+            batch.triggers = causes + more.causes
+            for total, extra in ((batch.coalesced, more.coalesced), (batch.dropped, more.dropped)):
+                for q, k in extra.items():
+                    total[q] = total.get(q, 0) + k
+            self.gate.owner_limiter.consume({"owner"})
+            self.journal.event("interrupt", wake_id=batch.wake_id, perceptions=[p.id for p in more.perceptions])
+            return UserTurn([self.organizer.interruption(more)])
+
+        return interrupt
 
     async def wake(self, batch: WakeInput) -> Episode:
+        """One activation for a drained batch; when it left the conversation too long, a flush activation follows
+        on the same session (its own episode) before the context is reorganized."""
+        ep, flush = await self._activate(batch)
+        if flush:
+            note = Perception(
+                "context", "reorganize", "reorganize", {"text": FLUSH_TEXT}, trust=Trust.SYSTEM, ts=self.clock.now()
+            )
+            await self._activate(WakeInput(new_id("w"), [note]), flush=True)
+        return ep
+
+    async def _activate(self, batch: WakeInput, *, flush: bool = False) -> tuple[Episode, bool]:
+        """One activation: the gate's accounting, the harness over the composition, what goes back to the inbox,
+        the episode, the listeners. Returns the episode and whether a flush activation should follow."""
         self.busy = True
         self.current_batch = batch
         self._set_status("thinking")
         started = self.clock.now()
-        route = self._route(batch)
-        backend = self.router.pick(route)
-        if any(p.trust == Trust.OWNER for p in batch.perceptions):
-            self.gate.owner_limiter.consume({"owner"})  # owner conversations don't use up the shared bounds
-        else:
-            self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
-        outcome = WakeOutcome(model=backend.name)
+        if not flush:  # (a flush is the mind's own housekeeping: no rate limit applies)
+            if any(p.trust == Trust.OWNER for p in batch.perceptions):
+                self.gate.owner_limiter.consume({"owner"})  # owner conversations don't use up the shared bounds
+            else:
+                self.gate.limiter.consume({rate_key(p) for p in batch.perceptions})
+        outcome = WakeOutcome()
         error: str | None = None
-        requeue = False
+        failed_before_acting = False
+        interruptions: list[tuple[int, WakeInput]] = []
+        housekeeping = {id(p) for p in batch.perceptions} if flush else set()  # a flush's note is never requeued
         try:
-            codec = make_codec(self.codec_name())
-            segments = apply_codec(self.organizer.organize(batch), self.env, codec)
-            self.journal.event(
-                "wake_start",
-                wake_id=batch.wake_id,
-                route=route,
-                backend=backend.name,
-                perceptions=[p.id for p in batch.perceptions],
-            )
-
-            def on_step(kind: str, data: Any) -> None:
-                self.events.publish({"type": kind, "mind": self.name, "data": data})
-
-            outcome = await run_wake(
-                backend=backend,
-                segments=segments,
-                codec=codec,
-                env=self.env,
-                params=self.config.params(self._params_route(batch, route)),
-                journal=self.journal,
-                ledger=self.ledger,
-                wake_id=batch.wake_id,
-                mind=self.name,
-                max_steps=self.max_steps,
-                on_step=on_step,
+            route = "interactive" if flush else self.harness.route(batch)
+            outcome = await self.harness.wake(
+                batch,
                 out=outcome,
+                route=route,
+                interrupt=self._interrupter(batch, outcome, interruptions),
+                should_yield=self._owner_waiting,
+                flush=flush,
             )
             if outcome.budget_exceeded:
                 self.paused_reason = outcome.error
                 log.error("%s: %s", self.name, outcome.error)
             # nothing was done (e.g. the provider was down): give the perceptions back and try again later
             # (also on budget exhaustion: the perceptions wait in the inbox while the mind is paused)
-            requeue = bool(outcome.error) and not outcome.actions
+            failed_before_acting = bool(outcome.error) and not outcome.actions
         except asyncio.CancelledError:
             error = "interrupted (the mind was stopped during this wake)"
-            requeue = not outcome.actions
+            failed_before_acting = not outcome.actions
             raise
         except Exception as exc:  # noqa: BLE001 - recorded in the episode, the mind keeps running
             log.exception("%s: wake %s crashed", self.name, batch.wake_id)
             error = f"internal error: {type(exc).__name__}: {exc}"
-            requeue = not outcome.actions
+            failed_before_acting = not outcome.actions
         finally:
-            if requeue:
-                self._requeue(batch)
+            # what the model never got to handle goes back to the inbox (interruptions it did not see included)
+            requeue = self._give_back(batch, interruptions, outcome.steps, failed_before_acting, housekeeping)
             ep = Episode(
                 wake_id=batch.wake_id,
                 started=started,
                 ended=self.clock.now(),
-                route=route,
-                model=backend.name,
+                route=outcome.route,
+                model=outcome.model,
                 perceptions=[p.to_json() for p in batch.perceptions],
                 actions=outcome.actions,
-                thoughts=outcome.thoughts,
+                thoughts=[t[:EPISODE_TEXT_CHARS] for t in outcome.thoughts],
                 usage=outcome.usage.to_json(),
                 cost_usd=outcome.cost_usd,
                 steps=outcome.steps,
                 error=_describe_error(error or outcome.error, requeue),
                 coalesced=batch.coalesced,
                 dropped=batch.dropped,
+                texts=[t[:EPISODE_TEXT_CHARS] for t in outcome.texts],
+                session=outcome.session,
+                reorganized=outcome.reorganized,
+                yielded=outcome.yielded,
+                interrupts=outcome.interrupts,
             )
             if not requeue:
                 self._failures = 0
@@ -736,6 +967,8 @@ class Mind:
                 steps=ep.steps,
                 cost_usd=ep.cost_usd,
                 error=ep.error,
+                yielded=ep.yielded,
+                interrupts=ep.interrupts,
                 duration_s=round(ep.ended - ep.started, 3),
             )
             self.busy = False
@@ -746,4 +979,5 @@ class Mind:
                 fn(ep)
             except Exception:  # noqa: BLE001
                 log.exception("wake listener failed")
-        return ep
+        flush_next = outcome.flush_next and error is None and not self._stopping and not self.paused_reason
+        return ep, flush_next

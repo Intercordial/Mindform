@@ -1,4 +1,4 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { MediaControls } from '../media/media-controls';
 import type { ClientMsg } from '../protocol';
@@ -20,6 +20,9 @@ import { XRFeed, type XRContext, type XRModule } from './types';
 
 export { XRFeed } from './types';
 
+/** Client messages kept for the browser test (`?debug=1` only). */
+const SENT_LOG = 400;
+
 export interface XRModeDeps {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -31,7 +34,7 @@ export interface XRModeDeps {
   feed: XRFeed;
   params: URLSearchParams;
   viewerName: string;
-  /** The area the page shows now: the session starts there. */
+  /** The area of the focus plot the page shows now: the session starts there ('' or unknown: the plot's first). */
   startArea(): string;
   /** The immersive session started (the page stops driving the camera). */
   onStart(): void;
@@ -42,7 +45,9 @@ export interface XRModeDeps {
 /**
  * The immersive mode of the world view (docs/design/XR.md). It owns the XR
  * session, the owner's rig, input, in-world UI, spatial audio, presence and
- * telemetry; the page calls `update` from its animation loop while presenting.
+ * telemetry; the page calls `update` from its animation loop while presenting
+ * and `layoutChanged` whenever the focus plot's layout changed (instead of
+ * moving its 2D camera). While immersed the owner stays in the focus plot.
  */
 export class XRMode {
   readonly ctx: XRContext;
@@ -56,9 +61,14 @@ export class XRMode {
   readonly stageControl: XRStageControl;
   private readonly modules: XRModule[];
   private readonly failed = new Set<XRModule>();
+  private readonly deps: XRModeDeps;
+  /** What the XR mode sent (debug pages: the browser test reads it, also when offline). */
+  private readonly sent: ClientMsg[] = [];
 
-  constructor(private readonly deps: XRModeDeps) {
-    this.rig = new Rig(deps.renderer, deps.scene, deps.camera, () => deps.view.stage);
+  constructor(deps: XRModeDeps) {
+    this.deps = deps;
+    this.rig = new Rig(deps.renderer, deps.scene, deps.camera, deps.view);
+    const debug = deps.params.get('debug') === '1';
     const ctx: XRContext = {
       renderer: deps.renderer,
       scene: deps.scene,
@@ -66,13 +76,19 @@ export class XRMode {
       rig: this.rig,
       view: deps.view,
       media: deps.media,
-      send: deps.send,
+      send: (msg) => {
+        if (debug && msg.type !== 'xr_debug') {
+          this.sent.push(msg);
+          if (this.sent.length > SENT_LOG) this.sent.splice(0, this.sent.length - SENT_LOG);
+        }
+        return deps.send(msg);
+      },
       feed: deps.feed,
       surfaces: new Set(),
       // replaced right below (the presence layer needs the context itself)
       presence: { pointAt: () => undefined, beginTalk: () => undefined, endTalk: () => undefined, gesture: () => undefined, facing: null },
       params: deps.params,
-      debug: deps.params.get('debug') === '1',
+      debug,
       viewerName: deps.viewerName,
       exit: () => void this.session.end(),
     };
@@ -90,7 +106,7 @@ export class XRMode {
     });
     this.sky = new XRSky(ctx);
     this.stageControl = new XRStageControl(ctx);
-    // update order: input -> interaction -> rig -> stage -> presence -> audio -> labels/panel -> sky -> hands -> telemetry
+    // update order: input -> interaction -> rig -> view (quality, light) -> presence -> audio -> labels/panel -> sky -> hands -> telemetry
     this.modules = [
       this.input,
       new Interact(ctx, this.input, this.picker),
@@ -139,21 +155,29 @@ export class XRMode {
   testHooks(frames: () => number): object {
     const rig = this.rig;
     const camera = this.deps.camera;
+    const view = this.deps.view;
     const input = this.input;
+    const sent = this.sent;
     const round = (n: number) => Number(n.toFixed(3));
     return {
       get frames() {
         return frames();
       },
       pose: () => {
-        const p = rig.headPosition(camera.position.clone());
+        const p = rig.headPosition(new THREE.Vector3());
+        const plot = view.focusView();
+        const local = plot ? plot.toLocal(p, new THREE.Vector3()) : null;
         return {
           position: [round(p.x), round(p.y), round(p.z)],
+          plot: plot ? [...plot.id] : null,
+          local: local ? [round(local.x), round(local.y), round(local.z)] : null,
           yaw: round(rig.headYaw()),
           area: rig.area(),
-          // eye height above the rig's floor, and the rig itself
+          posed: rig.posed,
+          // eye height above the rig's floor, the rig itself, and the camera's clipping planes
           eye: round(camera.position.y),
           rig: [round(rig.group.position.x), round(rig.group.position.y), round(rig.group.position.z), round(rig.group.rotation.y)],
+          clip: [camera.near, camera.far],
         };
       },
       get lastPointer() {
@@ -162,14 +186,16 @@ export class XRMode {
       get lastHit() {
         return input.lastHit;
       },
+      /** Client messages the XR mode sent (or tried to: offline nothing goes out), oldest first. */
+      sent: (type?: string) => sent.filter((m) => !type || m.type === type).map((m) => structuredClone(m)),
       sky: () => this.sky.version,
       quality: () => this.stageControl.quality,
     };
   }
 
-  /** The stage was rebuilt (layout changed). */
-  stageChanged(): void {
-    for (const m of this.modules) m.stageChanged?.();
+  /** The focus plot's layout changed (rebuilt, replaced, reset): the modules drop what they cached from it. */
+  layoutChanged(): void {
+    for (const m of this.modules) this.safely(() => m.layoutChanged?.());
   }
 
   /** Inside the enter-VR click (a user gesture): enable audio and warm the microphone before the session. */
@@ -201,20 +227,22 @@ export class XRMode {
 }
 
 /**
- * The stage while immersed: the XR runtime quality (with its frame budget,
- * including the characters' outlines and shadows), the roof on as a ceiling,
- * the light blend and the characters' "away" tags from where the owner
- * stands, point sprites sized for the eye's viewport. The page restores its
- * own view blend, area and pixel scale when the session ends (`main.ts`
- * `onEnd`); the characters are drawn in full again.
+ * The world view while immersed: the XR runtime quality (with its frame
+ * budget, including the characters' outlines and shadows), the house's roof
+ * on as a ceiling, a close view of the focus plot only (no neighbours, no
+ * map), the light blend and the characters' "away" tags from the area the
+ * owner stands in, point sprites sized for the eye's viewport. The page
+ * restores its own view blend, view and pixel scale when the session ends
+ * (`main.ts`); the characters are drawn in full again.
  */
 class XRStageControl implements XRModule {
   /** The runtime quality while immersed (null outside a session). */
   quality: XRQuality | null = null;
   private readonly budget: XRFrameBudget;
   private blend = -1;
+  private target = 0;
   private applied = -1;
-  private area = '';
+  private area: string | null = null;
   private pixelScaled = false;
   /** Seconds until the characters are checked again (models still loading). */
   private charactersIn = 0;
@@ -225,7 +253,7 @@ class XRStageControl implements XRModule {
       const step = q ? stepDownXR(q) : null;
       if (!q || !step) return false;
       console.info(`[quality] XR frames are slow (median ${median.toFixed(1)} ms, display ${reference.toFixed(1)} ms): ${step}`);
-      this.ctx.view.stage.setQuality(q);
+      this.ctx.view.setQuality(q);
       this.drawCharacters(q.outlines, q.characterShadows);
       return true;
     });
@@ -235,25 +263,26 @@ class XRStageControl implements XRModule {
     this.quality = xrQuality(QUALITY);
     this.apply();
     this.blend = -1;
-    this.area = '';
+    this.applied = -1;
+    this.area = null;
     this.budget.start(performance.now(), session.frameRate);
   }
 
   end(): void {
     this.budget.stop();
     this.quality = null;
-    const stage = this.ctx.view.stage;
-    stage.setRoofOverride(null);
-    stage.setQuality(QUALITY);
+    const view = this.ctx.view;
+    view.setRoofOverride(null);
+    view.setQuality(QUALITY);
     this.drawCharacters(true, true);
   }
 
-  stageChanged(): void {
+  layoutChanged(): void {
     if (!this.quality) return;
-    // the page's onLayout reset the blend and the view area for its 2D camera: take them back
+    // a rebuilt house starts from the page's quality: take the XR one back (the blend and the view too)
     this.apply();
     this.applied = -1;
-    this.area = '';
+    this.area = null;
   }
 
   update(dt: number, now: number): void {
@@ -265,33 +294,37 @@ class XRStageControl implements XRModule {
       this.charactersIn = 1;
       this.drawCharacters(this.quality.outlines, this.quality.characterShadows);
     }
-    const stage = this.ctx.view.stage;
+    const view = this.ctx.view;
     if (!this.pixelScaled) {
       // fireflies: point size scales with half the eye's viewport height (known from the first posed frame)
       const eye = this.ctx.renderer.xr.getCamera().cameras[0] as (THREE.PerspectiveCamera & { viewport?: THREE.Vector4 }) | undefined;
       if (eye?.viewport && eye.viewport.w > 0) {
-        stage.setPixelScale(eye.viewport.w / 2);
+        view.setPixelScale(eye.viewport.w / 2);
         this.pixelScaled = true;
       }
     }
+    // the light of the area the owner is in (its view's blend: the house's studio 0, its garden 1)
     const area = this.ctx.rig.area();
-    const target = area === 'garden' ? 1 : 0;
+    if (area !== this.area) {
+      this.area = area;
+      const v = area ? view.focusView()?.views()[area] : undefined;
+      if (v) this.target = v.blend ?? 0;
+      view.setView(area);
+    }
+    const target = this.target;
     this.blend = this.blend < 0 ? target : this.blend + (target - this.blend) * (1 - Math.exp(-2.5 * dt));
     if (Math.abs(this.blend - target) < 0.005) this.blend = target;
     if (Math.abs(this.blend - this.applied) > 0.01 || (this.blend === target && this.applied !== target)) {
       this.applied = this.blend;
-      stage.setViewBlend(this.blend);
-    }
-    if (area !== this.area) {
-      this.area = area;
-      this.ctx.view.setViewArea(area);
+      // a close view of the focus plot: no neighbours, no map boards
+      view.setViewBlend(this.blend, 0, 0);
     }
   }
 
   private apply(): void {
-    const stage = this.ctx.view.stage;
-    if (this.quality) stage.setQuality(this.quality);
-    stage.setRoofOverride(1);
+    const view = this.ctx.view;
+    if (this.quality) view.setQuality(this.quality);
+    view.setRoofOverride(1);
     this.pixelScaled = false;
     this.charactersIn = 0;
   }

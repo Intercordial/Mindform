@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { overWater } from '../world/plan';
-import type { Stage } from '../world/stage';
+import type { PlotView } from '../world/plot-view';
+import type { WorldView } from '../world/world-view';
 import type { PlayerRig, XRModule } from './types';
 
 /** Spawn distance from an area's view focus (metres). */
@@ -11,22 +11,33 @@ const STICK_FIRE = 0.7;
 const STICK_REARM = 0.3;
 /** Floor following rate (1/s): ~95 % of a step in 0.25 s. */
 const FLOOR_RATE = 12;
+/**
+ * Clipping while immersed: the 2D views set their own planes (the map's near
+ * plane of 2 m would cut through the room), and three hands the camera's
+ * planes to the session as its depth range.
+ */
+const XR_NEAR = 0.05;
+const XR_FAR = 120;
 
 /**
  * The owner's rig: a group in the scene that carries the camera and the input
  * sources. The XR pose is relative to the `local-floor` space, i.e. to the
- * group: the group's yaw and position put the owner somewhere in the world,
- * and its height follows the floor under the head. Outside a session the group
- * stays at identity, so the 2D page's camera (a child of it) is unaffected.
+ * group: the group's yaw and position put the owner somewhere in the focus
+ * plot (the owner stays in it while immersed), and its height follows the
+ * floor under the head. Outside a session the group stays at identity, so the
+ * 2D page's camera (a child of it) is unaffected.
  */
 export class Rig implements PlayerRig, XRModule {
   readonly group = new THREE.Group();
   private presenting = false;
   /** A viewer pose arrived in this session (before that three's XR camera holds an old or an empty pose). */
   private hasPose = false;
+  /** A spawn waiting for the first pose: the area wanted ('' = the area the head is in, else the plot's first). */
   private pendingSpawn: string | null = null;
   private floorTarget = 0;
   private turnArmed = true;
+  /** The 2D camera's clipping planes, restored when the session ends. */
+  private savedClip: [number, number] | null = null;
   private readonly head = new THREE.Vector3();
   private readonly fwd = new THREE.Vector3();
   private readonly spot = new THREE.Vector3();
@@ -35,15 +46,21 @@ export class Rig implements PlayerRig, XRModule {
     private readonly renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
-    private readonly stage: () => Stage,
+    private readonly view: WorldView,
   ) {
     this.group.name = 'xr-rig';
     scene.add(this.group);
     this.group.add(camera);
   }
 
+  /** The first pose arrived and the owner was placed (the spawn waits for the focus plot's information). */
   get posed(): boolean {
-    return this.hasPose;
+    return this.hasPose && this.pendingSpawn === null;
+  }
+
+  /** The plot the owner is in: the focus plot. */
+  private plot(): PlotView | null {
+    return this.view.focusView();
   }
 
   headPosition(out: THREE.Vector3): THREE.Vector3 {
@@ -61,7 +78,7 @@ export class Rig implements PlayerRig, XRModule {
 
   area(): string {
     const p = this.headPosition(this.head);
-    return this.stage().areaAt(p.x, p.z);
+    return this.plot()?.areaAt(p.x, p.z) ?? '';
   }
 
   /** Place the owner at the next XR frame (the head pose is known only then). */
@@ -84,33 +101,42 @@ export class Rig implements PlayerRig, XRModule {
     }
     this.group.updateMatrixWorld(true);
     this.renderer.xr.updateCamera(this.camera);
-    if (this.pendingSpawn !== null) {
+    // (a live plot whose information has not arrived yet: wait for it)
+    const plot = this.plot();
+    if (this.pendingSpawn !== null && plot && (plot.info || plot.status !== 'live')) {
       const area = this.pendingSpawn;
       this.pendingSpawn = null;
-      this.spawn(area);
+      this.spawn(area || undefined);
     }
   }
 
   /**
-   * Stand `SPAWN_DIST` from the area's view focus, on the side the 2D view looks
-   * from, snapped to a walkable cell, facing the focus. Without an area: the
-   * spawn point of the area the owner is in (recentre).
+   * Stand `SPAWN_DIST` from the view focus of an area of the focus plot, on
+   * the side its 2D view looks from, snapped to a walkable cell, facing the
+   * focus. Without an area: the spawn point of the area the owner is in
+   * (recentre); an area without a view: the plot's first one.
    */
   spawn(area?: string): void {
     if (!this.presenting) return;
-    const stage = this.stage();
+    const plot = this.plot();
+    if (!plot) return;
+    const views = plot.views();
     const want = area ?? this.area();
-    const id = Object.hasOwn(stage.views, want) ? want : Object.hasOwn(stage.views, 'studio') ? 'studio' : Object.keys(stage.views)[0];
-    const view = id === undefined ? undefined : stage.views[id];
-    if (!view) return;
-    let x = view.focus.x + Math.sin(view.az) * SPAWN_DIST;
-    let z = view.focus.z + Math.cos(view.az) * SPAWN_DIST;
-    const free = stage.nav.nearestFreePoint(x, z, this.spot);
+    const id = Object.hasOwn(views, want) ? want : Object.keys(views)[0];
+    const v = id === undefined ? undefined : views[id];
+    if (!v) {
+      // a plot without areas (free land, unreachable without a snapshot): its middle
+      this.teleport(plot.offset.x, plot.offset.z);
+      return;
+    }
+    let x = v.focus.x + Math.sin(v.az) * SPAWN_DIST;
+    let z = v.focus.z + Math.cos(v.az) * SPAWN_DIST;
+    const free = plot.nearestFree(x, z, this.spot);
     if (free) {
       x = free.x;
       z = free.z;
     }
-    this.teleport(x, z, Math.atan2(view.focus.x - x, view.focus.z - z));
+    this.teleport(x, z, Math.atan2(v.focus.x - x, v.focus.z - z));
   }
 
   /**
@@ -129,8 +155,9 @@ export class Rig implements PlayerRig, XRModule {
     this.group.rotation.set(0, Math.atan2(Math.sin(phi), Math.cos(phi)), 0);
     this.group.position.x = x - (h.x * c + h.z * s);
     this.group.position.z = z - (-h.x * s + h.z * c);
-    if (this.validFloor(x, z)) {
-      this.floorTarget = this.stage().floorY(x, z);
+    const plot = this.plot();
+    if (plot?.onFloor(x, z)) {
+      this.floorTarget = plot.floorY(x, z);
       this.group.position.y = this.floorTarget;
     }
     this.group.updateMatrixWorld(true);
@@ -143,6 +170,10 @@ export class Rig implements PlayerRig, XRModule {
     this.turnArmed = true;
     this.floorTarget = 0;
     this.reset();
+    this.savedClip = [this.camera.near, this.camera.far];
+    this.camera.near = XR_NEAR;
+    this.camera.far = XR_FAR;
+    this.camera.updateProjectionMatrix();
     // a plausible head until the first XR frame brings the real one
     this.camera.position.set(0, 1.6, 0);
     this.camera.quaternion.identity();
@@ -156,13 +187,39 @@ export class Rig implements PlayerRig, XRModule {
     this.reset();
     // the XR pose decomposed into the camera may carry a scale of 0.9999...
     this.camera.scale.set(1, 1, 1);
+    if (this.savedClip) {
+      [this.camera.near, this.camera.far] = this.savedClip;
+      this.camera.updateProjectionMatrix();
+      this.savedClip = null;
+    }
+  }
+
+  /**
+   * The focus plot was rebuilt or replaced: the owner stays where they stand
+   * while that is still on a floor of the focus plot, else starts again at
+   * the spawn of the area they were in (or the plot's first).
+   */
+  layoutChanged(): void {
+    // before the first pose the pending spawn (from the start) uses whatever plot is there then
+    if (!this.presenting || !this.hasPose) return;
+    const plot = this.plot();
+    // no focus plot (a reset): wait for the one that comes (its layout calls this again)
+    if (!plot?.info) return;
+    const p = this.headPosition(this.head);
+    // still somewhere in the (new) focus plot: stay
+    if (plot.containsXZ(p.x, p.z) && plot.areaAt(p.x, p.z) !== null) {
+      if (plot.onFloor(p.x, p.z)) this.floorTarget = plot.floorY(p.x, p.z);
+      return;
+    }
+    this.spawn();
   }
 
   update(dt: number): void {
     if (!this.presenting) return;
-    // floor following: ease to the floor under the head (keep the last one over water or off the board)
+    // floor following: ease to the floor under the head (keep the last one over water or off the floors)
     const p = this.headPosition(this.head);
-    if (this.validFloor(p.x, p.z)) this.floorTarget = this.stage().floorY(p.x, p.z);
+    const plot = this.plot();
+    if (plot?.onFloor(p.x, p.z)) this.floorTarget = plot.floorY(p.x, p.z);
     const y = this.group.position.y;
     if (Math.abs(this.floorTarget - y) > 1e-4) {
       this.group.position.y = y + (this.floorTarget - y) * (1 - Math.exp(-FLOOR_RATE * dt));
@@ -191,10 +248,6 @@ export class Rig implements PlayerRig, XRModule {
       // stick right turns right: the heading (atan2(x, z)) decreases
       this.teleport(p.x, p.z, this.headYaw() - Math.sign(x) * SNAP_TURN);
     }
-  }
-
-  private validFloor(x: number, z: number): boolean {
-    return this.stage().nav.contains(x, z) && !overWater(x, z);
   }
 
   private reset(): void {

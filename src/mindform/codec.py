@@ -1,20 +1,17 @@
-"""Wire encodings of environment actions ("codecs").
+"""The wire encoding of environment actions: the meta codec (the only one since R2).
 
 Inside Mindform an action call is always deep: a qualified name "env.action"
-plus a JSON object of arguments, checked against the action's JSON schema. A
-codec decides how calls travel over the provider's tool-use interface:
+plus a JSON object of arguments, checked against the action's JSON schema. On
+the provider's tool-use interface there is one constant tool, `call(code: str)`
+(the deep embedding). The code is Python call syntax,
+`xirang.say(text="hi", tone="cheerful")`, one call per line; it is parsed with
+`ast` and only literal arguments are accepted. The signatures of all actions are
+rendered as Python-like stubs into one stable context segment, so plugging
+environments in or out changes that segment but never the tool array.
 
-- `native` (the shallow embedding): one provider tool per action, named
-  `env__action`, whose input schema is the action's schema.
-- `meta` (the deep embedding): one constant tool `call(code: str)`. The code is
-  Python call syntax, `world.say(text="hi", tone="cheerful")`, one call per
-  line; it is parsed with `ast` and only literal arguments are accepted. The
-  signatures of all actions are rendered as Python-like stubs into one stable
-  context segment, so plugging environments in or out changes that segment but
-  never the tool array.
-
-Both codecs decode a provider tool call into a list of `Call`s; the harness
-type-checks every call with `schema_check` before running anything.
+The codec decodes a provider tool call into a list of `Call`s; the harness
+type-checks every call with `schema_check` before running anything. (A
+`native` codec — one provider tool per action — existed until R2.)
 """
 
 from __future__ import annotations
@@ -25,11 +22,12 @@ import json
 import keyword
 import math
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
-from mindform.env.base import WIRE_SEP, ActionSpec, from_wire, to_wire
+from mindform.env.base import WIRE_SEP, ActionSpec, from_wire
 from mindform.env.compose import Composite
 from mindform.llm.base import Segment, Tier, ToolCall, ToolSpec
+from mindform.module import Interface, Module
 from mindform.schema_check import show, validate
 
 META_TOOL = "call"
@@ -39,8 +37,8 @@ MAX_PROBLEMS = 8
 SEGMENT_KEY = "actions"
 NOTHING_RAN = "Nothing was executed."
 
-# Keywords that strict tool use does not accept in input schemas; the native codec moves them into the
-# description (the harness still enforces them with schema_check before running the action).
+# Schema keywords shown as notes in the action stubs (e.g. "minimum 1"); the harness enforces them with
+# schema_check before running the action.
 STRICT_UNSUPPORTED = (
     "minimum",
     "maximum",
@@ -81,8 +79,11 @@ class Outcome:
     is_error: bool = False
 
 
+@runtime_checkable
 class Codec(Protocol):
-    name: str
+    """A codec is a module of kind "codec" (the `codec v1` interface); a mind has one, named `codec`."""
+
+    encoding: str  # "meta"
 
     def tools(self, env: Composite) -> list[ToolSpec]: ...
 
@@ -95,34 +96,14 @@ class Codec(Protocol):
     def render_rejected(self, calls: list[Call], problems: list[tuple[int, str]]) -> str: ...
 
 
+CODEC = Interface("codec", 1, Codec)
+
+
 # ---- schema helpers ------------------------------------------------------------------------------------
 
 
 def constraint_notes(schema: dict[str, Any]) -> list[str]:
     return [f"{k} {show(schema[k])}" for k in STRICT_UNSUPPORTED if k in schema]
-
-
-def wire_schema(schema: Any) -> Any:
-    """A copy of `schema` without the keywords strict tool use rejects; they are noted in the description."""
-    if not isinstance(schema, dict):
-        return schema
-    out: dict[str, Any] = {}
-    for k, v in schema.items():
-        if k in STRICT_UNSUPPORTED:
-            continue
-        if k in _NESTED_MAP and isinstance(v, dict):
-            out[k] = {name: wire_schema(s) for name, s in v.items()}
-        elif k in _NESTED_ONE:
-            out[k] = wire_schema(v)
-        elif k in _NESTED_MANY and isinstance(v, list):
-            out[k] = [wire_schema(s) for s in v]
-        else:
-            out[k] = v
-    notes = constraint_notes(schema)
-    if notes:
-        desc = out.get("description")
-        out["description"] = (f"{desc} " if desc else "") + f"({', '.join(notes)})"
-    return out
 
 
 def param_order(schema: dict[str, Any]) -> list[str]:
@@ -211,40 +192,12 @@ def _paren(notes: list[str]) -> str:
     return f"({', '.join(notes)})" if notes else ""
 
 
-# ---- native ----------------------------------------------------------------------------------------------
-
-
-class NativeCodec:
-    """One provider tool per action (`env__action`); the shallow embedding."""
-
-    name = "native"
-
-    def tools(self, env: Composite) -> list[ToolSpec]:
-        """Tools in deterministic (sorted) order, so the cached prefix stays stable."""
-        return [
-            ToolSpec(name=to_wire(q), description=spec.description, input_schema=wire_schema(spec.params))
-            for q, (_, spec) in env.actions().items()
-        ]
-
-    def segments(self, env: Composite) -> list[Segment]:
-        return []
-
-    def decode(self, call: ToolCall, env: Composite | None = None) -> list[Call] | CodecError:
-        return [Call(from_wire(call.name), dict(call.args))]
-
-    def render_results(self, outcomes: list[Outcome]) -> str:
-        return "\n".join(o.content or "" for o in outcomes)
-
-    def render_rejected(self, calls: list[Call], problems: list[tuple[int, str]]) -> str:
-        return "\n".join(msg for _, msg in problems) + ". Nothing was executed; fix the arguments and call again."
-
-
 # ---- meta ------------------------------------------------------------------------------------------------
 
 META_DESCRIPTION = f"""\
 Run actions in your environments. `code` holds one or more calls in Python call syntax, one per line:
-    world.say(text="Hello!", tone="cheerful")
-    world.move_to("desk")
+    xirang.say(text="Hello!", tone="cheerful")
+    xirang.move_to("desk")
 The actions and their signatures are listed under "Actions" in your instructions.
 - Arguments must be literals: strings, numbers, true/false, null, lists and dicts (True/False/None work too). \
 No variables, expressions, nested calls or f-strings.
@@ -278,10 +231,13 @@ class _Reject(Exception):
         self.message = message
 
 
-class MetaCodec:
+class MetaCodec(Module):
     """One constant tool `call(code)` whose code is parsed and type-checked here; the deep embedding."""
 
-    name = "meta"
+    kind = "codec"
+    name = "codec"
+    provides = (CODEC,)
+    encoding = "meta"
 
     def tools(self, env: Composite) -> list[ToolSpec]:
         return [ToolSpec(name=META_TOOL, description=META_DESCRIPTION, input_schema=META_SCHEMA)]
@@ -364,7 +320,7 @@ def parse_calls(code: str, actions: dict[str, ActionSpec] | None) -> list[Call] 
     except (ValueError, RecursionError, MemoryError) as exc:  # pathological input
         return CodecError(f"the code could not be parsed ({type(exc).__name__}); write simple calls. {NOTHING_RAN}")
     if not tree.body:
-        return CodecError('no calls found: write one call per line, like `world.say(text="hi")`. Nothing was executed.')
+        return CodecError('no calls found: write one call per line, like `xirang.say(text="hi")`. ' + NOTHING_RAN)
     if len(tree.body) > MAX_CALLS:
         return CodecError(
             f"{len(tree.body)} statements; at most {MAX_CALLS} calls per use are allowed — split them over several "
@@ -420,7 +376,7 @@ def _call(stmt: ast.stmt, actions: dict[str, ActionSpec] | None) -> Call:
         raise _Reject(stmt, "only calls of the form `env.action(...)` are allowed here")
     func = node.func
     if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
-        raise _Reject(stmt, 'call an action as `env.action(...)`, e.g. `world.say(text="hi")`')
+        raise _Reject(stmt, 'call an action as `env.action(...)`, e.g. `xirang.say(text="hi")`')
     name = f"{_unpy(func.value.id)}.{_unpy(func.attr)}"
     spec = _lookup(name, actions, stmt) if actions is not None else None
     args: dict[str, Any] = {}
@@ -521,13 +477,13 @@ def _literal(node: ast.expr) -> Any:
 
 # ---- selection and context --------------------------------------------------------------------------------
 
-CODECS: dict[str, type[NativeCodec] | type[MetaCodec]] = {"native": NativeCodec, "meta": MetaCodec}
+CODECS: dict[str, type[MetaCodec]] = {"meta": MetaCodec}
 
 
-def make_codec(name: str) -> Codec:
-    cls = CODECS.get(name)
+def make_codec(encoding: str) -> Codec:
+    cls = CODECS.get(encoding)
     if cls is None:
-        raise ValueError(f"unknown tool codec {name!r}; expected one of {', '.join(CODECS)}")
+        raise ValueError(f"unknown tool codec {encoding!r}; expected one of {', '.join(CODECS)}")
     return cls()
 
 

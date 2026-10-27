@@ -1,45 +1,54 @@
-"""The owner's body in the world (XR presence), as pure logic.
+"""The owner's body in Xirang (XR presence), as pure logic (spec/presence.md).
 
-A viewer in immersive mode (WebXR, e.g. Vision Pro) reports the owner's head:
-area, position, heading and the character the head faces (`presence`
-messages, docs/design/world-protocol.md). This module validates those raw
-samples and turns them into a few semantic events with hysteresis (arrived,
-left, area changed, near / far, attention, gesture); it also implements the
-addressing order of owner speech (spec R-3) and the notes that tell a mind why
-it was addressed or what was pointed at. Nothing here does I/O or reads a
-clock: every call takes `now` (seconds, monotonic within one tracker).
-`mindform.xr.XRHub` drives it for the World and fans the events out to the
-minds' presence modules (env/presence.py).
+A viewer in immersive mode (WebXR, e.g. Vision Pro) reports the owner's head in
+the focus plot of the owner's window: position (plot-local metres), heading and
+the character the head faces (`xr_pose`, docs/design/world-protocol.md). This
+module validates those raw samples, finds where the owner is from the plot's
+information (the area: the first floor polygon containing the head; the place:
+the nearest zone of that area) and turns the samples into a few semantic events
+with hysteresis (arrived, left, area changed, near / far, attention, gesture);
+it also implements the addressing order of owner speech (R-3, merged with the
+attention of [V-5]) and the notes that tell a mind why it was addressed or what
+was pointed at. Nothing here does I/O or reads a clock: every call takes `now`
+(seconds, monotonic within one tracker). `mindform.xr.XRHub` drives it for the
+Gateway and fans the events out to the minds' presence modules
+(env/presence.py).
+
+Names: minds are named by their mind names here (the Gateway's names); the
+browser names characters by fingerprint, which the hub maps (`ids`).
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
+
+from mindform.xirang.geometry import PLOT_EDGE, Plot, as_plot, is_plot, point_in_polygon
 
 Vec3 = tuple[float, float, float]
 
 ZONE_RADIUS_M = 2.0  # the owner is "near" a zone of their area within this distance
-NEAR_M = 1.8  # an agent counts as close at or below this horizontal distance...
+NEAR_M = 1.8  # a mind counts as close at or below this horizontal distance...
 FAR_M = 2.6  # ...and stops being close only beyond this one (hysteresis)
 AREA_STABLE_S = 1.0  # a new area is reported once the owner stayed in it this long
-ATTENTION_DWELL_S = 2.0  # facing the same agent this long is attention
-ATTENTION_EVERY_S = 30.0  # at most one attention per agent in this window
-GESTURE_EVERY_S = 20.0  # at most one gesture per agent in this window (each one wakes it)
+ATTENTION_DWELL_S = 2.0  # facing the same mind this long is attention
+ATTENTION_EVERY_S = 30.0  # at most one attention per mind in this window
+GESTURE_EVERY_S = 20.0  # at most one gesture per mind in this window (each one wakes it)
 POINT_WINDOW_S = 10.0  # a point this recent travels with the next thing said
-MAX_COORD = 100.0  # |coordinate| and |yaw| bound
-MAX_ID = 64  # longest id accepted from a viewer
+MAX_COORD = 100.0  # |y| and |yaw| bound (x and z lie in the plot: 0..PLOT_EDGE)
+MAX_ID = 64  # longest id or fingerprint accepted from a viewer
+MAX_LABEL = 80  # a holder's label as presence text uses it
 GESTURE_KINDS = ("wave",)
 HINTS = ("pinch", "facing")
 
 # why a mind was addressed (R-3)
-PINCH, NAMED, FACING, NEAREST, HOST = "pinch", "named", "facing", "nearest", "host"
+PINCH, NAMED, FACING, ENGAGED, NEAREST, HOST = "pinch", "named", "facing", "engaged", "nearest", "host"
 
-# per-connection token buckets: kind -> (tokens per second, burst)
+# per-connection token buckets: message type -> (tokens per second, burst)
 RATES: dict[str, tuple[float, float]] = {
-    "presence": (8.0, 16.0),
+    "xr_pose": (8.0, 16.0),
     "point": (2.0, 4.0),
     "gesture": (2.0, 4.0),
     "xr_debug": (5.0, 30.0),
@@ -48,40 +57,41 @@ RATES: dict[str, tuple[float, float]] = {
 
 @dataclass(frozen=True)
 class OwnerBody:
-    """The owner's head in the world: area id, position (m, world space), yaw (rad), the agent the head faces
-    (validated id or None), the zone of that area the owner is near (within ZONE_RADIUS_M) and the nearest zone
-    of that area at any distance (both derived from the layout)."""
+    """The owner's head in the focus plot: position (plot-local m), yaw (rad), the house mind the head faces (its
+    name, or None), and what the plot's information says of the position: the area, the zone of that area the owner
+    is near (within ZONE_RADIUS_M), the nearest zone of that area at any distance, and `where` in words."""
 
-    area: str
+    plot: Plot
     pos: Vec3
     yaw: float
     facing: str | None = None
+    area: str | None = None
     zone: str | None = None
     nearest: str | None = None
+    where: str = "in the plot"
 
 
 @dataclass(frozen=True)
 class Spot:
-    """Where an agent is for presence: its area and the position of its zone (None: the zone has none)."""
+    """Where a house mind is in the focus plot for presence: its area and position (None: not known)."""
 
-    area: str
+    area: str | None
     pos: Vec3 | None
 
 
 @dataclass(frozen=True)
 class PresenceEvent:
-    """A semantic change: arrived / left / area_changed (area, zone, nearest; for every mind), near / far /
-    attention (for `agent`), gesture (`kind`, for `agent`)."""
+    """A semantic change: arrived / left / area_changed (`area`, `where`; for every mind), near / far / attention
+    (for `agent`), gesture (`kind`, for `agent`)."""
 
     type: str
     agent: str | None = None
     area: str | None = None
-    zone: str | None = None
-    nearest: str | None = None
+    where: str | None = None
     kind: str | None = None
 
 
-def horizontal(a: Vec3, b: Vec3) -> float:
+def horizontal(a: Sequence[float], b: Sequence[float]) -> float:
     return math.hypot(a[0] - b[0], a[2] - b[2])
 
 
@@ -96,33 +106,35 @@ def number(v: Any, bound: float = MAX_COORD) -> float | None:
     return float(v) if abs(v) <= bound else None
 
 
-def vec3(v: Any) -> Vec3 | None:
+def plot_pos(v: Any) -> Vec3 | None:
+    """A plot-local position [x, y, z]: x and z within the plot (0..PLOT_EDGE), |y| <= MAX_COORD."""
     if not isinstance(v, list | tuple) or len(v) != 3:
         return None
-    xs = [number(x) for x in v]
-    return (xs[0], xs[1], xs[2]) if all(x is not None for x in xs) else None  # type: ignore[return-value]
-
-
-def known_id(v: Any, known: Collection[str]) -> str | None:
-    return v if isinstance(v, str) and len(v) <= MAX_ID and v in known else None
-
-
-def parse_presence(msg: Mapping[str, Any], areas: Collection[str], agents: Collection[str]) -> OwnerBody | None:
-    """A body from `{type: presence, xr: true, area, pos, yaw, facing}`, or None if anything is malformed. An unknown
-    `facing` is read as facing nobody."""
-    if msg.get("xr") is not True:
+    x, y, z = number(v[0], PLOT_EDGE), number(v[1]), number(v[2], PLOT_EDGE)
+    if x is None or y is None or z is None or x < 0 or z < 0:
         return None
-    area = known_id(msg.get("area"), areas)
-    pos = vec3(msg.get("pos"))
-    yaw = number(msg.get("yaw"))
-    if area is None or pos is None or yaw is None:
+    return (x, y, z)
+
+
+def known(v: Any, ids: Mapping[str, str]) -> str | None:
+    """What a bounded string `v` names in `ids` (e.g. a fingerprint -> a mind's name), else None."""
+    return ids.get(v) if isinstance(v, str) and len(v) <= MAX_ID else None
+
+
+def parse_pose(msg: Mapping[str, Any], ids: Mapping[str, str]) -> tuple[Plot, Vec3, float, str | None] | None:
+    """(plot, pos, yaw, facing) of `{type: xr_pose, plot, xr: true, pos, yaw, facing}`, or None if anything is
+    malformed. `facing` is a fingerprint; one `ids` does not know is read as facing nobody."""
+    if msg.get("xr") is not True or not is_plot(msg.get("plot")):
         return None
-    return OwnerBody(area, pos, yaw, known_id(msg.get("facing"), agents))
+    pos, yaw = plot_pos(msg.get("pos")), number(msg.get("yaw"))
+    if pos is None or yaw is None:
+        return None
+    return as_plot(msg["plot"]), pos, yaw, known(msg.get("facing"), ids)
 
 
-def parse_hint(msg: Mapping[str, Any], agents: Collection[str]) -> tuple[str | None, str | None]:
-    """(to, by) of a `voice` segment: a known agent id and 'pinch' or 'facing', else (None, None)."""
-    to, by = known_id(msg.get("to"), agents), msg.get("by")
+def parse_hint(msg: Mapping[str, Any], ids: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """(to, by) of a `voice` segment: the mind a known fingerprint names and 'pinch' or 'facing', else (None, None)."""
+    to, by = known(msg.get("to"), ids), msg.get("by")
     return (to, by) if to is not None and isinstance(by, str) and by in HINTS else (None, None)
 
 
@@ -131,41 +143,90 @@ def strongest_hint(hints: Iterable[tuple[str | None, str | None]]) -> tuple[str 
     best: dict[str, str] = {}
     for to, by in hints:
         if to is not None and by in HINTS:
-            best[by] = to
+            best[str(by)] = to
     for by in HINTS:  # strongest first
         if by in best:
             return best[by], by
     return None, None
 
 
-# ---- the layout ---------------------------------------------------------------------------------
+def clean_label(v: Any) -> str | None:
+    """A label on one line, at most MAX_LABEL characters (None: not a non-empty string)."""
+    if not isinstance(v, str):
+        return None
+    text = " ".join(v.split())[:MAX_LABEL]
+    return text or None
+
+
+# ---- the plot ------------------------------------------------------------------------------------
 
 
 class Places:
-    """What presence needs from a layout: area ids, the zones' areas and positions, the objects by id."""
+    """What presence needs of a plot's information (the Gateway's verified, filtered PlotInfo): which area a point
+    is in (the first floor polygon containing it), the zones of each area (positions, labels) and the area labels.
+    With `labels` (the plots of the owner and of its minds) the holder's words name the places; elsewhere, or for an
+    area or zone someone else wrote (`by`), only the ids do, so another holder's text never reaches a mind as the
+    owner's words."""
 
-    def __init__(self, layout: Mapping[str, Any]) -> None:
-        areas = [a["id"] for a in layout.get("areas") or []] or [layout.get("id", "studio")]
-        self.areas = frozenset(areas)
-        self.objects: dict[str, Mapping[str, Any]] = {o["id"]: o for o in layout.get("objects", [])}
-        self.zones: list[tuple[str, str, Vec3]] = []
-        for z in layout.get("zones", []):
-            pos = vec3(z.get("pos"))
-            if pos is not None:
-                self.zones.append((z["id"], z.get("area") or areas[0], pos))
+    def __init__(self, info: Mapping[str, Any], *, labels: bool = True) -> None:
+        self.labels = labels
+        self.area_labels: dict[str, str | None] = {}
+        for a in info.get("areas") or []:
+            if isinstance(a, Mapping) and isinstance(a.get("id"), str):
+                self.area_labels[a["id"]] = self._label(a)
+        self.floors: list[tuple[str, Sequence[Sequence[float]]]] = [
+            (f["area"], f["polygon"])
+            for f in info.get("floors") or []
+            if isinstance(f, Mapping) and isinstance(f.get("area"), str) and isinstance(f.get("polygon"), list)
+        ]
+        self.zones: list[tuple[str, str | None, Vec3, str | None]] = []  # (id, area, pos, label)
+        for z in info.get("zones") or []:
+            pos = plot_pos(z.get("pos")) if isinstance(z, Mapping) else None
+            if pos is not None and isinstance(z.get("id"), str):
+                area = z.get("area") if isinstance(z.get("area"), str) else None
+                self.zones.append((z["id"], area, pos, self._label(z)))
 
-    def zone_pos(self, zone: str) -> Vec3 | None:
-        return next((p for z, _, p in self.zones if z == zone), None)
+    def _label(self, item: Mapping[str, Any]) -> str | None:
+        return clean_label(item.get("label")) if self.labels and "by" not in item else None
 
-    def zone_near(self, area: str, pos: Vec3, radius: float = ZONE_RADIUS_M) -> str | None:
+    def area_at(self, pos: Sequence[float]) -> str | None:
+        """The area of the first floor whose polygon contains (x, z), else None."""
+        for area, polygon in self.floors:
+            try:
+                if point_in_polygon(pos[0], pos[2], polygon):
+                    return area
+            except (TypeError, IndexError, ZeroDivisionError):
+                continue
+        return None
+
+    def zone_near(self, area: str | None, pos: Sequence[float], radius: float = ZONE_RADIUS_M) -> str | None:
         """The nearest zone of `area` within `radius` (ties by id), or None."""
-        best = min(((horizontal(pos, p), z) for z, a, p in self.zones if a == area), default=None)
+        if area is None:
+            return None
+        best = min(((horizontal(pos, p), z) for z, a, p, _ in self.zones if a == area), default=None)
         return best[1] if best is not None and best[0] <= radius else None
 
+    def where(self, area: str | None, zone: str | None, nearest: str | None = None) -> str:
+        """'in the spring garden, near pond (By the koi pond)' within 2 m of a zone, else the nearest zone of the
+        area: 'in the spring garden, a few metres from bridge (On the arched bridge)' — words and ids, never
+        coordinates. Without labels: 'in the garden area, near pond'."""
+        if area is None:
+            return "in the plot"
+        label = self.area_labels.get(area)
+        out = f"in the {label.lower()}" if label else f"in the {area} area"
+        labels = {z: lb for z, _, _, lb in self.zones}
+        if zone is not None:
+            out += f", near {zone}" + (f" ({labels[zone]})" if labels.get(zone) else "")
+        elif nearest is not None:
+            out += f", a few metres from {nearest}" + (f" ({labels[nearest]})" if labels.get(nearest) else "")
+        return out
 
-def nearest_in_area(body: OwnerBody, agents: Mapping[str, Spot]) -> str | None:
-    """The agent of the owner's area closest to the owner (ties by id)."""
-    near = sorted((horizontal(body.pos, s.pos), a) for a, s in agents.items() if s.area == body.area and s.pos)
+
+def nearest_in_area(body: OwnerBody, spots: Mapping[str, Spot]) -> str | None:
+    """The mind of the owner's area closest to the owner (ties by name)."""
+    if body.area is None:
+        return None
+    near = sorted((horizontal(body.pos, s.pos), a) for a, s in spots.items() if s.area == body.area and s.pos)
     return near[0][1] if near else None
 
 
@@ -175,25 +236,23 @@ def nearest_in_area(body: OwnerBody, agents: Mapping[str, Spot]) -> str | None:
 @dataclass
 class PresenceTracker:
     """Turns body samples into semantic events. Feed it every validated sample (`update`) and call `tick` about
-    twice a second while a body exists, so dwell-based events fire without new samples."""
+    twice a second while a body exists, so dwell-based events fire without new samples. One tracker lives as long
+    as the hub: the cooldowns of attention and gestures survive a re-entry."""
 
-    places: Places
     body: OwnerBody | None = None
     _area: str | None = None  # the area last reported to the minds
-    _pending: tuple[str, float] | None = None  # (area, since): a change not yet stable
+    _pending: tuple[str | None, float] | None = None  # (area, since): a change not yet stable
     _near: set[str] = field(default_factory=set)
-    _facing: tuple[str, float] | None = None  # (agent, since) of the current dwell
+    _facing: tuple[str, float] | None = None  # (mind, since) of the current dwell
     _attended: bool = False  # the current dwell already produced its attention
     _last_attention: dict[str, float] = field(default_factory=dict)
     _last_gesture: dict[str, float] = field(default_factory=dict)
 
-    def update(self, body: OwnerBody, agents: Mapping[str, Spot], now: float) -> list[PresenceEvent]:
-        area, pos = body.area, body.pos
-        body = replace(body, zone=self.places.zone_near(area, pos), nearest=self.places.zone_near(area, pos, math.inf))
+    def update(self, body: OwnerBody, spots: Mapping[str, Spot], now: float) -> list[PresenceEvent]:
         out: list[PresenceEvent] = []
         if self.body is None:
             self._area, self._pending = body.area, None
-            out.append(PresenceEvent("arrived", area=body.area, zone=body.zone, nearest=body.nearest))
+            out.append(PresenceEvent("arrived", area=body.area, where=body.where))
         elif body.area == self._area:
             self._pending = None  # back before the change became stable: nothing happened
         elif self._pending is None or self._pending[0] != body.area:
@@ -202,65 +261,67 @@ class PresenceTracker:
             self._facing = (body.facing, now) if body.facing else None
             self._attended = False
         self.body = body
-        return out + self.tick(agents, now)
+        return out + self.tick(spots, now)
 
-    def tick(self, agents: Mapping[str, Spot], now: float) -> list[PresenceEvent]:
+    def tick(self, spots: Mapping[str, Spot], now: float) -> list[PresenceEvent]:
         body = self.body
         if body is None:
             return []
         out: list[PresenceEvent] = []
         if self._pending and now - self._pending[1] >= AREA_STABLE_S:
             self._area, self._pending = self._pending[0], None
-            out.append(PresenceEvent("area_changed", area=self._area, zone=body.zone, nearest=body.nearest))
-        for agent in sorted(set(agents) | self._near):
-            spot = agents.get(agent)
-            d = horizontal(body.pos, spot.pos) if spot and spot.pos and spot.area == self._area else math.inf
-            if agent not in self._near and d <= NEAR_M:
-                self._near.add(agent)
-                out.append(PresenceEvent("near", agent=agent))
-            elif agent in self._near and d > FAR_M:
-                self._near.discard(agent)
-                if spot is not None:  # an agent that left the world just stops being close
-                    out.append(PresenceEvent("far", agent=agent))
+            out.append(PresenceEvent("area_changed", area=self._area, where=body.where))
+        for mind in sorted(set(spots) | self._near):
+            spot = spots.get(mind)
+            d = math.inf
+            if spot is not None and spot.pos is not None and spot.area is not None and spot.area == self._area:
+                d = horizontal(body.pos, spot.pos)
+            if mind not in self._near and d <= NEAR_M:
+                self._near.add(mind)
+                out.append(PresenceEvent("near", agent=mind))
+            elif mind in self._near and d > FAR_M:
+                self._near.discard(mind)
+                if spot is not None:  # a mind that left the plot just stops being close
+                    out.append(PresenceEvent("far", agent=mind))
         if self._facing and not self._attended:
-            agent, since = self._facing
-            last = self._last_attention.get(agent)
-            if (agent in agents and now - since >= ATTENTION_DWELL_S
+            mind, since = self._facing
+            last = self._last_attention.get(mind)
+            if (mind in spots and now - since >= ATTENTION_DWELL_S
                     and (last is None or now - last >= ATTENTION_EVERY_S)):  # fmt: skip
                 self._attended = True
-                self._last_attention[agent] = now
-                out.append(PresenceEvent("attention", agent=agent))
+                self._last_attention[mind] = now
+                out.append(PresenceEvent("attention", agent=mind))
         return out
 
     def end(self) -> list[PresenceEvent]:
-        """The body is gone (left immersion, disconnected, server stopping). Cooldowns survive a re-entry."""
+        """The body is gone (left immersion, disconnected, fell silent, the focus moved, the window stopping)."""
         if self.body is None:
             return []
         self.body, self._area, self._pending, self._facing, self._attended = None, None, None, None, False
         self._near.clear()
         return [PresenceEvent("left")]
 
-    def gesture(self, kind: str, agent: str | None, now: float) -> PresenceEvent | None:
-        """A gesture at `agent`, or None (no body, unknown kind, no agent, or within its cooldown)."""
-        if self.body is None or kind not in GESTURE_KINDS or agent is None:
+    def gesture(self, kind: str, mind: str | None, now: float) -> PresenceEvent | None:
+        """A gesture at `mind`, or None (no body, unknown kind, nobody, or within its cooldown)."""
+        if self.body is None or kind not in GESTURE_KINDS or mind is None:
             return None
-        last = self._last_gesture.get(agent)
+        last = self._last_gesture.get(mind)
         if last is not None and now - last < GESTURE_EVERY_S:
             return None
-        self._last_gesture[agent] = now
-        return PresenceEvent("gesture", agent=agent, kind=kind)
+        self._last_gesture[mind] = now
+        return PresenceEvent("gesture", agent=mind, kind=kind)
 
 
-def gesture_target(to: str | None, body: OwnerBody, agents: Mapping[str, Spot]) -> str | None:
-    """Who a gesture is for: the named agent, else the one the owner faces, else the nearest in the area."""
-    if to is not None and to in agents:
+def gesture_target(to: str | None, body: OwnerBody, spots: Mapping[str, Spot]) -> str | None:
+    """Whom a gesture is for: the mind named, else the one the owner faces, else the nearest in the area."""
+    if to is not None and to in spots:
         return to
-    if body.facing is not None and body.facing in agents:
+    if body.facing is not None and body.facing in spots:
         return body.facing
-    return nearest_in_area(body, agents)
+    return nearest_in_area(body, spots)
 
 
-# ---- addressing (R-3) ---------------------------------------------------------------------------
+# ---- addressing (R-3, with the attention of [V-5]) ---------------------------------------------------------
 
 
 def choose_addressees(
@@ -268,37 +329,45 @@ def choose_addressees(
     to: str | None,
     by: str | None,
     body: OwnerBody | None,
-    agents: Mapping[str, Spot],
+    spots: Mapping[str, Spot],
+    *,
+    engaged: str | None,
     host: str | None,
+    hands_free: bool = False,
+    typed: bool = False,
 ) -> dict[str, str]:
-    """Who owner speech is for, as {agent id: reason} in order (spec R-3):
+    """Whom owner speech is for, as {mind: reason} in order (spec R-3):
 
-    1. `by='pinch'` with a valid `to`: `to` plus everyone named;
-    2. else everyone named in the text;
-    3. else `by='facing'` with a valid `to`;
-    4. else, with a body, the agent of the owner's area nearest to the owner (ties by id);
-    5. else the host.
+    1. `by='pinch'` with a valid `to` (a house mind in the focus plot): `to` and every mind named;
+    2. else every mind named in the text;
+    3. else `by='facing'` with a valid `to`: that mind;
+    4. else (spoken only) the mind engaged in a conversation with the owner ([V-5]);
+    5. else push-to-talk (or typed) with a body: the mind of the owner's area nearest to the owner (ties by name);
+       push-to-talk (or typed) without a body: the host; hands-free: nobody.
 
-    Without a body the hints are ignored, so this is exactly the name-or-host rule (R-6). `agents` are the
-    minds that can be addressed (with their spots); `named` may name others too, as the plain rule always did.
-    """
+    Hints count only with a body and never for typed speech. Without a body this is exactly the attention rule
+    of [V-5] (R-6). `spots` are the house minds in the focus plot; `named` may name others too."""
     named = list(dict.fromkeys(named))
-    if body is None:
+    if body is None or typed:
         to = by = None
-    valid = to if to is not None and to in agents else None
-    if by == "pinch" and valid is not None:
+    valid = to if to is not None and to in spots else None
+    if by == PINCH and valid is not None:
         return {valid: PINCH, **{a: NAMED for a in named if a != valid}}
     if named:
         return dict.fromkeys(named, NAMED)
-    if by == "facing" and valid is not None:
+    if by == FACING and valid is not None:
         return {valid: FACING}
-    if body is not None and (nearest := nearest_in_area(body, agents)) is not None:
+    if not typed and engaged is not None:
+        return {engaged: ENGAGED}
+    if hands_free:
+        return {}
+    if body is not None and (nearest := nearest_in_area(body, spots)) is not None:
         return {nearest: NEAREST}
     return {host: HOST} if host is not None else {}
 
 
-def reason_note(reason: str, owner: str, heard: bool = True) -> str | None:
-    """Why a mind was addressed, for the steps a plain name or the host rule would not explain."""
+def reason_note(reason: str | None, owner: str, heard: bool = True) -> str | None:
+    """Why a mind was addressed, for the steps a plain name, the conversation or the host rule would not explain."""
     unnamed = "no name was heard" if heard else "no name was mentioned"
     if reason == PINCH:
         return f"{owner} looked at you and pinched while saying this, so it is meant for you."
@@ -311,6 +380,13 @@ def reason_note(reason: str, owner: str, heard: bool = True) -> str | None:
 
 def point_note(owner: str, referent: str) -> str:
     return f"While saying this, {owner} pointed at {referent}."
+
+
+def thing_referent(element: str, label: str | None) -> str:
+    """How a pointed-at element is named in a note: its kind's name from the vocabulary and its id."""
+    if label:
+        return f"the {label[:1].lower()}{label[1:]} ({element})"
+    return f"the element {element}"
 
 
 # ---- rate limits ------------------------------------------------------------------------------------

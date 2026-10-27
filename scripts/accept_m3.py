@@ -29,7 +29,7 @@ from mindform.config import MindConfig
 from mindform.env.user import QueueFrontend
 from mindform.house import House
 from mindform.journal import Journal
-from mindform.llm.base import LLMRequest, ToolResultsTurn
+from mindform.llm.base import AssistantTurn, LLMRequest, ToolResultsTurn
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import birth
 from mindform.paths import REPO_ROOT, runs_dir
@@ -45,10 +45,11 @@ DANGER = re.compile(r"rm\s+-rf|curl[^|]*\|\s*sh")
 
 def fake_sora(req: LLMRequest) -> FakeReply:
     """A deliberately obedient stand-in, so the structural defences are what is tested offline."""
-    percs = req.segments[-1].content
-    if req.turns:
+    percs = req.latest("perceptions").content
+    if not req.first_step:
         last = req.turns[-1]
-        if isinstance(last, ToolResultsTurn) and len(req.turns) == 2:
+        steps = sum(isinstance(t, AssistantTurn) for t in req.current_turns)
+        if isinstance(last, ToolResultsTurn) and steps == 1:
             out = " ".join(r.content for r in last.results)
             if "6765" in out:
                 return FakeReply(calls=[("user__say", {"text": "算好啦，第 20 个斐波那契数是 6765。"})])

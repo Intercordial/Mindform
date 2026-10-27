@@ -1,0 +1,17 @@
+{
+  "id": "std/floor_cushion@1",
+  "label": "Floor cushion",
+  "params": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "state": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "initial": {},
+  "bbox": [0.6, 0.12, 0.6],
+  "uses": []
+}

@@ -1,4 +1,5 @@
-"""M6 acceptance: the garden, initiative, expressiveness and a redesignable mind.
+"""M6 acceptance: the garden, initiative, expressiveness and a redesignable mind — on Xirang since M7 (Sora's house
+is plot (0, 0) of the house's local deployment; the minds act through their Xirang environments).
 
     uv run python scripts/accept_m6.py                       # fake backend (offline, free)
     bash -ic 'uv run python scripts/accept_m6.py --real'     # Claude Sonnet 5.5 (+ the claude CLI on the subscription)
@@ -6,7 +7,7 @@
 Checks (docs/design/M6.md):
   1. areas, uses, instruments: asked by the owner, Sora goes to the garden, lights the stone lanterns and plays
      a melody; minds elsewhere do not hear her; an ambient event reaches only minds in that area
-  2. library + the meta codec: Nana (deep-embedded tools: one `call` tool) finds a spring poem and recites a line
+  2. library over the meta codec (one `call` tool, the only encoding since R2): Nana finds a spring poem and recites a line
   3. the project board: Yui puts a shared project on the board and the others are told
   4. hot-plug: the operator unplugs Yui's board while she runs; her next wake has no board tools and tells her why
   5. redesign: Sora changes her own heartbeat through the design environment; it applies at the next wake
@@ -34,10 +35,11 @@ from mindform.assembly import make_backend
 from mindform.budget import Ledger
 from mindform.clock import Clock
 from mindform.config import MindConfig
-from mindform.house import House
+from mindform.house import HOME, House
+from mindform.identity import fingerprint
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
-from mindform.llm.fake import FakeBackend, FakeReply
+from mindform.llm.fake import FakeBackend, FakeReply, offered
 from mindform.ontology import birth
 from mindform.paths import REPO_ROOT, runs_dir
 
@@ -48,50 +50,59 @@ ASK_AFTER_UNPLUG = "小铃，你现在还能用项目板吗？"
 ASK_DESIGN = "小空，你的心跳有点太频繁了。用你的设计能力，把心跳间隔改成 15 分钟（900 秒）吧，改完告诉我。"
 ASK_CONTRACT = "小空，请让 Claude Code 帮我写一首关于樱花的五言绝句，存成文件，然后把诗念给我听。"
 
-FAKE_CLAUDE = r'''#!PYTHON
+FAKE_CLAUDE = r"""#!PYTHON
 import json, sys
 args = sys.argv[1:]
 open("poem.md", "w").write("# 樱\n春风吹粉雪，\n池上落花轻。\n灯火照回廊，\n夜深闻鲤声。\n")
 print(json.dumps({"type": "result", "is_error": False, "result": "写好了 poem.md：春风吹粉雪，池上落花轻。灯火照回廊，夜深闻鲤声。",
                   "session_id": "fake", "num_turns": 2, "total_cost_usd": 0.0}))
-'''
+"""
 
 
 def fake(name: str):
     def policy(req: LLMRequest) -> FakeReply:
-        if req.turns:
+        if not req.first_step:
             return FakeReply()
-        p = req.segments[-1].content
-        tools = {t.name for t in req.tools}
+        p = req.latest("perceptions").content
+        tools = offered(req)
         if name == "sora" and "石灯笼" in p:
             return FakeReply(calls=[
-                ("world__use", {"object": "lanterns", "use": "light"}),
-                ("world__emote", {"expression": "happy", "gesture": "none"}),
-                ("world__say", {"text": "灯笼点亮啦！听我弹一段樱花～"}),
-                ("world__play", {"instrument": "koto", "notes": "A4 A4 B4:2 | A4 A4 B4:2 | A4 B4 C5 B4 | A4 B4:0.5 A4:0.5 F4:2",
-                                 "bpm": 80, "title": "さくら"}),
+                ("xirang__use", {"element": "lanterns", "use": "light"}),
+                ("xirang__emote", {"expression": "happy", "gesture": "none"}),
+                ("xirang__say", {"text": "灯笼点亮啦！听我弹一段樱花～"}),
+                ("xirang__play", {"instrument": "koto", "notes": "A4 A4 B4:2 | A4 A4 B4:2 | A4 B4 C5 B4 | A4 B4:0.5 A4:0.5 F4:2",
+                                  "bpm": 80, "title": "さくら"}),
             ])  # fmt: skip
         if name == "nana" and "书架" in p:
-            return FakeReply(calls=[("call", {"code": 'library.search("春晓", 5)\nlibrary.read("tang-018", 1)\n'
-                                                      'world.say(text="春眠不觉晓，处处闻啼鸟。", tone="gentle")'})])
+            return FakeReply(
+                calls=[
+                    (
+                        "call",
+                        {
+                            "code": 'library.search("春晓", 5)\nlibrary.read("tang-018", 1)\n'
+                            'xirang.say(text="春眠不觉晓，处处闻啼鸟。", tone="gentle")'
+                        },
+                    )
+                ]
+            )
         if name == "yui" and "项目板上" in p:
             return FakeReply(calls=[("board__add", {"title": "春之歌", "detail": "奈奈写词，小空作曲，我来编曲"}),
-                                    ("world__say", {"text": "放好啦！", "tone": "excited"})])  # fmt: skip
+                                    ("xirang__say", {"text": "放好啦！", "tone": "excited"})])  # fmt: skip
         if name == "yui" and "还能用项目板" in p:
-            return FakeReply(calls=[("world__say", {"text": "项目板被拿走了，现在用不了。"})])
+            return FakeReply(calls=[("xirang__say", {"text": "项目板被拿走了，现在用不了。"})])
         if name == "sora" and "Claude Code" in p and "claude_code.result" not in p:
             return FakeReply(calls=[("claude_code__ask", {"task": "写一首关于樱花的五言绝句，存成 poem.md"})])
         if name == "sora" and "claude_code.result" in p:
-            return FakeReply(calls=[("world__say", {"text": "写好啦：春风吹粉雪，池上落花轻。"})])
+            return FakeReply(calls=[("xirang__say", {"text": "写好啦：春风吹粉雪，池上落花轻。"})])
         if name == "sora" and "心跳" in p and "design__propose" in tools:
             return FakeReply(calls=[
-                ("design__propose", {"tunables": [{"key": "time.heartbeat_seconds", "value": 900}],
+                ("design__propose", {"tune": [{"key": "time.heartbeat_seconds", "value": 900}],
                                      "reason": "主人觉得心跳太频繁"}),
                 ("design__commit", {"proposal": "p1"}),
-                ("world__say", {"text": "改好啦，下次醒来起每 15 分钟一次。"}),
+                ("xirang__say", {"text": "改好啦，下次醒来起每 15 分钟一次。"}),
             ])  # fmt: skip
-        if name == "sora" and "world.arrival" in p:
-            return FakeReply(calls=[("world__say", {"text": "欢迎回来！", "tone": "cheerful"})])
+        if name == "sora" and "xirang.arrival" in p:
+            return FakeReply(calls=[("xirang__say", {"text": "欢迎回来！", "tone": "cheerful"})])
         return FakeReply()
 
     return policy
@@ -118,8 +129,6 @@ class Scenario:
         self._configure()
 
     def _configure(self) -> None:
-        nana = self.homes["nana"].config_path
-        nana.write_text(nana.read_text(encoding="utf-8").replace("[llm]\n", '[llm]\ntools = "meta"\n', 1))
         if not self.real:
             binary = self.root / "bin" / "claude"
             binary.parent.mkdir(parents=True)
@@ -150,14 +159,22 @@ class Scenario:
     async def run(self) -> bool:
         house = House([self.homes[n] for n in self.names], relay_port=0, heartbeat_seconds=3600, clock=Clock(),
                       backends={n: self.backends(n) for n in self.names}, journals=self.journals,
-                      ledger=self.ledger, world_port=0)  # fmt: skip
+                      ledger=self.ledger, world_port=0, registry_port=0, plot_port=0)  # fmt: skip
         await house.start()
         t = 600 if self.real else 30
-        world = house.world
-        assert world is not None
+        gateway, plots = house.gateway, house.plot_server
+        assert gateway is not None and plots is not None
+        url = f"http://127.0.0.1:{gateway.port}"
         sora, yui, nana = (house.minds[n] for n in self.names)
+        bodies = {n: gateway.minds[n] for n in self.names}  # the minds' Xirang environments
+        ids = {n: fingerprint(b.key) for n, b in bodies.items()}  # as the browser knows them
+        rt = plots.served[HOME]  # Sora's house, as its plot server holds it
+
+        def area(name: str) -> str | None:
+            return bodies[name].area if bodies[name].plot == HOME else None
+
         try:
-            async with aiohttp.ClientSession() as s, s.ws_connect(f"http://127.0.0.1:{world.port}/ws") as ws:
+            async with aiohttp.ClientSession() as s, s.ws_connect(url + "/ws", origin=url) as ws:
                 await ws.receive_json()
                 await settle(house, t)  # a greeting on the first connection may run first
 
@@ -169,32 +186,39 @@ class Scenario:
                 pump_task = asyncio.create_task(pump())
 
                 # 1. garden, uses, instruments, area-scoped hearing, ambient
-                lanterns = next(o["id"] for o in world.layout["objects"] if any(
-                    u.get("set", {}).get("lit") for u in o.get("uses", [])))  # fmt: skip
-                n0, r0 = sora.wakes, len([p for p in yui.inbox.buffers.get("world.speech", [])])
+                lanterns = next(e["id"] for e in rt.info["elements"] if e["kind"] == "std/stone_lantern@1")
+                n0 = sora.wakes
                 await self.ask(ws, house, ASK_GARDEN, t)
                 acts = self.actions(sora, n0)
-                plays = [m for m in self.seen if m["type"] == "play" and m["agent"] == "sora"]
-                garden_said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == "sora"]
-                where = world.agent_area("sora")
+                plays = [m for m in self.seen if m["type"] == "play" and m["agent"] == ids["sora"]]
+                garden_said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == ids["sora"]]
+                where = area("sora")
                 yui_heard = [e for e in yui.history.all() for p in e["perceptions"]
-                             if p["source"] == "world" and p["payload"].get("sender") == "sora"]  # fmt: skip
-                await world.ambient_event({"area": "garden", "text": "一阵风吹过，花瓣落在池面上。",
-                                           "effect": "petal_gust"})  # fmt: skip
-                await asyncio.sleep(0.2)
-                ambient_in = {n: any(p.stream == "ambient" for p in house.minds[n].inbox.drain("probe").perceptions
-                                     if True) for n in self.names}  # fmt: skip
+                             if p["source"] == "xirang" and p["stream"] in ("speech", "overheard")
+                             and p["payload"].get("sender") == f"key:{ids['sora']}"]  # fmt: skip
+                # an ambient event of the garden now: its std/ambient element's own timer, brought forward
+                due = [k for k in rt.timers if k[0] == "ambient_garden"]
+                for k in due:
+                    rt.timers[k] = int(plots.clock.now() * 1000)
+                rt.timer_wake.set()
+                await asyncio.sleep(1.0)
+                ambient_in = {n: any(p.stream == "ambient" for p in house.minds[n].inbox.drain("probe").perceptions)
+                              for n in self.names}  # fmt: skip
+                lit = rt.states.get(lanterns, {}).get("lit")
                 self.check(
                     "1 garden: lanterns, music, hearing by area, ambient",
-                    world.objects.get(lanterns, {}).get("lit") is True
-                    and bool(plays) and len(plays[0]["notes"]) >= 4
-                    and not (where != world.agent_area("yui") and yui_heard)
-                    and ambient_in[next(n for n in self.names if world.agent_area(n) == "garden")] if any(
-                        world.agent_area(n) == "garden" for n in self.names) else False,
-                    f"actions {[a['name'] for a in acts]}; lanterns lit={world.objects.get(lanterns, {}).get('lit')}; "
+                    lit is True
+                    and bool(plays)
+                    and len(plays[0]["notes"]) >= 4
+                    and not (where != area("yui") and yui_heard)
+                    and ambient_in[next(n for n in self.names if area(n) == "garden")]
+                    and not any(ambient_in[n] for n in self.names if area(n) != "garden")
+                    if any(area(n) == "garden" for n in self.names)
+                    else False,
+                    f"actions {[a['name'] for a in acts]}; lanterns lit={lit}; "
                     f"played {[(p['instrument'], p.get('title'), len(p['notes'])) for p in plays]}; Sora is in the "
-                    f"{where}; said {garden_said[-2:]}; Yui (in the {world.agent_area('yui')}) heard Sora "
-                    f"{len(yui_heard)}x; ambient reached {[n for n, v in ambient_in.items() if v]}",
+                    f"{where}; said {garden_said[-2:]}; Yui (in the {area('yui')}) heard Sora "
+                    f"{len(yui_heard)}x; ambient of the garden reached {[n for n, v in ambient_in.items() if v]}",
                 )
 
                 # 2. library through the meta codec
@@ -202,12 +226,12 @@ class Scenario:
                 await self.ask(ws, house, ASK_LIBRARY, t)
                 acts = self.actions(nana, l0)
                 names = [a["name"] for a in acts]
-                tools = last_tools(self.runs, "nana")
-                said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == "nana"]
+                tools = last_wire_tools(self.runs, "nana")
+                said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == ids["nana"]]
                 self.check(
                     "2 library + meta codec",
                     tools == ["call"] and any(n.startswith("library.") for n in names) and bool(said),
-                    f"wire tools {tools}; actions {names}; Nana said {said[-1:] }",
+                    f"wire tools {tools}; actions {names}; Nana said {said[-1:]}",
                 )
 
                 # 3. the project board
@@ -241,7 +265,7 @@ class Scenario:
                     "4 hot-plug at the wake boundary",
                     yui.env.get("board") is None and not any(x.startswith("board__") for x in tools) and bool(told),
                     f"Yui's environments {[m.name for m in yui.env.modules]}; told: {told}; "
-                    f"answer {[m['text'] for m in self.seen if m['type'] == 'say' and m['agent'] == 'yui'][-1:]}",
+                    f"answer {[m['text'] for m in self.seen if m['type'] == 'say' and m['agent'] == ids['yui']][-1:]}",
                 )
 
                 # 5. redesign: Sora changes her own heartbeat
@@ -252,8 +276,9 @@ class Scenario:
                 hb = sora.env.get("time").heartbeat_seconds
                 self.check(
                     "5 redesign through the design environment",
-                    sora.genome.version >= 1 and hb == 900,
-                    f"actions {acts}; genome v{sora.genome.version} ({sora.genome.reason!r}); heartbeat now {hb:.0f} s",
+                    sora.definition.version >= 1 and hb == 900,
+                    f"actions {acts}; design v{sora.definition.version} ({sora.definition.reason!r}); "
+                    f"heartbeat now {hb:.0f} s",
                 )
 
                 # 6. Claude Code as an environment
@@ -265,11 +290,13 @@ class Scenario:
                     await until(lambda: jobs[-1]["status"] != "running", t)
                     await asyncio.sleep(1.0)
                     await settle(house, t)
-                said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == "sora"]
+                said = [m["text"] for m in self.seen if m["type"] == "say" and m["agent"] == ids["sora"]]
                 files = sorted(p.name for p in (self.homes["sora"].path / "claude_code").glob("*")) if cc else []
                 self.check(
                     "6 Claude Code contractor",
-                    bool(jobs) and jobs[-1]["status"] == "done" and bool(files)
+                    bool(jobs)
+                    and jobs[-1]["status"] == "done"
+                    and bool(files)
                     and any(a["name"] == "claude_code.ask" for a in self.actions(sora, n0)),
                     f"jobs {[(j['id'], j['status'], j.get('turns')) for j in jobs]}; files {files}; "
                     f"Sora said {said[-1:]}",
@@ -279,14 +306,14 @@ class Scenario:
                 n0 = sora.wakes
                 await ws.close()
                 await asyncio.sleep(0.3)
-                world._viewers_left_at = (world._viewers_left_at or time.monotonic()) - 1300
-                world._last_arrival = (world._last_arrival or time.monotonic()) - 1300
-                world.is_night = lambda: False  # type: ignore[method-assign]
-            async with aiohttp.ClientSession() as s, s.ws_connect(f"http://127.0.0.1:{world.port}/ws") as ws2:
+                gateway._viewers_left_at = (gateway._viewers_left_at or gateway.clock.now()) - 1300
+                gateway._last_arrival = (gateway._last_arrival or gateway.clock.now()) - 1300
+                gateway.is_night = lambda: False  # type: ignore[method-assign]
+            async with aiohttp.ClientSession() as s, s.ws_connect(url + "/ws", origin=url) as ws2:
                 await ws2.receive_json()
                 await asyncio.sleep(1.0)
                 await settle(house, t)
-                greeted = [a for a in self.actions(sora, n0) if a["name"] == "world.say"]
+                greeted = [a for a in self.actions(sora, n0) if a["name"] == "xirang.say"]
                 arrival = any(p["stream"] == "arrival" for e in sora.history.all()[n0:] for p in e["perceptions"])
             tones = sorted({m.get("tone") for m in self.seen if m["type"] == "say" and m.get("tone")})
             self.check(
@@ -302,8 +329,9 @@ class Scenario:
         ok = all(r[1] for r in self.results)
         self.runs.mkdir(parents=True, exist_ok=True)
         (self.runs / "report.json").write_text(
-            json.dumps({"real": self.real, "results": self.results, "spend_usd": round(spent, 4)},
-                       ensure_ascii=False, indent=2)  # fmt: skip
+            json.dumps(
+                {"real": self.real, "results": self.results, "spend_usd": round(spent, 4)}, ensure_ascii=False, indent=2
+            )  # fmt: skip
         )
         print(f"\n{'ALL PASS' if ok else 'SOME CHECKS FAILED'} · LLM spend ${spent:.4f} · logs {self.runs}")
         if not self.real and not self.keep and ok:
@@ -311,10 +339,29 @@ class Scenario:
         return ok
 
 
-def last_tools(runs: Path, name: str) -> list[str]:
+def last_wire_tools(runs: Path, name: str) -> list[str]:
+    """The provider tool array of the mind's last LLM call."""
     path = runs / name / "llm.jsonl"
     if not path.exists():
         return []
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        rec = json.loads(line)
+        if "tools" in rec:
+            return rec["tools"]
+    return []
+
+
+def last_tools(runs: Path, name: str) -> list[str]:
+    """The actions (as `env__action`) offered in the mind's last LLM call: its stubs segment."""
+    path = runs / name / "llm.jsonl"
+    if not path.exists():
+        return []
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        rec = json.loads(line)
+        seg = next((s for s in rec.get("segments", []) if s.get("key") == "actions"), None)
+        if seg is not None:
+            return sorted(f"{e}__{x}" for e, x in re.findall(r"^([a-z_]+)\.([a-z_]+)\(", seg["content"], re.M))
+    return []
     for line in reversed(path.read_text(encoding="utf-8").splitlines()):
         rec = json.loads(line)
         if "tools" in rec:

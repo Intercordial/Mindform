@@ -178,3 +178,21 @@ body.in-electron .mf-mic {
 @media (prefers-reduced-motion: reduce) {
   .pet-conn-dot, .pet-watch-dot, .pet-flash { animation: none !important; }
 }
+
+/* she is in another plot than the window shows (or out of its sight) */
+.pet-away {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 2px 10px 3px;
+  font-size: 12px;
+  color: #2b2a4c;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1.5px solid rgba(43, 42, 76, 0.5);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.pet-away[hidden] { display: none; }

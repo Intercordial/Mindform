@@ -1,4 +1,4 @@
-"""A tiny melody notation for `world.play` (docs/design/M6.md §1.3).
+"""A tiny melody notation for `xirang.play` (docs/design/M6.md §1.3).
 
 Tokens are separated by spaces: a pitch such as `C4`, `F#5`, `Bb3`, or `R` for a
 rest, optionally followed by `:beats` (default 1; decimals or fractions such as

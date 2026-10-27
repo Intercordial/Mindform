@@ -1,10 +1,11 @@
 """Communication environment: messages between minds through a relay.
 
 `SocialEnv` is a functor over a codec, which seals outgoing and opens incoming
-envelopes. Without an identity it uses `PlainCodec` (plaintext, unauthenticated
-sender names: such senders are at most strangers unless `allow_unverified` is
-set); with the identity environment of M2 it uses the codec that signs and
-encrypts, and logs in to the relay with the mind's key.
+envelopes. It requires the `identity` interface: the identity environment bound
+to it in the composition supplies the codec that signs and encrypts, and the
+relay login with the mind's key. Before an identity is bound (tests only) it
+uses `PlainCodec` (plaintext, unauthenticated sender names: such senders are at
+most strangers unless `allow_unverified` is set).
 """
 
 from __future__ import annotations
@@ -17,19 +18,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Requirement, schema
+from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Module, Requirement, schema
 from mindform.env.compose import CompositionError
-from mindform.identity import SignatureDenied, b64, mind_initiated
+from mindform.identity import SignatureDenied, SignerHandle, b64, mind_initiated
 from mindform.perception import StreamSpec, Trust, new_id
 from mindform.relay import MAX_FRAME, RelayClient, hello_message
 
 if TYPE_CHECKING:
-    from mindform.env.identity import IdentityEnv
+    from mindform.env.identity import KeyProvider
 
 log = logging.getLogger("mindform.env.social")
 
 MAX_INFLIGHT = 64  # incoming envelopes being opened at once; more are dropped (and counted)
-PENDING_PAGE = 20  # messages returned (and cleared) per social__read_pending call
+PENDING_PAGE = 20  # messages returned (and cleared) per social.read_pending call
 PENDING_PAGE_CHARS = 7000  # ... and at most this much text (tool results are truncated beyond 8000)
 PENDING_MESSAGE_CHARS = 1500  # longer pending messages are shortened when read
 MAX_TEXT_CHARS = 8000  # per message: keeps every sealed or plain envelope well below the relay's frame limit
@@ -86,6 +87,7 @@ class PlainCodec:
 
 class SocialEnv(Env):
     name = "social"
+    requires = (Requirement("identity", 1),)
 
     def __init__(
         self,
@@ -93,33 +95,36 @@ class SocialEnv(Env):
         relay_url: str,
         contacts: dict[str, Contact],
         codec: Codec | None = None,
-        identity: IdentityEnv | None = None,
         allow_unverified: bool = False,
     ) -> None:
         super().__init__()
-        if identity is not None and codec is not None and codec.name == PlainCodec.name:
-            raise ValueError("a plain codec cannot be combined with an identity (it would drop authentication)")
         self.me = me
         self.relay_url = relay_url
         self.contacts = dict(sorted(contacts.items()))
-        self.identity = identity
-        # built with an identity, social needs exactly that one in its composition (signature type "identity")
-        self.requires = (Requirement("identity", 1),) if identity is not None else ()
+        self.identity: KeyProvider | None = None  # bound by the composition
         self.allow_unverified = allow_unverified  # trust unverified sender names (plain mode, tests only)
-        self.codec: Codec = codec or (identity.codec() if identity is not None else PlainCodec())
-        self._relay_handle = identity.relay_handle() if identity is not None else None
-        if identity is not None:
-            identity.introduce({c.name: c.key for c in self.contacts.values() if c.key})
+        self._given_codec = codec
+        self.codec: Codec = codec or PlainCodec()  # until an identity is bound
+        self._relay_handle: SignerHandle | None = None
         self.client: RelayClient | None = None
         self._receiving: set[asyncio.Task] = set()
         self.sent = 0
         self.received = 0
         self.dropped = 0
 
-    def bind(self, name: str, provider: Env | None) -> None:
-        # the identity is applied at construction (codec, relay login); a composition may not swap it
-        if provider is not None and provider is not self.identity:
-            raise CompositionError("social was built without this identity module; re-create it to use it")
+    def bind(self, name: str, provider: Module | list[Module] | None) -> None:
+        if name == "identity" and provider is not None and provider is not self.identity:
+            if self.identity is not None:  # the codec and relay login come from the first one; re-create to change
+                raise CompositionError("social is bound to another identity; re-create it to use this one")
+            if self._given_codec is not None and self._given_codec.name == PlainCodec.name:
+                raise CompositionError(
+                    "a plain codec cannot be combined with an identity (it would drop authentication)"
+                )
+            identity: KeyProvider = provider  # type: ignore[assignment]  # structurally checked by the composition
+            self.identity = identity
+            self.codec = self._given_codec or identity.codec()
+            self._relay_handle = identity.relay_handle()
+            identity.introduce({c.name: c.key for c in self.contacts.values() if c.key})
         super().bind(name, provider)
 
     # ---- signature -------------------------------------------------------------
@@ -147,8 +152,8 @@ class SocialEnv(Env):
     def instructions(self) -> str:
         lines = [
             f"You can message other minds through a relay; your name there is '{self.me}'. "
-            "Messages from them arrive as social.message perceptions; send with social__send(to, text). "
-            "Messages from unknown senders never wake you; they wait in a pending area (social__read_pending).",
+            "Messages from them arrive as social.message perceptions; send with social.send(to, text). "
+            "Messages from unknown senders never wake you; they wait in a pending area (social.read_pending).",
             "Contacts:",
         ]
         for c in self.contacts.values():
@@ -319,7 +324,7 @@ class SocialEnv(Env):
         self._pending_path().write_text("".join(line + "\n" for line in rest), encoding="utf-8")
         left = len(mine) - len(taken)
         if left:
-            shown.append(f"({left} more pending message(s); call social__read_pending again to read them.)")
+            shown.append(f"({left} more pending message(s); call social.read_pending again to read them.)")
         return "\n".join(shown)
 
 

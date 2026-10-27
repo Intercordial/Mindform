@@ -63,3 +63,14 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker("browser") is not None:
             item.add_marker(skip)
+
+
+def stub_actions(req) -> list[str]:
+    """The qualified actions a request offers: the meta codec's stubs segment (the tool array is only `call`)."""
+    from mindform.llm.fake import offered
+
+    return sorted(w.replace("__", ".", 1) for w in offered(req))
+
+
+def stub_envs(req) -> set[str]:
+    return {q.partition(".")[0] for q in stub_actions(req)}
