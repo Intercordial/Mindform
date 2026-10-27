@@ -19,6 +19,7 @@ from mindform.catalog import Args, Catalog, Functor, Services, binds_of, functor
 from mindform.clock import Clock
 from mindform.codec import MetaCodec
 from mindform.config import MindConfig
+from mindform.definition.types import ParamSpec
 from mindform.env.base import Env
 from mindform.env.board import BoardEnv
 from mindform.env.claude_code import ClaudeCodeEnv
@@ -95,6 +96,30 @@ DEFAULT_RELAY = "ws://127.0.0.1:8771/relay"
 
 
 # ---- the environment functors ------------------------------------------------------------------
+def _time_params(a: Args) -> dict[str, ParamSpec]:
+    """time's tunables (M6), as parameters of its functor: the heartbeat and how often a daytime one is active."""
+    hb = a.services.heartbeat_seconds
+    hb = hb if hb is not None else float(a.get("heartbeat_seconds", 600))
+    low = int(min(float(a.get("heartbeat_min", 300)), hb)) if hb > 0 else int(a.get("heartbeat_min", 300))
+    return {
+        "heartbeat_seconds": ParamSpec("heartbeat_seconds", "int", int(hb), low, 3600,
+                                       description="seconds between your heartbeats (free time)", tunable=True),
+        "active_every": ParamSpec("active_every", "int", int(a.get("active_every", 3)), 0, 12,
+                                  description="every n-th daytime heartbeat is an active one (0: never)",
+                                  tunable=True),
+    }  # fmt: skip
+
+
+def _model_params(a: Args) -> dict[str, ParamSpec]:
+    """An LLM backend's model; which models a route may use is the operator's white list (definition bounds)."""
+    return {"model": ParamSpec("model", "str", a.get("model"), description="the provider's model id")}
+
+
+def _organizer_params(a: Args) -> dict[str, ParamSpec]:
+    return {"policy": ParamSpec("policy", "str", description="the organizer policy, as blob(\"sha256:...\")",
+                                tunable=True)}  # fmt: skip
+
+
 def _make_time(a: Args) -> TimeEnv:
     hb = a.services.heartbeat_seconds
     return TimeEnv(
@@ -212,7 +237,13 @@ def _make_router(a: Args) -> Router:
 
 BUILTINS = Catalog(
     [
-        Functor("time", TimeEnv, _make_time, config=("heartbeat_seconds", "heartbeat_min", "active_every")),
+        Functor(
+            "time",
+            TimeEnv,
+            _make_time,
+            config=("heartbeat_seconds", "heartbeat_min", "active_every"),
+            params=_time_params,
+        ),  # fmt: skip
         Functor("user", UserEnv, _make_user, config=("owner", "display_name", "owner_language")),
         Functor("self", SelfEnv, _make_self),
         Functor("identity", IdentityEnv, _make_identity, config=("policy",)),
@@ -231,11 +262,11 @@ BUILTINS = Catalog(
             config=("binary", "model", "per_hour", "timeout_s", "max_turns", "web"),
         ),  # fmt: skip
         Functor("design", DesignEnv, _make_design),
-        Functor("organizer", Organizer, lambda a: Organizer(), kind="organizer"),
+        Functor("organizer", Organizer, lambda a: Organizer(), kind="organizer", params=_organizer_params),
         Functor("meta", MetaCodec, lambda a: MetaCodec(), kind="codec"),
-        Functor("fake", FakeBackend, _make_fake, kind="llm"),
-        Functor("anthropic", AnthropicBackend, _make_anthropic, kind="llm", config=("model",)),
-        Functor("deepseek", DeepSeekBackend, _make_deepseek, kind="llm", config=("model",)),
+        Functor("fake", FakeBackend, _make_fake, kind="llm", params=_model_params),
+        Functor("anthropic", AnthropicBackend, _make_anthropic, kind="llm", config=("model",), params=_model_params),
+        Functor("deepseek", DeepSeekBackend, _make_deepseek, kind="llm", config=("model",), params=_model_params),
         Functor("router", Router, _make_router, kind="router", config=("routes",)),
         Functor("harness", Harness, lambda a: Harness(), kind="harness"),
     ]

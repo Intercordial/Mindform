@@ -23,6 +23,7 @@ from mindform.module import Interface, Module, Requirement, check_name, reserved
 
 if TYPE_CHECKING:
     from mindform.config import MindConfig
+    from mindform.definition.types import ParamSpec
     from mindform.ontology import MindHome
 
 
@@ -61,6 +62,8 @@ class Functor:
     make: Callable[[Args], Module | None]  # inert; None: not available in this run (e.g. no shared world)
     kind: str = "env"  # "env" | "organizer" | "codec" | "llm" | "router" | "harness" | "kernel"
     config: tuple[str, ...] = ()  # the configuration keys it reads (documentation and visualization)
+    # the parameters a mind's definition may set, with this configuration's bounds (R2; none by default)
+    params: Callable[[Args], dict[str, ParamSpec]] | None = None
 
     def __post_init__(self) -> None:
         check_name("functor", self.id)
