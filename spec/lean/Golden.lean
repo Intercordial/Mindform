@@ -18,6 +18,7 @@ def exporters : List (String × (System.FilePath → IO Unit)) :=
   , ("definition_golden.json", exportDefinition)
   , ("canon_golden.json", fun d => Mindform.Xirang.Golden.exportCanon d.toString)
   , ("registry_golden.json", fun d => Mindform.Xirang.Golden.exportRegistry d.toString)
+  , ("plot_golden.json", fun d => Mindform.Xirang.Golden.exportPlot d.toString)
   ]
 
 def main (args : List String) : IO UInt32 := do

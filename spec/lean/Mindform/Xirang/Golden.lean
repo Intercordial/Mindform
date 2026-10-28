@@ -1,12 +1,13 @@
-import Mindform.Xirang.Registry
+import Mindform.Xirang.Plot
 
 /-!
-# Golden sets of the canonical encoding and the registry (wave L2)
+# Golden sets of the canonical encoding, the registry (wave L2) and the plot protocol (wave L3)
 
 `exportCanon dir` writes `dir/canon_golden.json`; `exportRegistry dir` writes
-`dir/registry_golden.json`. Python (`tests/test_lean_golden_canon.py`,
-`tests/test_lean_golden_registry.py`) replays them against `canon.py` and
-`registry.py`. The registry script is deterministic: a fixed genesis, fixed
+`dir/registry_golden.json`; `exportPlot dir` writes `dir/plot_golden.json`. Python
+(`tests/test_lean_golden_canon.py`, `tests/test_lean_golden_registry.py`,
+`packages/xirang/xirang_tests/test_lean_golden_plot.py`) replays them against `canon.py`,
+`registry.py` and a real `PlotServer`. The registry script is deterministic: a fixed genesis, fixed
 test keys (the ones `tests/xirang/test_records.py` derives from the names
 `steward`, `prober`, `alice`, ...) and a hand-written sequence of records
 with the outcome the Lean machine computes for each.
@@ -308,5 +309,292 @@ def writeGolden (path : String) (j : J) : IO Unit := do
 def exportCanon (dir : String) : IO Unit := writeGolden (dir ++ "/canon_golden.json") canonGolden
 
 def exportRegistry (dir : String) : IO Unit := writeGolden (dir ++ "/registry_golden.json") registryGolden
+
+/-! ## The plot protocol: a permission table (wave L3)
+
+A small world on plot `(2, 0)`: one holder, its certified agent, an agent whose certification
+expired, a visitor, the steward (a visitor on this plot), a grantee (`build` in a region), a
+scripter (`build` and `script` in another), a suspended and a denylisted key. Keys are the
+names themselves; the Python test maps them onto real keys and re-signs what carries `validSig`
+with the named key (`forgedSig` stays, well formed and never verifying). Then a scripted
+sequence of (session, action) rows with the outcome `Plot.run` computes for each, the clock
+driven by the rows' `time`. -/
+
+namespace PlotG
+
+open Mindform.Xirang.Plot
+
+def holder : Key := "holder"
+def agent : Key := "agent"
+def expired : Key := "expired"
+def visitor : Key := "visitor"
+def steward : Key := "steward"
+def grantee : Key := "grantee"
+def scripter : Key := "scripter"
+def suspended : Key := "suspended"
+def denylisted : Key := "denylisted"
+def prober : Key := "prober"
+
+def keys : List Key := [holder, agent, expired, visitor, steward, grantee, scripter, suspended, denylisted, prober]
+
+def plot : Plot := (2, 0)
+def otherPlot : Plot := (0, 5)
+def rowGap : Nat := 5
+/-- The rows start a day and an hour after the certificates were issued (at `t0`). -/
+def now0 : Nat := t0 + day + h
+
+def agentCert : Cert := { agent := agent, operator := holder, issued := t0, expires := t0 + 30 * day, sig := validSig }
+def expiredCert : Cert := { agent := expired, operator := holder, issued := t0, expires := t0 + day, sig := validSig }
+
+def facts : Facts :=
+  { prober := prober, agents := [(agent, (holder, t0 + 30 * day)), (expired, (holder, t0 + day))],
+    suspendedKeys := [suspended], denylisted := [denylisted] }
+
+def zone (id : String) (x z : Int) (links : List String) (gate : Bool := false) : Zone :=
+  { id := id, area := "field", pos := (x, 0, z), gate := gate, links := links }
+
+def element (id kind : String) (x z : Int) (placedBy : Key := holder) (zone : Option String := none)
+    (sig : Sig := validSig) : Element :=
+  { id := id, kind := kind, pos := (x, 0, z), area := "field", zone := zone, author := placedBy, sig := sig,
+    placedBy := placedBy }
+
+def grantOf (to : Key) (region : Rect) (rights : List Right) (sig : Sig := validSig) (plot : Plot := plot) : Grant :=
+  { to := to, region := region, rights := rights, plot := plot, sig := sig }
+
+def granteeRegion : Rect := ⟨10, 80, 30, 100⟩
+def scripterRegion : Rect := ⟨60, 80, 80, 100⟩
+
+def info0 : Info :=
+  { plot := plot, holder := holder, spawn := some "path", areas := [{ id := "field" }],
+    floors := [{ area := "field", rect := ⟨0, 0, 128, 128⟩ }],
+    zones := [ zone "gate_w" 0 64 ["path"] (gate := true), zone "path" 10 64 ["gate_w", "hall", "stage"],
+      zone "hall" 40 64 ["path", "desk"], zone "desk" 50 60 ["hall"], zone "stage" 20 30 ["path"],
+      zone "far" 100 100 [] ],
+    elements := [ element "computer" "std/computer@1" 50 59 (zone := some "desk"),
+      element "lantern" "std/stone_lantern@1" 40 66 (zone := some "hall"),
+      element "piano" "std/keyboard_instrument@1" 20 29 (zone := some "stage"),
+      element "mine" "std/box@1" 20 90 (placedBy := grantee), element "box" "std/box@1" 60 90 ],
+    grants := [grantOf grantee granteeRegion [.build], grantOf scripter scripterRegion [.build, .script]] }
+
+def world0 : World := { info := info0, facts := facts, now := now0 }
+
+/-- The sessions, in order: (name, session). -/
+def sessions : List (String × Session) :=
+  [ ("holder", { key := holder }), ("agent", { key := agent, cert := some agentCert }),
+    ("expired_cert", { key := expired, cert := some expiredCert }), ("expired", { key := expired }),
+    ("visitor", { key := visitor }), ("steward", { key := steward }), ("grantee", { key := grantee }),
+    ("scripter", { key := scripter }), ("suspended", { key := suspended }), ("denylisted", { key := denylisted }) ]
+
+def session? (name : String) : Session := ((sessions.find? (·.1 == name)).map (·.2)).getD { key := name }
+
+structure Script where
+  world : World
+  now : Nat
+  n : Nat := 0
+  actions : Array Action := #[]
+  steps : Array J := #[]
+
+def Script.advance (sc : Script) (dt : Nat) : Script := { sc with now := sc.now + dt }
+
+def resultJ : Except Err World → J
+  | .ok _ => .null
+  | .error e => .str e.name
+
+/-- One row: the clock moves `rowGap` on, the session acts; the outcome and the world after it
+are recorded. `sig`, `tsOffset` and `plot` make the malformed cases. -/
+def Script.row (sc : Script) (note : String) (who : String) (act : Act) (sig : Sig := validSig)
+    (tsOffset : Int := 0) (plot : Plot := plot) : Script :=
+  let sc := sc.advance rowGap
+  let s := session? who
+  let a : Action := { act := act, plot := plot, key := s.key, ts := Int.toNat (sc.now * 1000 + tsOffset * 1000)
+                      nonce := s!"nonce{sc.n}", sig := sig }
+  let w := { sc.world with now := sc.now }
+  let res := Plot.run goldenCrypto w s a
+  let entry := J.obj [("note", .str note), ("session", .str who), ("time", .int sc.now), ("action", a.toJ),
+    ("replay_of", .null), ("result", resultJ res)]
+  { sc with world := Plot.step goldenCrypto w s a, n := sc.n + 1, actions := sc.actions.push a,
+            steps := sc.steps.push entry }
+
+/-- The action of row `i` sent again, as it was. -/
+def Script.replay (sc : Script) (note : String) (who : String) (i : Nat) : Script :=
+  let sc := sc.advance rowGap
+  let s := session? who
+  let a := sc.actions.getD i default
+  let w := { sc.world with now := sc.now }
+  let res := Plot.run goldenCrypto w s a
+  let entry := J.obj [("note", .str note), ("session", .str who), ("time", .int sc.now), ("action", a.toJ),
+    ("replay_of", .int i), ("result", resultJ res)]
+  { sc with world := Plot.step goldenCrypto w s a, actions := sc.actions.push a, steps := sc.steps.push entry }
+
+def hello : Act := .say "hello" 1800
+def longLine : Act := .say (String.ofList (List.replicate 300 'x')) 70000
+def showText (text : String) : Act := .use "computer" "show" (.obj [("text", .str text)])
+def place (id : String) (x z : Int) (author : Key) (sig : Sig := validSig) (kind : String := "std/box@1") : Op :=
+  .place (element id kind x z (placedBy := author) (sig := sig))
+def kindBy (id : String) (author : Key) : KindDef := { id := id, author := some author, sig := validSig }
+
+/-- The rows. -/
+def script : Script := Id.run do
+  let mut sc : Script := { world := world0, now := now0 }
+  -- entering [X-19] [X-8]
+  sc := sc.row "a visitor comes in at a gate or the spawn, not at the desk" "visitor" (.enter (some "desk") false)
+  sc := sc.row "no such zone" "visitor" (.enter (some "attic") false)
+  sc := sc.row "no window for a visitor" "visitor" (.enter none true)
+  sc := sc.row "the visitor enters at the spawn" "visitor" (.enter none false)
+  sc := sc.row "the visitor enters at the gate" "visitor" (.enter (some "gate_w") false)
+  sc := sc.row "the holder opens a window" "holder" (.enter none true)
+  sc := sc.row "no window for the holder's agent" "agent" (.enter none true)
+  sc := sc.row "the agent enters at the desk" "agent" (.enter (some "desk") false)
+  sc := sc.row "an agent whose certification expired is a visitor: not at the desk" "expired"
+    (.enter (some "desk") false)
+  sc := sc.row "it enters at the gate" "expired" (.enter (some "gate_w") false)
+  sc := sc.row "the steward is a visitor on this plot: not at the desk" "steward" (.enter (some "desk") false)
+  sc := sc.row "the steward enters at the spawn" "steward" (.enter none false)
+  sc := sc.row "a grantee enters anywhere" "grantee" (.enter (some "hall") false)
+  sc := sc.row "the scripter enters anywhere" "scripter" (.enter (some "hall") false)
+  -- moving [X-15]
+  sc := sc.row "a window does not move" "holder" (.move (some "desk") none)
+  sc := sc.row "the holder closes the window" "holder" .leave
+  sc := sc.row "not present" "holder" (.move (some "desk") none)
+  sc := sc.row "the holder enters at the desk" "holder" (.enter (some "desk") false)
+  sc := sc.row "agents move along links: 'far' has none" "agent" (.move (some "far") none)
+  sc := sc.row "agents move from zone to zone, not to a position" "agent" (.move none (some (45, 0, 64)))
+  sc := sc.row "the agent walks to the hall" "agent" (.move (some "hall") none)
+  sc := sc.row "and back to the desk" "agent" (.move (some "desk") none)
+  sc := sc.row "people go anywhere on a floor" "visitor" (.move none (some (45, 0, 64)))
+  sc := sc.row "but not off the floor" "visitor" (.move none (some (200, 0, 64)))
+  sc := sc.row "a move needs a zone or a position" "visitor" (.move none none)
+  sc := sc.row "people may go to any zone" "visitor" (.move (some "desk") none)
+  -- using [X-26] [X-22]
+  sc := sc.row "the computer is for the holder's people" "visitor" (showText "pwned")
+  sc := sc.row "the lantern is for anyone, but it is far" "visitor" (.use "lantern" "light" (.obj []))
+  sc := sc.row "the agent at the desk uses the computer" "agent" (showText "hi")
+  sc := sc.row "no such use" "agent" (.use "computer" "hack" (.obj []))
+  sc := sc.row "no such element" "agent" (.use "ghost" "light" (.obj []))
+  sc := sc.row "an agent uses things from their zone" "agent" (.use "lantern" "light" (.obj []))
+  sc := sc.row "the visitor walks to the hall" "visitor" (.move (some "hall") none)
+  sc := sc.row "and lights the lantern" "visitor" (.use "lantern" "light" (.obj []))
+  sc := sc.row "a lantern is not an instrument" "visitor" (.play "lantern")
+  sc := sc.row "the piano is far" "visitor" (.play "piano")
+  sc := sc.row "the visitor walks to the stage" "visitor" (.move (some "stage") none)
+  sc := sc.row "and plays" "visitor" (.play "piano")
+  sc := sc.row "the agent is not on the stage" "agent" (.play "piano")
+  -- speaking [X-21]
+  sc := sc.row "the holder speaks" "holder" hello
+  sc := sc.row "the visitor speaks" "visitor" hello
+  sc := sc.row "a visitor's line holds the floor for at most 60 s" "visitor" longLine
+  sc := sc.row "a smile" "visitor" (.emote (some "happy") none)
+  sc := sc.row "not an expression" "visitor" (.emote (some "weird") none)
+  sc := sc.row "an emote needs an expression or a gesture" "steward" (.emote none none)
+  sc := sc.row "a wave" "steward" (.emote none (some "wave"))
+  -- building [X-28]: the holder and its agent
+  sc := sc.row "visitors do not build" "visitor" (.build [place "vbox" 50 30 visitor])
+  sc := sc.row "nor does the steward" "steward" (.build [place "sbox" 50 30 steward])
+  sc := sc.row "the holder builds" "holder" (.build [place "hbox" 60 30 holder])
+  sc := sc.row "an element id is taken" "holder" (.build [place "hbox" 61 30 holder])
+  sc := sc.row "an unknown kind" "holder" (.build [place "nbox" 62 30 holder (kind := "std/nothing@1")])
+  sc := sc.row "a definition whose signature fails is placed, unattributed [X-27]" "holder"
+    (.build [place "ghostbox" 63 30 holder (sig := forgedSig)])
+  sc := sc.row "the holder re-parameterizes its box" "holder"
+    (.build [.params "hbox" "std/box@1" (.obj [("color", .str "red")]) holder validSig])
+  sc := sc.row "the agent builds like the holder" "agent" (.build [place "abox" 65 30 agent])
+  sc := sc.row "only the holder bans" "agent" (.build [.ban visitor])
+  sc := sc.row "only the holder grants" "agent" (.build [.grant (grantOf agent ⟨0, 0, 9, 9⟩ [.build])])
+  sc := sc.row "only the holder re-enables a kind" "agent" (.build [.enable "plot/x"])
+  sc := sc.row "the agent removes what anyone placed" "agent" (.build [.remove "abox"])
+  -- building: the grantee
+  sc := sc.row "a grantee places in its region" "grantee" (.build [place "gbox" 20 85 grantee])
+  sc := sc.row "not outside it" "grantee" (.build [place "gout" 50 85 grantee])
+  sc := sc.row "it moves its own element inside the region" "grantee" (.build [.moveEl "mine" (25, 0, 90) 0])
+  sc := sc.row "not out of the region" "grantee" (.build [.moveEl "mine" (35, 0, 90) 0])
+  sc := sc.row "the holder's box is not its to move" "grantee" (.build [.moveEl "box" (61, 0, 90) 0])
+  sc := sc.row "nor to remove" "grantee" (.build [.remove "box"])
+  sc := sc.row "a zone inside the region" "grantee" (.build [.zone (zone "nook" 20 95 ["path"])])
+  sc := sc.row "a zone outside it" "grantee" (.build [.zone (zone "farz" 90 90 [])])
+  sc := sc.row "grantees do not remove areas" "grantee" (.build [.removeArea "field"])
+  sc := sc.row "grantees add areas" "grantee" (.build [.area { id := "annex" }])
+  sc := sc.row "defining kinds needs the script right" "grantee" (.build [.kind (kindBy "plot/g" grantee)])
+  sc := sc.row "a grantee does not ban" "grantee" (.build [.ban visitor])
+  sc := sc.row "nor grant" "grantee" (.build [.grant (grantOf grantee ⟨0, 0, 9, 9⟩ [.build])])
+  sc := sc.row "it removes its own element" "grantee" (.build [.remove "mine"])
+  -- building: kinds
+  sc := sc.row "the scripter deploys a kind it authored" "scripter" (.build [.kind (kindBy "plot/mine" scripter)])
+  sc := sc.row "and deploys it again" "scripter" (.build [.kind (kindBy "plot/mine" scripter)])
+  sc := sc.row "not a kind the holder authored" "scripter" (.build [.kind (kindBy "plot/holders" holder)])
+  sc := sc.row "the holder redeploys any plot kind" "holder" (.build [.kind (kindBy "plot/mine" holder)])
+  sc := sc.row "now plot/mine is the holder's: the scripter may not redeploy it" "scripter"
+    (.build [.kind (kindBy "plot/mine" scripter)])
+  -- grants come and go [X-28]
+  sc := sc.row "the holder grants the visitor a region" "holder"
+    (.build [.grant (grantOf visitor ⟨40, 20, 60, 40⟩ [.build])])
+  sc := sc.row "the visitor, a grantee now, builds there" "visitor" (.build [place "vbox" 50 30 visitor])
+  sc := sc.row "the holder revokes" "holder" (.build [.revoke visitor])
+  sc := sc.row "the right is gone" "visitor" (.build [place "vbox2" 51 30 visitor])
+  sc := sc.row "a grant not signed by the holder does not count" "holder"
+    (.build [.grant (grantOf visitor ⟨40, 20, 60, 40⟩ [.build] (sig := forgedSig))])
+  sc := sc.row "a grant for another plot does not count" "holder"
+    (.build [.grant (grantOf visitor ⟨40, 20, 60, 40⟩ [.build] (plot := otherPlot))])
+  sc := sc.row "the holder cannot ban itself" "holder" (.build [.ban holder])
+  sc := sc.row "the holder bans the visitor, who is ejected" "holder" (.build [.ban visitor])
+  sc := sc.row "ejected: not present" "visitor" (.move (some "hall") none)
+  sc := sc.row "banned: no entry" "visitor" (.enter none false)
+  sc := sc.row "the holder lifts the ban" "holder" (.build [.unban visitor])
+  sc := sc.row "the visitor is back" "visitor" (.enter none false)
+  -- the signed checks [X-20]
+  sc := sc.row "a forged signature" "visitor" hello (sig := forgedSig)
+  sc := sc.row "a stale action" "visitor" hello (tsOffset := -400)
+  sc := sc.row "an action for a plot not served here" "visitor" hello (plot := otherPlot)
+  sc := sc.row "a line, to be replayed" "visitor" hello
+  sc := sc.replay "the same action again" "visitor" (sc.actions.size - 1)
+  sc := sc.row "the expired agent walks to the desk like any person" "expired" (.move (some "desk") none)
+  sc := sc.row "and has no agent rights there" "expired" (showText "hi")
+  sc := sc.row "the holder leaves" "holder" .leave
+  sc := sc.row "and cannot speak from outside" "holder" hello
+  sc := sc.row "the holder's side may hold the floor longer" "agent" longLine
+  return sc
+
+def sessionsJ : J :=
+  .arr (sessions.map fun (name, s) =>
+    .obj [("name", .str name), ("key", .str s.key), ("cert", match s.cert with | some c => c.toJ | none => .null),
+      ("outcome", match admit goldenCrypto facts s now0 with | none => .str "welcome" | some e => .str e.name)])
+
+def sortedStrs (l : List String) : List String := l.mergeSort (fun a b => decide (a ≤ b))
+
+def strsJ (l : List String) : J := .arr ((sortedStrs l).map J.str)
+
+/-- The projection of the final world the Python test compares with the served plot. -/
+def finalJ (w : World) : J :=
+  .obj [("elements", strsJ (w.info.elements.map (·.id))),
+    ("unattributed", strsJ ((w.info.elements.filter fun e => !e.attributed goldenCrypto).map (·.id))),
+    ("zones", strsJ (w.info.zones.map (·.id))), ("areas", strsJ (w.info.areas.map (·.id))),
+    ("kinds", strsJ (w.info.kinds.map (·.id))), ("grants_to", strsJ ((w.info.validGrants goldenCrypto).map (·.to))),
+    ("bans", strsJ w.bans),
+    ("presences", .arr ((w.presences.mergeSort (fun a b => decide (a.key ≤ b.key))).map fun p =>
+      .obj [("key", .str p.key), ("window", .bool p.window), ("zone", optStrJ p.zone)]))]
+
+def infoJ (i : Info) : J :=
+  .obj [("plot", plotJ i.plot), ("holder", .str i.holder), ("spawn", optStrJ i.spawn),
+    ("areas", .arr (i.areas.map Area.toJ)), ("floors", .arr (i.floors.map Floor.toJ)),
+    ("zones", .arr (i.zones.map Zone.toJ)), ("elements", .arr (i.elements.map Element.toJ)),
+    ("kinds", .arr (i.kinds.map KindDef.toJ)), ("grants", .arr (i.grants.map Grant.toJ))]
+
+def plotGolden : J :=
+  let sc := script
+  .obj [("keys", .arr (keys.map J.str)), ("plot", plotJ plot), ("t0", .int t0), ("now0", .int now0),
+    ("valid_sig", .str validSig), ("forged_sig", .str forgedSig),
+    ("facts", .obj [("prober", .str prober),
+      ("agents", .arr (facts.agents.map fun (k, op, e) =>
+        .obj [("agent", .str k), ("operator", .str op), ("expires", .int e)])),
+      ("suspended", .arr (facts.suspendedKeys.map J.str)), ("denylisted", .arr (facts.denylisted.map J.str))]),
+    ("constants", .obj [("errors", .arr (errorCodes.map J.str)), ("expressions", .arr (expressions.map J.str)),
+      ("gestures", .arr (gestures.map J.str)), ("holder_only_ops", .arr (holderOnlyOps.map J.str)),
+      ("ts_window_s", .int tsWindowS), ("max_visitor_line_ms", .int maxVisitorLineMs),
+      ("min_duration_ms", .int minDurationMs), ("max_text", .int maxText), ("max_ops", .int maxOps),
+      ("reach_m", .int reachM), ("max_presences", .int maxPresences), ("max_cert_s", .int maxCertS)]),
+    ("info", infoJ info0), ("sessions", sessionsJ), ("rows", .arr sc.steps.toList), ("final", finalJ sc.world)]
+
+end PlotG
+
+def exportPlot (dir : String) : IO Unit := writeGolden (dir ++ "/plot_golden.json") PlotG.plotGolden
 
 end Mindform.Xirang.Golden

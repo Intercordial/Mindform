@@ -2,6 +2,7 @@ import Mindform.Module
 import Mindform.Definition
 import Mindform.Canon
 import Mindform.Xirang.Registry
+import Mindform.Xirang.Plot
 
 /-!
 # Mindform — the Lean specification (M12)
