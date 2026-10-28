@@ -439,6 +439,15 @@ needed by any theorem and is not assumed.) -/
 axiom verify_sound (k : Key) (m : String) (s : Sig) :
     verify k m s = true → sign k m = s ∧ ∀ m', sign k m' = s → m' = m
 
+/-- **The second cryptographic axiom** (key separation): different keys never
+produce the same signature, over any texts. Together with `verify_sound` this
+is what "the holder of `k` cannot produce another key's signature" means in the
+model: nobody can produce a string in the range of `sign k'` for a foreign `k'`.
+This is weaker than existential unforgeability (the model has no adversary and
+no secret); it is the whole content of every "cannot forge" theorem, which is
+why it is an axiom with a name rather than a hypothesis of those theorems. -/
+axiom sign_keys_disjoint (k k' : Key) (m m' : String) : k ≠ k' → sign k m ≠ sign k' m'
+
 /-- A verified Xirang signature under `k` for purpose `p` over `v` (`canon.check`). -/
 def check (k : Key) (p : Purpose) (v : J) (s : Sig) : Bool := verify k (signingBytes p v) s
 
