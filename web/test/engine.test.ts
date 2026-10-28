@@ -257,8 +257,12 @@ function bindingsOf(raw: unknown): Record<string, unknown> | null {
   return raw as Record<string, unknown>;
 }
 
-test('golden set: every case says what Python said', { skip: existsSync(GOLDEN) ? false : 'testdata/modules_golden.json is absent (W1 generates it)' }, () => {
-  const raw = JSON.parse(readFileSync(GOLDEN, 'utf-8')) as unknown;
+// The Lean spec exports a golden set of the same shape (`lake exe golden`, spec/lean/Golden/Module.lean; [S-14]):
+// Python's cases plus `unknown_functor`, whose error kind is the tool side's "unknown".
+const LEAN_GOLDEN = new URL('../../testdata/lean_golden/modules_golden.json', import.meta.url);
+
+function goldenBody(file: URL) {
+  const raw = JSON.parse(readFileSync(file, 'utf-8')) as unknown;
   const golden = (Array.isArray(raw) ? { cases: raw } : raw) as Record<string, unknown>;
   const cases = (golden.cases ?? golden.plans ?? []) as Case[];
   assert.ok(cases.length > 0, 'the golden set has cases');
@@ -287,4 +291,16 @@ test('golden set: every case says what Python said', { skip: existsSync(GOLDEN) 
     checked++;
   }
   assert.equal(checked, cases.length);
+}
+
+test('golden set: every case says what Python said', { skip: existsSync(GOLDEN) ? false : 'testdata/modules_golden.json is absent (W1 generates it)' }, () => {
+  goldenBody(GOLDEN);
+});
+
+test('Lean golden set: every case says what the Lean spec said', { skip: existsSync(LEAN_GOLDEN) ? false : 'testdata/lean_golden/modules_golden.json is absent (lake exe golden exports it)' }, () => {
+  goldenBody(LEAN_GOLDEN);
+  const cases = JSON.parse(readFileSync(LEAN_GOLDEN, 'utf-8')) as Case[];
+  const unknown = cases.find((c) => c.name === 'unknown_functor') as { expected: { error_kind: string } } | undefined;
+  assert.ok(unknown, 'the Lean set has the unknown_functor case');
+  assert.equal(unknown.expected.error_kind, 'unknown');
 });

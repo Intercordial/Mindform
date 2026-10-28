@@ -32,6 +32,30 @@ statements its code implements, and its conformance tests sit next to it:
 | `packages/xirang` (the open world, `xirang`) | [xirang](../packages/xirang/spec/xirang.md) | X | `packages/xirang/xirang_tests` |
 | `apps/house` (the demo, `mindform-house`) | [world](../apps/house/spec/world.md), [voice_vision](../apps/house/spec/voice_vision.md), [presence](../apps/house/spec/presence.md) | W, V, R | `apps/house/house_tests` |
 
+## Lean specification
+
+Part of the spec is formalized in Lean 4 (`spec/lean/`, a lake project on core Lean, no Mathlib; the design is
+`docs/design/M12.md`): the module system (`Mindform/Module.lean`), the definition language
+(`Mindform/Definition.lean`), the canonical encoding and the signature domains (`Mindform/Canon.lean`) and
+Xirang's registry state machine with the land rules (`Mindform/Xirang/Registry.lean`). Where a statement has a
+Lean counterpart, the Lean is normative and the Markdown is its explanation; the parts without one (harness, LLM,
+interaction, voice) stay Markdown plus conformance tests.
+
+- **Links.** A statement that Lean specifies ends with `(Lean: Mindform.Plan.check, Mindform.Plan.order)`: the
+  declarations (definitions and theorems) it is specified by, by full name. `tests/test_spec_coverage.py`
+  checks offline that every linked name is declared in `spec/lean/**/*.lean`; `lake build` is the real check.
+- **Golden sets.** `lake exe golden <dir>` (`spec/lean/Golden.lean`) exports what the Lean definitions compute
+  into `testdata/lean_golden/`, committed so the tests run without Lean: `modules_golden.json` (the static check
+  of plans), `definition_golden.json` (programs evaluated to plans), `canon_golden.json` (canonical bytes,
+  digests, domains) and `registry_golden.json` (a scripted log with every step's outcome and state digest). The
+  Python packages and the node engine replay them: `kit_tests/test_lean_golden_canon.py`,
+  `mind_tests/test_lean_golden_definition.py`, `xirang_tests/test_lean_golden_registry.py`,
+  `house_tests/test_lean_golden_modules.py` (which also regenerates the sets when `lake` is installed) and
+  `web/test/engine.test.ts`. A difference is settled in favour of Lean: the Python changes.
+- **Checking.** `scripts/lean_check.sh` builds the project, regenerates the golden sets and compares them with
+  the committed ones (`--update` rewrites them), and lists the axioms every theorem depends on; the acceptance
+  of M12 runs it.
+
 ## Conventions
 
 - Normative statements carry an id in brackets, e.g. **[E-3]**. Every id is

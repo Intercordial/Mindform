@@ -50,7 +50,7 @@ Social   : (Identity) -> MODULE     -- the communication module depends on it
   asset definitions, the consent to an agent certificate), `xirang_land`
   (registry records, grants) and `xirang_host` (snapshots). A scoped capability
   signs only canonical values for its own purposes, never raw bytes, and
-  cannot be serialized.
+  cannot be serialized. (Lean: Mindform.Canon.world_cannot_sign_record)
 - **[I-10]** What the mind does with its own tools is its own decision: the
   caller `self` is always `auto`, and `ask` applies only to requests the mind
   did not initiate through its own tool call (e.g. it does apply to decrypting
@@ -99,4 +99,4 @@ Social   : (Identity) -> MODULE     -- the communication module depends on it
   the text (trimmed); a relay login covers `mindform-relay-hello\n`, the nonce
   and the name ([I-14]); a Xirang signature covers `xirang/<purpose>/v1\n` and
   a canonical value ([X-4]); a message envelope signs a canonical JSON object,
-  which begins with `{` unlike any of these prefixes.
+  which begins with `{` unlike any of these prefixes. (Lean: Mindform.Canon.domain_separation, Mindform.Canon.cross_purpose_never_verifies)

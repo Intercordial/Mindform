@@ -61,6 +61,11 @@ BASELINE = {
 ID = re.compile(r"\*\*\[([A-Z]-\d+)\]\*\*")
 MARK = re.compile(r"""pytest\.mark\.spec\(\s*["']([A-Z]-\d+)["']""")
 DOWNSTREAM = "covered-downstream.txt"
+# `(Lean: Mindform.A, Mindform.B.c)` at the end of a statement names the Lean declarations it is specified by
+LEAN_LINK = re.compile(r"\(Lean:\s*([^)]*)\)")
+LEAN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*$")
+LEAN_DIR = ROOT / "spec" / "lean"
+DECLARATION = r"^\s*(theorem|def|structure|inductive|abbrev)\s+(?:[A-Za-z_][A-Za-z0-9_']*\.)*{name}\b"
 
 
 def spec_files(pkg: str) -> list[Path]:
@@ -138,3 +143,42 @@ def test_a_package_covers_its_own_statements(pkg):
     below = set().union(*(covered(p) for p in DOWNSTREAM_OF[pkg])) if DOWNSTREAM_OF[pkg] else set()
     orphans = sorted(listed - below, key=key)
     assert not orphans, f"{pkg}: listed as covered downstream, but no downstream package tests them: {orphans}"
+
+
+# ---- the Lean specification (spec/lean) ---------------------------------------------------------------------
+def lean_links() -> dict[str, list[tuple[str, str]]]:
+    """Lean name -> the (spec file, statement id) pairs that link to it."""
+    out: dict[str, list[tuple[str, str]]] = {}
+    for pkg in PACKAGES:
+        for p in spec_files(pkg):
+            rel = str(p.relative_to(ROOT))
+            for item in re.split(r"\n(?=\s*- \*\*\[)|\n\n", p.read_text(encoding="utf-8")):
+                ids = ID.findall(item)
+                for m in LEAN_LINK.finditer(item):
+                    for name in (n.strip() for n in m.group(1).split(",")):
+                        out.setdefault(name, []).append((rel, ids[0] if ids else "?"))
+    return out
+
+
+def lean_declarations() -> set[str]:
+    """The last path component of every declaration in spec/lean (`def Plan.order` declares `order`; names in
+    `where` blocks and namespaces are indented or dotted, which is why the match is loose on both)."""
+    names: set[str] = set()
+    pattern = re.compile(DECLARATION.format(name=r"([A-Za-z_][A-Za-z0-9_']*)"), re.M)
+    for p in LEAN_DIR.rglob("*.lean"):
+        if ".lake" in p.parts:
+            continue
+        names |= {m.group(2) for m in pattern.finditer(p.read_text(encoding="utf-8"))}
+    return names
+
+
+def test_every_lean_link_names_a_declaration_of_the_lean_spec():
+    """A `(Lean: A, B)` link at the end of a statement names declarations that exist in `spec/lean/**/*.lean` (by
+    their last path component; `lake build` is the real check, run by `scripts/lean_check.sh`)."""
+    links = lean_links()
+    assert len(links) >= 30, "the module system, the definition language, canon and the registry are linked"
+    malformed = sorted(n for n in links if not LEAN_NAME.match(n))
+    assert not malformed, f"malformed Lean names: {malformed}"
+    declared = lean_declarations()
+    missing = sorted((n, links[n]) for n in links if n.rsplit(".", 1)[-1] not in declared)
+    assert not missing, f"Lean links to declarations that spec/lean does not have: {missing}"

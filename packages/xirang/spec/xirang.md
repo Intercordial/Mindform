@@ -38,7 +38,7 @@ module interfaces are in `docs/design/M7.md`; the choices behind them in
   canonical encoding is at most 2048 bytes. A record with a missing, extra,
   unknown or ill-formed field is rejected. (The signed snapshots and the
   steward's documents that records name by hash are kept by the registry node
-  beside the log, not in it.)
+  beside the log, not in it.) (Lean: Mindform.Xirang.Record.ofJ)
 - **[X-3]** Information is separate from appearance. A plot's information says
   what is there (kinds, parameters bounded by each kind's schema, state,
   references to asset packages); how it looks is decided by each renderer. A
@@ -55,7 +55,7 @@ module interfaces are in `docs/design/M7.md`; the choices behind them in
   integral numbers written as integers. A signature covers a domain prefix
   `xirang/<purpose>/v1\n` followed by the canonical bytes, so a signature for
   one purpose is never valid for another; key capabilities sign canonical values
-  only for the purposes they were scoped to, never raw bytes ([I-9]).
+  only for the purposes they were scoped to, never raw bytes ([I-9]). (Lean: Mindform.Canon.canonical, Mindform.Canon.domain_separation)
 
 ## 2. Geometry
 
@@ -124,7 +124,7 @@ signed records. In M7 a single node run by the steward keeps the log.
   exactly: the state depends on nothing but the genesis and the ordered
   records, each with the height and the (non-decreasing, integer) time the log
   assigned to it. A replica that follows the log computes the same state, and a
-  node replays its log when it starts.
+  node replays its log when it starts. (Lean: Mindform.Xirang.replay_deterministic)
 - **[X-10]** A record is appended only if, in this order, it is well formed,
   it is for this world, its signature verifies, its signer is not suspended
   (nor an agent of a suspended operator), its per-signer sequence number is
@@ -132,15 +132,15 @@ signed records. In M7 a single node run by the steward keeps the log.
   (records per key per hour, except the steward and the prober; claims per hour
   in the whole world), and last, the signer is entitled to it (table above)
   and it is valid in the current state; otherwise it is rejected and neither
-  the state nor the log changes.
+  the state nor the log changes. (Lean: Mindform.Xirang.commonChecks, Mindform.Xirang.seq_monotone, Mindform.Xirang.no_replay)
 - **[X-11]** A claim requires the plot to be free and edge-adjacent to a plot
   that is not free, or to be an open ruin; a suspended plot cannot be claimed.
   The genesis claims plot `(0, 0)` for the steward key. There is no limit on
-  how many plots one key holds; the cost of serving them is the limit.
+  how many plots one key holds; the cost of serving them is the limit. (Lean: Mindform.Xirang.claim_adjacent)
 - **[X-12]** A transfer takes effect only when the offered key accepts it
   before the offer expires; until then the plot stays with its holder, and no
   key ever receives a plot it did not accept. The accepted plot comes with the
-  content named in the offer, which the receiver's plot server takes up.
+  content named in the offer, which the receiver's plot server takes up. (Lean: Mindform.Xirang.offer_by_holder_only)
 - **[X-13]** A lapsed plot is a ruin in grace for the grace period, during
   which only its former holder may restore it; afterwards it is an open ruin. A
   released plot is an open ruin at once. A ruin keeps the last signed snapshot
@@ -148,14 +148,14 @@ signed records. In M7 a single node run by the steward keeps the log.
   show it read-only (checked against whoever signed it, the registry naming
   that very snapshot), and whoever claims it receives that snapshot to build
   on, with the authorship of its elements kept and the former holder's title,
-  areas and zones marked as its words.
+  areas and zones marked as its words. (Lean: Mindform.Xirang.ruin_grace, Mindform.Xirang.ruin_open_claimable, Mindform.Xirang.claim_keeps_snapshot)
 - **[X-14]** No key can take land from a holder: only the holder's own records
   (a transfer the offered key accepts, a release) change the holder of a live
   plot or free it, besides the lapse rule, which frees only land that is not
   served; no record lets the steward or anyone else do it. Suspending a plot,
   its holder or the operator of its holder freezes the plot's lapse clock, and
   a lapsed plot whose former holder is suspended stays in grace; unsuspending
-  starts the lapse window again and renews the grace of the key's lapsed ruins.
+  starts the lapse window again and renews the grace of the key's lapsed ruins. (Lean: Mindform.Xirang.no_taking_active_land, Mindform.Xirang.lapse_frozen_by_suspension, Mindform.Xirang.unsuspend_restarts_window)
 - An endpoint is `ws://` or `wss://`, a lower-case host (a DNS name whose last
   label is not all digits, a dotted IPv4 address or a bracketed compressed IPv6
   address that is not IPv4-mapped), an optional port (never the scheme's
@@ -361,7 +361,7 @@ A holder keeps a plot by serving it.
   gap in the probing, since its tenure began or was last unfrozen, lapses: the
   lapse record is signed by the prober and carries compact evidence (first and
   last probe, count, largest gap, failure codes, the hash of the full list, the
-  last snapshot obtained). The reference plot server never refuses the prober.
+  last snapshot obtained). The reference plot server never refuses the prober. (Lean: Mindform.Xirang.evidenceProblem)
 - In M7 the prober's key is held by the registry node, which the steward runs,
   so lapse evidence is only as honest as that node; M9 replaces the single
   prober ([draft/xirang.md](draft/xirang.md) §1).
@@ -374,12 +374,12 @@ A holder keeps a plot by serving it.
   standard vocabulary. Suspended plots are hidden from the map and not shown by
   default renderers; suspended keys cannot submit records or enter plots
   served by the reference plot server. Every steward action is a record in the
-  log.
+  log. (Lean: Mindform.Xirang.steward_only)
 - **[X-38]** The steward has no other power: it cannot claim for others,
   transfer or free land ([X-14]), make served land lapse (suspension freezes
   the lapse clock, and a suspended or denylisted plot still answers the
   prober), change plot information, signatures or published kinds, or change
-  the genesis rules.
+  the genesis rules. (Lean: Mindform.Xirang.steward_bounds, Mindform.Xirang.steward_cannot_lapse, Mindform.Xirang.holder_rules_bind_everyone)
 - **[X-39]** The default renderer, the reference plot server and the Xirang
   environment follow the steward's denylist: denylisted content is not drawn,
   served or perceived (a denylisted plot is served to the prober only).

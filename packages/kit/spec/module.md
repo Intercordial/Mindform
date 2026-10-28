@@ -66,40 +66,40 @@ The kernel members' instance names (`kernel`, `organizer`, `codec`, `router`,
   streams). It serializes deterministically (sorted keys, no timestamps or
   ids). The static signature is derived from the module class alone, without
   an instance; only actions and streams may depend on an instance's
-  configuration.
+  configuration. (Lean: Mindform.Signature)
 - **[S-2]** A functor is a constructor with an id in a catalog. Its type is
   `requires -> provides`, derived from its result class. Applying a functor
   yields a new instance every time (generative); the same functor may be
-  applied several times in one composition under different instance names.
+  applied several times in one composition under different instance names. (Lean: Mindform.FunctorType, Mindform.Catalog)
 - **[S-3]** A composition is a table from instance names to instances. Sharing
   is reference: a requirement is bound to exactly one member, found either
   as the unique provider of its interface or by an explicit binding, and one
   member may serve several dependents. An explicit binding is still subject
-  to the version and structural checks of [E-8].
+  to the version and structural checks of [E-8]. (Lean: Mindform.resolveReq, Mindform.resolveReq_ok_iff, Mindform.reservedKind)
 - **[S-4]** A `many` requirement is bound to all members that provide its
   interface, as a list sorted by instance name, possibly empty; every provider
-  in it passes the structural check.
+  in it passes the structural check. (Lean: Mindform.resolveReq, Mindform.fitsOf)
 - **[S-5]** A mind is one composition: the kernel, organizer, codec, LLM
   backends, router, harness and the environments are members of the same
   composition, which is the fixed point of the mind's definition ([D-5]),
   and the wake loop is its evaluator. Everything a member gets from the mind
   comes from its context or its bindings, and nothing else; the design
-  environment's power is the `mind` interface, bound to `me`.
+  environment's power is the `mind` interface, bound to `me`. (Lean: Mindform.kernelSig, Mindform.operatorPlan, Mindform.Definition.housePlan)
 - **[S-6]** A plan (instance name -> functor id, plus explicit bindings) can be
   checked statically from the catalog alone — name conflicts, missing,
   ambiguous and wrong-version requirements, and dependency cycles — without
   instantiating any module. Checking a genome includes this step, so a plan
-  that does not compose is rejected when it is proposed.
+  that does not compose is rejected when it is proposed. (Lean: Mindform.Plan.check, Mindform.Plan.order)
 - **[S-7]** Hot-plug ([E-9]) applies to every member except the kernel, and
   still only at wake boundaries with the same checks and rollback; a change
   of a member's arguments (a model, a route table, an instance's settings) is
   the replacement of that one member. A refused or failed change leaves every
   member and every binding as it was: a composition binds its members all or
-  nothing, after every member accepted its providers.
+  nothing, after every member accepted its providers. (Lean: Mindform.resolveReq_replace)
 - **[S-8]** A mind's composition can be reported deterministically at two
   levels: the functor catalog (types) and the current composition (instances
   with their bindings, start order, full signatures and genome version). The
-  same configuration and genome give byte-identical output.
+  same configuration and genome give byte-identical output. (Lean: Mindform.check_deterministic)
 
 ## Packages, loading, checking, distribution and remote modules (M11)
 
@@ -186,7 +186,7 @@ publish | install` are the commands over them.
   implementation agree verbatim on a shared golden set
   (`testdata/modules_golden.json`, generated from Python and read by both the
   Python and the node tests) that covers every error kind (`name`, `reserved`,
-  `missing`, `ambiguous`, `version`, `bind`, `cycle`) and the binding forms.
+  `missing`, `ambiguous`, `version`, `bind`, `cycle`) and the binding forms. (Lean: Mindform.Failure.kind)
 - **[S-15]** The module site (`mindform modules serve`, `mindform modules
   export`) is read-only: its report and API (`/modules.json`, `/api/*`,
   `/events`) describe minds and packages and change nothing of them, and

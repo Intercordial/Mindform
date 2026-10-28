@@ -1,7 +1,7 @@
 """The registry state machine against the Lean golden set [X-9]..[X-14], [X-32], [X-37], [X-38].
 
 `spec/lean/Mindform/Xirang/Registry.lean` is normative; `testdata/lean_golden/registry_golden.json` is the log it
-computed (`lake exe golden`): a genesis over the deterministic test keys of `tests/xirang/test_records.py`, a
+computed (`lake exe golden`): a genesis over the deterministic test keys of `xirang_tests/test_records.py`, a
 scripted sequence of records (every type, every rejection code) with the outcome of each step and the digest of the
 state after it, and the final state. Python's `RegistryState` must take every step the same way.
 
@@ -9,10 +9,6 @@ Signatures: Lean holds no keys, so a golden record carries a stand-in. `valid_si
 signer": this test re-signs such records with the named test key (and a `certify` record's `consent` with its agent's
 key) before replaying; `forged_sig` (well formed, never verifies) and everything else is replayed as it is.
 """
-
-# After the workspace move: `from mindform import canon` (packages/kit); `from xirang import records`,
-# `from xirang.records import Rejected, sign_record`, `from xirang.registry import Genesis, RegistryState` and
-# `key` from `xirang_tests.test_records` (packages/xirang).
 
 from __future__ import annotations
 
@@ -23,13 +19,14 @@ from typing import Any
 
 import pytest
 
-from mindform.xirang import canon, records
-from mindform.xirang.canon import ScopedSigner
-from mindform.xirang.records import Rejected, sign_record
-from mindform.xirang.registry import Genesis, RegistryState
-from tests.xirang.test_records import key
+from mindform import canon
+from mindform.canon import ScopedSigner
+from xirang import records
+from xirang.records import Rejected, sign_record
+from xirang.registry import Genesis, RegistryState
+from xirang_tests.test_records import key
 
-GOLDEN = Path(__file__).resolve().parents[1] / "testdata" / "lean_golden" / "registry_golden.json"
+GOLDEN = Path(__file__).resolve().parents[3] / "testdata" / "lean_golden" / "registry_golden.json"
 
 
 def golden() -> dict[str, Any]:

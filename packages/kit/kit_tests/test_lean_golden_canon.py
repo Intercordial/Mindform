@@ -5,8 +5,6 @@
 the purposes and their domain prefixes. Python's `canon.py` must agree byte for byte.
 """
 
-# After the workspace move: `from mindform import canon` (packages/kit) replaces `from mindform.xirang import canon`.
-
 from __future__ import annotations
 
 import hashlib
@@ -16,9 +14,9 @@ from typing import Any
 
 import pytest
 
-from mindform.xirang import canon
+from mindform import canon
 
-GOLDEN = Path(__file__).resolve().parents[1] / "testdata" / "lean_golden" / "canon_golden.json"
+GOLDEN = Path(__file__).resolve().parents[3] / "testdata" / "lean_golden" / "canon_golden.json"
 
 
 def golden() -> dict[str, Any]:

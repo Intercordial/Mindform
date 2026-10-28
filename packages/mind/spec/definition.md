@@ -31,7 +31,7 @@ organizer policy).
   lists (with `*` unpacking) and dictionaries with string keys. Anything else
   is refused with its line and column. A program is stored in its canonical
   form (`ast.unparse`), which is deterministic; comments are dropped,
-  docstrings kept.
+  docstrings kept. (Lean: Mindform.Definition.Program)
 - **[D-2]** Every def is type-checked against its annotations before anything
   is evaluated. A module's type is the set of interfaces it provides; a
   module providing more is a subtype (`Identity & Env <= Env`); functor types
@@ -43,7 +43,7 @@ organizer policy).
   implicitly; the mind's own interface (`mind`) is always explicit. Keyword
   arguments are the functor's settable parameters and `name` (the instance
   name). A type error names the line, the column, what was expected and what
-  was given.
+  was given. (Lean: Mindform.Definition.sub, Mindform.Definition.sub_trans, Mindform.Definition.FunctorType.fnTy, Mindform.Definition.check)
 - **[D-3]** There is no recursion: a def may refer only to defs above it, and
   not to itself; there are no loops or conditionals; the size of a program is
   bounded (12 000 characters, 32 defs, nesting depth 32, 64 members, 128
@@ -57,7 +57,7 @@ organizer policy).
   (sharing is reference); a module passed as a positional argument is an
   explicit binding and a member of the mind; an omitted requirement is
   resolved by interface in the composition ([S-3]). Two programs with the
-  same plan are the same design.
+  same plan are the same design. (Lean: Mindform.Definition.buildPlan, Mindform.Definition.eval_deterministic)
 - **[D-5]** `me` is the mind itself, of type `Self`; `Mind` is the type of a
   description of what a mind is made of (`compose`, `extend`, `operator`).
   `Self` may only be passed on — to `design` (the fixed point), to `operator`
@@ -65,7 +65,7 @@ organizer policy).
   in a dictionary or extended. A mind has at most one member bound to `me`,
   the design environment (none only when its operator gave it no design
   environment: then the fixed point is trivial and the mind cannot redesign
-  itself); a design with two is refused.
+  itself); a design with two is refused. (Lean: Mindform.Definition.checkDef)
 - **[D-6]** Safe recursion: the knot is tied when the composition binds
   `design` to the kernel's `mind` interface; until the composition has
   started, that interface refuses every call. Nothing reads the mind's own
@@ -99,4 +99,4 @@ organizer policy).
   spec); the operator's explicit bindings as `extend(..., bind=...)`. What the
   operator fixes for an instance is applied when it is built, not written in
   the program. A definition that refers to `operator(me)` follows the
-  operator's changes at the next wake boundary.
+  operator's changes at the next wake boundary. (Lean: Mindform.Definition.operatorProgram, Mindform.Definition.v0_is_operator)
