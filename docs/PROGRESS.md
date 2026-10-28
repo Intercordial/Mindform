@@ -1,6 +1,9 @@
 # 进度
 
-## 当前：M12 Lean 规范，实现中（2026-10-28，分支 `worktree-m12-lean`）
+## 当前：M12 Lean 规范，待用户审陈述与合并（2026-10-28，分支 `worktree-m12-lean`）
+
+- 报告 `docs/reports/M12.md`；陈述摘要 `docs/reports/M12-statements.md`（546 定义、330 定理、0 sorry、2 公理）；验收 `scripts/accept_m12.py` 7/7。
+- 独立审查的全部问题已修复（`f8f70cc`）。待用户：审定义与定理陈述；决定 canon 大小数的界、`verify_sound` 措辞、是否投入进展 / 保持定理。
 
 - 设计：`docs/design/M12.md`；决策：`docs/DECISIONS.md` 2026-10-28 "M12 Lean 规范"。
 - 内容：`spec/lean/`（Module、Definition、Canon、Xirang/Registry、Xirang/Plot、Golden 导出）；黄金集差分（pytest、node）；Markdown 条文链接到 Lean 声明；`docs/reports/M12-statements.md` 给用户审。
