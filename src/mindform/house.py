@@ -168,7 +168,9 @@ class House:
         await self.scripts.start()
         await self.plot_server.attach(self.registry, self.scripts)
         self.plot_server.host(owner.holder)
-        await seed.ensure_records(self.registry, self.plot_server, owner)
+        offset = clock.local().utcoffset()  # the owner's time zone (the first mind's), at this start
+        utc_offset = int(offset.total_seconds() // 60) if offset is not None else None
+        await seed.ensure_records(self.registry, self.plot_server, owner, utc_offset=utc_offset)
         self.gateway = Gateway(
             owner=owner.viewer,
             owner_key=owner.key,

@@ -984,15 +984,17 @@ class PlotServer:
         snap = await self._publish(rt)
         return await self.registry.put_snapshot(snap)
 
-    async def seed(self, plot: Sequence[int], template: dict[str, Any], author: ScopedSigner) -> bool:
+    async def seed(
+        self, plot: Sequence[int], template: dict[str, Any], author: ScopedSigner, utc_offset: int | None = None
+    ) -> bool:
         """Give a served plot its content from a template if it has none yet (it is still open land nobody built
-        on). Element definitions are signed by `author`. Returns whether it was seeded; PlotError if the template
-        is not valid under the published vocabulary."""
+        on). Element definitions are signed by `author`; `utc_offset` (minutes) overrides the template's. Returns
+        whether it was seeded; PlotError if the template is not valid under the published vocabulary."""
         await self.sync()
         rt = self.served.get(as_plot(plot))
         if rt is None or not rt.blank:
             return False
-        info = await seeding.plot_from_template(template, rt.plot, rt.holder, author)
+        info = await seeding.plot_from_template(template, rt.plot, rt.holder, author, utc_offset)
         plotinfo.validate(info, self._vocab, self.params)
         async with rt.lock:
             if not rt.blank:
@@ -1005,6 +1007,25 @@ class PlotServer:
         self._resettle(rt)  # whoever stood on the open land's zones
         self._spawn(self._init_timers(rt, set(rt.visible)))
         log.info("seeded plot %s", rt.plot)
+        return True
+
+    async def set_utc_offset(self, plot: Sequence[int], minutes: int) -> bool:
+        """The holder's own server sets the time zone of a plot it serves (a new version of its information,
+        published in a new snapshot): the sky, the time of day scripts see and the minds' "local time" follow it.
+        Returns whether anything changed; PlotError for an offset outside -720..840."""
+        await self.sync()
+        rt = self.served.get(as_plot(plot))
+        if rt is None or rt.blank or int(rt.info.get("utc_offset", 0)) == int(minutes):
+            return False
+        async with rt.lock:
+            info = {**rt.info, "utc_offset": int(minutes), "version": int(rt.info["version"]) + 1}
+            plotinfo.validate(info, self._vocab, self.params)
+            rt.info = info
+            self._refresh(rt)
+            self._dirty(rt, *FILES)
+        await self._publish(rt, push=False)
+        self._push(rt, self._snapshot_msg(rt))
+        log.info("plot %s: utc_offset is now %+d minutes", rt.plot, int(minutes))
         return True
 
     # ---- transactions -----------------------------------------------------------------------------
