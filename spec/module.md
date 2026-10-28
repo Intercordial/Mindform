@@ -187,3 +187,18 @@ publish | install` are the commands over them.
   (`testdata/modules_golden.json`, generated from Python and read by both the
   Python and the node tests) that covers every error kind (`name`, `reserved`,
   `missing`, `ambiguous`, `version`, `bind`, `cycle`) and the binding forms.
+- **[S-15]** The module site (`mindform modules serve`, `mindform modules
+  export`) is read-only: its report and API (`/modules.json`, `/api/*`,
+  `/events`) describe minds and packages and change nothing of them, and
+  `POST /api/check` is the static check of [S-6] on data — the plan typed over
+  the site's catalog, nothing instantiated — so its result is what
+  `Composite.check` / `Composite.resolve_plan` say of that plan (the report's
+  `check_plan` form; a functor id the catalog lacks is the `unknown` kind).
+  Every mind of the report says its `source`: `home` (planned from its files)
+  or `house` (the live composition of a running house, which wins over the
+  home entry of the same name); a source that cannot be reached degrades the
+  report and is told in `sources` and on `/events`, it never fails the site.
+  Access from anything but a loopback bind is behind the Gateway's guard of
+  [W-10] (the token, same origin, allowed host names, forwarded headers
+  believed only from a loopback peer). An exported site is self-contained:
+  every page embeds its report and makes no external request.

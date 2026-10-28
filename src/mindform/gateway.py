@@ -52,7 +52,6 @@ import asyncio
 import contextlib
 import functools
 import hashlib
-import hmac
 import json
 import logging
 import math
@@ -72,6 +71,7 @@ from aiohttp import web
 from mindform import music
 from mindform.attention import BARGE_IN_SLACK_S, ENGAGEMENT_WINDOW_S, Attention, called
 from mindform.clock import Clock
+from mindform.guard import LOOPBACK, Guard, not_framed
 from mindform.identity import fingerprint
 from mindform.paths import REPO_ROOT
 from mindform.presence import strongest_hint
@@ -100,7 +100,6 @@ AUDIO_KEEP_S = 600
 MIN_GLANCE_INTERVAL_S = 3.0
 MIN_WATCH_INTERVAL_S = 3.0  # the client also sends a fresh frame with each thing the owner says
 ARRIVAL_ABSENCE_S = 1200.0  # the owner coming back after this long is greeted (at most this often)
-LOOPBACK = ("127.0.0.1", "::1", "localhost")
 TIME_EVERY_S = 60.0
 FOLLOW_EVERY_S = 2.0  # how often the primary mind's whereabouts are checked (besides on its comings and goings)
 FETCH_EVERY_S = 2.0  # the focus plot's new snapshot is fetched at most this often after `version` pushes
@@ -117,21 +116,6 @@ AUDIO_URL_RE = re.compile(r"^/audio/([A-Za-z0-9_-]{1,64})\.mp3\Z")
 PLOT_JSON_RE = re.compile(r"^(-?\d{1,10}),(-?\d{1,10})\.json\Z")
 ASSET_ROUTE = r"/assets/{plot:-?\d{1,10},-?\d{1,10}}/{package:[0-9a-f]{64}}/{path:[a-z0-9][a-z0-9_./-]{0,255}}"
 EFFECT_RE = re.compile(r"^[a-z0-9_]{1,32}\Z")
-
-
-def _hostname(host: str) -> str:
-    """'Example.org:8770' -> 'example.org', '[::1]:8770' -> '::1'."""
-    host = host.strip().lower()
-    if host.startswith("["):
-        return host[1:].split("]", 1)[0]
-    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-
-
-def _netloc(netloc: str, scheme: str) -> str:
-    """Host and port with the scheme's default port left out, for comparing an Origin with a Host."""
-    netloc = netloc.strip().lower()
-    default = {"https": ":443", "wss": ":443", "http": ":80", "ws": ":80"}.get(scheme.lower(), "")
-    return netloc[: -len(default)] if default and netloc.endswith(default) else netloc
 
 
 def _plot_of(env: Any) -> Plot | None:
@@ -267,6 +251,7 @@ class Gateway:
         self.models_dir = Path(models_dir)
         self.access_token = access_token
         self.allowed_hosts = tuple(allowed_hosts)
+        self.guard: Guard | None = None  # made at start, once the token is settled
         self.speech = speech or AzureSpeech()
         self.registry = registry or RegistryClient(registry_url, clock)
         self._own_registry = registry is None
@@ -426,8 +411,9 @@ class Gateway:
             self._refresh_due = False
             await self._load_docs()
         await self._resolve()
-        app = web.Application(middlewares=[self._guard], client_max_size=4 * 1024 * 1024)
-        app.on_response_prepare.append(self._not_framed)
+        self.guard = Guard(self.host, self.allowed_hosts, lambda: self.access_token)
+        app = web.Application(middlewares=[self.guard.middleware], client_max_size=4 * 1024 * 1024)
+        app.on_response_prepare.append(not_framed)
         app.router.add_get("/ws", self._handle_ws)
         app.router.add_get("/models/index.json", self._model_index)
         app.router.add_get("/voice/config", self._voice_config)
@@ -1733,49 +1719,9 @@ class Gateway:
         # `hello` (and anything else) is ignored: the viewer is the owner's window
 
     # ---- HTTP ------------------------------------------------------------------------------------------
-    def _viewer_host(self, request: web.Request) -> tuple[str, str]:
-        """(host as the viewer's browser sees it, scheme). Behind a local reverse proxy (`tailscale serve`) the
-        forwarded headers say so; they are only believed from a loopback peer."""
-        local_peer = (request.remote or "") in ("127.0.0.1", "::1")
-        host = (request.headers.get("X-Forwarded-Host") if local_peer else None) or request.host
-        scheme = (request.headers.get("X-Forwarded-Proto") if local_peer else None) or request.scheme
-        return host.split(",")[0].strip(), scheme.split(",")[0].strip()
-
-    @staticmethod
-    async def _not_framed(request: web.Request, response: web.StreamResponse) -> None:
-        """No page of the window may be framed by another site [W-10]: a framed page has the window's own origin,
-        so it would pass the same-origin check, open the owner's presence and could be clickjacked."""
-        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
-        response.headers["X-Frame-Options"] = "DENY"
-
-    @web.middleware
-    async def _guard(self, request: web.Request, handler):
-        """Viewers are untrusted [W-10]: same-origin only (no cross-site WebSocket hijacking); on loopback only
-        localhost or an allowed proxy name (no DNS rebinding); a token for anything that is not plain localhost.
-        The window itself (/ws) also needs an Origin header (`_handle_ws`)."""
-        from urllib.parse import urlsplit
-
-        host, scheme = self._viewer_host(request)
-        hostname = _hostname(host)
-        on_loopback = self.host in LOOPBACK
-        if on_loopback and hostname not in LOOPBACK and hostname not in self.allowed_hosts:
-            raise web.HTTPForbidden(text="open the studio via localhost (or a host name allowed with --allow-host)")
-        origin = request.headers.get("Origin")
-        if origin:
-            o = urlsplit(origin)
-            if _netloc(o.netloc, o.scheme) != _netloc(host, scheme):
-                raise web.HTTPForbidden(text="cross-origin requests are not allowed")
-        needs_token = not on_loopback or hostname not in LOOPBACK
-        if needs_token:
-            given = request.query.get("token") or request.cookies.get("mindform_token")
-            if not self.access_token or not given or not hmac.compare_digest(given, self.access_token):
-                raise web.HTTPForbidden(text="open the URL with ?token=… printed by `mindform up`")
-            response = await handler(request)
-            if request.query.get("token") and isinstance(response, web.StreamResponse) and not response.prepared:
-                response.set_cookie("mindform_token", self.access_token, httponly=True, samesite="Strict",
-                                    secure=scheme == "https", max_age=180 * 86400)  # fmt: skip
-            return response
-        return await handler(request)
+    # The [W-10] guard (same origin, allowed host names, the token beyond plain localhost, forwarded headers
+    # believed only from a loopback peer) and the frame-ancestors hook are `mindform.guard`, shared with the
+    # module site; the window itself (/ws) also needs an Origin header (`_handle_ws`).
 
     async def _index(self, request: web.Request) -> web.StreamResponse:
         index = self.static_dir / "index.html"

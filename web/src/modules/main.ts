@@ -1,6 +1,7 @@
-// Mindform Modules: the entry. Loads a report (same-origin ?src, the file picker or pasted text), keeps the
-// page state, runs the engine on the current plan or scenario, lays the graph out, and renders the board,
-// the cards and the panels.
+// Mindform Modules: the entry. Loads a report (the site's /modules.json, a same-origin ?src, the file picker,
+// pasted text or the embedded <script id="report">), keeps the page state in step with the location
+// (route.ts), follows the site's changes over SSE (live.ts), runs the engine on the current plan or scenario,
+// lays the graph out, and renders the home view or the board, the cards and the panels.
 import './styles.css';
 import { Board, type Highlight } from './board.ts';
 import { Cards, type CardContent } from './cards.ts';
@@ -10,35 +11,50 @@ import { h, replace } from './dom.ts';
 import { diffPlans, restsOn, usedBy, type Analysis, type PlanDiff } from './engine.ts';
 import { boardSvg, download, sandboxed, svgToPng, type LegendItem } from './export.ts';
 import { diffGraph, instanceGraph, type Graph } from './graph.ts';
+import { homeView } from './home.ts';
 import { renderLeft } from './left.ts';
 import { layout, type Layout, type Rect } from './layout.ts';
+import { LiveClient, type HouseSource } from './live.ts';
 import { packagesView } from './packages.ts';
 import { buildChrome, renderLegend, renderMenu, renderTop, showTextBox, type Chrome } from './panels.ts';
 import { parseReport, type MindReport } from './report.ts';
+import { Router, detectWhere, refFromUrl, refToUrl, routeHref, type RouteState } from './route.ts';
 import { absentPlan, basePlan, emptyScenario, isEmpty, runScenario, type Scenario, type ScenarioResult } from './scenario.ts';
 import { KIND_ORDER, applyTheme, currentPalette, kindColor, storedTheme, type Palette } from './theme.ts';
 import { typesGraph } from './typesview.ts';
-import { VIEWS, type Actions, type AppState, type Mode, type Sheet, type View } from './state.ts';
+import { type Actions, type AppState, type Mode, type Sheet, type View } from './state.ts';
 
+const where = detectWhere(document, location.protocol);
+const embeddedReport = document.getElementById('report'); // the artifact and the export carry the report in the page
+const mindOnPage = where.exportPage === 'mind' ? embeddedMindName() : null;
+const router = new Router(where, mindOnPage);
+const route = router.read();
 const params = new URLSearchParams(location.search);
-const paramView = params.get('view');
 const st: AppState = {
   report: null,
-  source: params.get('src') ?? '',
-  mind: params.get('mind'),
-  view: VIEWS.some((v) => v.id === paramView) ? (paramView as View) : 'instances',
-  mode: 'selection',
-  selected: params.get('select') ? [params.get('select')!] : [],
+  source: route.extra.src ?? '',
+  mind: route.mind,
+  view: route.view,
+  mode: route.mode,
+  selected: route.select,
   hover: null,
   scenarios: {},
   showEdges: true,
-  theme: (['light', 'dark'].includes(params.get('theme') ?? '') ? (params.get('theme') as 'light' | 'dark') : storedTheme()),
+  theme: route.theme ?? storedTheme(),
   diffA: null,
   diffB: null,
   sheet: 'none',
   legendOpen: window.innerWidth > 760,
   error: null,
+  routing: where.routing,
+  exportPage: where.exportPage,
+  conn: 'off',
+  themeInUrl: route.theme !== null,
 };
+// the diff refs of the URL are resolved once the report names the minds
+let pendingDiff: { a: string | null; b: string | null } | null = route.view === 'diff' ? { a: route.a, b: route.b } : null;
+let pushNext = false; // the next location write adds a history entry (a move between pages)
+let live: LiveClient | null = null;
 
 const app = document.getElementById('app')!;
 let chrome: Chrome;
@@ -105,15 +121,22 @@ function render(): void {
   renderMenu(chrome, st, actions);
   const palette = currentPalette();
   const m = mind();
-  const isTable = st.view === 'packages';
+  const isTable = st.view === 'packages' || st.view === 'home';
   chrome.boardHost.classList.toggle('hidden', isTable);
   chrome.tableHost.classList.toggle('hidden', !isTable);
   chrome.legend.classList.toggle('hidden', isTable);
   chrome.controls.classList.toggle('hidden', isTable);
-  if (!st.report || !m) {
+  chrome.root.classList.toggle('view-home', st.view === 'home');
+  if (!st.report || (!m && st.view !== 'home')) {
     replace(chrome.left, h('p', { class: 'muted' }, 'Load a report: `mindform modules --json`, the house’s /modules.json, a file or pasted text.'));
     replace(chrome.right, h('p', { class: 'muted' }, 'Nothing loaded.'));
     cards.set([], palette);
+    syncRoute();
+    return;
+  }
+  if (st.view === 'home' || !m) {
+    renderHome();
+    syncRoute();
     return;
   }
   const res = runCurrent(m);
@@ -195,6 +218,79 @@ function render(): void {
   });
   renderRight(m, res.analysis);
   renderCards(palette);
+  syncRoute();
+}
+
+/** The home view: the cards, packages, catalog and sources; the left panel lists the minds, the right panel
+ * shows the current mind's overview. */
+function renderHome(): void {
+  const report = st.report!;
+  const served = st.routing === 'path';
+  const mindLink = (name: string): string => routeHrefOf({ ...routeOf(), view: 'instances', mind: name, select: [], mode: 'selection' });
+  replace(
+    chrome.tableHost,
+    homeView({
+      report,
+      hrefOf: mindLink,
+      open: st.exportPage === 'index' ? null : (name) => actions.openMind(name),
+      docsHref: served ? '/api/docs' : null,
+    }),
+  );
+  const names = Object.keys(report.minds).sort();
+  replace(
+    chrome.left,
+    h('section', { class: 'left-section' }, h('h3', {}, 'minds'),
+      h('ul', { class: 'minds-list' }, ...names.map((n) => h('li', { class: n === st.mind ? 'current' : '' }, h('a', { class: 'linkbtn', href: mindLink(n), onclick: (e: Event) => { if (st.exportPage === 'index') return; e.preventDefault(); actions.openMind(n); } }, h('strong', {}, n)), h('span', { class: 'muted small' }, ` ${report.minds[n].instances.length} members · design v${report.minds[n].definition.version}`)))),
+      report.services.length ? h('p', { class: 'muted small' }, `services: ${report.services.join(', ')}`) : null),
+    h('section', { class: 'left-section' }, h('h3', {}, 'about'), h('p', { class: 'muted small' }, served ? 'This page follows the site: the cards update when a mind’s design, its configuration or the module directory changes.' : 'A report embedded in the page; open a mind to see its board.')),
+  );
+  const m = mind();
+  if (m) {
+    const res = runCurrent(m);
+    currentAnalysis = res.analysis;
+    renderRight(m, res.analysis);
+  } else replace(chrome.right, h('p', { class: 'muted' }, 'Pick a mind.'));
+  cards.set([], currentPalette());
+  currentLayout = null;
+  currentGraph = null;
+}
+
+// ---- the location -----------------------------------------------------------------------------------------
+function routeOf(): RouteState {
+  return {
+    view: st.view,
+    mind: st.mind,
+    select: st.selected,
+    mode: st.mode,
+    a: refToUrl(st.diffA),
+    b: refToUrl(st.diffB),
+    theme: st.themeInUrl ? (st.theme === 'dark' || st.theme === 'light' ? st.theme : null) : null,
+    extra: { ...(params.get('src') ? { src: params.get('src')! } : {}), ...(params.get('token') ? { token: params.get('token')! } : {}) },
+  };
+}
+
+/** A link to a state, with the same rules the Router writes by (an export's pages link to each other). */
+function routeHrefOf(rs: RouteState): string {
+  return routeHref(rs, where, mindOnPage);
+}
+
+function syncRoute(): void {
+  if (!st.report) return;
+  router.write(routeOf(), pushNext);
+  pushNext = false;
+}
+
+/** Back/forward: take the location's state over, then redraw. */
+function applyRoute(rs: RouteState): void {
+  st.view = rs.view;
+  if (rs.mind && st.report && rs.mind in st.report.minds) st.mind = rs.mind;
+  st.selected = rs.select;
+  st.mode = rs.mode;
+  if (rs.view === 'diff') {
+    st.diffA = refFromUrl(rs.a, st.mind) ?? st.diffA;
+    st.diffB = refFromUrl(rs.b, st.mind) ?? st.diffB;
+  }
+  render();
 }
 
 function layerTitle(i: number, ids: string[], graph: Graph): string {
@@ -283,24 +379,65 @@ function sameOrigin(url: string): boolean {
   }
 }
 
-function setReport(json: unknown, label: string): void {
+/** Take a report over. `keep` (a live refresh) preserves the scenarios, the selection, the view and the diff. */
+function setReport(json: unknown, label: string, keep = false): void {
   try {
     const report = parseReport(json);
     const names = Object.keys(report.minds).sort();
     st.report = report;
-    if (!st.mind || !(st.mind in report.minds)) st.mind = names[0];
-    st.scenarios = {};
+    if (!st.mind || !(st.mind in report.minds)) st.mind = names[0] ?? null;
+    if (!keep) st.scenarios = {};
     st.error = null;
-    st.diffA = st.diffA && choices(report, {}, () => false).some((c) => c.key === st.diffA) ? st.diffA : null;
-    st.diffB = st.diffB && choices(report, {}, () => false).some((c) => c.key === st.diffB) ? st.diffB : null;
+    if (pendingDiff) {
+      st.diffA = refFromUrl(pendingDiff.a, st.mind) ?? st.diffA;
+      st.diffB = refFromUrl(pendingDiff.b, st.mind) ?? st.diffB;
+      pendingDiff = null;
+    }
+    const known = choices(report, st.scenarios, (sc) => Boolean(sc && !isEmpty(sc)));
+    st.diffA = st.diffA && known.some((c) => c.key === st.diffA) ? st.diffA : null;
+    st.diffB = st.diffB && known.some((c) => c.key === st.diffB) ? st.diffB : null;
     if (!st.diffA && names.length) st.diffA = `mind:${names[0]}`;
     if (!st.diffB && names.length > 1) st.diffB = `mind:${names[1]}`;
-    if (!st.diffB && report.minds[names[0]].definitions.length) st.diffB = `design:${names[0]}:${report.minds[names[0]].definitions[0].version}`;
-    layoutKey = '';
+    if (!st.diffB && names.length && report.minds[names[0]].definitions.length) st.diffB = `design:${names[0]}:${report.minds[names[0]].definitions[0].version}`;
+    if (keep) st.selected = st.selected.filter((id) => keepsSelection(id));
+    else layoutKey = '';
     render();
   } catch (e) {
     fail(`${label}: ${e instanceof Error ? e.message : String(e)}`);
   }
+}
+
+/** After a live refresh a selected id survives when the report still has it (an instance of the current mind,
+ * a functor, an interface or a service); the board re-lays out anyway, so the rest is harmless. */
+function keepsSelection(id: string): boolean {
+  const r = st.report;
+  if (!r) return false;
+  if (id.startsWith('functor:')) return r.catalog.some((f) => f.id === id.slice(8));
+  if (id.startsWith('iface:') || id.startsWith('service:')) return true;
+  const m = mind();
+  return Boolean(m && (id in m.plan || m.instances.some((i) => i.name === id) || id in scenarioOf(m.name).added));
+}
+
+/** The site's report (served pages): fetched at boot and again on every `report` event. */
+async function refetch(): Promise<void> {
+  const token = params.get('token');
+  let target = '/modules.json';
+  if (token) target += '?token=' + encodeURIComponent(token);
+  st.source = '/modules.json';
+  try {
+    const r = await fetch(target, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    setReport(await r.json(), '/modules.json', st.report !== null);
+  } catch (e) {
+    fail(`could not load /modules.json: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function setHouse(house: HouseSource | null): void {
+  if (!st.report) return;
+  st.report.sources = { home: st.report.sources?.home ?? null, house };
+  if (st.view === 'home') render();
+  else renderTop(chrome, st, actions);
 }
 
 function fail(msg: string): void {
@@ -330,14 +467,31 @@ async function loadUrl(url: string): Promise<void> {
 const actions: Actions = {
   setView(v: View) {
     if (st.view === v) return;
+    if (st.exportPage === 'mind' && (v === 'home' || v === 'diff')) {
+      location.href = routeHrefOf({ ...routeOf(), view: v, select: [] }); // the export's index is another page
+      return;
+    }
+    const pageChange = v === 'home' || st.view === 'home' || v === 'diff' || st.view === 'diff';
     st.view = v;
     st.selected = [];
+    pushNext = pageChange;
+    render();
+  },
+  openMind(name: string) {
+    if (!st.report || !(name in st.report.minds)) return;
+    st.mind = name;
+    st.view = 'instances';
+    st.selected = [];
+    st.mode = 'selection';
+    st.sheet = 'none';
+    pushNext = true;
     render();
   },
   setMode(m: Mode) {
     st.mode = m;
     renderTop(chrome, st, actions);
     applyHighlight();
+    syncRoute();
   },
   setMind(name: string) {
     if (!st.report || !(name in st.report.minds)) return;
@@ -366,9 +520,11 @@ const actions: Actions = {
     applyHighlight();
   },
   loadUrl(url: string) {
+    live?.pause();
     void loadUrl(url);
   },
   loadFile(file: File) {
+    live?.pause();
     file
       .text()
       .then((t) => {
@@ -378,6 +534,7 @@ const actions: Actions = {
       .catch((e: unknown) => fail(`${file.name}: ${e instanceof Error ? e.message : String(e)}`));
   },
   loadText(text: string, label: string) {
+    live?.pause();
     try {
       st.source = '';
       setReport(JSON.parse(text), label);
@@ -445,7 +602,32 @@ const actions: Actions = {
     st.selected = [];
     render();
   },
+  copyLink() {
+    const href = router.write(routeOf(), false);
+    const fallback = (): void => showTextBox(app, 'Link to this view (copy it)', href);
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(href).then(() => flash('link copied'), fallback);
+    else fallback();
+  },
+  toggleLive() {
+    if (!live) return;
+    if (live.state === 'paused' || live.state === 'off') {
+      live.start();
+      void refetch();
+    } else live.pause();
+  },
 };
+
+/** A short confirmation in the notice slot (not an error). */
+function flash(msg: string): void {
+  chrome.notice.classList.remove('hidden');
+  chrome.notice.classList.add('flash');
+  chrome.notice.textContent = msg;
+  window.setTimeout(() => {
+    chrome.notice.classList.remove('flash');
+    chrome.notice.classList.toggle('hidden', !st.error);
+    chrome.notice.textContent = st.error ?? '';
+  }, 1400);
+}
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
@@ -503,20 +685,53 @@ function boot(): void {
     } else return;
     e.preventDefault();
   });
+  router.onChange(applyRoute);
   render();
   const src = params.get('src');
-  const embedded = document.getElementById('report'); // the Artifact build carries its report in the page
   if (src) void loadUrl(src);
-  else if (embedded) {
-    st.source = 'embedded sample';
+  else if (embeddedReport) {
+    st.source = st.exportPage ? 'exported report' : 'embedded sample';
     try {
-      setReport(JSON.parse(embedded.textContent ?? ''), 'embedded sample');
+      setReport(JSON.parse(embeddedReport.textContent ?? ''), st.source);
     } catch (e) {
       fail(`embedded report: ${e instanceof Error ? e.message : String(e)}`);
     }
   } else if (location.protocol === 'file:') fail('Opened from a file: pick a report with File, paste one, or give ?src=<url>.');
-  else void loadUrl('/modules.json');
+  else {
+    void refetch();
+    startLive();
+  }
   if (sandboxed()) document.documentElement.dataset.sandboxed = '1';
+}
+
+/** Served pages follow the site over SSE (live.ts); the top bar shows the connection. */
+function startLive(): void {
+  if (st.routing !== 'path') return;
+  const token = params.get('token');
+  live = new LiveClient(token ? `/events?token=${encodeURIComponent(token)}` : '/events', {
+    report: () => void refetch(),
+    source: setHouse,
+    state: (s) => {
+      st.conn = s;
+      renderTop(chrome, st, actions);
+    },
+  });
+  live.start();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') live?.retryNow();
+  });
+  window.addEventListener('online', () => live?.retryNow());
+}
+
+/** An export's mind page embeds one mind: its name (the URL does not carry it). */
+function embeddedMindName(): string | null {
+  try {
+    const json = JSON.parse(embeddedReport?.textContent ?? '') as { minds?: Record<string, unknown>; mind?: string };
+    if (json.minds && typeof json.minds === 'object') return Object.keys(json.minds).sort()[0] ?? null;
+    return typeof json.mind === 'string' ? json.mind : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A host (the artifact page) may set data-theme on the root itself: follow it, now and when it changes. */

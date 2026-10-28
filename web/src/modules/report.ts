@@ -86,6 +86,7 @@ export interface MindReport {
   binds: Binds;
   definition: Definition;
   definitions: DefinitionVersion[];
+  source: 'home' | 'house' | null; // the site: the minds directory or a running house (null elsewhere)
 }
 
 export interface Package {
@@ -103,12 +104,20 @@ export interface Package {
   status: string;
 }
 
+/** Where the site's report comes from (served by `mindform modules serve`; absent in a report from the CLI). */
+export interface Sources {
+  home: { minds_dir: string; ok: boolean } | null;
+  house: { url: string; ok: boolean; error: string | null } | null;
+}
+
 export interface Report {
   schema: number;
   catalog: FunctorEntry[];
   packages: Package[];
   services: string[];
   minds: Record<string, MindReport>;
+  seq: number | null; // the site's change counter (null when the report did not come from the site)
+  sources: Sources | null;
 }
 
 type J = Record<string, unknown>;
@@ -254,6 +263,7 @@ function mind(name: string, v: unknown): MindReport | null {
     binds: bindsOf(planned.binds),
     definition: definition(o.definition ?? o.genome),
     definitions: definitions.sort((a, b) => a.version - b.version),
+    source: o.source === 'home' || o.source === 'house' ? o.source : null,
   };
 }
 
@@ -285,7 +295,15 @@ export function parseReport(json: unknown): Report {
   }
   catalog.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const services = root.services ? strs(root.services) : [...new Set(Object.values(minds).flatMap((m) => m.services))].sort();
-  return { schema: num(root.schema, 1), catalog, packages: arr(root.packages).map(pkg), services, minds };
+  return { schema: num(root.schema, 1), catalog, packages: arr(root.packages).map(pkg), services, minds, seq: typeof root.seq === 'number' && Number.isFinite(root.seq) ? root.seq : null, sources: sources(root.sources) };
+}
+
+function sources(v: unknown): Sources | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = obj(v);
+  const home = o.home && typeof o.home === 'object' ? { minds_dir: str(obj(o.home).minds_dir), ok: Boolean(obj(o.home).ok) } : null;
+  const house = o.house && typeof o.house === 'object' ? { url: str(obj(o.house).url), ok: Boolean(obj(o.house).ok), error: obj(o.house).error == null ? null : str(obj(o.house).error) } : null;
+  return { home, house };
 }
 
 export function instanceOf(m: MindReport, name: string): Instance | undefined {

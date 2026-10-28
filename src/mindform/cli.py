@@ -13,6 +13,7 @@ import signal
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 from mindform.budget import Ledger
 from mindform.journal import Journal
@@ -347,74 +348,91 @@ def cmd_modules(a: argparse.Namespace) -> int:
         data = plan_minds(homes, profile=a.profile, xirang=xirang)
     finally:
         log.setLevel(level)
-    if a.open:
-        return serve_modules(data)
+    if a.open:  # the site on a free loopback port, in the browser (`modules serve --open`)
+        from mindform.modsite import HomeSource, Site, run
+        from mindform.paths import modules_dir
+
+        source = HomeSource(minds_dir(), modules_dir(), names=a.names, profile=a.profile, world=not a.no_world)
+        run_graceful(lambda: run(Site(source), "127.0.0.1", 0, open_browser=True))
+        return 0
     sys.stdout.write(to_json(data) if a.json else render_text(data))
     return 0
 
 
-def modules_app(data: dict, token: str):
-    """The read-only module tool as a web application behind `token` (query, then a cookie): the page at / and
-    /modules (the single-file build `web/dist/modules.html`, or a note on how to build it) and the report at
-    /modules.json. A request with an Origin header must come from this very origin (scheme://host[:port])."""
-    import hmac
-
-    from aiohttp import web
-
-    from mindform.report import modules_page, modules_placeholder, to_json
-
-    body = to_json(data)
-    page = modules_page()
-
-    @web.middleware
-    async def guard(request: web.Request, handler):
-        origin = request.headers.get("Origin")
-        if origin and origin != f"{request.scheme}://{request.host}":
-            raise web.HTTPForbidden(text="cross-origin requests are not allowed")
-        given = request.query.get("token") or request.cookies.get("mindform_modules")
-        if not given or not hmac.compare_digest(given, token):
-            raise web.HTTPForbidden(text="open the URL with ?token=… printed by `mindform modules --open`")
-        response = await handler(request)
-        if request.query.get("token"):
-            response.set_cookie("mindform_modules", token, httponly=True, samesite="Strict")
-        return response
-
-    async def page_handler(request: web.Request) -> web.StreamResponse:
-        if page is None:
-            return web.Response(
-                text=modules_placeholder(), content_type="text/html", headers={"Cache-Control": "no-store"}
-            )
-        return web.FileResponse(page, headers={"Cache-Control": "no-store"})
-
-    async def json_handler(request: web.Request) -> web.Response:
-        return web.json_response(text=body, headers={"Cache-Control": "no-store"})
-
-    app = web.Application(middlewares=[guard])
-    app.router.add_get("/", page_handler)
-    app.router.add_get("/modules", page_handler)
-    app.router.add_get("/modules.json", json_handler)
-    return app
+def modules_site_parser(sub: str) -> argparse.ArgumentParser:
+    """The parser of `mindform modules serve` / `mindform modules export` (dispatched before the main parser,
+    which keeps `mindform modules [<mind>...]` as it is)."""
+    p = argparse.ArgumentParser(
+        prog=f"mindform modules {sub}",
+        description="the module site: the composition report of the minds under var/minds, live"
+        if sub == "serve"
+        else "a static site of the composition report: index.html, m/<mind>.html, report.json",
+    )
+    p.add_argument("names", nargs="*", help="minds (default: every mind under the minds directory)")
+    p.add_argument("--minds", metavar="DIR", help="the minds directory (default: var/minds)")
+    p.add_argument("--modules", metavar="DIR", help="the packages directory (default: var/modules, MINDFORM_MODULES)")
+    p.add_argument("--no-world", action="store_true", help="the composition of `mindform run` (no Xirang)")
+    p.add_argument("--profile", help="llm profile (test, dev, demo, accept): picks the backend members")
+    if sub == "serve":
+        p.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1: no token)")
+        p.add_argument("--port", type=int, default=8780, help="port (default 8780; 0: a free one)")
+        p.add_argument(
+            "--house", metavar="URL", help="a running house (http://127.0.0.1:8770[?token=...]): its minds live"
+        )
+        p.add_argument(
+            "--allow-host", action="append", metavar="NAME", help="a proxy host name the site is reached through"
+        )
+        p.add_argument("--tailscale", action="store_true", help="allow this machine's tailnet name (`tailscale serve`)")
+        p.add_argument("--open", action="store_true", help="open the browser")
+    else:
+        p.add_argument("--out", required=True, metavar="DIR", help="the directory to write")
+    return p
 
 
-def serve_modules(data: dict, host: str = "127.0.0.1", port: int = 0) -> int:
-    """Serve a report read-only on localhost behind a one-off token (`modules_app`), until Ctrl-C."""
-    from aiohttp import web
+def cmd_modules_site(sub: str, argv: list[str]) -> int:
+    from mindform.guard import LOOPBACK, Guard
+    from mindform.modsite import HomeSource, HouseSource, Site, export, run
+    from mindform.paths import minds_dir, modules_dir
 
-    token = secrets.token_urlsafe(18)
-
-    async def main() -> None:
-        runner = web.AppRunner(modules_app(data, token))
-        await runner.setup()
-        site = web.TCPSite(runner, host, port)
-        await site.start()
-        bound = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
-        print(f"the module tool is at http://{host}:{bound}/modules?token={token}  (Ctrl-C to stop)", flush=True)
+    a = modules_site_parser(sub).parse_args(argv)
+    source = HomeSource(
+        Path(a.minds) if a.minds else minds_dir(),
+        Path(a.modules) if a.modules else modules_dir(),
+        names=a.names,
+        profile=a.profile,
+        world=not a.no_world,
+    )
+    for name in a.names:
+        if not MindHome(source.minds / name).exists():
+            print(f"no mind named {name!r} under {source.minds}; run `mindform birth {name}` first", file=sys.stderr)
+            return 1
+    if sub == "export":
+        if not source.names():
+            print(f"no minds under {source.minds}; run `mindform birth <name>` first", file=sys.stderr)
+            return 1
+        source.refresh()
+        if source.error:
+            print(f"error: {source.error}", file=sys.stderr)
+            return 1
         try:
-            await asyncio.Event().wait()
-        finally:
-            await runner.cleanup()
-
-    run_graceful(main)
+            written = export(Site(source).report(), Path(a.out), a.names)
+        except (FileNotFoundError, KeyError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(f"wrote {len(written)} files under {a.out}: {', '.join(p.name for p in written)}")
+        return 0
+    _setup_logging(None, False)
+    allowed = [h.strip().lower().rstrip(".") for h in (a.allow_host or []) if h.strip()]
+    if a.tailscale:
+        name = tailnet_name()
+        if name is None:
+            print("--tailscale: could not read this machine's tailnet name (`tailscale status`)", file=sys.stderr)
+            return 1
+        allowed.append(name)
+    token = None if a.host in LOOPBACK and not allowed else secrets.token_urlsafe(18)
+    guard = Guard(a.host, tuple(allowed), token, where="the module site", printed_by="`mindform modules serve`")
+    site = Site(source, HouseSource(a.house) if a.house else None)
+    run_graceful(lambda: run(site, a.host, a.port, guard=guard, open_browser=a.open))
     return 0
 
 
@@ -547,6 +565,9 @@ def cmd_episodes(a: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args[:1] == ["modules"] and args[1:2] and args[1] in ("serve", "export"):
+        return cmd_modules_site(args[1], args[2:])
     p = argparse.ArgumentParser(prog="mindform")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -610,12 +631,17 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--version", type=int, help="a stored version (default: the current one; 0: the initial)")
     d.set_defaults(fn=cmd_design)
 
-    m = sub.add_parser("modules", help="the composition report of minds: instances, bindings, functors, definitions")
+    m = sub.add_parser(
+        "modules",
+        help="the composition report of minds: instances, bindings, functors, definitions",
+        epilog="also: `mindform modules serve [--host] [--port] [--house URL] [--open]` (the module site, live) and "
+        "`mindform modules export --out DIR [<mind>...]` (a static site); `--help` on each",
+    )
     m.add_argument("names", nargs="*", help="minds (default: every mind under var/minds)")
     m.add_argument(
         "--json", action="store_true", help="the deterministic JSON report (schema 2, also at /modules.json)"
     )
-    m.add_argument("--open", action="store_true", help="serve the module tool on localhost (random port, token)")
+    m.add_argument("--open", action="store_true", help="serve the module site on a free loopback port and open it")
     m.add_argument("--no-world", action="store_true", help="the composition of `mindform run` (no Xirang)")
     m.add_argument("--profile", help="llm profile (test, dev, demo, accept): picks the backend members")
     m.set_defaults(fn=cmd_modules)
