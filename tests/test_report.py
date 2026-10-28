@@ -11,11 +11,11 @@ import aiohttp
 import pytest
 import tomli_w
 
-from mindform.assembly import BUILTINS, build_mind
 from mindform.cli import main
 from mindform.config import MindConfig
 from mindform.definition.store import INITIAL, INITIAL_REASON
 from mindform.env.base import Env
+from mindform.house_catalog import BUILTINS, build_mind
 from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Interface, Module, Requirement
 from mindform.report import (

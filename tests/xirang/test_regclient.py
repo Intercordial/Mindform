@@ -11,8 +11,8 @@ import random
 import pytest
 from aiohttp import web
 
+from mindform import canon
 from mindform.clock import ManualClock
-from mindform.xirang import canon
 from mindform.xirang.node import RegistryNode
 from mindform.xirang.records import Rejected, make, sign_record
 from mindform.xirang.regclient import RegistryClient, RegistryError

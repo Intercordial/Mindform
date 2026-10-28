@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 import quickjs
 
-from mindform import schema_check
-from mindform.xirang import canon, seed, vocab
+from mindform import canon, schema_check
+from mindform.xirang import seed, vocab
+from tests.xirang.fixtures import PLOTS
 
 HANDLERS = ("onUse", "onMessage", "onTimer", "onPresence")
 PRELUDE = """
@@ -249,7 +250,7 @@ def m6_pick(events: list[dict], bucket: str, objects: dict, r: float) -> str | N
 @pytest.mark.spec("W-9")
 def test_ambient_reproduces_m6_selection(area):
     N = 120  # evenly spaced values of ctx.random()
-    house = seed.load_template("house")
+    house = seed.load_template("house", PLOTS)
     by_id = {e["id"]: e for e in house["elements"]}
     ambient = by_id[f"ambient_{area}"]
     lantern = by_id["lanterns"]

@@ -31,9 +31,9 @@ from mindform.definition.interface import Definition, DesignReport, Situation, T
 from mindform.definition.runtime import Checked, DesignSpace
 from mindform.definition.store import INITIAL, DefinitionStore
 from mindform.definition.syntax import DefinitionError
-from mindform.env.base import Env
+from mindform.env.base import Env, Tier
 from mindform.env.compose import Composite
-from mindform.llm.base import LLMParams, Tier
+from mindform.llm.base import LLMParams
 from mindform.ontology import ORGANIZER_PATH
 from mindform.organizer import Organizer, PolicyError, WakeInput, parse_policy
 from mindform.paths import assets_dir

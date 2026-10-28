@@ -43,7 +43,7 @@ from typing import Any
 
 import httpx
 
-from mindform.journal import register_secret
+from mindform.env.base import Tier
 from mindform.llm import pricing
 from mindform.llm.base import (
     LLM,
@@ -53,7 +53,6 @@ from mindform.llm.base import (
     LLMRequest,
     LLMResponse,
     Segment,
-    Tier,
     ToolCall,
     ToolResultsTurn,
     Usage,
@@ -62,6 +61,7 @@ from mindform.llm.base import (
 )
 from mindform.llm.pricing import price_for
 from mindform.module import Module
+from mindform.redact import register_secret
 
 log = logging.getLogger("mindform.llm.deepseek")
 

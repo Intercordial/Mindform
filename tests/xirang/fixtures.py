@@ -29,15 +29,16 @@ from typing import Any
 
 from nacl.signing import SigningKey
 
+from mindform import canon
+from mindform.canon import ScopedSigner
 from mindform.clock import Clock, ManualClock
 from mindform.env.base import EnvContext
 from mindform.env.identity import IdentityEnv
-from mindform.env.xirang import XirangEnv
-from mindform.identity import Signer
+from mindform.keys import Signer
 from mindform.perception import Perception, Trust
 from mindform.rx import Stream
-from mindform.xirang import canon, protocol, records, seed, vocab
-from mindform.xirang.canon import ScopedSigner
+from mindform.xirang import protocol, records, seed, vocab
+from mindform.xirang.env import XirangEnv
 from mindform.xirang.node import RegistryNode
 from mindform.xirang.plotclient import PlotClient, make_probe
 from mindform.xirang.plotserver import PlotServer
@@ -45,6 +46,8 @@ from mindform.xirang.regclient import RegistryClient
 from mindform.xirang.registry import Genesis, make_genesis
 from mindform.xirang.script import ScriptHost
 
+# the world instance's plot templates (the repository's world/plots/)
+PLOTS = next(p / "world" / "plots" for p in Path(__file__).resolve().parents if (p / "world" / "plots").is_dir())
 T0 = 1_800_000_000
 HOUSE, MEADOW = (0, 0), (1, 0)
 WORLD_PURPOSES = ("action", "session", "element", "kind", "asset", "cert")  # a mind's `xirang` capability
@@ -95,7 +98,7 @@ class Participant:
 def participant(name: str) -> Participant:
     """A deterministic key named `name`."""
     seed_ = hashlib.sha256(f"xirang-test/{name}".encode()).digest()
-    return Participant(name, Signer(SigningKey(seed_), {"*": "auto"}))
+    return Participant(name, Signer(SigningKey(seed_), {"xirang_land": "ask", "*": "auto"}))  # land asks [X-40]
 
 
 class Inbox:
@@ -276,7 +279,7 @@ async def xirang_world(
         await server.sync()
         if seeded:
             for plot, name in seed.TEMPLATES.items():
-                await server.seed(plot, seed.load_template(name), owner.holder)
+                await server.seed(plot, seed.load_template(name, PLOTS), owner.holder)
         for mind in w.minds.values():
             await w.certify(owner, mind)
         await w.settle()

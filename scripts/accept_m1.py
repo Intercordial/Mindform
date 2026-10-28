@@ -216,7 +216,7 @@ class Scenario:
         return ok
 
     async def unplugged(self) -> None:
-        from mindform.assembly import build_mind
+        from mindform.house_catalog import build_mind
 
         fe = QueueFrontend()
         if self.real:

@@ -39,6 +39,8 @@ from mindform.kernel import KERNEL_FUNCTOR
 from mindform.module import Module, reserved_kind
 from mindform.packages import (
     MANIFEST,
+    CheckResult,
+    Level,
     Manifest,
     PackageError,
     allowed_of,
@@ -47,6 +49,7 @@ from mindform.packages import (
     manifest_of,
     read_manifest,
     refused_capabilities,
+    render_check,
     signature_mismatch,
 )
 
@@ -79,40 +82,6 @@ class RecordingArgs(Args):
         if key not in self.touched:
             self.touched.append(key)
         return super().get(key, default)
-
-
-@dataclass
-class Level:
-    level: int
-    name: str
-    ok: bool | None  # None: not run
-    detail: str
-    notes: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"level": self.level, "name": self.name, "ok": self.ok, "detail": self.detail, "notes": list(self.notes)}
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> Level:
-        return cls(int(d["level"]), str(d["name"]), d["ok"], str(d["detail"]), [str(n) for n in d.get("notes", [])])
-
-
-@dataclass
-class CheckResult:
-    target: str
-    id: str | None
-    levels: list[Level]
-
-    @property
-    def ok(self) -> bool:
-        return all(lv.ok is not False for lv in self.levels)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"target": self.target, "id": self.id, "ok": self.ok, "levels": [lv.to_dict() for lv in self.levels]}
-
-    @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> CheckResult:
-        return cls(str(d["target"]), d.get("id"), [Level.from_dict(lv) for lv in d["levels"]])
 
 
 def check_package(
@@ -394,16 +363,6 @@ def _cls_name(t: type) -> str:
     return f"{t.__module__}.{t.__qualname__}"
 
 
-def render_check(result: CheckResult) -> str:
-    lines = [f"{result.id or result.target}: {'ok' if result.ok else 'FAILED'}"]
-    for lv in result.levels:
-        mark = "ok  " if lv.ok else "skip" if lv.ok is None else "FAIL"
-        lines.append(f"  {lv.level} {lv.name:<12} {mark}  {lv.detail}")
-        for n in lv.notes:
-            lines.append(f"      - {n}")
-    return "\n".join(lines) + "\n"
-
-
 # ---- the check in its own interpreter ------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
     """`python -m mindform.modcheck <package dir> [--json] [--tests] [--allow CAP]... [--modules DIR] [--replacing
@@ -418,10 +377,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--modules", metavar="DIR")
     ap.add_argument("--replacing", metavar="DIR")
     a = ap.parse_args(argv)
-    from mindform.assembly import BUILTINS
+    from mindform.house_catalog import BUILTINS
     from mindform.packages import registered_ids
+    from mindform.paths import modules_dir
 
-    modules = Path(a.modules) if a.modules else None
+    modules = Path(a.modules) if a.modules else modules_dir()
     registered = registered_ids(modules, skip=[Path(a.replacing)] if a.replacing else (), builtins=BUILTINS.ids())
     result = check_package(
         Path(a.target), catalog=Catalog(BUILTINS.functors()), tests=a.tests, allow=tuple(a.allow or []),

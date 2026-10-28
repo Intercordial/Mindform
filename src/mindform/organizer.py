@@ -19,15 +19,16 @@ from pathlib import Path
 from typing import Any
 
 from mindform.clock import Clock
-from mindform.env.base import NAME_RE, WIRE_SEP, allowed_in
+from mindform.env.base import NAME_RE, WIRE_SEP, Tier, allowed_in
 from mindform.env.compose import EMPTY, Composite
 from mindform.history import History
-from mindform.journal import Journal, redact
-from mindform.llm.base import EffortTurn, LLMParams, Segment, Tier, ToolSpec, Turn, UserTurn, ordered
+from mindform.journal import Journal
+from mindform.llm.base import EffortTurn, LLMParams, Segment, ToolSpec, Turn, UserTurn, ordered
 from mindform.module import Interface, Module, Requirement
 from mindform.ontology import ORGANIZER_PATH, Ontology
 from mindform.paths import assets_dir
-from mindform.perception import Modality, Perception
+from mindform.perception import QUOTE_CLOSE, QUOTE_OPEN, Modality, Perception, one_line, quoted
+from mindform.redact import redact
 from mindform.session import Session, SessionPolicy, reorganize_reason, segment_digest
 
 log = logging.getLogger("mindform.organizer")
@@ -569,23 +570,6 @@ def session_delta(
 
 def diary_path(day: datetime) -> str:
     return f"memory/episodic/{day:%Y}/{day:%m}/{day:%Y-%m-%d}.md"
-
-
-TRUSTED = ("owner", "system")
-QUOTE_OPEN, QUOTE_CLOSE = "«", "»"
-_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-
-
-def one_line(text: str, limit: int) -> str:
-    """Collapse text to a single line (newlines shown as ⏎), drop control characters and quote marks, cap length."""
-    text = _CTRL.sub(" ", str(text)).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ⏎ ")
-    text = text.replace(QUOTE_OPEN, "‹").replace(QUOTE_CLOSE, "›")
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def quoted(text: str, trust: str, limit_trusted: int = 8000, limit_other: int = 2000) -> str:
-    """Render perception text as quoted single-line data, so it can never pose as another perception line."""
-    return QUOTE_OPEN + one_line(text, limit_trusted if trust in TRUSTED else limit_other) + QUOTE_CLOSE
 
 
 def render_perception(p: Perception, clock: Clock) -> str:

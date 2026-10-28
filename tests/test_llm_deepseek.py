@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
+from mindform.env.base import Tier
 from mindform.llm.base import (
     AssistantTurn,
     EffortTurn,
@@ -11,7 +12,6 @@ from mindform.llm.base import (
     LLMParams,
     LLMRequest,
     Segment,
-    Tier,
     ToolCall,
     ToolResult,
     ToolResultsTurn,

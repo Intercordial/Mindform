@@ -34,7 +34,7 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from mindform.identity import b64, fingerprint, unb64, verify
+from mindform.keys import b64, fingerprint, unb64, verify
 
 log = logging.getLogger("mindform.relay")
 

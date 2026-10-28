@@ -26,13 +26,15 @@ import tempfile
 import time
 from pathlib import Path
 
-from mindform.assembly import build_mind, make_backend
+from mindform.assembly import make_backend
 from mindform.budget import Ledger
 from mindform.clock import Clock, ScaledClock
 from mindform.config import MindConfig
+from mindform.env.base import Tier
 from mindform.env.user import QueueFrontend
+from mindform.house_catalog import build_mind
 from mindform.journal import Journal
-from mindform.llm.base import LLMRequest, Tier
+from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import MindHome, birth
 from mindform.paths import REPO_ROOT, runs_dir

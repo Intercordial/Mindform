@@ -3,19 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
+from mindform.env.base import TIER_ORDER, Tier
 from mindform.module import Interface
-
-
-class Tier(StrEnum):
-    STABLE = "stable"
-    SEMI = "semi"
-    DYNAMIC = "dynamic"
-
-
-TIER_ORDER = {Tier.STABLE: 0, Tier.SEMI: 1, Tier.DYNAMIC: 2}
 
 
 @dataclass(frozen=True)

@@ -23,14 +23,14 @@ from mindform.env.context import NEEDS_CONTEXT
 from mindform.env.design import DesignEnv
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import SocialEnv
-from mindform.env.xirang import XirangEnv
 from mindform.harness import Harness
-from mindform.identity import Signer
 from mindform.kernel import KERNEL_EVENTS, KERNEL_SERVICES, KernelEvents, KernelServices
+from mindform.keys import Signer
 from mindform.module import Module, Signature
 from mindform.module import Requirement as Req
 from mindform.perception import Perception, StreamSpec, Trust
 from mindform.report import report_mind, to_json
+from mindform.xirang.env import XirangEnv
 from tests.conftest import stub_envs
 from tests.test_kernel import StubKernel, make, set_envs
 
@@ -236,8 +236,9 @@ async def test_a_built_mind_is_one_composition_of_kernel_members_and_environment
 @pytest.mark.spec("S-5")
 def test_environments_reach_the_mind_only_through_context_and_bindings():
     envs: list[type[Env]] = []
-    for info in pkgutil.iter_modules(env_pkg.__path__):
-        mod = importlib.import_module(f"{env_pkg.__name__}.{info.name}")
+    modules = [importlib.import_module(f"{env_pkg.__name__}.{i.name}") for i in pkgutil.iter_modules(env_pkg.__path__)]
+    modules.append(importlib.import_module(XirangEnv.__module__))  # the mind's side of Xirang lives with Xirang
+    for mod in modules:
         for _, cls in inspect.getmembers(mod, inspect.isclass):
             if issubclass(cls, Env) and cls is not Env and cls.__module__ == mod.__name__:
                 envs.append(cls)
@@ -249,8 +250,8 @@ def test_environments_reach_the_mind_only_through_context_and_bindings():
     importer = re.compile(
         r"^\s*(from\s+mindform\.mind\b|import\s+mindform\.mind\b|from\s+mindform\s+import\s+.*\bmind\b)", re.M
     )
-    for path in Path(env_pkg.__path__[0]).glob("*.py"):
-        assert not importer.search(path.read_text(encoding="utf-8")), f"{path.name} imports mindform.mind"
+    for mod in modules:
+        assert not importer.search(Path(mod.__file__).read_text(encoding="utf-8")), f"{mod.__name__} imports the mind"
     # the Xirang body takes its key from its `identity` binding and mirrors the mind's activity through its optional
     # `kernel.events` binding, nothing else (identity is optional in its type only: composed, it is required)
     events = Requirement("kernel.events", 1, optional=True)
@@ -259,7 +260,7 @@ def test_environments_reach_the_mind_only_through_context_and_bindings():
                      owner_name="Yingte")  # fmt: skip
     with pytest.raises(CompositionError, match="requires identity"):
         Composite([body])
-    identity = IdentityEnv(Signer(SigningKey(bytes(32)), {"*": "auto"}), "sora")
+    identity = IdentityEnv(Signer(SigningKey(bytes(32)), {"xirang_land": "ask", "*": "auto"}), "sora")
     alone = Composite([body, identity])  # a body without a mind
     assert alone.bindings == {("xirang", "identity"): identity, ("xirang", "kernel.events"): None}
     kernel = StubKernel()

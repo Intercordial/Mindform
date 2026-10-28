@@ -21,6 +21,7 @@ import sys
 import time
 
 from mindform.budget import Ledger
+from mindform.env.base import Tier
 from mindform.journal import Journal
 from mindform.llm.anthropic import AnthropicBackend
 from mindform.llm.base import (
@@ -30,7 +31,6 @@ from mindform.llm.base import (
     LLMRequest,
     LLMResponse,
     Segment,
-    Tier,
     ToolResult,
     ToolResultsTurn,
     ToolSpec,

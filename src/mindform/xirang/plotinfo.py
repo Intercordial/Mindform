@@ -23,10 +23,10 @@ from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from mindform import schema_check
-from mindform.xirang import assets, canon, geometry
+from mindform import canon, schema_check
+from mindform.canon import CanonError, ScopedSigner
+from mindform.xirang import assets, geometry
 from mindform.xirang.assets import AssetError, check_manifest, package_id, total_bytes
-from mindform.xirang.canon import CanonError, ScopedSigner
 from mindform.xirang.geometry import PLOT_EDGE, SIDES, in_column, in_rect, is_plot
 from mindform.xirang.registry import DEFAULT_PARAMS as GENESIS_PARAMS
 from mindform.xirang.vocab import (

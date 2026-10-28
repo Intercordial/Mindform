@@ -19,13 +19,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from mindform.env.base import Tier
 from mindform.llm.base import (
     LLM,
     AssistantTurn,
     EffortTurn,
     LLMRequest,
     LLMResponse,
-    Tier,
     ToolCall,
     ToolResultsTurn,
     Usage,

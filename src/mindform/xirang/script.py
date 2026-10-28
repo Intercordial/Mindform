@@ -28,8 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mindform import schema_check
-from mindform.xirang import canon
+from mindform import canon, schema_check
 from mindform.xirang.geometry import Plot
 from mindform.xirang.registry import DEFAULT_PARAMS as GENESIS_PARAMS
 from mindform.xirang.vocab import script_hash  # (one definition: what the denylist's `scripts` lists)

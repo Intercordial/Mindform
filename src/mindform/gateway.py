@@ -68,19 +68,19 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from mindform import music
-from mindform.attention import BARGE_IN_SLACK_S, ENGAGEMENT_WINDOW_S, Attention, called
 from mindform.clock import Clock
 from mindform.guard import LOOPBACK, Guard, not_framed
-from mindform.identity import fingerprint
+from mindform.keys import fingerprint
 from mindform.paths import REPO_ROOT
 from mindform.presence import strongest_hint
 from mindform.rx import Coalescer
-from mindform.speech import TONES, AzureSpeech, mp3_duration_ms, voice_params
-from mindform.xirang import plotinfo, protocol, records, vocab
+from mindform.speech import AzureSpeech, mp3_duration_ms, voice_params
+from mindform.xirang import music, plotinfo, protocol, records, vocab
 from mindform.xirang.assets import package_id
+from mindform.xirang.attention import BARGE_IN_SLACK_S, ENGAGEMENT_WINDOW_S, Attention, called
 from mindform.xirang.geometry import Plot, as_plot, is_plot, plot_key
 from mindform.xirang.plotclient import PlotClient, PlotError, PlotRefused, PublicResolver
+from mindform.xirang.protocol import TONES
 from mindform.xirang.regclient import RegistryClient, RegistryError
 from mindform.xirang.sky import daylight_at
 from mindform.xirang.vocab import Denied, KindResolver

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Module, Requirement, schema
 from mindform.env.compose import CompositionError
-from mindform.identity import SignatureDenied, SignerHandle, b64, mind_initiated
+from mindform.keys import SignatureDenied, SignerHandle, b64, mind_initiated
 from mindform.perception import StreamSpec, Trust, new_id
 from mindform.relay import MAX_FRAME, RelayClient, hello_message
 

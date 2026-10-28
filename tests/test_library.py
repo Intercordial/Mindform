@@ -3,11 +3,11 @@ import re
 
 import pytest
 
-from mindform import music
 from mindform.clock import Clock
 from mindform.env.base import EnvContext
 from mindform.env.library import MAX_RESULT, PAGE_SIZE, LibraryEnv, split_parts
 from mindform.paths import REPO_ROOT
+from mindform.xirang import music
 
 LIBRARY = REPO_ROOT / "library"
 FIELDS = {"id", "title", "author", "era", "shelf", "lang", "source", "license", "path", "parts"}

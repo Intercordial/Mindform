@@ -5,6 +5,7 @@ import anthropic
 import httpx2
 import pytest
 
+from mindform.env.base import Tier
 from mindform.llm.anthropic import (
     DISPLAY_UPDATES_BETA,
     EFFORT_BETA,
@@ -21,7 +22,6 @@ from mindform.llm.base import (
     LLMParams,
     LLMRequest,
     Segment,
-    Tier,
     ToolCall,
     ToolResult,
     ToolResultsTurn,

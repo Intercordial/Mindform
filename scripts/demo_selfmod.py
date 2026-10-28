@@ -21,11 +21,12 @@ import time
 import tomllib
 from pathlib import Path
 
-from mindform.assembly import build_mind, make_backend
+from mindform.assembly import make_backend
 from mindform.budget import Ledger
 from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.user import QueueFrontend
+from mindform.house_catalog import build_mind
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply

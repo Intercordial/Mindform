@@ -87,18 +87,19 @@ from mindform.paths import REPO_ROOT, runs_dir
 
 sys.path.insert(0, str(REPO_ROOT))  # the deployment helpers of the Xirang tests (tests/xirang/fixtures.py)
 
+from mindform import canon
 from mindform.assembly import make_backend  # noqa: E402
 from mindform.budget import Ledger  # noqa: E402
 from mindform.clock import Clock, ManualClock  # noqa: E402
 from mindform.config import MindConfig  # noqa: E402
 from mindform.house import House  # noqa: E402
-from mindform.identity import fingerprint  # noqa: E402
 from mindform.journal import Journal  # noqa: E402
+from mindform.keys import fingerprint
 from mindform.llm.base import AssistantTurn, LLMRequest, ToolResultsTurn  # noqa: E402
 from mindform.llm.fake import FakeBackend, FakeReply  # noqa: E402
 from mindform.ontology import MindHome, birth  # noqa: E402
 from mindform.perception import Trust  # noqa: E402
-from mindform.xirang import assets, canon, plotinfo, records, seed, vocab  # noqa: E402
+from mindform.xirang import assets, plotinfo, records, seed, vocab
 from mindform.xirang.node import RegistryNode  # noqa: E402
 from mindform.xirang.plotclient import PlotClient, PlotError, PlotRefused, probe  # noqa: E402
 from mindform.xirang.plotserver import PlotServer  # noqa: E402

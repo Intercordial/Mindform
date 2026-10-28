@@ -12,7 +12,8 @@ from mindform.env.compose import Composite
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import MAX_INFLIGHT, MAX_TEXT_CHARS, PENDING_PAGE, Contact, PlainCodec, SocialEnv
 from mindform.house import House
-from mindform.identity import Signer, b64, unb64
+from mindform.identity import DEFAULT_POLICY
+from mindform.keys import Signer, b64, unb64
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import birth
 from mindform.perception import Trust
@@ -143,7 +144,7 @@ async def test_unverified_senders_are_at_most_strangers(relay, tmp_path):
     await eve.stop()
     await yui.stop()
     # a plain codec cannot be smuggled in next to an identity
-    ident = IdentityEnv(Signer(SigningKey.generate()), "yui")
+    ident = IdentityEnv(Signer(SigningKey.generate(), DEFAULT_POLICY), "yui")
     with pytest.raises(ValueError, match="plain"):
         Composite([SocialEnv("yui", relay.url, {}, codec=PlainCodec()), ident])
 
@@ -215,7 +216,7 @@ async def test_two_minds_converse_through_the_relay(tmp_path, journal, ledger):
 # ---- relay: authentication -------------------------------------------------------------------
 @pytest.mark.spec("I-14")
 async def test_relay_binds_names_to_keys_on_first_use(relay, tmp_path):
-    sora, eve = Signer(SigningKey.generate()), Signer(SigningKey.generate())
+    sora, eve = Signer(SigningKey.generate(), DEFAULT_POLICY), Signer(SigningKey.generate(), DEFAULT_POLICY)
     first = RelayClient(relay.url, "sora", lambda e: None, authenticate=login(sora, "sora"))
     await first.start()
     await asyncio.wait_for(first.connected.wait(), 5)
@@ -265,7 +266,7 @@ async def test_one_name_per_connection_and_one_winner_per_name(relay):
             assert "already" in msg["error"]
             assert "x" in relay.clients and "y" not in relay.clients and "y" not in relay.registered
 
-        signers = [Signer(SigningKey.generate()) for _ in range(5)]
+        signers = [Signer(SigningKey.generate(), DEFAULT_POLICY) for _ in range(5)]
 
         async def claim(signer):
             ws = await session.ws_connect(relay.url)

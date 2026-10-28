@@ -44,13 +44,14 @@ from pathlib import Path
 
 import tomli_w
 
-from mindform.assembly import BUILTINS, build_mind, make_backend
+from mindform.assembly import make_backend
 from mindform.budget import Ledger
 from mindform.clock import Clock, ScaledClock
 from mindform.codec import META_TOOL
 from mindform.config import MindConfig
 from mindform.definition.syntax import DefinitionError
 from mindform.env.user import QueueFrontend
+from mindform.house_catalog import BUILTINS, build_mind
 from mindform.journal import Journal
 from mindform.llm.base import AssistantTurn, LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply

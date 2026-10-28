@@ -43,23 +43,25 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 import tomli_w
 
-from mindform.identity import fingerprint, unb64, valid_public_key
+from mindform import canon
+from mindform.canon import ScopedSigner
+from mindform.keys import fingerprint, unb64, valid_public_key
 from mindform.module import check_name
 from mindform.packages import (
     ALLOWED,
     CAPABILITIES,
     MANIFEST,
     SEMVER_RE,
+    CheckResult,
     Manifest,
     PackageError,
     manifest_from_dict,
     parse_manifest,
     read_manifest,
+    render_check,
     toml_form,
     write_allowed,
 )
-from mindform.xirang import canon
-from mindform.xirang.canon import ScopedSigner
 
 __all__ = [
     "INDEX_JSON",
@@ -97,6 +99,9 @@ PACKAGE_FIELDS = frozenset({"files", "module", "author", "sig"})
 FILE_FIELDS = frozenset({"path", "size", "sha256"})
 ENTRY_FIELDS = frozenset({"id", "version", "hash", "author", "size", "url"})
 INDEX_FIELDS = frozenset({"packages", "updated", "sig"})
+# the house's package checker, run as `python -m CHECKER <dir> --json ...` (it needs a mind to build, so it is
+# not part of the module system); its output is a `packages.CheckResult` as JSON
+CHECKER = "mindform.modcheck"
 
 
 class DistributionError(ValueError):
@@ -579,13 +584,11 @@ def read_manifest_bytes(data: bytes) -> Manifest:
 
 
 def _check(tmp: Path, modules: Path, dest: Path, allowed: tuple[str, ...]) -> Any:
-    """`module check` levels 1–4 of the extracted package, in a fresh interpreter (`python -m mindform.modcheck`):
+    """`module check` levels 1–4 of the extracted package, in a fresh interpreter (`python -m <CHECKER>`):
     this process may hold the code of the installation being replaced, and the check must import the new one. The
     id is checked against the manifests of the other packages under `modules` (the installation at `dest` left
     out: a reinstall is not shadowing); nothing else of them is imported. Returns the `CheckResult`."""
-    from mindform.modcheck import CheckResult, render_check
-
-    cmd = [sys.executable, "-m", "mindform.modcheck", str(tmp), "--json", "--modules", str(modules),
+    cmd = [sys.executable, "-m", CHECKER, str(tmp), "--json", "--modules", str(modules),
            "--replacing", str(dest)]  # fmt: skip
     for a in allowed:
         cmd += ["--allow", a]

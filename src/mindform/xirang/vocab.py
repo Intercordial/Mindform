@@ -28,15 +28,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mindform import schema_check
-from mindform.paths import REPO_ROOT
-from mindform.xirang import canon
-from mindform.xirang.canon import ScopedSigner
+from mindform import canon, schema_check
+from mindform.canon import ScopedSigner
 from mindform.xirang.geometry import is_plot
 from mindform.xirang.records import valid_hash, valid_key, valid_sig  # (one definition: the registry's)
 
 KindDef = dict[str, Any]
-STD_DIR = REPO_ROOT / "world" / "vocab" / "std"
+STD_DIR = Path(__file__).resolve().parent / "std"  # the standard vocabulary ships with Xirang
 
 # `\Z`, not `$`: `$` also matches before a final newline, so "sofa\n" would pass as an id
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")

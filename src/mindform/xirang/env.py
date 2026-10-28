@@ -44,30 +44,50 @@ import weakref
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
-from mindform import music
-from mindform.attention import INTERRUPTED_NOTE_S, called, interrupted_note
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Module, Requirement, schema
 from mindform.env.compose import CompositionError
-from mindform.identity import SignatureDenied, fingerprint, mind_initiated
-from mindform.organizer import QUOTE_CLOSE, QUOTE_OPEN, one_line, quoted
-from mindform.perception import StreamSpec, Trust
-from mindform.speech import TONES
-from mindform.xirang import plotinfo, protocol, records, sky, vocab
+from mindform.keys import SignatureDenied, fingerprint, mind_initiated
+from mindform.perception import QUOTE_CLOSE, QUOTE_OPEN, StreamSpec, Trust, one_line, quoted
+from mindform.xirang import music, plotinfo, protocol, records, sky, vocab
+from mindform.xirang.attention import INTERRUPTED_NOTE_S, called, interrupted_note
 from mindform.xirang.geometry import PLOT_EDGE, SIDES, Plot, as_plot, is_plot, parse_plot, plot_key, side_of
 from mindform.xirang.plotclient import PlotClient, PlotError, PlotRefused
+from mindform.xirang.protocol import TONES
 from mindform.xirang.records import Rejected
 from mindform.xirang.regclient import RegistryClient, RegistryError
 from mindform.xirang.vocab import Denied, KindResolver
 
 if TYPE_CHECKING:
-    from mindform.env.identity import KeyProvider, XirangSigners
+    from mindform.canon import ScopedSigner
     from mindform.rx import Stream
     from mindform.xirang.deps import Certify, GatewayHooks
     from mindform.xirang.plotserver import PlotServer
 
-log = logging.getLogger("mindform.env.xirang")
+log = logging.getLogger("xirang.env")
+
+
+class XirangSigners(Protocol):
+    """The key capabilities the identity provider hands this environment [X-40]: each bound to one caller and
+    scoped to purposes (the mind's `IdentityEnv.xirang_signers()` makes them)."""
+
+    @property
+    def world(self) -> ScopedSigner: ...  # caller "xirang" (auto): actions, sessions, definitions, cert consent
+    @property
+    def land(self) -> ScopedSigner: ...  # caller "xirang_land" (ask): registry records and grants
+    @property
+    def host(self) -> ScopedSigner: ...  # caller "xirang_host" (auto): snapshots of the mind's own plots
+
+
+class KeyProvider(Protocol):
+    """What this environment uses of the `identity@1` provider it requires (structurally checked by the
+    composition; the provider offers more)."""
+
+    @property
+    def public_key(self) -> str: ...
+    def xirang_signers(self) -> XirangSigners: ...
+
 
 STATUS_OF = {"thinking": "thinking", "idle": "idle", "paused": "sleeping"}  # mind status -> presence status
 # a line said without a tone takes it from the current facial expression

@@ -27,9 +27,9 @@ import aiohttp
 from aiohttp.abc import ResolveResult
 from aiohttp.resolver import ThreadedResolver
 
+from mindform.canon import ScopedSigner
 from mindform.clock import Clock
 from mindform.xirang import plotinfo, protocol, records
-from mindform.xirang.canon import ScopedSigner
 from mindform.xirang.geometry import Plot, as_plot, is_plot
 from mindform.xirang.node import ProbeFailed, ProbeFn
 from mindform.xirang.protocol import Nonces, make_action, sign_action, sign_session, verify_relayed

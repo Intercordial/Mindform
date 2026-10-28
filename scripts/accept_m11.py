@@ -58,13 +58,14 @@ import aiohttp
 import tomli_w
 from nacl.signing import SigningKey
 
-from mindform.assembly import BUILTINS, build_mind, catalog
 from mindform.budget import Ledger
+from mindform.canon import ScopedSigner
 from mindform.catalog import Catalog
 from mindform.codec import META_TOOL
 from mindform.env.remote import RemoteEnv
-from mindform.identity import Signer, fingerprint
+from mindform.house_catalog import BUILTINS, build_mind, catalog
 from mindform.journal import Journal
+from mindform.keys import Signer, fingerprint
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.modpkg import TRUSTED, DistributionError, install, publish, signer_of, trusted_keys
@@ -72,7 +73,6 @@ from mindform.ontology import MindHome, birth
 from mindform.packages import parse_manifest, write_allowed
 from mindform.paths import REPO_ROOT, runs_dir
 from mindform.perception import Perception, Trust
-from mindform.xirang.canon import ScopedSigner
 
 MIND = "sora"
 ENABLED = ["time", "user", "self", "design", "library"]  # + library_remote once check 3 has installed it

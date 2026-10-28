@@ -34,7 +34,7 @@ from typing import Any
 
 import aiohttp
 
-from mindform.assembly import build_mind, make_backend
+from mindform.assembly import make_backend
 from mindform.budget import Ledger
 from mindform.clock import Clock, ScaledClock
 from mindform.config import MindConfig
@@ -42,8 +42,9 @@ from mindform.env.base import Env
 from mindform.env.context import NEEDS_CONTEXT, ask_reorganize
 from mindform.env.user import QueueFrontend
 from mindform.house import House
-from mindform.identity import fingerprint
+from mindform.house_catalog import build_mind
 from mindform.journal import Journal
+from mindform.keys import fingerprint
 from mindform.llm.base import LLMRequest, UserTurn
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import birth

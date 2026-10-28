@@ -31,8 +31,9 @@ from mindform.config import MindConfig
 from mindform.env.social import Contact
 from mindform.env.user import QueueFrontend
 from mindform.house import House
-from mindform.identity import KEY_FILE, SealedCodec, Signer, b64, canonical, unb64
+from mindform.identity import SealedCodec, canonical
 from mindform.journal import Journal
+from mindform.keys import KEY_FILE, Signer, b64, unb64
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import birth

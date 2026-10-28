@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from mindform.xirang import canon, scriptworker
+from mindform import canon
 from mindform.xirang import script as script_mod
+from mindform.xirang import scriptworker
 from mindform.xirang.script import MAX_CALLS, ScriptHost, Trigger, TxContext, TxResult
 
 ROOT = Path(__file__).resolve().parents[2]

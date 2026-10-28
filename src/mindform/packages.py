@@ -593,19 +593,17 @@ def load_packages(
 
 
 def registered_ids(
-    modules: Path | None = None, *, entry_points: bool = True, skip: Iterable[Path] = (), builtins: Iterable[str] = ()
+    modules: Path, *, entry_points: bool = True, skip: Iterable[Path] = (), builtins: Iterable[str] = ()
 ) -> dict[str, str]:
     """id -> origin of what a house catalog would register, from the manifests alone: the `builtins` given, the
     entry points and the packages under `modules` (default `var/modules`); nothing of a package is imported (an
     entry point's own module is loaded to read its `PACKAGE_DIR`). The directories in `skip` (an installation
     being replaced) are left out. A package whose manifest does not read is not listed; one the policy would
     refuse still is: its id is taken."""
-    from mindform.paths import modules_dir
-
     out = {i: "builtin" for i in builtins}
     skipped = {Path(p).resolve() for p in skip}
     sources: list[Any] = list(module_entry_points()) if entry_points else []
-    sources.extend(package_dirs(modules if modules is not None else modules_dir()))
+    sources.extend(package_dirs(modules))
     for source in sources:
         try:
             package, origin = resolve_source(source)
@@ -643,3 +641,48 @@ def manifest_of(f: Functor) -> Manifest:
         provides=tuple(Interface(i.name, i.version) for i in provides),
         requires=tuple(requires),
     )
+
+
+# ---- the result of `module check` (run by the house's checker, `python -m mindform.modcheck`) -----------
+@dataclass
+class Level:
+    level: int
+    name: str
+    ok: bool | None  # None: not run
+    detail: str
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"level": self.level, "name": self.name, "ok": self.ok, "detail": self.detail, "notes": list(self.notes)}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Level:
+        return cls(int(d["level"]), str(d["name"]), d["ok"], str(d["detail"]), [str(n) for n in d.get("notes", [])])
+
+
+@dataclass
+class CheckResult:
+    target: str
+    id: str | None
+    levels: list[Level]
+
+    @property
+    def ok(self) -> bool:
+        return all(lv.ok is not False for lv in self.levels)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"target": self.target, "id": self.id, "ok": self.ok, "levels": [lv.to_dict() for lv in self.levels]}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> CheckResult:
+        return cls(str(d["target"]), d.get("id"), [Level.from_dict(lv) for lv in d["levels"]])
+
+
+def render_check(result: CheckResult) -> str:
+    lines = [f"{result.id or result.target}: {'ok' if result.ok else 'FAILED'}"]
+    for lv in result.levels:
+        mark = "ok  " if lv.ok else "skip" if lv.ok is None else "FAIL"
+        lines.append(f"  {lv.level} {lv.name:<12} {mark}  {lv.detail}")
+        for n in lv.notes:
+            lines.append(f"      - {n}")
+    return "\n".join(lines) + "\n"

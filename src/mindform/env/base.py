@@ -15,9 +15,9 @@ import dataclasses
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
-from mindform.llm.base import TIER_ORDER, Tier
 from mindform.module import (
     NAME_RE,
     WIRE_SEP,
@@ -54,6 +54,16 @@ __all__ = [
     "schema",
     "to_wire",
 ]
+
+
+# where a piece of context goes: stable first (cached longest), dynamic last
+class Tier(StrEnum):
+    STABLE = "stable"
+    SEMI = "semi"
+    DYNAMIC = "dynamic"
+
+
+TIER_ORDER = {Tier.STABLE: 0, Tier.SEMI: 1, Tier.DYNAMIC: 2}
 
 
 def to_wire(qualified: str) -> str:

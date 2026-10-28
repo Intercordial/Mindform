@@ -1,45 +1,43 @@
-"""Identity: a private key that never leaves the mind's inside, and the codec built on it.
+"""Identity: a mind's key (a `keys.Signer` generated at birth into its keystore, outside the ontology), the
+policy its callers get by default, and the codec built on it.
 
-`Signer` holds an Ed25519 signing key generated at birth (stored in the mind's
-keystore, outside the ontology). It only hands out capability handles
-(`Signer.handle(caller)`), each bound to one caller: a handle offers the public
-key, signing and authenticated encryption/decryption (X25519 derived from the
-same key). A per-caller policy decides whether a use is automatic or only
-happens after the mind approves it.
+The key holder itself (`Signer`, caller-bound handles, `mind_initiated`) is the kit's `keys.py`; here are what
+a mind adds: `DEFAULT_POLICY` (merged under the operator's entries when the identity environment is built), the
+keystore/record checks of birth, replay protection and the sealed message codec.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import logging
 import math
 import os
-import stat
 import time
 import tomllib
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nacl.encoding import RawEncoder
-from nacl.exceptions import BadSignatureError, CryptoError
-from nacl.public import Box, PublicKey
-from nacl.signing import SigningKey, VerifyKey
+from nacl.exceptions import CryptoError
 
-from mindform.journal import register_secret
+from mindform.keys import (
+    KEY_FILE,
+    SignatureDenied,
+    Signer,
+    SignerHandle,
+    b64,
+    fingerprint,
+    unb64,
+    valid_public_key,
+    verify,
+)
 from mindform.perception import new_id
 
 log = logging.getLogger("mindform.identity")
 
-KEY_FILE = "identity.key"
 MAX_AGE_S = 24 * 3600
 MAX_SKEW_S = 300
-SELF = "self"  # the mind itself (its own identity actions): always automatic
 # operator entries override these; xirang_land (registry records, grants) asks unless the mind initiated it [X-40]
 DEFAULT_POLICY = {
     "social": "auto",
@@ -56,180 +54,8 @@ REPLAY_PER_STRANGER = 50  # ... per stranger key
 REPLAY_STRANGERS = 128  # stranger keys remembered (the least recently seen is forgotten first)
 
 
-def b64(data: bytes) -> str:
-    return base64.b64encode(data).decode("ascii")
-
-
-def unb64(text: str) -> bytes:
-    return base64.b64decode(text.encode("ascii"), validate=True)
-
-
-def fingerprint(public_key_b64: str) -> str:
-    return hashlib.sha256(unb64(public_key_b64)).hexdigest()[:16]
-
-
-def valid_public_key(public_key_b64: Any) -> bool:
-    try:
-        VerifyKey(unb64(public_key_b64))
-        return True
-    except (ValueError, TypeError, AttributeError):
-        return False
-
-
-class SignatureDenied(Exception):
-    pass
-
-
 class IdentityError(RuntimeError):
     """The keystore and the identity record of a mind do not fit together."""
-
-
-# (caller, purpose, data, counterpart public key or None) -> approved?
-Approver = Callable[[str, str, bytes, str | None], Awaitable[bool]]
-
-_MIND_INITIATED: ContextVar[bool] = ContextVar("mindform_mind_initiated", default=False)
-
-
-@contextmanager
-def mind_initiated() -> Iterator[None]:
-    """Marks key uses that result from the mind's own action (its decision): `ask` does not apply to them."""
-    token = _MIND_INITIATED.set(True)
-    try:
-        yield
-    finally:
-        _MIND_INITIATED.reset(token)
-
-
-class Signer:
-    """The only holder of a mind's private key. Hands out caller-bound handles, never the key."""
-
-    def __init__(self, signing_key: SigningKey, policy: dict[str, str] | None = None) -> None:
-        self.__sk = signing_key
-        self.__box_sk = signing_key.to_curve25519_private_key()
-        self.public_key = b64(signing_key.verify_key.encode())
-        self.policy = {**DEFAULT_POLICY, **(policy or {})}
-        self.approver: Approver | None = None
-        for secret in (signing_key.encode(), bytes(self.__box_sk)):
-            register_secret(b64(secret))
-            register_secret(secret.hex())
-
-    def __repr__(self) -> str:
-        return f"Signer(public_key={self.public_key!r})"
-
-    __str__ = __repr__
-
-    def __getstate__(self) -> None:  # never picklable
-        raise TypeError("Signer cannot be serialized")
-
-    # ---- keystore ------------------------------------------------------------------
-    @classmethod
-    def generate(cls, keystore: Path) -> Signer:
-        keystore.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = keystore / KEY_FILE
-        if path.exists():
-            raise FileExistsError(f"{path} already exists")
-        sk = SigningKey.generate()
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(sk.encode())
-        return cls(sk)
-
-    @classmethod
-    def load(cls, keystore: Path, policy: dict[str, str] | None = None) -> Signer:
-        path = keystore / KEY_FILE
-        _restrict(keystore, 0o700)
-        _restrict(path, 0o600)
-        return cls(SigningKey(path.read_bytes(), encoder=RawEncoder), policy)
-
-    # ---- capabilities -------------------------------------------------------------------
-    def handle(self, caller: str) -> SignerHandle:
-        """A capability to use the key on behalf of `caller` (whose policy applies to every use)."""
-        if not caller or not isinstance(caller, str):
-            raise ValueError("a signer handle needs a caller name")
-        return SignerHandle(self, caller)
-
-    def mode(self, caller: str) -> str:
-        if caller == SELF:
-            return "auto"
-        return self.policy.get(caller, self.policy.get("*", "ask"))
-
-    async def _authorize(self, caller: str, purpose: str, data: bytes, counterpart: str | None = None) -> None:
-        mode = self.mode(caller)
-        if mode == "auto" or (mode != "deny" and _MIND_INITIATED.get()):
-            return
-        if mode == "deny" or self.approver is None:
-            raise SignatureDenied(f"{caller} may not use the identity key ({purpose})")
-        if not await self.approver(caller, purpose, data, counterpart):
-            raise SignatureDenied(f"the mind declined: {caller} ({purpose})")
-
-    async def _sign(self, caller: str, data: bytes, purpose: str) -> bytes:
-        await self._authorize(caller, purpose, data)
-        return self.__sk.sign(data).signature
-
-    async def _seal(self, caller: str, recipient_pub: str, plaintext: bytes) -> bytes:
-        await self._authorize(caller, "encrypt", plaintext, recipient_pub)
-        box = Box(self.__box_sk, _box_public(recipient_pub))
-        return bytes(box.encrypt(plaintext))
-
-    async def _open(self, caller: str, sender_pub: str, ciphertext: bytes) -> bytes:
-        await self._authorize(caller, "decrypt", ciphertext, sender_pub)
-        box = Box(self.__box_sk, _box_public(sender_pub))
-        return box.decrypt(ciphertext)
-
-
-class SignerHandle:
-    """Use of one Signer's key on behalf of one fixed caller. The caller cannot be chosen per call."""
-
-    __slots__ = ("__signer", "__caller")
-
-    def __init__(self, signer: Signer, caller: str) -> None:
-        self.__signer = signer
-        self.__caller = caller
-
-    @property
-    def caller(self) -> str:
-        return self.__caller
-
-    @property
-    def public_key(self) -> str:
-        return self.__signer.public_key
-
-    def __repr__(self) -> str:
-        return f"SignerHandle(caller={self.__caller!r}, public_key={self.public_key!r})"
-
-    __str__ = __repr__
-
-    def __getstate__(self) -> None:
-        raise TypeError("SignerHandle cannot be serialized")
-
-    async def sign(self, data: bytes, purpose: str = "sign") -> bytes:
-        return await self.__signer._sign(self.__caller, data, purpose)
-
-    async def seal(self, recipient_pub: str, plaintext: bytes) -> bytes:
-        return await self.__signer._seal(self.__caller, recipient_pub, plaintext)
-
-    async def open(self, sender_pub: str, ciphertext: bytes) -> bytes:
-        return await self.__signer._open(self.__caller, sender_pub, ciphertext)
-
-
-def _restrict(path: Path, mode: int) -> None:
-    """Owner-only permissions for key material: repair (with a warning) if group/others have access."""
-    current = stat.S_IMODE(path.stat().st_mode)
-    if current & 0o077:
-        log.warning("%s had permissions %03o; restricting to %03o", path, current, mode)
-        os.chmod(path, mode)
-
-
-def _box_public(ed25519_pub_b64: str) -> PublicKey:
-    return VerifyKey(unb64(ed25519_pub_b64)).to_curve25519_public_key()
-
-
-def verify(public_key_b64: str, data: bytes, signature: bytes) -> bool:
-    try:
-        VerifyKey(unb64(public_key_b64)).verify(data, signature)
-        return True
-    except (BadSignatureError, ValueError, TypeError, AttributeError):
-        return False
 
 
 def canonical(obj: dict[str, Any]) -> bytes:

@@ -43,9 +43,10 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
+from mindform import canon
+from mindform.canon import ScopedSigner
 from mindform.clock import Clock
-from mindform.xirang import canon, plotinfo, records, vocab
-from mindform.xirang.canon import ScopedSigner
+from mindform.xirang import plotinfo, records, vocab
 from mindform.xirang.geometry import Plot, as_plot, is_plot, parse_plot, plot_key
 from mindform.xirang.records import DOCS, FAILURE_CODES, Rejected, valid_hash, valid_key
 from mindform.xirang.registry import Genesis, RegistryState, evidence_problem

@@ -10,11 +10,13 @@ import struct
 import pytest
 from nacl.signing import SigningKey
 
-from mindform.identity import Signer
-from mindform.xirang import assets, canon, geometry, plotinfo, seed, vocab
-from mindform.xirang.canon import ScopedSigner
+from mindform import canon
+from mindform.canon import ScopedSigner
+from mindform.keys import Signer
+from mindform.xirang import assets, geometry, plotinfo, seed, vocab
 from mindform.xirang.plotinfo import PlotError, TooLarge
 from mindform.xirang.vocab import KindResolver
+from tests.xirang.fixtures import PLOTS
 
 STD = KindResolver.std()
 
@@ -30,12 +32,12 @@ def holder() -> ScopedSigner:
 
 @pytest.fixture
 async def house(holder) -> dict:
-    return await seed.plot_from_template(seed.load_template("house"), (0, 0), holder.public_key, holder)
+    return await seed.plot_from_template(seed.load_template("house", PLOTS), (0, 0), holder.public_key, holder)
 
 
 @pytest.fixture
 async def meadow(holder) -> dict:
-    return await seed.plot_from_template(seed.load_template("meadow"), (1, 0), holder.public_key, holder)
+    return await seed.plot_from_template(seed.load_template("meadow", PLOTS), (1, 0), holder.public_key, holder)
 
 
 def changed(info: dict, fn) -> dict:
@@ -69,7 +71,7 @@ async def test_templates_are_valid_signed_plots(house, meadow, holder):
         "std/stone_lantern@1",
     }
     other = await seed.plot_from_template(
-        seed.load_template("meadow"), (2, 0), holder.public_key, holder, utc_offset=-300
+        seed.load_template("meadow", PLOTS), (2, 0), holder.public_key, holder, utc_offset=-300
     )
     assert other["utc_offset"] == -300 and other["plot"] == [2, 0]
     plotinfo.validate(other, STD)

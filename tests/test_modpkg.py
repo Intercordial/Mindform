@@ -14,9 +14,11 @@ import tomli_w
 from aiohttp import web
 from nacl.signing import SigningKey
 
+from mindform import canon
+from mindform.canon import ScopedSigner
 from mindform.catalog import Catalog
 from mindform.cli import main
-from mindform.identity import Signer, fingerprint
+from mindform.keys import Signer, fingerprint
 from mindform.modpkg import (
     INDEX_JSON,
     MAX_FILE_BYTES,
@@ -38,8 +40,7 @@ from mindform.modpkg import (
     version_key,
 )
 from mindform.packages import read_manifest
-from mindform.xirang import canon, seed
-from mindform.xirang.canon import ScopedSigner
+from mindform.xirang import seed
 
 PACKAGES = Path(__file__).resolve().parents[1] / "testdata" / "packages"
 HELLO = PACKAGES / "hello"

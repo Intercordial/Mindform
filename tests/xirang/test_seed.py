@@ -11,15 +11,16 @@ from pathlib import Path
 
 import pytest
 
+from mindform import canon
 from mindform.clock import ManualClock
-from mindform.xirang import canon, protocol, seed, vocab
+from mindform.xirang import protocol, seed, vocab
 from mindform.xirang.node import RegistryNode
 from mindform.xirang.plotclient import make_probe
 from mindform.xirang.plotserver import PlotServer
 from mindform.xirang.regclient import RegistryClient
 from mindform.xirang.registry import DEFAULT_PARAMS, Genesis, make_genesis
 from mindform.xirang.script import ScriptHost
-from tests.xirang.fixtures import T0, participant
+from tests.xirang.fixtures import PLOTS, T0, participant
 
 HOUSE, MEADOW = (0, 0), (1, 0)
 
@@ -62,7 +63,7 @@ async def deployment(
         await server.attach(registry, scripts)
         server.host(owner.holder)
         if records:
-            await seed.ensure_records(registry, server, owner)
+            await seed.ensure_records(registry, server, owner, PLOTS)
         yield Deployment(root, genesis, owner, node, registry, server)
     finally:
         await server.stop()
@@ -131,7 +132,7 @@ async def test_the_deployment_is_idempotent_across_restarts(tmp_path):  # X-11
         types = [e["record"]["type"] for e in d.node.entries]
         assert types == ["publish", "publish", "claim"]  # (0, 0)'s genesis endpoint is already the server's
         height, world = state.height, Genesis.parse(d.genesis).world
-        await seed.ensure_records(d.registry, d.server, d.owner)
+        await seed.ensure_records(d.registry, d.server, d.owner, PLOTS)
         assert d.registry.state.height == height  # nothing more to say
         house = json.dumps(d.server.served[HOUSE].info, sort_keys=True)
         await d.server.flush()
@@ -184,7 +185,7 @@ async def test_land_that_lapsed_while_the_house_was_down_is_restored(tmp_path):
         await d.registry.until_height(d.node.state.height, 5)
         assert {state.status(p, int(clock.now())) for p in (HOUSE, MEADOW)} == {"ruin_grace"}
         d.server.host(d.owner.holder)  # back up within the grace period
-        await seed.ensure_records(d.registry, d.server, d.owner)
+        await seed.ensure_records(d.registry, d.server, d.owner, PLOTS)
         assert [e["record"]["type"] for e in d.node.entries[-2:]] == ["restore", "restore"]
         assert {state.status(p, int(clock.now())) for p in (HOUSE, MEADOW)} == {"live"}
         assert sorted(d.server.open_plots()) == [HOUSE, MEADOW]
@@ -196,15 +197,16 @@ async def test_the_owners_plots_follow_the_owners_time_zone(tmp_path):
     the owner's home is the owner's day and night, and the minds' "local time" agrees with their clocks)."""
     clock = ManualClock(T0)
     async with deployment(tmp_path, clock, records=False) as d:
-        await seed.ensure_records(d.registry, d.server, d.owner, utc_offset=60)
+        await seed.ensure_records(d.registry, d.server, d.owner, PLOTS, utc_offset=60)
         assert {d.server.served[p].info["utc_offset"] for p in (HOUSE, MEADOW)} == {60}
         version = d.server.served[HOUSE].info["version"]
-        await seed.ensure_records(d.registry, d.server, d.owner, utc_offset=60)
+        await seed.ensure_records(d.registry, d.server, d.owner, PLOTS, utc_offset=60)
         assert d.server.served[HOUSE].info["version"] == version  # nothing to change
-        await seed.ensure_records(d.registry, d.server, d.owner, utc_offset=120)  # e.g. summer time, a later start
+        # e.g. summer time, a later start
+        await seed.ensure_records(d.registry, d.server, d.owner, PLOTS, utc_offset=120)
         house = d.server.served[HOUSE].info
         assert house["utc_offset"] == 120 and house["version"] == version + 1
-        await seed.ensure_records(d.registry, d.server, d.owner)  # without an offset: left as it is
+        await seed.ensure_records(d.registry, d.server, d.owner, PLOTS)  # without an offset: left as it is
         assert d.server.served[MEADOW].info["utc_offset"] == 120
 
 
@@ -214,7 +216,7 @@ async def test_the_house_does_not_take_land_it_does_not_hold(tmp_path):
         stranger = participant("stranger")
         await seed.ensure_vocab(d.registry, d.owner.steward)
         await seed.submit(d.registry, stranger.land, "claim", plot=list(MEADOW), endpoint="ws://127.0.0.1:1/xirang")
-        await seed.ensure_records(d.registry, d.server, d.owner)
+        await seed.ensure_records(d.registry, d.server, d.owner, PLOTS)
         state = d.registry.state
         assert state.plots[MEADOW].holder == stranger.key and state.plots[MEADOW].endpoint == "ws://127.0.0.1:1/xirang"
         assert sorted(d.server.open_plots()) == [HOUSE]

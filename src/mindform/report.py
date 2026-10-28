@@ -143,11 +143,11 @@ def service_names(services: Services | None) -> list[str]:
     """The external services present in a functor's arguments: constants outside the composition."""
     if services is None:
         return []
-    present = {  # by attribute, so a Services with more or fewer fields still reports what it has
-        "frontends": bool(getattr(services, "frontends", None)),
-        "heartbeat": getattr(services, "heartbeat_seconds", None) is not None,
-        "relay": bool(getattr(services, "relay_url", None)),
-        "xirang": getattr(services, "xirang", None) is not None,
+    present = {
+        "frontends": bool(services.get("frontends")),
+        "heartbeat": "heartbeat_seconds" in services,
+        "relay": bool(services.get("relay_url")),
+        "xirang": "xirang" in services,
     }
     return [n for n in SERVICE_NAMES if present.get(n)]
 
@@ -362,7 +362,7 @@ def plan_mind(
     + current definition, the catalog applied), nothing started or written. With a Xirang deployment
     (`xirang_standin()` will do) the xirang, voice and vision environments are members, as under `mindform up`;
     without one they are absent, as under `mindform run`."""
-    from mindform.assembly import build_mind
+    from mindform.house_catalog import build_mind
 
     return report_mind(build_mind(home, profile=profile, xirang=xirang, catalog=catalog, read_only=True))
 
@@ -377,8 +377,8 @@ def plan_minds(
     """The schema 2 report of several minds' homes, built like `plan_mind` from one catalog (default: the house's,
     `assembly.catalog()`). A mind that does not build (its configuration names an unknown functor, a plan that
     does not compose) is reported in its place as `{"error": why}`, like `report_house` does."""
-    from mindform.assembly import build_mind
-    from mindform.assembly import catalog as house_catalog
+    from mindform.house_catalog import build_mind
+    from mindform.house_catalog import catalog as house_catalog
 
     cat = catalog if catalog is not None else house_catalog()
     entries: dict[str, Any] = {}

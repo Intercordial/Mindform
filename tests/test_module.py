@@ -8,8 +8,7 @@ from mindform.catalog import Args, Catalog, Functor, Services
 from mindform.config import MindConfig
 from mindform.env.base import ENV, ActionSpec, Env, EnvContext, Interface, Requirement, schema
 from mindform.env.compose import Composite, CompositionError, compose, resolve
-from mindform.genome import Tunable
-from mindform.module import ActionSig, Module, ModuleContext, Signature
+from mindform.module import ActionSig, Module, ModuleContext, Signature, Tunable
 from mindform.perception import StreamSpec
 
 

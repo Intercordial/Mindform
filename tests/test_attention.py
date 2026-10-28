@@ -1,6 +1,6 @@
 import pytest
 
-from mindform.attention import ENGAGEMENT_WINDOW_S, Attention, called
+from mindform.xirang.attention import ENGAGEMENT_WINDOW_S, Attention, called
 
 
 class Ticks:

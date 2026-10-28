@@ -8,10 +8,10 @@ import struct
 import pytest
 from nacl.signing import SigningKey
 
-from mindform.identity import Signer
+from mindform.canon import ScopedSigner
+from mindform.keys import Signer
 from mindform.xirang import assets
 from mindform.xirang.assets import AssetError
-from mindform.xirang.canon import ScopedSigner
 
 
 def glb(gltf: dict | None = None, binary: bytes | None = b"\0\0\0\0", *, version: int = 2) -> bytes:

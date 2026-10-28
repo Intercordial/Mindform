@@ -1,5 +1,9 @@
 """Canonical encoding, hashes and domain-separated signatures ([X-4]).
 
+Shared by Xirang and the module packages (`modpkg.py`). The domain prefix is
+`xirang/` for every purpose, module packages included: it is part of the wire
+format (signatures already made stay valid), not a statement of ownership.
+
 Everything Xirang hashes or signs (registry records, plot information,
 snapshots, element definitions, actions, certificates, grants) is first
 normalized and encoded as canonical JSON: UTF-8, keys sorted, no insignificant
@@ -18,7 +22,7 @@ import math
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from mindform.identity import SignerHandle, b64, unb64, verify
+from mindform.keys import SignerHandle, b64, unb64, verify
 
 MAX_SAFE = 2**53  # integers and numbers must stay below this in magnitude (exact in JavaScript too)
 MM = Decimal("0.001")

@@ -21,10 +21,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from mindform import music
-from mindform.speech import TONES
-from mindform.xirang import canon
-from mindform.xirang.canon import CanonError, ScopedSigner
+from mindform import canon
+from mindform.canon import CanonError, ScopedSigner
+from mindform.xirang import music
 from mindform.xirang.geometry import is_plot
 from mindform.xirang.records import int_in, valid_key, valid_sig
 
@@ -136,6 +135,9 @@ ERRORS = (
     "denylisted",
     "internal",
 )
+
+# the tones a line may be said in (`say.tone`); a renderer or a voice maps them to its own styles
+TONES = ("neutral", "cheerful", "excited", "gentle", "sad", "serious", "shy", "angry", "fearful")
 
 
 # ---- small syntax --------------------------------------------------------------------------------------------

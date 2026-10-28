@@ -1,12 +1,12 @@
 import pytest
 
 from mindform.clock import Clock
+from mindform.env.base import Tier
 from mindform.env.compose import compose
 from mindform.env.self import SelfEnv
 from mindform.env.time import TimeEnv
 from mindform.env.user import UserEnv
 from mindform.history import ActionRecord, Episode, History
-from mindform.llm.base import Tier
 from mindform.organizer import Organizer, PolicyError, WakeInput, default_policy, parse_policy, query_terms
 from mindform.perception import Perception, Trust
 

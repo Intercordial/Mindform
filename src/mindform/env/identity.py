@@ -14,10 +14,11 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from mindform.canon import ScopedSigner
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, Interface, schema
-from mindform.identity import SELF, SealedCodec, SignatureDenied, Signer, SignerHandle, b64, fingerprint
+from mindform.identity import SealedCodec
+from mindform.keys import SELF, SignatureDenied, Signer, SignerHandle, b64, fingerprint
 from mindform.perception import StreamSpec, new_id
-from mindform.xirang.canon import ScopedSigner
 
 APPROVAL_TIMEOUT_S = 600
 PREVIEW_CHARS = 2000

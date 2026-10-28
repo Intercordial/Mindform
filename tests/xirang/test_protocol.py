@@ -7,7 +7,8 @@ import copy
 
 import pytest
 
-from mindform.xirang import canon, protocol
+from mindform import canon
+from mindform.xirang import protocol
 from mindform.xirang.protocol import (
     Nonces,
     Presence,

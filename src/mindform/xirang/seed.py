@@ -10,10 +10,11 @@ the plot server has bound its port:
 
 1. `ensure_genesis(root, steward, prober, endpoint)` (offline, before the registry node): writes
    `var/xirang/genesis.json` once, with every parameter written out and `local: true`; afterwards it is read as is.
-2. `ensure_records(registry, plot_server, owner)` (once the node and the plot server run): publishes the standard
-   vocabulary when `world/vocab` grew (append-only: a published kind never changes [X-38]), an empty denylist on the
-   first deployment, claims (1, 0), points the owner's plots at the plot server's current endpoint, restores them if
-   they lapsed while the house was down (within the grace period), and seeds the plots that have no content yet.
+2. `ensure_records(registry, plot_server, owner, template_dir)` (once the node and the plot server run): publishes
+   the standard vocabulary when `xirang/std` grew (append-only: a published kind never changes [X-38]), an empty
+   denylist on the first deployment, claims (1, 0), points the owner's plots at the plot server's current endpoint,
+   restores them if they lapsed while the house was down (within the grace period), and seeds the plots that have
+   no content yet.
 
 The owner key (`var/owner/keystore/identity.key`) is the steward, the holder of (0, 0) and (1, 0) and the operator of
 the house's minds; it is loaded with the policy {"*": "auto"} (the house's own key: nobody to ask) and used only
@@ -35,10 +36,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from mindform.identity import KEY_FILE, Signer
-from mindform.paths import REPO_ROOT
-from mindform.xirang import canon, protocol, records, vocab
-from mindform.xirang.canon import ScopedSigner
+from mindform import canon
+from mindform.canon import ScopedSigner
+from mindform.keys import KEY_FILE, Signer
+from mindform.xirang import protocol, records, vocab
 from mindform.xirang.geometry import Plot, plot_key
 from mindform.xirang.plotinfo import PlotInfo, sign_element
 from mindform.xirang.registry import Genesis, make_genesis
@@ -50,7 +51,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("mindform.xirang.seed")
 
-TEMPLATES_DIR = REPO_ROOT / "world" / "plots"
 TEMPLATES = {(0, 0): "house", (1, 0): "meadow"}  # the plots a local deployment seeds, and with what
 GENESIS_FILE = "genesis.json"
 # agent certificates the house issues: a session's certificate is fixed when it authenticates, and a mind cannot
@@ -70,8 +70,9 @@ class VocabChanged(DeployError):
     """A standard kind changed after it was published: published kinds never change [X-38]."""
 
 
-def load_template(name: str, directory: Path = TEMPLATES_DIR) -> dict[str, Any]:
-    """A plot template by name ('house', 'meadow')."""
+def load_template(name: str, directory: Path) -> dict[str, Any]:
+    """A plot template by name ('house', 'meadow') from `directory` (the world instance's templates: the
+    repository's `world/plots/`, which the house passes)."""
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]{1,40}", name):
         raise ValueError(f"not a template name: {name!r}")
     return json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
@@ -219,8 +220,8 @@ async def ensure_records(
     registry: RegistryClient,
     plot_server: PlotServer,
     owner: OwnerSigners,
+    template_dir: Path,
     templates: Mapping[Plot, str] | None = None,
-    template_dir: Path = TEMPLATES_DIR,
     utc_offset: int | None = None,
 ) -> None:
     """Bring the registry and the plot server in line with the local deployment (idempotent; design 1):

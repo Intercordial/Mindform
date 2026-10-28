@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 import tomli_w
 
-from mindform.assembly import BUILTINS, build_mind, catalog
 from mindform.catalog import Catalog, Functor
 from mindform.cli import main
+from mindform.house_catalog import BUILTINS, build_mind, catalog
 from mindform.modcheck import PINNED_PLAN, check_package
 from mindform.module import Interface, Requirement
 from mindform.packages import (

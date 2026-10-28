@@ -38,9 +38,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mindform import presence as pr
-from mindform.identity import fingerprint
-from mindform.journal import redact
+from mindform.keys import fingerprint
 from mindform.paths import runs_dir
+from mindform.redact import redact
 from mindform.xirang import protocol
 from mindform.xirang.geometry import Plot, as_plot, is_plot
 

@@ -4,10 +4,10 @@ import tomllib
 
 import tomli_w
 
-from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import functor_of
 from mindform.definition.runtime import DesignSpace
 from mindform.definition.store import INITIAL
+from mindform.house_catalog import BUILTINS, build_mind
 from mindform.kernel import KERNEL_INTERFACES, Kernel
 from mindform.mind import ROUTES, llm_names
 

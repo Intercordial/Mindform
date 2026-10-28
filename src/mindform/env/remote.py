@@ -36,10 +36,9 @@ from pathlib import Path
 from typing import Any
 
 from mindform.env.base import ActionError, ActionResult, ActionSpec, Env, ModuleContext
-from mindform.genome import Tunable
-from mindform.journal import redact
-from mindform.module import check_name
+from mindform.module import Tunable, check_name
 from mindform.perception import Modality, StreamSpec, Trust
+from mindform.redact import redact
 from mindform.rx import make_buffer
 
 __all__ = ["HostError", "RemoteEnv", "cap_trust", "validate_signature"]

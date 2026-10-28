@@ -8,19 +8,10 @@ import pytest
 
 from mindform.assembly import build_mind
 from mindform.clock import ScaledClock
-from mindform.env.base import ActionSpec, Env, schema
+from mindform.env.base import ActionSpec, Env, Tier, schema
 from mindform.env.user import QueueFrontend
 from mindform.history import Episode, History
-from mindform.llm.base import (
-    AssistantTurn,
-    EffortTurn,
-    LLMError,
-    LLMParams,
-    Segment,
-    Tier,
-    ToolResultsTurn,
-    UserTurn,
-)
+from mindform.llm.base import AssistantTurn, EffortTurn, LLMError, LLMParams, Segment, ToolResultsTurn, UserTurn
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.organizer import (
     MEANWHILE_KEY,

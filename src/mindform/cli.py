@@ -58,8 +58,8 @@ def cmd_birth(a: argparse.Namespace) -> int:
 
 
 def cmd_run(a: argparse.Namespace) -> int:
-    from mindform.assembly import build_mind
     from mindform.env.user import StdioFrontend
+    from mindform.house_catalog import build_mind
 
     _setup_logging(a.name, a.verbose)
     home = MindHome.named(a.name)
@@ -236,7 +236,7 @@ def cmd_xirang(a: argparse.Namespace) -> int:
     """Read-only views of the local Xirang deployment (var/xirang): the plots, or the registry log."""
     from datetime import datetime
 
-    from mindform.identity import fingerprint
+    from mindform.keys import fingerprint
     from mindform.xirang.geometry import plot_key
     from mindform.xirang.registry import Genesis, RegistryState
 
@@ -441,7 +441,7 @@ def cmd_module(a: argparse.Namespace) -> int:
     level, write a manifest from a registered functor."""
     from pathlib import Path
 
-    from mindform.assembly import catalog
+    from mindform.house_catalog import catalog
     from mindform.packages import manifest_of
 
     if a.mcmd in ("publish", "install"):
@@ -509,7 +509,7 @@ def _cmd_module_distribution(a: argparse.Namespace) -> int:
     import asyncio
     from pathlib import Path
 
-    from mindform.identity import KEY_FILE, Signer
+    from mindform.keys import KEY_FILE, Signer
     from mindform.modpkg import TRUSTED, DistributionError, install, publish, trusted_keys
     from mindform.paths import modules_dir, var_dir
     from mindform.xirang import seed

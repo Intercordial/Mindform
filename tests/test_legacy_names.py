@@ -12,14 +12,14 @@ from typing import Any
 import pytest
 import tomli_w
 
-from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Catalog, binds_of, functor_of, instances_of
 from mindform.config import MindConfig, migrate
 from mindform.definition.store import DefinitionStore
 from mindform.definition.syntax import parse
-from mindform.env.xirang import XirangEnv
+from mindform.house_catalog import BUILTINS, build_mind
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.xirang.deps import XirangDeps
+from mindform.xirang.env import XirangEnv
 from tests.xirang.fixtures import HOUSE, xirang_world
 
 LEGACY = ["time", "user", "self", "identity", "world", "design"]

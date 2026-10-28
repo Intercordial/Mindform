@@ -21,10 +21,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
-from mindform.env.base import ActionError, ActionSpec, Env, SegmentDecl, schema
-from mindform.llm.base import Tier
-from mindform.organizer import one_line
-from mindform.perception import StreamSpec, Trust
+from mindform.env.base import ActionError, ActionSpec, Env, SegmentDecl, Tier, schema
+from mindform.perception import StreamSpec, Trust, one_line
 
 STATUSES = ("idea", "doing", "done", "dropped")
 OPEN = ("idea", "doing")

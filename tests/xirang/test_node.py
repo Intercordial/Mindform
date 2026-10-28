@@ -12,9 +12,9 @@ from typing import Any
 import aiohttp
 import pytest
 
+from mindform import canon
+from mindform.canon import ScopedSigner
 from mindform.clock import ManualClock
-from mindform.xirang import canon
-from mindform.xirang.canon import ScopedSigner
 from mindform.xirang.node import ProbeFailed, RegistryLogError, RegistryNode
 from mindform.xirang.records import Rejected
 from mindform.xirang.registry import DEFAULT_PARAMS, RegistryState

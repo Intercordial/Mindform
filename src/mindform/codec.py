@@ -24,9 +24,9 @@ import math
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from mindform.env.base import WIRE_SEP, ActionSpec, from_wire
+from mindform.env.base import WIRE_SEP, ActionSpec, Tier, from_wire
 from mindform.env.compose import Composite
-from mindform.llm.base import Segment, Tier, ToolCall, ToolSpec
+from mindform.llm.base import Segment, ToolCall, ToolSpec
 from mindform.module import Interface, Module
 from mindform.schema_check import show, validate
 

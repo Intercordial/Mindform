@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 from nacl.signing import SigningKey
 
-from mindform.identity import Signer, b64
-from mindform.xirang import canon, records
-from mindform.xirang.canon import ScopedSigner
+from mindform import canon
+from mindform.canon import ScopedSigner
+from mindform.keys import Signer, b64
+from mindform.xirang import records
 from mindform.xirang.records import FIELDS, Rejected, make, normalize_endpoint, sign_record, valid_endpoint, valid_key
 from mindform.xirang.registry import Genesis, make_genesis
 

@@ -44,7 +44,7 @@ from mindform.clock import Clock
 from mindform.env.presence import PresenceEnv
 from mindform.env.voice import VoiceEnv
 from mindform.gateway import Gateway
-from mindform.identity import fingerprint
+from mindform.keys import fingerprint
 from mindform.perception import Perception, Trust
 from mindform.speech import AzureSpeech
 from tests.xirang.fixtures import HOUSE, Body, bodies, xirang_world

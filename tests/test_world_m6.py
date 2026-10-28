@@ -6,13 +6,12 @@ import asyncio
 import aiohttp
 import pytest
 
-from mindform import music
-from mindform.identity import fingerprint
+from mindform.keys import fingerprint
 from mindform.perception import Trust
 from mindform.speech import ssml, voice_params
-from mindform.xirang import seed
+from mindform.xirang import music, seed
 from tests.test_world import viewer
-from tests.xirang.fixtures import HOUSE, bodies
+from tests.xirang.fixtures import HOUSE, PLOTS, bodies
 from tests.xirang.test_gateway import OWNER, first, recv, until, window
 from tests.xirang.test_plotserver import refill
 
@@ -206,7 +205,7 @@ async def test_owner_arrival_wakes_the_host_once(tmp_path, monkeypatch):
 
 @pytest.mark.spec("W-9")
 async def test_ambient_events(tmp_path):
-    house = seed.load_template("house")
+    house = seed.load_template("house", PLOTS)
     events = {e["id"]: e["params"]["events"] for e in house["elements"] if e["kind"] == "std/ambient@1"}
     assert set(events) == {"ambient_garden", "ambient_studio"}  # one per area
     unlit = {  # what may happen while the lanterns are dark (some events need them lit)

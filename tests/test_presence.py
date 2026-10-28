@@ -24,17 +24,17 @@ from mindform import presence as pr
 from mindform import xr as xr_mod
 from mindform.env.presence import PresenceEnv
 from mindform.env.voice import VoiceEnv
-from mindform.env.xirang import OWNER_NOTE_S
 from mindform.gateway import _Viewer
-from mindform.identity import fingerprint
+from mindform.keys import fingerprint
 from mindform.organizer import render_episode, render_perception
 from mindform.paths import REPO_ROOT
 from mindform.perception import Modality, Perception, Trust
 from mindform.rx import Coalescer
 from mindform.xirang import seed
+from mindform.xirang.env import OWNER_NOTE_S
 from mindform.xirang.vocab import Denied
 from tests.test_world import viewer
-from tests.xirang.fixtures import HOUSE, MEADOW, Body, bodies, participant
+from tests.xirang.fixtures import HOUSE, MEADOW, PLOTS, Body, bodies, participant
 from tests.xirang.test_gateway import OWNER, Window, claimed, recv, started, until, window
 
 HOUSE_INFO = json.loads((REPO_ROOT / "world" / "plots" / "house.json").read_text(encoding="utf-8"))
@@ -133,7 +133,7 @@ async def visit(h: House, holder: Any, **at: str) -> Any:
     """The window's focus moves to NEXT_DOOR, claimed by `holder` (a participant) and laid out as the house, with
     the minds `at` their zones there (they went first); -> its view in the Gateway."""
     await claimed(h.x.w, holder, NEXT_DOOR)
-    assert await h.x.w.server.seed(NEXT_DOOR, seed.load_template("house"), holder.holder)
+    assert await h.x.w.server.seed(NEXT_DOOR, seed.load_template("house", PLOTS), holder.holder)
     for name, zone in at.items():
         await h[name].body.act("travel", plot="0,1")
         await h[name].body.act("move_to", zone=zone)
@@ -1012,7 +1012,7 @@ async def test_gestures_wake_at_most_every_20_s(tmp_path):
 
 # ---- the functor and hot-plug ------------------------------------------------------------------------------------
 async def test_presence_is_hot_plugged_and_needs_a_body_and_the_window(home, journal, ledger, tmp_path):
-    from mindform.assembly import build_mind
+    from mindform.house_catalog import build_mind
     from mindform.llm.fake import FakeBackend
     from mindform.xirang.deps import XirangDeps
     from tests.test_redesign import BASE, set_envs

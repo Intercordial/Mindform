@@ -30,19 +30,19 @@ from typing import Any
 
 from aiohttp import web
 
-from mindform.assembly import build_mind, catalog
 from mindform.catalog import Catalog
 from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.env.base import Env
 from mindform.env.user import Frontend
 from mindform.gateway import Gateway
+from mindform.house_catalog import build_mind, catalog
 from mindform.identity import ensure_identity
 from mindform.journal import Journal
 from mindform.llm.base import LLMBackend
 from mindform.mind import Mind
 from mindform.ontology import MindHome
-from mindform.paths import var_dir
+from mindform.paths import REPO_ROOT, var_dir
 from mindform.relay import RelayServer
 from mindform.report import modules_page, modules_placeholder, report_house
 from mindform.xirang import seed
@@ -55,6 +55,8 @@ from mindform.xirang.registry import Genesis
 from mindform.xirang.script import ScriptHost
 
 log = logging.getLogger("mindform.house")
+
+PLOTS_DIR = REPO_ROOT / "world" / "plots"  # the world instance: the owner's plot templates
 
 MAX_RESIDENT_MINDS = 3
 HOME: tuple[int, int] = (0, 0)  # the house's plot: Sora's house, the genesis plot
@@ -170,7 +172,7 @@ class House:
         self.plot_server.host(owner.holder)
         offset = clock.local().utcoffset()  # the owner's time zone (the first mind's), at this start
         utc_offset = int(offset.total_seconds() // 60) if offset is not None else None
-        await seed.ensure_records(self.registry, self.plot_server, owner, utc_offset=utc_offset)
+        await seed.ensure_records(self.registry, self.plot_server, owner, PLOTS_DIR, utc_offset=utc_offset)
         self.gateway = Gateway(
             owner=owner.viewer,
             owner_key=owner.key,

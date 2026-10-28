@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -94,3 +95,21 @@ class StreamSpec:
     wake: bool = True
     interactive: bool = False
     description: str = ""
+
+
+# ---- quoting: how text from outside is shown to the mind (one line, between guillemets)
+TRUSTED = ("owner", "system")
+QUOTE_OPEN, QUOTE_CLOSE = "«", "»"
+_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def one_line(text: str, limit: int) -> str:
+    """Collapse text to a single line (newlines shown as ⏎), drop control characters and quote marks, cap length."""
+    text = _CTRL.sub(" ", str(text)).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ⏎ ")
+    text = text.replace(QUOTE_OPEN, "‹").replace(QUOTE_CLOSE, "›")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def quoted(text: str, trust: str, limit_trusted: int = 8000, limit_other: int = 2000) -> str:
+    """Render perception text as quoted single-line data, so it can never pose as another perception line."""
+    return QUOTE_OPEN + one_line(text, limit_trusted if trust in TRUSTED else limit_other) + QUOTE_CLOSE

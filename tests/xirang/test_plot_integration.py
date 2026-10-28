@@ -7,7 +7,8 @@ import asyncio
 
 import pytest
 
-from mindform.xirang import canon, plotinfo, vocab
+from mindform import canon
+from mindform.xirang import plotinfo, vocab
 from mindform.xirang.plotclient import PlotError, probe
 from mindform.xirang.plotserver import PlotServer
 from tests.xirang.fixtures import HOUSE, MEADOW, XirangWorld, participant, xirang_world

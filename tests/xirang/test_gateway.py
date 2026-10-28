@@ -21,7 +21,7 @@ from mindform.env.base import EnvContext
 from mindform.env.vision import GlanceEnv, WatchEnv
 from mindform.env.voice import VoiceEnv
 from mindform.gateway import MAX_FRAME, MAX_PRESENCES, Gateway
-from mindform.identity import fingerprint
+from mindform.keys import fingerprint
 from mindform.perception import Perception
 from mindform.xirang import assets, plotinfo
 from mindform.xirang.plotclient import PlotClient, PlotRefused

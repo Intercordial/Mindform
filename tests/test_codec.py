@@ -15,10 +15,10 @@ from mindform.codec import (
     make_codec,
     parse_calls,
 )
-from mindform.env.base import ActionError, ActionResult, ActionSpec, Env, schema
+from mindform.env.base import ActionError, ActionResult, ActionSpec, Env, Tier, schema
 from mindform.env.compose import compose
 from mindform.harness import MAX_RESULT_CHARS, run_wake
-from mindform.llm.base import LLMParams, Segment, Tier, ToolCall
+from mindform.llm.base import LLMParams, Segment, ToolCall
 from mindform.llm.fake import FakeBackend, FakeReply, ScriptedBackend
 
 TONES = ["neutral", "cheerful"]

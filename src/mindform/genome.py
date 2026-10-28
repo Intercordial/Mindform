@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING, Any
 
 import tomli_w
 
+from mindform.module import Tunable
+
 if TYPE_CHECKING:
     from mindform.catalog import Catalog, Functor
 
@@ -57,29 +59,6 @@ GENOME_DIR = "genome"
 
 class GenomeError(ValueError):
     pass
-
-
-@dataclass(frozen=True)
-class Tunable:
-    """A parameter an environment lets the mind tune within bounds."""
-
-    env: str
-    name: str
-    default: int | float
-    minimum: int | float
-    maximum: int | float
-    description: str = ""
-
-    @property
-    def key(self) -> str:
-        return f"{self.env}.{self.name}"
-
-    def check(self, value: Any) -> int | float:
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise GenomeError(f"{self.key} must be a number")
-        if not self.minimum <= value <= self.maximum:
-            raise GenomeError(f"{self.key} must be between {self.minimum} and {self.maximum}")
-        return type(self.default)(value)
 
 
 @dataclass(frozen=True)

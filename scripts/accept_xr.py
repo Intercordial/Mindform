@@ -45,8 +45,8 @@ from mindform.budget import Ledger
 from mindform.clock import Clock
 from mindform.config import MindConfig
 from mindform.house import House
-from mindform.identity import fingerprint
 from mindform.journal import Journal
+from mindform.keys import fingerprint
 from mindform.llm.base import AssistantTurn, LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.ontology import MindHome, birth

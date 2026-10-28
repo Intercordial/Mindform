@@ -3,10 +3,11 @@
 import pytest
 from nacl.signing import SigningKey
 
+from mindform import canon
+from mindform.canon import CanonError, ScopedSigner
 from mindform.env.identity import IdentityEnv
-from mindform.identity import Signer, unb64, verify
-from mindform.xirang import canon
-from mindform.xirang.canon import CanonError, ScopedSigner
+from mindform.identity import DEFAULT_POLICY
+from mindform.keys import Signer, unb64, verify
 
 
 @pytest.mark.spec("X-4")
@@ -33,7 +34,7 @@ async def test_signatures_are_domain_separated():
 @pytest.mark.spec("X-4")
 @pytest.mark.spec("I-9")
 async def test_scoped_signer_refuses_other_purposes():
-    signer = Signer(SigningKey.generate())
+    signer = Signer(SigningKey.generate(), DEFAULT_POLICY)
     world = ScopedSigner(signer.handle("xirang"), {"action"})
     with pytest.raises(PermissionError):
         await canon.sign(world, "record", {"x": 1})
@@ -49,7 +50,7 @@ async def test_scoped_signer_refuses_other_purposes():
 @pytest.mark.spec("I-3")
 @pytest.mark.spec("I-9")
 async def test_identity_mints_scoped_xirang_signers(tmp_path):
-    signer = Signer(SigningKey.generate())
+    signer = Signer(SigningKey.generate(), DEFAULT_POLICY)
     env = IdentityEnv(signer, "sora")
     xs = env.xirang_signers()
     assert xs.world.purposes == {"action", "session", "element", "kind", "asset", "cert"}
@@ -61,7 +62,7 @@ async def test_identity_mints_scoped_xirang_signers(tmp_path):
 
 @pytest.mark.spec("I-18")
 async def test_statement_signatures_never_verify_for_xirang(tmp_path):
-    signer = Signer(SigningKey.generate())
+    signer = Signer(SigningKey.generate(), DEFAULT_POLICY)
     env = IdentityEnv(signer, "sora")
     record = {"type": "transfer", "plot": [0, 0], "to": signer.public_key}
     text = (canon.domain("record") + canon.canonical(record)).decode()

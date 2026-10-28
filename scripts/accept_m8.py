@@ -47,13 +47,14 @@ from typing import Any
 
 import tomli_w
 
-from mindform.assembly import BUILTINS, KNOWN_ENVS, build_mind, make_backend
+from mindform.assembly import make_backend
 from mindform.budget import Ledger
 from mindform.catalog import Args, Catalog, Functor
 from mindform.codec import META_TOOL
 from mindform.config import MindConfig
 from mindform.definition.edit import Edit, apply_edit
 from mindform.env.compose import Composite, CompositionError
+from mindform.house_catalog import BUILTINS, KNOWN_ENVS, build_mind
 from mindform.journal import Journal
 from mindform.llm.base import LLMRequest
 from mindform.llm.fake import FakeBackend, FakeReply

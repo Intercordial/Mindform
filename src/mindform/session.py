@@ -16,7 +16,8 @@ import json
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from mindform.llm.base import LLMParams, Segment, Tier, ToolSpec, Turn
+from mindform.env.base import Tier
+from mindform.llm.base import LLMParams, Segment, ToolSpec, Turn
 from mindform.perception import new_id
 
 

@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 from mindform.clock import Clock
-from mindform.genome import Tunable
 from mindform.perception import Perception, StreamSpec
 
 __all__ = [
@@ -34,9 +33,38 @@ __all__ = [
     "Requirement",
     "Signature",
     "Tunable",
+    "TunableError",
     "check_name",
     "reserved_kind",
 ]
+
+
+class TunableError(ValueError):
+    """A value outside what a tunable allows."""
+
+
+@dataclass(frozen=True)
+class Tunable:
+    """A parameter an environment lets the mind tune within bounds."""
+
+    env: str
+    name: str
+    default: int | float
+    minimum: int | float
+    maximum: int | float
+    description: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.env}.{self.name}"
+
+    def check(self, value: Any) -> int | float:
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise TunableError(f"{self.key} must be a number")
+        if not self.minimum <= value <= self.maximum:
+            raise TunableError(f"{self.key} must be between {self.minimum} and {self.maximum}")
+        return type(self.default)(value)
+
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 WIRE_SEP = "__"

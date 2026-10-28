@@ -10,14 +10,13 @@ import tomli_w
 
 from mindform.assembly import build_mind
 from mindform.clock import Clock, ScaledClock
-from mindform.env.base import Env, Module, ModuleContext, SegmentDecl, assert_segments_deterministic
+from mindform.env.base import Env, Module, ModuleContext, SegmentDecl, Tier, assert_segments_deterministic
 from mindform.env.board import BoardEnv
 from mindform.env.compose import Composite, CompositionError, compose
 from mindform.env.context import ContextService
 from mindform.env.self import SelfEnv
 from mindform.env.time import TimeEnv
 from mindform.history import History
-from mindform.llm.base import Tier
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.organizer import Organizer, PolicyError, WakeInput, parse_policy
 

@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from mindform.env.base import ActionError, ActionSpec, Env, EnvContext, schema
-from mindform.genome import Tunable
+from mindform.module import Tunable
 from mindform.perception import Modality, StreamSpec, new_id
 
 log = logging.getLogger("mindform.env.time")

@@ -13,20 +13,22 @@ from typing import Any
 import pytest
 import tomli_w
 
-from mindform.assembly import BUILTINS, AssemblyEnvFactory, build_mind
+from mindform import canon
+from mindform.assembly import AssemblyEnvFactory
 from mindform.catalog import Args, Services
 from mindform.config import MindConfig
 from mindform.env.base import EnvContext
 from mindform.env.vision import GlanceEnv, WatchEnv
 from mindform.env.voice import VoiceEnv
-from mindform.env.xirang import Judged, PlotView, XirangEnv, render
-from mindform.identity import fingerprint
+from mindform.house_catalog import BUILTINS, build_mind
+from mindform.keys import fingerprint
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import Decision, RateLimiter, TrustGate
 from mindform.organizer import WakeInput
 from mindform.perception import Perception, Trust
-from mindform.xirang import canon, plotinfo, protocol, vocab
+from mindform.xirang import plotinfo, protocol, vocab
 from mindform.xirang.deps import XirangDeps
+from mindform.xirang.env import Judged, PlotView, XirangEnv, render
 from mindform.xirang.plotclient import PlotError
 from mindform.xirang.plotserver import PlotServer
 from mindform.xirang.vocab import KindResolver
@@ -1017,7 +1019,7 @@ async def test_a_mind_runs_unchanged_without_a_deployment(home, journal, ledger)
         assert await mind.replan() == []
     finally:
         await mind.stop()
-    factory = AssemblyEnvFactory(home, MindConfig.load(home.config_path))
+    factory = AssemblyEnvFactory(home, MindConfig.load(home.config_path), catalog=BUILTINS)
     assert factory("xirang") is None and factory("voice") is None
 
 
@@ -1230,7 +1232,7 @@ async def test_server_news_cannot_grow_the_view_without_bound(w, make, caplog):
 
 
 def test_observe_and_look_are_cut_between_lines_never_inside_a_quote():
-    from mindform.env.xirang import fit
+    from mindform.xirang.env import fit
 
     lines = ["a" * 600, "«" + "b" * 600 + "» (by stranger 1234)", "c" * 600]
     out = fit(lines, 1500)

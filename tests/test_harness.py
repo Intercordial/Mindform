@@ -5,19 +5,10 @@ import time
 
 import pytest
 
-from mindform.env.base import ActionSpec, Env, schema
+from mindform.env.base import ActionSpec, Env, Tier, schema
 from mindform.env.compose import compose
 from mindform.harness import run_wake
-from mindform.llm.base import (
-    AssistantTurn,
-    EffortTurn,
-    LLMParams,
-    LLMRequest,
-    Segment,
-    Tier,
-    ToolResultsTurn,
-    UserTurn,
-)
+from mindform.llm.base import AssistantTurn, EffortTurn, LLMParams, LLMRequest, Segment, ToolResultsTurn, UserTurn
 from mindform.llm.fake import FakeBackend, FakeReply, render_neutral
 
 SEGS = [Segment(Tier.STABLE, "c", "constitution"), Segment(Tier.DYNAMIC, "perceptions", "first perceptions")]

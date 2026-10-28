@@ -10,11 +10,12 @@ from mindform.budget import Ledger
 from mindform.clock import ScaledClock
 from mindform.env.user import QueueFrontend
 from mindform.history import Episode, History
-from mindform.journal import Journal, register_secret
+from mindform.journal import Journal
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import Inbox
 from mindform.organizer import PolicyError, WakeInput, parse_policy
 from mindform.perception import Perception, StreamSpec, Trust
+from mindform.redact import register_secret
 
 P_OK = '[[segments]]\nkey="p"\ntier="dynamic"\nsource="wake:perceptions"\n'
 

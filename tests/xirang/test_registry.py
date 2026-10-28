@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from mindform.xirang import canon
-from mindform.xirang.canon import ScopedSigner
+from mindform import canon
+from mindform.canon import ScopedSigner
 from mindform.xirang.records import Rejected, make, sign_record
 from mindform.xirang.registry import DEFAULT_PARAMS, Genesis, GenesisError, RegistryState, make_genesis
 from tests.xirang.test_records import (

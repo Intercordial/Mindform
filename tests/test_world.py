@@ -13,7 +13,7 @@ import aiohttp
 import pytest
 
 from mindform.env.compose import Composite
-from mindform.identity import fingerprint
+from mindform.keys import fingerprint
 from mindform.perception import Trust
 from mindform.rx import Coalescer
 from mindform.xirang.plotserver import FLOOR_GAP_S

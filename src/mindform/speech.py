@@ -13,12 +13,13 @@ from xml.sax.saxutils import escape, quoteattr
 
 import httpx
 
+from mindform.xirang.protocol import TONES
+
 log = logging.getLogger("mindform.speech")
 
 TOKEN_TTL_S = 540  # Azure tokens live 10 minutes; hand out ones with time to spare
 MAX_TTS_CHARS = 600
 
-TONES = ("neutral", "cheerful", "excited", "gentle", "sad", "serious", "shy", "angry", "fearful")
 # Speaking styles of the voices we use (probed against the service; HD voices are not offered in every region).
 VOICE_STYLES: dict[str, frozenset[str]] = {
     "zh-CN-XiaoyiNeural": frozenset(

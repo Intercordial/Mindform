@@ -11,10 +11,10 @@ from dataclasses import dataclass
 import aiohttp
 import pytest
 
+from mindform.env.base import Tier
 from mindform.env.vision import GlanceEnv, WatchEnv, decode_data_url
 from mindform.env.voice import VoiceEnv
-from mindform.identity import fingerprint
-from mindform.llm.base import Tier
+from mindform.keys import fingerprint
 from mindform.organizer import WakeInput
 from mindform.perception import Modality, Perception, Trust
 from mindform.rx import Coalescer

@@ -19,7 +19,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from mindform.xirang import canon, records
+from mindform import canon
+from mindform.xirang import records
 from mindform.xirang.geometry import PLOT_EDGE, Plot, as_plot, is_plot, neighbours, plot_key
 from mindform.xirang.records import FAILURE_CODES, Rejected
 

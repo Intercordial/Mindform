@@ -298,7 +298,7 @@ async def test_the_restart_budget_is_whole_again_after_a_long_run(tmp_path):
 
 async def test_the_childs_stderr_is_logged_through_redaction(tmp_path, caplog):
     """Review B3: what the child writes on stderr reaches the house log redacted like the journal."""
-    from mindform.journal import register_secret
+    from mindform.redact import register_secret
 
     secret = "sk-test-only-" + "q" * 20
     register_secret(secret)

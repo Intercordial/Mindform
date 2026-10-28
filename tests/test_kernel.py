@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 import tomli_w
 
-from mindform.assembly import BUILTINS, build_mind
 from mindform.catalog import Catalog, Functor, binds_of, functor_of, instances_of
 from mindform.clock import Clock, ScaledClock
 from mindform.codec import META_TOOL, MetaCodec
@@ -25,6 +24,7 @@ from mindform.env.context import CONTEXT, NEEDS_CONTEXT
 from mindform.env.design import DesignEnv
 from mindform.harness import Harness
 from mindform.history import History
+from mindform.house_catalog import BUILTINS, build_mind
 from mindform.kernel import (
     KERNEL_EVENTS,
     KERNEL_INTERFACES,
@@ -625,8 +625,8 @@ async def test_members_unavailable_in_this_run_are_silent_and_retried_after_a_co
 def test_a_body_without_the_minds_identity_is_left_out_under_a_house_too(home, journal, ledger):
     """The Xirang body needs the mind's key: a mind whose environments lack `identity` (an M6 config with `world`)
     runs without it under a house as well (a deployment in its services), instead of failing to compose."""
-    from mindform.env.xirang import XirangEnv
     from mindform.report import xirang_standin
+    from mindform.xirang.env import XirangEnv
 
     def built():
         be = FakeBackend(lambda req: FakeReply(text="(rest)"))
@@ -653,8 +653,8 @@ async def test_a_design_that_adds_identity_brings_the_body_it_was_missing(home, 
     """A member that yielded nothing for want of a partner is retried when a new design is applied, not only after
     a config edit: what the dry run promised (the body attached) is what the commit does; and a design that takes
     the identity away from a running body is refused by the dry run and at the boundary alike."""
-    from mindform.env.xirang import XirangEnv
     from mindform.xirang.deps import XirangDeps
+    from mindform.xirang.env import XirangEnv
     from tests.xirang.fixtures import xirang_world
 
     set_envs(home, [*BASE, "design", "xirang"], available=["identity"])

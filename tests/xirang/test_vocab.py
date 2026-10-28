@@ -8,9 +8,10 @@ import json
 import pytest
 from nacl.signing import SigningKey
 
-from mindform.identity import Signer, b64, unb64
-from mindform.xirang import canon, vocab
-from mindform.xirang.canon import ScopedSigner
+from mindform import canon
+from mindform.canon import ScopedSigner
+from mindform.keys import Signer, b64, unb64
+from mindform.xirang import vocab
 from mindform.xirang.vocab import Denied, KindResolver, VocabError
 
 DESIGN_KINDS = (  # the M7 standard vocabulary (design §4.3)

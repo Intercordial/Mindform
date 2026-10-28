@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 from nacl.bindings import crypto_core_ed25519_is_valid_point
 
-from mindform.xirang import canon
-from mindform.xirang.canon import CanonError, ScopedSigner
+from mindform import canon
+from mindform.canon import CanonError, ScopedSigner
 from mindform.xirang.geometry import is_plot
 
 if TYPE_CHECKING:

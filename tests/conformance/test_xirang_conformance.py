@@ -13,7 +13,8 @@ import pytest
 from nacl.signing import SigningKey
 
 from mindform.env.identity import IdentityEnv
-from mindform.identity import Signer, unb64, verify
+from mindform.identity import DEFAULT_POLICY
+from mindform.keys import Signer, unb64, verify
 from mindform.relay import hello_message
 from mindform.xirang import assets, geometry, plotinfo, protocol, records, vocab
 from mindform.xirang.plotclient import PlotError as Refused
@@ -212,7 +213,7 @@ async def test_grantees_shape_the_land_of_their_region_and_add_packages(tmp_path
 # ---- [I-18] signature domains ---------------------------------------------------------------------------------
 @pytest.mark.spec("I-18")
 async def test_a_statement_is_never_a_relay_login_or_a_message():
-    signer = Signer(SigningKey.generate())  # the default policies
+    signer = Signer(SigningKey.generate(), DEFAULT_POLICY)  # the default policies
     env = IdentityEnv(signer, "sora")
     login = hello_message(b"n" * 32, "sora")
     res = await env.act("sign_statement", {"text": login.decode()})

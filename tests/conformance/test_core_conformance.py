@@ -8,13 +8,13 @@ import pytest
 from mindform.assembly import build_mind
 from mindform.budget import BudgetExceeded, Ledger
 from mindform.clock import Clock, ScaledClock
-from mindform.env.base import ActionResult, ActionSpec, Env, ModuleContext, schema
+from mindform.env.base import ActionResult, ActionSpec, Env, ModuleContext, Tier, schema
 from mindform.env.compose import compose
 from mindform.env.time import TimeEnv
 from mindform.env.user import QueueFrontend, UserEnv
 from mindform.harness import run_wake
 from mindform.journal import Journal
-from mindform.llm.base import LLMParams, Segment, Tier
+from mindform.llm.base import LLMParams, Segment
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import Decision
 from mindform.ontology import Ontology, OntologyError, birth

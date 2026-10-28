@@ -56,13 +56,13 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from mindform import music, schema_check
-from mindform.attention import BARGE_IN_SLACK_S
+from mindform import canon, schema_check
+from mindform.canon import CanonError, ScopedSigner
 from mindform.clock import Clock
-from mindform.identity import b64
-from mindform.xirang import assets, canon, plotinfo, protocol, records, vocab
+from mindform.keys import b64
+from mindform.xirang import assets, music, plotinfo, protocol, records, vocab
 from mindform.xirang import seed as seeding
-from mindform.xirang.canon import CanonError, ScopedSigner
+from mindform.xirang.attention import BARGE_IN_SLACK_S
 from mindform.xirang.geometry import Plot, as_plot, in_column, in_rect, is_plot, plot_key, point_in_polygon
 from mindform.xirang.plotinfo import PlotError, TooLarge
 from mindform.xirang.protocol import Presence

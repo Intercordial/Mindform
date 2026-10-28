@@ -6,11 +6,11 @@ import pytest
 
 from mindform.assembly import build_mind
 from mindform.clock import Clock, ScaledClock, resolve_zone
-from mindform.env.base import ActionSpec, Env, schema
+from mindform.env.base import ActionSpec, Env, Tier, schema
 from mindform.env.compose import compose
 from mindform.env.user import QueueFrontend
 from mindform.harness import run_wake
-from mindform.llm.base import LLMError, LLMParams, Segment, Tier
+from mindform.llm.base import LLMError, LLMParams, Segment
 from mindform.llm.fake import FakeBackend, FakeReply
 from mindform.mind import PARK_GLOBAL_PER_HOUR, Decision
 from mindform.ontology import birth

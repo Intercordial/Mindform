@@ -10,12 +10,13 @@ import json
 import aiohttp
 import pytest
 
-from mindform.identity import b64
-from mindform.xirang import assets, canon, plotinfo, protocol, vocab
+from mindform import canon
+from mindform.keys import b64
+from mindform.xirang import assets, plotinfo, protocol, vocab
 from mindform.xirang.plotclient import PlotClient, PlotError, PlotRefused
 from mindform.xirang.plotserver import PlotServer
 from mindform.xirang.records import Rejected
-from tests.xirang.fixtures import HOUSE, MEADOW, Conn, Inbox, XirangWorld, participant, xirang_world
+from tests.xirang.fixtures import HOUSE, MEADOW, PLOTS, Conn, Inbox, XirangWorld, participant, xirang_world
 from tests.xirang.test_assets import glb, png
 
 STRANGER = "stranger"
@@ -1155,8 +1156,8 @@ async def test_unattributed_elements_are_kept_as_such(w):
 async def test_seeding_happens_once(w):
     from mindform.xirang import seed
 
-    assert not await w.server.seed(HOUSE, seed.load_template("meadow"), w.owner.holder)
-    assert not await w.server.seed((9, 9), seed.load_template("meadow"), w.owner.holder)
+    assert not await w.server.seed(HOUSE, seed.load_template("meadow", PLOTS), w.owner.holder)
+    assert not await w.server.seed((9, 9), seed.load_template("meadow", PLOTS), w.owner.holder)
     assert w.server.served[HOUSE].info["title"] == "Sora's house"
 
 
@@ -1621,7 +1622,7 @@ async def test_a_plot_is_seeded_in_the_given_time_zone(tmp_path):
     from mindform.xirang import seed
 
     async with xirang_world(tmp_path, seeded=False) as world:
-        assert await world.server.seed(HOUSE, seed.load_template("house"), world.owner.holder, utc_offset=-300)
+        assert await world.server.seed(HOUSE, seed.load_template("house", PLOTS), world.owner.holder, utc_offset=-300)
         assert world.server.served[HOUSE].info["utc_offset"] == -300
-        assert await world.server.seed(MEADOW, seed.load_template("meadow"), world.owner.holder)
-        assert world.server.served[MEADOW].info["utc_offset"] == seed.load_template("meadow")["utc_offset"]
+        assert await world.server.seed(MEADOW, seed.load_template("meadow", PLOTS), world.owner.holder)
+        assert world.server.served[MEADOW].info["utc_offset"] == seed.load_template("meadow", PLOTS)["utc_offset"]

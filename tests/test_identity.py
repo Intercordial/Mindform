@@ -17,30 +17,26 @@ from mindform.env.compose import CompositionError, compose
 from mindform.env.identity import IdentityEnv
 from mindform.env.social import Contact, SocialEnv
 from mindform.identity import (
-    KEY_FILE,
+    DEFAULT_POLICY,
     IdentityError,
     SealedCodec,
-    SignatureDenied,
-    Signer,
-    b64,
     canonical,
     directory_from_minds,
     ensure_identity,
-    fingerprint,
-    mind_initiated,
-    unb64,
 )
+from mindform.keys import KEY_FILE, SignatureDenied, Signer, b64, fingerprint, mind_initiated, unb64
 from mindform.perception import Trust
 from mindform.relay import RelayServer
 
 
 def keyset(tmp_path, name):
-    s = Signer.generate(tmp_path / name / "keystore")
-    return s
+    keystore = tmp_path / name / "keystore"
+    Signer.generate(keystore)
+    return Signer.load(keystore, DEFAULT_POLICY)
 
 
 def fresh(policy=None) -> Signer:
-    return Signer(SigningKey.generate(), policy)
+    return Signer(SigningKey.generate(), {**DEFAULT_POLICY, **(policy or {})})
 
 
 def contacts(**keys):

@@ -31,14 +31,13 @@ from mindform.config import MindConfig
 from mindform.definition.designer import Designer, Staged
 from mindform.env.base import Env
 from mindform.env.compose import Binds, Composite, CompositionError
-from mindform.genome import Tunable
 from mindform.harness import Harness, WakeOutcome
 from mindform.history import Episode, History
 from mindform.journal import Journal, dumps
 from mindform.kernel import KERNEL_FUNCTOR, Kernel
 from mindform.llm.base import LLMBackend, UserTurn
 from mindform.llm.router import Router
-from mindform.module import Module, ModuleContext, check_name
+from mindform.module import Module, ModuleContext, Tunable, check_name
 from mindform.ontology import MindHome
 from mindform.organizer import Organizer, WakeInput
 from mindform.perception import Perception, StreamSpec, Trust, new_id

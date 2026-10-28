@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from mindform.env.compose import Binds, Composite
 from mindform.module import Interface, Module, Requirement, check_name, reserved_kind
@@ -25,21 +25,34 @@ from mindform.module import Interface, Module, Requirement, check_name, reserved
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
 
-    from mindform.config import MindConfig
-    from mindform.definition.types import ParamSpec
-    from mindform.ontology import MindHome
     from mindform.packages import LoadReport
-    from mindform.xirang.deps import XirangDeps
 
 
-@dataclass
+class Config(Protocol):
+    """What the catalog reads of a mind's configuration (the mind's `MindConfig`): dotted keys."""
+
+    def get(self, key: str, default: Any = None) -> Any: ...
+
+
 class Services:
-    """External services of the house a functor may take as constants: not modules, outside the composition."""
+    """External services of the house a functor may take as constants, by name: not modules, outside the
+    composition. The module system does not know them; a functor names the ones it uses (the house's are
+    `frontends`, `heartbeat_seconds`, `relay_url` and `xirang`). An absent service reads as None."""
 
-    frontends: list[Any] = field(default_factory=list)  # the owner's chat frontends (user environment)
-    heartbeat_seconds: float | None = None  # operator override of the heartbeat (time environment)
-    relay_url: str | None = None  # the house's message relay (social environment)
-    xirang: XirangDeps | None = None  # the house's Xirang deployment (registry, plot server, Gateway), else None
+    def __init__(self, **services: Any) -> None:
+        self._services = {k: v for k, v in services.items() if v is not None}
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return self._services.get(name, default)
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._services
+
+    def names(self) -> list[str]:
+        return sorted(self._services)
+
+    def __repr__(self) -> str:
+        return f"Services({', '.join(self.names())})"
 
 
 @dataclass(frozen=True)
@@ -47,8 +60,8 @@ class Args:
     """What a functor gets when applied: the instance name and what the instance may be built from."""
 
     name: str  # instance name (by default the functor id)
-    config: MindConfig
-    home: MindHome
+    config: Config
+    home: Any  # the mind's home (`ontology.MindHome`)
     services: Services = field(default_factory=Services)
     functor: str = ""  # the functor id: its configuration section in mind.toml
     overrides: dict[str, Any] = field(default_factory=dict)  # per-instance settings ([envs.instances.<name>])
@@ -74,7 +87,7 @@ class Functor:
     origin: str = "builtin"  # "builtin", a package directory, or "entry_point:<name>" (packages.py)
     manifest: dict[str, Any] | None = field(default=None, compare=False, hash=False)  # the package's, if any
     # the parameters a mind's definition may set, with this configuration's bounds (R2; none by default)
-    params: Callable[[Args], dict[str, ParamSpec]] | None = None
+    params: Callable[[Args], dict[str, Any]] | None = None  # name -> the definition's ParamSpec
 
     def __post_init__(self) -> None:
         check_name("functor", self.id)
@@ -138,7 +151,7 @@ class Catalog:
 
 
 # ---- the instance table of a config ---------------------------------------------------------------
-def functor_of(config: MindConfig, name: str) -> tuple[str, dict[str, Any]]:
+def functor_of(config: Config, name: str) -> tuple[str, dict[str, Any]]:
     """(functor id, per-instance overrides) of environment instance `name`: `[envs.instances.<name>]` if
     declared, else the name is the functor id. Raises ValueError (naming the key) for a malformed table or an
     instance name reserved for a kernel member."""
@@ -158,12 +171,12 @@ def functor_of(config: MindConfig, name: str) -> tuple[str, dict[str, Any]]:
     return functor, {k: v for k, v in spec.items() if k != "functor"}
 
 
-def instances_of(config: MindConfig, names: list[str]) -> dict[str, str]:
+def instances_of(config: Config, names: list[str]) -> dict[str, str]:
     """Instance name -> functor id for the planned `names` (validated like `functor_of`)."""
     return {n: functor_of(config, n)[0] for n in names}
 
 
-def binds_of(config: MindConfig) -> Binds:
+def binds_of(config: Config) -> Binds:
     """`[envs.bind] <instance>.<interface> = "<provider instance>"` as a binding table. Raises ValueError
     (naming the key) for a malformed table, e.g. `design = "kernel"` instead of `design.kernel = "..."`."""
     table = config.get("envs.bind") or {}

@@ -16,8 +16,8 @@ import struct
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from mindform.xirang import canon
-from mindform.xirang.canon import ScopedSigner
+from mindform import canon
+from mindform.canon import ScopedSigner
 from mindform.xirang.vocab import doc_hash, text_ok, valid_hash, valid_key, valid_sig
 
 TYPES = {"model/gltf-binary": ".glb", "image/png": ".png", "image/ktx2": ".ktx2"}  # media type -> extension

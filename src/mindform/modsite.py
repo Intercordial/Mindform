@@ -188,7 +188,7 @@ class HomeSource:
         return True
 
     def plan(self) -> dict[str, Any]:
-        from mindform.assembly import catalog
+        from mindform.house_catalog import catalog
 
         homes = [MindHome(self.minds / n) for n in self.names()]
         root = logging.getLogger("mindform")
@@ -345,7 +345,7 @@ class Site:
 
     @property
     def catalog(self) -> Catalog:
-        from mindform.assembly import catalog
+        from mindform.house_catalog import catalog
 
         if self.home.catalog is None:
             self.home.catalog = catalog(self.home.modules)
@@ -354,7 +354,7 @@ class Site:
     def check(self, instances: dict[str, str], binds: dict[str, str], which: str = "house") -> dict[str, Any]:
         """`report.check_plan` of a plan given as data, typed over the house catalog (builtins + packages) or the
         builtins alone; a functor id the catalog lacks is the `unknown` error kind (as in the page's engine)."""
-        from mindform.assembly import BUILTINS
+        from mindform.house_catalog import BUILTINS
 
         cat = BUILTINS if which == "builtin" else self.catalog
         typed = {}
