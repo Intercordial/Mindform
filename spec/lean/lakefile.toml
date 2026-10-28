@@ -1,8 +1,12 @@
 name = "mindform-spec"
-defaultTargets = ["Mindform"]
+defaultTargets = ["Mindform", "golden"]
 
 [[lean_lib]]
 name = "Mindform"
+
+# The golden exporters (`Golden/*.lean`), one per module of the spec; `Golden.lean` is the exe's main.
+[[lean_lib]]
+name = "Golden"
 
 [[lean_exe]]
 name = "golden"

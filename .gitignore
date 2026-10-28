@@ -29,3 +29,6 @@ assets/models/
 
 .DS_Store
 .playwright-mcp/
+
+# the Lean spec project's build
+spec/lean/.lake/
