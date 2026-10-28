@@ -592,7 +592,7 @@ uv run mindform design sora              # 她的定义（她是它的不动点�
 
 ## 19. 代码和规范在哪
 
-- 规范：`spec/`，每条规范都有一致性测试。息壤是 `spec/xirang.md`，以后里程碑的部分在 `spec/draft/xirang.md`。
+- 规范：`spec/`，每条规范都有一致性测试。息壤是 `packages/xirang/spec/xirang.md`，以后里程碑的部分在 `packages/xirang/spec/draft/xirang.md`。
 - 设计：`docs/design/`。息壤的线格式和模块接口在 `docs/design/M7.md`；`docs/design/world-protocol.md` 是 M4–M6 的旧协议，只作记录。
 - 决策记录：`docs/DECISIONS.md`。
 - 每个里程碑的报告：`docs/reports/`。

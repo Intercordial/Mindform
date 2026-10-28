@@ -517,3 +517,25 @@
 - 第 5 波合并前做了独立审查，成立的问题在集成分支上修复，见 `docs/reports/M11.md` 第 5 波一节。
 - 改回：main 回到 c39684c，三个分支仍在。
 
+
+## 2026-10-28 组织 Intercordial，仓库转过去（用户的决定）
+- 选择：用户建了组织 Intercordial（心际穿越），要求把项目搬过去。`Intercordial/Mindform` 已转到 `Intercordial/Mindform`，仍是私有；本地检出的 `origin` 改为新地址（GitHub 对旧地址自动重定向）。转移时本地 main 领先远程 10 个提交，没有推送 main；`worktree-split-1` 分支带着它们。
+- 理由：调研结论（`docs/design/SPLIT.md` 第 0 节）：四个部分最终各自成仓库，先有组织、先在一个仓库里把边界变硬。
+- 改回：`gh api -X POST repos/Intercordial/Mindform/transfer -f new_owner=LucianoXu`，再 `git remote set-url origin https://github.com/Intercordial/Mindform.git`。
+- 提醒用户：vault 记录 `~/vault/assets/1-projects/Mindform.md` 的 `remote` 字段（我不改 vault）。
+
+## 2026-10-28 SPLIT-1：一个仓库里的四个包（自主决策，设计 `docs/design/SPLIT.md`）
+- 用户没回答的两件事取了默认：（1）演示单独成包（`apps/house`：house、Gateway、XR、语音视觉、命令行、模块工具，和 `prefab/`、`web/`、`pet/` 一起属于演示），心智体运行时（`packages/mind`）里没有天野的东西；（2）网页这一步不拆，`web/` 仍是一个 Vite 项目，将来地块渲染器归息壤。
+- 目录与名字：`packages/kit`（`mindform-kit`）、`packages/mind`（`mindform-mind`）、`packages/xirang`（`xirang`）、`apps/house`（`mindform-house`，`mindform` 命令在这里）；根目录是不打包的 uv 工作区（`mindform-workspace`）。kit、mind、house 共用 PEP 420 命名空间包 `mindform`（各自的 `src/mindform/` 和 `src/mindform/env/` 都没有 `__init__.py`），导入路径不变；息壤改名为顶层的 `xirang`（`mindform.xirang` → `xirang`，`mindform.env.xirang` → `xirang.env`）。理由：kit 和 mind 的名字以后再定，现在不让所有导入改名；息壤要独立，先把名字定下来。
+- 原来的 `packages/library`（模块包 `library_remote`）搬到 `packages/mind/modules/library`，让 `packages/` 只放工作区成员。
+- 测试：每个包一个测试包（`kit_tests`、`mind_tests`、`xirang_tests`、`house_tests`），名字各不相同，从根目录一起跑也不冲突（pytest 的 `pythonpath` 把四个包目录加进去）；测试按它需要的最上层的包放；测试之间的导入只能顺着依赖方向（house 的测试可以用 `xirang_tests.fixtures`，反过来不行）。`tests/xirang/fixtures.py` 拆成部署（`xirang_tests/fixtures.py`）和心智体的身体（`house_tests/bodies.py`）。根目录的 `conftest.py` 只有标记和浏览器测试的开关，心智体的夹具在 `mind_tests/conftest.py`，house 的测试从那里导入。
+- 规范：每个包有自己的 `spec/`，编号不变；`tests/test_spec_coverage.py` 要求每个包用自己的测试覆盖自己的条文，只有下游才测得到的列在 `spec/covered-downstream.txt`（棘轮：只能变短）。现在 kit 26 条（模块一致性测试都是在整个心智体上测的）、mind 1 条（L-7）、息壤 7 条（X-1、3、5、40–43）、house 0 条。
+- 边界检查自己写（`tests/test_boundaries.py`，用 `ast`，延迟导入和 `TYPE_CHECKING` 也算），不引入 import-linter；它还核对第三方导入都在该包的依赖里、各包声明的工作区依赖正好是允许的那些。
+- `keys.Signer`（kit）的缺省策略是全部 `ask`；心智体的调用方表 `identity.DEFAULT_POLICY` 在装配身份环境时合并（`assembly._make_identity`），测试里需要它的显式给出。理由：kit 不应知道心智体有哪些调用方。改回：`Signer.__init__` 里合并一个缺省表。
+- `canon.py` 搬进 kit，签名的域前缀仍是 `xirang/<purpose>/v1`，模块包的签名也是（线上格式，已有签名照样有效）。
+- `catalog.Services` 改为按名字取的常量表（`services.get("xirang")`）；`assembly.BUILTINS` 只剩心智体自己的函子，`house_catalog.BUILTINS` 在 `social` 之后插入 xirang、voice、glance、watch、presence（报告里的顺序不变）。prefab 生出来的心智体（配置里有这些环境）必须用 house 的目录构建，用心智体的目录会报"未知函子"。
+- 模块检查的结果格式（`Level`、`CheckResult`、`render_check`）搬进 kit 的 `packages.py`；`modpkg` 仍按模块名运行 house 的检查器（`python -m mindform.modcheck`，`modpkg.CHECKER`），不导入它。
+- 地块模板是世界实例的数据：`seed.load_template(name, directory)`、`seed.ensure_records(..., template_dir, ...)` 都要显式给目录，house 传 `world/plots`；标准词表随包发布（`xirang/std/`）。
+- `paths.REPO_ROOT`：`MINDFORM_ROOT`，否则按 `paths.py` 在仓库里的位置算。
+- 这一步不做：不改 kit 和 mind 的导入名、不发布到 PyPI、不搬仓库、不加 LICENSE（许可证要用户决定）、不拆网页。
+- 改回：整个分支不合并即可；单项见各文件的提交（`worktree-split-1`）。

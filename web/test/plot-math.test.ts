@@ -106,10 +106,10 @@ test('generic shapes: a box of the declared size ([X-3])', () => {
 });
 
 test('the standard vocabulary: every kind has a box and a renderer entry, with its exact version', () => {
-  const dir = new URL('world/vocab/std/', repo);
+  const dir = new URL('packages/xirang/src/xirang/std/', repo);
   const ids: string[] = [];
   for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
-    const kind = json(`world/vocab/std/${f}`) as { id: string; bbox: unknown };
+    const kind = json(`packages/xirang/src/xirang/std/${f}`) as { id: string; bbox: unknown };
     ids.push(kind.id);
     assert.deepEqual(STD_BBOX[kind.id], kind.bbox, kind.id);
     assert.ok(drawnKind(kind.id), kind.id);

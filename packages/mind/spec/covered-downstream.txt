@@ -1,0 +1,3 @@
+# Statements of the mind that only downstream tests cover today (spec/README.md, tests/test_spec_coverage.py).
+# This list may only shrink.
+L-7  # the library's melody examples fit Xirang's play notation: apps/house/house_tests/test_library_melodies.py

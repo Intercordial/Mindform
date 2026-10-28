@@ -1,4 +1,4 @@
-"""XR acceptance: the owner in person (WebXR) among the minds, through the owner's window (spec/presence.md).
+"""XR acceptance: the owner in person (WebXR) among the minds, through the owner's window (apps/house/spec/presence.md).
 
     uv run python scripts/accept_xr.py                        # fake backend (offline, free)
     uv run python scripts/accept_xr.py --no-browser           # without the browser end-to-end run (check 7)
@@ -16,7 +16,7 @@ garden of Sora's house (plot 0,0): Yui under the weeping cherry, Sora by the koi
   4. facing Sora for 3 s gives her an attention perception that does not wake her ...
   5. ... a wave while facing her wakes her, that wake's context carries the attention, and she answers
   6. the body ends when the owner leaves immersion
-  7. the browser end-to-end test (MINDFORM_BROWSER=1 uv run pytest -q tests/test_xr_browser.py); SKIP with
+  7. the browser end-to-end test (MINDFORM_BROWSER=1 uv run pytest -q apps/house/house_tests/test_xr_browser.py); SKIP with
      --no-browser, FAIL when it is missing or skipped
 Logs go to runs/accept_xr/<time>/ (journals, report.json).
 """
@@ -196,9 +196,9 @@ class Scenario:
             await house.stop()
         if self.browser:
             ok, detail = browser_e2e()
-            self.check("7 browser end to end (tests/test_xr_browser.py)", ok, detail)
+            self.check("7 browser end to end (house_tests/test_xr_browser.py)", ok, detail)
         else:
-            self.check("7 browser end to end (tests/test_xr_browser.py)", None, "--no-browser")
+            self.check("7 browser end to end (house_tests/test_xr_browser.py)", None, "--no-browser")
         spent = self.ledger.total() - self.spend0
         ok = all(r[1] != "FAIL" for r in self.results)
         self.runs.mkdir(parents=True, exist_ok=True)
@@ -385,11 +385,11 @@ def actions(mind: Any, since: int) -> list[dict[str, Any]]:
 
 def browser_e2e() -> tuple[bool, str]:
     """The browser end-to-end test; a missing test or a skip (prerequisites missing) is not a pass."""
-    test = REPO_ROOT / "tests" / "test_xr_browser.py"
+    test = REPO_ROOT / "apps" / "house" / "house_tests" / "test_xr_browser.py"
     if not test.exists():
-        return False, "tests/test_xr_browser.py is missing"
+        return False, "apps/house/house_tests/test_xr_browser.py is missing"
     env = {**os.environ, "MINDFORM_BROWSER": "1"}
-    cmd = [sys.executable, "-m", "pytest", "-q", "tests/test_xr_browser.py"]
+    cmd = [sys.executable, "-m", "pytest", "-q", "apps/house/house_tests/test_xr_browser.py"]
     try:
         proc = subprocess.run(cmd, cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:

@@ -1,5 +1,5 @@
 # The minds' computer: a small Debian userland with Python, run without network
-# and without privileges (see src/mindform/env/computer.py for the run flags).
+# and without privileges (see packages/mind/src/mindform/env/computer.py for the run flags).
 FROM python:3.12-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash coreutils procps less nano bc jq file tree \

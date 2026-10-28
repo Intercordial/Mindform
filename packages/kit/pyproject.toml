@@ -1,0 +1,19 @@
+[project]
+name = "mindform-kit"
+version = "0.1.0"
+description = "Mindform's module system: modules and signatures, functors and the catalog, composition, module packages; and its foundations (reactive core, clocks, perceptions, key capabilities, canonical signatures, redaction)"
+authors = [{ name = "Yingte Xu", email = "lucianoxu@foxmail.com" }]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.1",
+    "pynacl>=1.6.2",
+    "tomli-w>=1.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mindform"
+namespace = true  # `mindform` is a namespace package shared by mindform-kit, -mind and -house

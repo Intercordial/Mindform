@@ -107,7 +107,7 @@ PAUSES = set("，。！？、；：…,.!?;:~～")
 
 NOTE_NAMES = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
-# initial states of the standard kinds the scene changes (world/vocab/std, kept here so the mock stands alone)
+# initial states of the standard kinds the scene changes (xirang's std vocabulary, kept here so the mock stands alone)
 INITIAL = {
     "std/computer@1": {"on": True, "title": "terminal", "text": ""},
     "std/window@1": {"open": False},

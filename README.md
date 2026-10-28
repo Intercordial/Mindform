@@ -59,9 +59,12 @@ uv run python scripts/accept_mN.py [--real]   # milestone acceptance (N = 0..8; 
 
 | Path | What |
 |---|---|
-| `spec/` | The normative specification. Every numbered statement (`[W-3]`, `[X-20]`, ...) has a conformance test. Xirang: `spec/xirang.md`. |
-| `src/mindform/` | The runtime: modules and kernel, organizer, harness, mind, environments (`env/`), LLM backends (`llm/`), relay, identity, speech, Xirang (`xirang/`: registry, plot server, script host), the owner's window (`gateway.py`), the house (`house.py`). |
-| `world/` | Xirang plot templates (`plots/`) and the standard vocabulary of kinds with their scripts (`vocab/std/`). |
+| `packages/kit/` | The module system (`mindform-kit`): modules, signatures, functors, composition, module packages, and their foundations (reactive core, clocks, perceptions, key capabilities, canonical signatures). |
+| `packages/mind/` | The reference mind (`mindform-mind`): organizer, harness, codec, kernel and definition, LLM backends (`llm/`), the mind's own modules (`env/`), identity and relay. |
+| `packages/xirang/` | Xirang, the open world (`xirang`): registry, plot servers and clients, script host, the standard vocabulary of kinds (`std/`), and the module that gives a mind a body in it (`env.py`). |
+| `apps/house/` | The demo (`mindform-house`): the house (`house.py`), the owner's window (`gateway.py`), XR, voice and vision, the `mindform` command and the module tools. |
+| `spec/` | The index of the normative specification; each package keeps its own part in its `spec/` (Xirang: `packages/xirang/spec/xirang.md`). Every numbered statement (`[W-3]`, `[X-20]`, ...) has a conformance test. |
+| `world/` | The world instance: the owner's plot templates (`plots/`). |
 | `prefab/` | Persona prefabs (Chinese souls and charters) for Sora, Yui and Nana. |
 | `web/`, `pet/` | The owner's window in the browser and the Electron desktop pet. |
 | `sandbox/` | The image of the minds' computer. |

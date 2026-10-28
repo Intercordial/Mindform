@@ -1,26 +1,21 @@
 [project]
-name = "mindform"
+name = "mindform-workspace"
 version = "0.1.0"
-description = "Mindform: a spec and runtime for persistent LLM minds"
+description = "The Mindform repository: the module system, the reference mind, Xirang and the demo house as one uv workspace"
 authors = [
     { name = "Yingte Xu", email = "lucianoxu@foxmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = [
-    "aiohttp>=3.14.5",
-    "anthropic>=2.3.0",
-    "httpx>=0.28.1",
-    "pynacl>=1.6.2",
-    "quickjs>=1.19.4",
-    "tomli-w>=1.2.0",
-]
+dependencies = ["mindform-house"]
 
-[project.scripts]
-mindform = "mindform.cli:main"
+[tool.uv]
+package = false  # the root only gathers the members; `uv sync` installs all of them
 
-[build-system]
-requires = ["uv_build>=0.11.7,<0.12.0"]
-build-backend = "uv_build"
+[tool.uv.workspace]
+members = ["packages/kit", "packages/mind", "packages/xirang", "apps/house"]
+
+[tool.uv.sources]
+mindform-house = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -31,7 +26,10 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests"]
+# each package's tests are a package of their own (kit_tests, mind_tests, xirang_tests, house_tests); the root
+# tests check the workspace (boundaries, the spec index)
+testpaths = ["tests", "packages/kit/kit_tests", "packages/mind/mind_tests", "packages/xirang/xirang_tests", "apps/house/house_tests"]
+pythonpath = ["packages/kit", "packages/mind", "packages/xirang", "apps/house"]
 
 [tool.ruff]
 line-length = 120
@@ -40,6 +38,9 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
 ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["mindform", "xirang", "tests", "kit_tests", "mind_tests", "xirang_tests", "house_tests"]
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*" = ["E501"]

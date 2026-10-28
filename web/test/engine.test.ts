@@ -221,7 +221,7 @@ test('the sample report resolves to its own composition (schema 1 or 2)', () => 
 });
 
 // ---- the shared golden set ([S-14]) ---------------------------------------------------------------------
-// The file (tests/test_report.py generates it) is a list of cases:
+// The file (apps/house/house_tests/test_report.py generates it) is a list of cases:
 //   [ { "name", "catalog": [...], "plan": {"instances": {inst: functor}, "binds": {"inst.iface": provider}},
 //       "expected": {"ok": true, "bindings": {"inst.iface": to}, "order": [...]}
 //                 | {"ok": false, "error_kind": "...", "message": "..."} } ]

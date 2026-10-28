@@ -1,4 +1,4 @@
-"""M8 acceptance: the module system (spec/module.md [S-1..8], docs/design/M8.md §12).
+"""M8 acceptance: the module system (packages/kit/spec/module.md [S-1..8], docs/design/M8.md §12).
 
     uv run python scripts/accept_m8.py                       # fake backend (offline, free)
     bash -ic 'uv run python scripts/accept_m8.py --real'     # check 8: one real wake over the meta codec
@@ -363,13 +363,13 @@ class Scenario:
             if (m := re.search(rf"(\d+) {k}", tail))
         }
         lint = subprocess.run(
-            [sys.executable, "-m", "ruff", "check", "src", "tests", "scripts"],
+            [sys.executable, "-m", "ruff", "check", "packages", "apps", "tests", "scripts", "conftest.py"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
         )
         fmt = subprocess.run(
-            [sys.executable, "-m", "ruff", "format", "--check", "src", "tests", "scripts"],
+            [sys.executable, "-m", "ruff", "format", "--check", "packages", "apps", "tests", "scripts", "conftest.py"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,

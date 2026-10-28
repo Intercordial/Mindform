@@ -176,7 +176,7 @@ export function detailedElements(elements: readonly PlotElement[], budget = PLOT
 }
 
 /**
- * Bounding boxes of the standard kinds (world/vocab/std; the browser is not
+ * Bounding boxes of the standard kinds (packages/xirang/src/xirang/std; the browser is not
  * sent the vocabulary), for the generic shape. A plot's own kinds declare
  * theirs in its information.
  */

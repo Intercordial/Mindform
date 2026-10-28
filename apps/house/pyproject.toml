@@ -1,0 +1,30 @@
+[project]
+name = "mindform-house"
+version = "0.1.0"
+description = "The Mindform demo: the house (minds, relay, Xirang node and plot server, the owner's window), the command line, the module tools, and the voice, vision and presence modules"
+authors = [{ name = "Yingte Xu", email = "lucianoxu@foxmail.com" }]
+requires-python = ">=3.12"
+dependencies = [
+    "mindform-kit",
+    "mindform-mind",
+    "xirang",
+    "aiohttp>=3.14.5",
+    "httpx>=0.28.1",
+    "tomli-w>=1.2.0",
+]
+
+[project.scripts]
+mindform = "mindform.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mindform"
+namespace = true  # `mindform` is a namespace package shared by mindform-kit, -mind and -house
+
+[tool.uv.sources]
+mindform-kit = { workspace = true }
+mindform-mind = { workspace = true }
+xirang = { workspace = true }

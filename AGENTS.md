@@ -8,68 +8,77 @@ interaction layer (a three.js world view and a desktop pet). The demo embodies
 Sora Amano and partner characters (the characters' license, non-commercial
 fan work).
 
-Spec seeds (the user's own documents the spec grows from: product intent, Xirang, XR support, art style):
-`docs/SPEC-SEED/`, starting with `docs/SPEC-SEED/PRODUCT.md`. The normative spec in `spec/` wins where they
-differ. Decisions: `docs/DECISIONS.md`. Status: `docs/PROGRESS.md`.
+The repository is `Intercordial/Mindform` (private; the organization Intercordial, 心际穿越, is the user's). It
+is one uv workspace of four packages with enforced boundaries (`docs/design/SPLIT.md`); each may later become a
+repository of its own.
+
+Spec seeds (the user's own documents the spec grows from: product intent, modules, Xirang, XR support, art style):
+`docs/SPEC-SEED/`, starting with `docs/SPEC-SEED/PRODUCT.md`. The normative spec (each package's `spec/`, indexed
+by `spec/README.md`) wins where they differ. Decisions: `docs/DECISIONS.md`. Status: `docs/PROGRESS.md`.
 
 ## Layout
 
 ```
-spec/                 normative spec; every [ID-n] statement has a conformance test (tests/conformance/); draft/ = later
-src/mindform/
-  rx.py clock.py      asyncio reactive core (overflow buffers, streams, Coalescer); Clock, ScaledClock, ManualClock
-  perception.py       Perception, Trust, Modality, StreamSpec
-  module.py catalog.py kernel.py report.py  module system (M8): Module/Signature, functors, kernel members, report
-  env/                modules (the package keeps its name `env/`):
-    base.py compose.py   Module, ActionSpec, ModuleContext (legacy aliases Env, EnvContext); parallel composition and functor dependencies
-    time.py user.py self.py   heartbeat/alarms; owner chat (CLI); the mind's own files
-    identity.py social.py     key capabilities (Signer handles, scoped Xirang signers); signed+encrypted messaging
-    computer.py               Docker sandbox (all file ops inside the container)
-    xirang.py                 Xirang : (Identity) -> ENV: body and senses in Xirang (move_to, travel, use, build, land)
-    voice.py vision.py        microphone utterances; glance / watch (both through the Gateway)
-    presence.py               the owner visiting in person (WebXR, through the Gateway): near / attention / gesture
-    board.py library.py           shared project board; public-domain library with bookmarks
-    claude_code.py                the owner's Claude Code CLI as a restricted headless contractor
-    design.py                     Redesign : Fn[Self, Env] — show / propose / trial / commit / rollback of the definition
-  xirang/             Xirang (息壤), the world of plots; the wire contract is docs/design/M7.md:
-    canon.py geometry.py sky.py   canonical JSON, digests, domain-separated signatures, ScopedSigner; plots; daylight
-    records.py registry.py        registry record grammar; Genesis and the deterministic state machine
+packages/kit/         mindform-kit: the module system (imports as mindform.*; may import nothing of the others)
+  src/mindform/
+    rx.py clock.py      asyncio reactive core (overflow buffers, streams, Coalescer); Clock, ScaledClock, ManualClock
+    perception.py       Perception, Trust, Modality, StreamSpec; how outside text is quoted (quoted, one_line)
+    module.py catalog.py  Module/Signature/Interface/Requirement, Tunable; functors, Catalog, Args, Services (by name)
+    env/base.py env/compose.py  Module, ActionSpec, ModuleContext (legacy Env, EnvContext), Tier; composition
+    packages.py modpkg.py modhost.py env/remote.py  module packages: manifests, loading, check results; signed
+                        publish/install; the out-of-process host and RemoteEnv
+    keys.py canon.py redact.py schema_check.py  Signer + caller-bound handles (policy ask by default);
+                        canonical JSON + domain-separated signatures (ScopedSigner); log redaction; JSON schema check
+  kit_tests/ spec/      module.md, environment.md, perception.md (+ covered-downstream.txt, draft/streams.md)
+packages/mind/        mindform-mind: the reference mind (mindform.*; imports only the kit)
+  src/mindform/
+    organizer.py harness.py codec.py  context organizer (policy = ontology/organizer.toml); tool loop of one wake;
+                        the action encoding (one "meta" call tool)
+    mind.py kernel.py session.py history.py  trust gate, inbox, wakes, episodes, hot-plug; kernel members
+    definition/         a mind's design as a program (R2): the fixed point of `def mind(me: Self) -> Mind`
+    trial.py            trial runs of a proposed design on an isolated clone (nothing executed)
+    assembly.py         the mind's own functors (BUILTINS) and build_mind; the house adds its own (house_catalog)
+    env/                the mind's modules: time user self identity social computer board library claude_code
+                        design (Redesign : Fn[Self, Env]) context (context@1)
+    identity.py relay.py  the mind's key policy (DEFAULT_POLICY), birth checks, sealed codec; local message relay
+    llm/ budget.py journal.py config.py genome.py ontology.py paths.py  backends, spend cap, JSONL logs, mind.toml,
+                        legacy names, the mind's files; paths (REPO_ROOT, MINDFORM_ROOT / _HOME / _RUNS / _MODULES)
+    assets/             constitution.md (immutable), default organizer and mind config
+  modules/library/      a module package: the builtin library run out of process (library_remote)
+  mind_tests/ spec/     ontology organizer harness codec mind design definition identity computer board library
+                        claude_code (+ covered-downstream.txt)
+packages/xirang/      xirang: Xirang (息壤), the world of plots (imports as xirang.*; imports only the kit);
+                      the wire contract is docs/design/M7.md
+  src/xirang/
+    geometry.py sky.py records.py registry.py  plots; daylight; registry record grammar; Genesis and the state machine
     node.py regclient.py          RegistryNode (WebSocket, log, docs, snapshots, prober); RegistryClient (replica)
-    vocab.py plotinfo.py assets.py  kinds and the std vocabulary (append-only); PlotInfo, snapshots; asset packages
+    vocab.py plotinfo.py assets.py std/  kinds (std/: the standard vocabulary, append-only); PlotInfo; asset packages
     script.py scriptworker.py     script host: atomic transactions over a QuickJS worker process
-    protocol.py plotserver.py plotclient.py  plot protocol (signed actions, sessions, certs); PlotServer; PlotClient
+    protocol.py plotserver.py plotclient.py  plot protocol (signed actions, sessions, certs, TONES); servers; clients
     seed.py deps.py               local deployment (keys, genesis, records, seeding, certificates); XirangDeps
-  organizer.py        context organizer (policy = ontology/organizer.toml)
-  harness.py          tool-calling loop of one wake
-  definition/         a mind's design as a program (R2): the mind is the fixed point of `def mind(me: Self) -> Mind`
-    syntax.py types.py check.py eval.py   Python subset (parsed, never run); types with Fn and width subtyping; plans
-    bounds.py operator.py runtime.py      the operator's bounds; operator(me) from mind.toml; plan -> member table
-    store.py edit.py designer.py interface.py  versions, blobs, M6 migration; short edits; the mind's side; mind v1
-  trial.py            trial runs of a proposed design on an isolated clone (nothing executed)
-  codec.py schema_check.py  the action encoding (one "meta" call tool, the only one since R2) and the schema checker
-  genome.py config.py legacy names (world -> xirang) and Tunable; mind.toml (legacy env names migrated on load)
-  music.py            melody notation for xirang.play
-  mind.py             trust gate, inbox, wake scheduling, episodes, hot-plug at wake boundaries
-  llm/                backends: fake (tests), anthropic, deepseek; router; pricing
-  identity.py relay.py  Signer + sealed codec; local message relay
-  gateway.py speech.py  the owner's window: viewer protocol v2 on /ws, TTS audio, tokens, asset proxy; Azure speech
-  xr.py presence.py   the owner's XR body in the Gateway (XRHub: xr_pose / point / gesture, telemetry under runs/xr,
-                      reload); its pure logic (tracker, addressing [R-3], notes)
-  house.py            minds + relay + registry node + plot server + Gateway in one process (`mindform up`)
-  journal.py budget.py  JSONL logs with redaction; global spend ledger with a hard cap
-  assembly.py cli.py  builds minds from var/minds/<name>/; the `mindform` command
-  assets/             constitution.md (immutable), default organizer and mind config
+    env.py attention.py music.py  XirangEnv : (Identity) -> ENV, a mind's body; whom speech is for; play notation
+  xirang_tests/ spec/   xirang.md (+ draft/xirang.md); xirang_tests/fixtures.py: a whole deployment
+apps/house/           mindform-house: the demo (mindform.*; imports kit, mind and xirang); the `mindform` command
+  src/mindform/
+    house.py house_catalog.py  minds + relay + registry node + plot server + Gateway (`mindform up`); the house's
+                        catalog: the mind's functors plus xirang, voice, glance, watch, presence
+    gateway.py speech.py guard.py  the owner's window (viewer protocol v2 on /ws, TTS, tokens, asset proxy); Azure
+    xr.py presence.py   the owner's XR body (XRHub); its pure logic (tracker, addressing [R-3], notes)
+    env/voice.py env/vision.py env/presence.py  microphone; glance / watch; the owner in person
+    cli.py report.py modcheck.py modsite.py  the command; composition report; module check; the module site
+  house_tests/ spec/    world.md, voice_vision.md, presence.md; house_tests/bodies.py: minds' bodies over a deployment
+tests/                the workspace's own checks: test_boundaries.py (who may import whom), test_spec_coverage.py
+spec/README.md        the spec's index (which package owns which statements)
+world/plots/          the world instance: house.json = (0,0) Sora's house, meadow.json = (1,0) (the house seeds them)
 prefab/<id>/          persona prefabs (ontology seed + prefab.toml + mind.extra.toml)
-tests/                unit, integration, conformance tests; tests/xirang/ (fixtures.xirang_world: a whole deployment)
-scripts/              accept_m0..m8.py, accept_r1.py, accept_r2.py, accept_xr.py (fake by default, --real for paid APIs;
-                      accept_m7 = Xirang), up.sh,
-                      world_mock.py (a mock Gateway speaking viewer protocol v2), soak.py, smoke_llm.py
+scripts/              accept_m0..m11.py, accept_r1.py, accept_r2.py, accept_xr.py, accept_split1.py (fake by default,
+                      --real for paid APIs; accept_m7 = Xirang), up.sh, world_mock.py, soak.py, smoke_llm.py
 web/                  three.js + three-vrm owner's window (plots rendered by kind), pet page, modules page (Vite);
                       src/xr/ the WebXR mode (Vision Pro first); e2e/xr.mjs its IWER browser run
 pet/                  Electron desktop pet (runs on the owner's laptop)
 sandbox/              Dockerfile of the minds' computer
-world/                plots/ (templates: house.json = (0,0) Sora's house, meadow.json = (1,0)); vocab/std/ (kinds + .js)
 library/              the minds' library (catalog.json + texts; rebuilt by library/tools/build.py)
+testdata/             test prefabs, module packages, golden reports, test keys (_test_only)
 docs/                 SPEC-SEED/ (spec seeds), GUIDE (user guide, Chinese), design/, reports/, DECISIONS, PROGRESS
 var/  runs/           runtime state and logs (gitignored); var/xirang (world), var/owner (owner key), var/minds
 ```
@@ -77,11 +86,15 @@ var/  runs/           runtime state and logs (gitignored); var/xirang (world), v
 ## Commands
 
 ```
-uv sync                                  # install
-uv run pytest -q                         # all tests (offline, deterministic)
-MINDFORM_BROWSER=1 uv run pytest -q tests/test_xr_browser.py   # opt-in XR browser test (IWER, headless Chromium, ~3 min)
-uv run ruff check src tests && uv run ruff format src tests
-uv run python scripts/accept_m0.py       # milestone acceptance with the fake backend (m0..m8; m7 = Xirang)
+uv sync                                  # install the workspace (all four packages, editable)
+uv run pytest -q                         # all tests (offline, deterministic), boundaries and spec coverage included
+uv run pytest -q packages/xirang/xirang_tests   # one package's tests (kit_tests, mind_tests, xirang_tests, house_tests)
+uv run --isolated --package xirang --with pytest --with pytest-asyncio pytest -q packages/xirang/xirang_tests
+                                         # ... with nothing but that package and its dependencies installed
+MINDFORM_BROWSER=1 uv run pytest -q apps/house/house_tests/test_xr_browser.py   # opt-in XR browser test (~3 min)
+uv run ruff check packages apps tests scripts conftest.py && uv run ruff format packages apps tests scripts conftest.py
+uv run python scripts/accept_m0.py       # milestone acceptance with the fake backend (m0..m11; m7 = Xirang)
+uv run python scripts/accept_split1.py   # the package boundaries: contracts, each package alone, the whole
 bash -ic 'uv run python scripts/accept_m7.py --real'   # with real APIs (keys come from ~/.bashrc)
 ./scripts/up.sh                          # the demo: three minds in Xirang + the owner's window (+ terminal chat)
 docker build -t mindform-sandbox:0.1 sandbox/   # the sandbox image (up.sh does it once)
@@ -106,24 +119,29 @@ cd web && npm install && npm run build   # owner's window; ?offline renders worl
 - Anything that ends up in a stable/semi segment must be deterministic (no timestamps, ids, unordered sets;
   `json.dumps(..., sort_keys=True)`); tools are sorted by name.
 - Within a wake the transcript is append-only; assistant turns are replayed verbatim (thinking blocks).
-- A new normative rule goes into `spec/` with an id and gets a test marked `@pytest.mark.spec("<id>")`.
+- A new normative rule goes into the `spec/` of the package that implements it, with an id, and gets a test in
+  that package's tests marked `@pytest.mark.spec("<id>")` (`tests/test_spec_coverage.py`).
+- Package boundaries (`tests/test_boundaries.py`): kit imports nothing of the others; mind and xirang import only
+  the kit and never each other; the house imports all three. Lazy imports count. A package imports only its
+  declared dependencies. `mindform` is a namespace package: no `__init__.py` in `src/mindform/` or
+  `src/mindform/env/`.
 - Tests use the fake backend; never call paid APIs from `pytest`.
 - Conventional Commits. Commit only when asked or at logical steps of a milestone.
 
 Xirang (M7):
 
 - The wire formats, limits and module interfaces are in `docs/design/M7.md` (records §18-§21 note where the code
-  settled things); change that file first when a contract changes. Normative text: `spec/xirang.md`.
+  settled things); change that file first when a contract changes. Normative text: `packages/xirang/spec/xirang.md`.
 - Every Xirang signature goes through a `canon.ScopedSigner` limited to its purposes (`canon.sign` takes nothing
   else); never sign raw bytes or pass a `Signer` around. A mind's handles come from `IdentityEnv.xirang_signers()`
   (`world`, `land`, `host`), the owner's from `seed.owner_signers`.
 - Registry state changes only through `RegistryState.check/apply` (deterministic: replay gives the same state).
   Records are signed, submitted, then awaited with `RegistryClient.until_height` before the next one.
-- Plot behaviour is scripts only (std kinds included, `world/vocab/std/*.js`), run by `ScriptHost`; no second
-  path in Python. Published std kinds never change: add `@N+1` (the vocabulary is append-only).
+- Plot behaviour is scripts only (std kinds included, `packages/xirang/src/xirang/std/*.js`), run by
+  `ScriptHost`; no second path in Python. Published std kinds never change: add `@N+1` (the vocabulary is append-only).
 - The registry node (8772) and the plot server (8773) bind 127.0.0.1 (unless `--xirang-public`) and refuse
-  browser Origins; only the Gateway (8770) faces browsers. Tests use port 0 and `tests/xirang/fixtures.py`; scripts deploy into their
-  own root (`House._var`), never into the owner's `var/xirang`.
+  browser Origins; only the Gateway (8770) faces browsers. Tests use port 0 and `xirang_tests/fixtures.py`; scripts
+  deploy into their own root (`House._var`), never into the owner's `var/xirang`.
 
 ## Working rules
 

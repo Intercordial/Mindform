@@ -1,0 +1,9 @@
+# Statements of Xirang that only downstream tests cover today (spec/README.md, tests/test_spec_coverage.py).
+# This list may only shrink.
+X-1   # the conformance suite checks them with a mind's identity: house_tests/conformance/test_xirang_conformance.py
+X-3   # the default renderer (web/): house_tests/conformance/test_xirang_conformance.py
+X-5
+X-40  # the mind's key policy for land (identity.DEFAULT_POLICY): mind + Xirang
+X-41
+X-42
+X-43  # minds run unchanged without a deployment: the house's catalog (house_catalog.py)

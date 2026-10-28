@@ -2,6 +2,15 @@ version = 1
 revision = 3
 requires-python = ">=3.12"
 
+[manifest]
+members = [
+    "mindform-house",
+    "mindform-kit",
+    "mindform-mind",
+    "mindform-workspace",
+    "xirang",
+]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -607,16 +616,74 @@ wheels = [
 ]
 
 [[package]]
-name = "mindform"
+name = "mindform-house"
 version = "0.1.0"
-source = { editable = "." }
+source = { editable = "apps/house" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "httpx" },
+    { name = "mindform-kit" },
+    { name = "mindform-mind" },
+    { name = "tomli-w" },
+    { name = "xirang" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.5" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "mindform-kit", editable = "packages/kit" },
+    { name = "mindform-mind", editable = "packages/mind" },
+    { name = "tomli-w", specifier = ">=1.2.0" },
+    { name = "xirang", editable = "packages/xirang" },
+]
+
+[[package]]
+name = "mindform-kit"
+version = "0.1.0"
+source = { editable = "packages/kit" }
+dependencies = [
+    { name = "httpx" },
+    { name = "pynacl" },
+    { name = "tomli-w" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "pynacl", specifier = ">=1.6.2" },
+    { name = "tomli-w", specifier = ">=1.2.0" },
+]
+
+[[package]]
+name = "mindform-mind"
+version = "0.1.0"
+source = { editable = "packages/mind" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anthropic" },
     { name = "httpx" },
+    { name = "mindform-kit" },
     { name = "pynacl" },
-    { name = "quickjs" },
     { name = "tomli-w" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.5" },
+    { name = "anthropic", specifier = ">=2.3.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "mindform-kit", editable = "packages/kit" },
+    { name = "pynacl", specifier = ">=1.6.2" },
+    { name = "tomli-w", specifier = ">=1.2.0" },
+]
+
+[[package]]
+name = "mindform-workspace"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "mindform-house" },
 ]
 
 [package.dev-dependencies]
@@ -627,14 +694,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "aiohttp", specifier = ">=3.14.5" },
-    { name = "anthropic", specifier = ">=2.3.0" },
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "pynacl", specifier = ">=1.6.2" },
-    { name = "quickjs", specifier = ">=1.19.4" },
-    { name = "tomli-w", specifier = ">=1.2.0" },
-]
+requires-dist = [{ name = "mindform-house", editable = "apps/house" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1208,6 +1268,25 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a3/26/b09b8010994eccc3c09092e6b34058f36a460eea2d4c3e8b910c695975a0/typing_inspection-0.4.4.tar.gz", hash = "sha256:547274fa6b0a561ccf549cc9524b999a578e737d015d8709d021f9d0d13bea47", size = 76928, upload-time = "2026-08-12T12:37:25.997Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl", hash = "sha256:65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147", size = 14750, upload-time = "2026-08-12T12:37:24.648Z" },
+]
+
+[[package]]
+name = "xirang"
+version = "0.1.0"
+source = { editable = "packages/xirang" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "mindform-kit" },
+    { name = "pynacl" },
+    { name = "quickjs" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.5" },
+    { name = "mindform-kit", editable = "packages/kit" },
+    { name = "pynacl", specifier = ">=1.6.2" },
+    { name = "quickjs", specifier = ">=1.19.4" },
 ]
 
 [[package]]

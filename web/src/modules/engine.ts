@@ -1,6 +1,6 @@
 // The static analysis engine: a line-for-line port of the Python resolution in
-// src/mindform/env/compose.py (`Composite.check`, `Composite.resolve_plan`, `_resolve`, `_topo_order`) and
-// the name rules of src/mindform/module.py (`check_name`, `reserved_kind`). It must say exactly what the
+// packages/kit/src/mindform/env/compose.py (`Composite.check`, `Composite.resolve_plan`, `_resolve`, `_topo_order`) and
+// the name rules of packages/kit/src/mindform/module.py (`check_name`, `reserved_kind`). It must say exactly what the
 // reference implementation says ([S-6], [S-14]): same error for the same plan, same message, same order of
 // bindings and the same start order. Pure: no DOM, no imports (node --test loads it directly).
 //

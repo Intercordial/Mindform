@@ -1,11 +1,11 @@
-"""M7 acceptance: Xirang, the open world of plots (spec/xirang.md, docs/design/M7.md §14).
+"""M7 acceptance: Xirang, the open world of plots (packages/xirang/spec/xirang.md, docs/design/M7.md §14).
 
     uv run python scripts/accept_m7.py                       # fake backend (offline, free)
     bash -ic 'uv run python scripts/accept_m7.py --real'     # check 10: one trip of Sora's with a real LLM
 
 Checks 1, 2, 3, 5 and 6 run over a local deployment of the real modules on a ManualClock (a registry node, its
 replica, a plot server, a script host, all on port 0, seeded with Sora's house (0, 0) and the east meadow (1, 0):
-tests/xirang/fixtures.py); 4, 7, 8 and 9 run a House (`mindform up` in-process, every port 0) with Sora as a real
+packages/xirang/xirang_tests/fixtures.py); 4, 7, 8 and 9 run a House (`mindform up` in-process, every port 0) with Sora as a real
 mind on the fake backend (her environments trimmed to time, user, self, identity and xirang: no sandbox, no
 contractor) and an aiohttp client as the owner's browser.
 
@@ -85,7 +85,7 @@ import tomli_w
 
 from mindform.paths import REPO_ROOT, runs_dir
 
-sys.path.insert(0, str(REPO_ROOT))  # the deployment helpers of the Xirang tests (tests/xirang/fixtures.py)
+sys.path.insert(0, str(REPO_ROOT / "packages" / "xirang"))  # the Xirang tests' deployment helpers (fixtures.py)
 
 from mindform import canon
 from mindform.assembly import make_backend  # noqa: E402
@@ -99,15 +99,15 @@ from mindform.llm.base import AssistantTurn, LLMRequest, ToolResultsTurn  # noqa
 from mindform.llm.fake import FakeBackend, FakeReply  # noqa: E402
 from mindform.ontology import MindHome, birth  # noqa: E402
 from mindform.perception import Trust  # noqa: E402
-from mindform.xirang import assets, plotinfo, records, seed, vocab
-from mindform.xirang.node import RegistryNode  # noqa: E402
-from mindform.xirang.plotclient import PlotClient, PlotError, PlotRefused, probe  # noqa: E402
-from mindform.xirang.plotserver import PlotServer  # noqa: E402
-from mindform.xirang.records import Rejected  # noqa: E402
-from mindform.xirang.regclient import RegistryClient, RegistryError  # noqa: E402
-from mindform.xirang.registry import Genesis, RegistryState  # noqa: E402
-from mindform.xirang.script import ScriptHost  # noqa: E402
-from tests.xirang.fixtures import (  # noqa: E402
+from xirang import assets, plotinfo, records, seed, vocab
+from xirang.node import RegistryNode  # noqa: E402
+from xirang.plotclient import PlotClient, PlotError, PlotRefused, probe  # noqa: E402
+from xirang.plotserver import PlotServer  # noqa: E402
+from xirang.records import Rejected  # noqa: E402
+from xirang.regclient import RegistryClient, RegistryError  # noqa: E402
+from xirang.registry import Genesis, RegistryState  # noqa: E402
+from xirang.script import ScriptHost  # noqa: E402
+from xirang_tests.fixtures import (  # noqa: E402
     HOUSE,
     MEADOW,
     T0,

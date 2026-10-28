@@ -1,4 +1,4 @@
-"""M11 acceptance: the module tool and the module management environment (spec/module.md [S-9..15],
+"""M11 acceptance: the module tool and the module management environment (packages/kit/spec/module.md [S-9..15],
 docs/design/M11.md §8).
 
     uv run python scripts/accept_m11.py                       # fake backend (offline, free)
@@ -27,7 +27,7 @@ Checks:
      version 1 with a plan
   6. web: `npm test` (the golden set included) and `npm run build:modules` -> web/dist/modules.html with no
      http(s) URL but the XML namespaces (skipped with a note when web/node_modules is missing)
-  7. the full test suite passes and ruff is clean on src, tests and scripts (subprocesses; counts reported)
+  7. the full test suite passes and ruff is clean on the packages, tests and scripts (subprocesses; counts reported)
   8. the module site (§10, [S-15]): `mindform modules serve` on loopback (a free port, no token) serves
      /modules.json (schema 2, the mind with source "home", seq, sources) and /api/check (a golden case: the same
      result as Python's check_plan); a mind.toml edit is pushed on /events as a `report` event and the new report
@@ -650,11 +650,11 @@ class Scenario:
             if (m := re.search(rf"(\d+) {k}", tail))
         }
         lint = subprocess.run(
-            [sys.executable, "-m", "ruff", "check", "src", "tests", "scripts"],
+            [sys.executable, "-m", "ruff", "check", "packages", "apps", "tests", "scripts", "conftest.py"],
             cwd=REPO_ROOT, capture_output=True, text=True,
         )  # fmt: skip
         fmt = subprocess.run(
-            [sys.executable, "-m", "ruff", "format", "--check", "src", "tests", "scripts"],
+            [sys.executable, "-m", "ruff", "format", "--check", "packages", "apps", "tests", "scripts", "conftest.py"],
             cwd=REPO_ROOT, capture_output=True, text=True,
         )  # fmt: skip
         (self.runs / "pytest.log").write_text(py.stdout + py.stderr, encoding="utf-8")

@@ -193,7 +193,7 @@ class Scenario:
         )
 
         r = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", str(REPO_ROOT / "tests" / "test_compose.py")],
+            [sys.executable, "-m", "pytest", "-q", str(REPO_ROOT / "packages" / "kit" / "kit_tests" / "test_compose.py")],
             capture_output=True,
             text=True,
             cwd=REPO_ROOT,

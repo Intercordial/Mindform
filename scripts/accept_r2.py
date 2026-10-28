@@ -1,4 +1,4 @@
-"""R2 acceptance: a mind is the fixed point of its definition (docs/design/R2.md §11; spec/definition.md, design.md).
+"""R2 acceptance: a mind is the fixed point of its definition (docs/design/R2.md §11; packages/mind/spec/definition.md, design.md).
 
     uv run python scripts/accept_r2.py                       # fake backend (offline, free)
     bash -ic 'uv run python scripts/accept_r2.py --real'     # check 9 with the real backend of the accept profile
@@ -382,11 +382,10 @@ class Scenario:
 
     # ---- 10 ----------------------------------------------------------------------------------------------
     def check_suite(self) -> None:
-        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
         py = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=REPO_ROOT,
-                            capture_output=True, text=True, env=env)  # fmt: skip
+                            capture_output=True, text=True)  # fmt: skip
         tail = py.stdout.strip().splitlines()[-1] if py.stdout.strip() else py.stderr[-200:]
-        lint = subprocess.run([sys.executable, "-m", "ruff", "check", "src", "tests"], cwd=REPO_ROOT,
+        lint = subprocess.run([sys.executable, "-m", "ruff", "check", "packages", "apps", "tests", "scripts", "conftest.py"], cwd=REPO_ROOT,
                               capture_output=True, text=True)  # fmt: skip
         self.check("10 pytest + ruff", py.returncode == 0 and lint.returncode == 0,
                    f"pytest: {tail}; ruff exit {lint.returncode}")  # fmt: skip
