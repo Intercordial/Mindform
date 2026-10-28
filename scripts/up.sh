@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the Mindform demo: Sora, Yui and Nana in Xirang (Sora's house is plot (0,0), the meadow (1,0)).
 #
-#   ./scripts/up.sh                 # demo profile: Claude Sonnet 5.5 for conversation, Haiku 5.5 in the background
+#   ./scripts/up.sh                 # demo profile: Claude Sonnet 5.5 for conversation and (high effort) heartbeats
 #   ./scripts/up.sh --tailscale     # also reachable from your phone through `tailscale serve` (see docs/GUIDE.md)
 #   ./scripts/up.sh --profile dev   # DeepSeek for everything (cheap)
 #   ./scripts/up.sh --profile test  # offline stand-in backend (free; minds only echo)

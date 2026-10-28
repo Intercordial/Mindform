@@ -556,17 +556,17 @@ def test_activation_budgets_and_the_optional_step_limit(home, journal, ledger):
     mind, _, _ = make(home, journal, ledger)
     assert mind.config.get("llm.max_steps") is None  # no step limit in the defaults
     budget = mind.harness.activation_budget
-    assert [budget(r) for r in ("interactive", "voice", "background")] == [1.0, 0.5, 0.1]
+    assert [budget(r) for r in ("interactive", "voice", "background")] == [1.0, 0.5, 0.5]
     mind.config.data["llm"]["activation_budget_usd"]["background"] = 0.3
     assert budget("background") == 0.3
     del mind.config.data["llm"]["activation_budget_usd"]
-    assert budget("background") == 0.1  # the defaults also apply to older mind.toml files
+    assert budget("background") == 0.5  # the defaults also apply to older mind.toml files
 
 
 @pytest.mark.spec("H-5")
 async def test_an_activation_stops_at_its_route_budget(home, journal, ledger):
     def policy(req):
-        return FakeReply(calls=[("self__write_diary", {"entry": f"note {len(req.turns)}"})], cost_usd=0.04)
+        return FakeReply(calls=[("self__write_diary", {"entry": f"note {len(req.turns)}"})], cost_usd=0.2)
 
     mind, fe, be = make(home, journal, ledger, policy=policy)
     await mind.start()
@@ -576,7 +576,7 @@ async def test_an_activation_stops_at_its_route_budget(home, journal, ledger):
     finally:
         await mind.stop()
     ep = mind.history.recent(1)[0]
-    assert ep["error"] == "activation budget ($0.1) reached" and ep["steps"] == 3 and not mind.paused_reason
+    assert ep["error"] == "activation budget ($0.5) reached" and ep["steps"] == 3 and not mind.paused_reason
 
 
 # ---- review fixes: the offline echo backend, failed flushes, unseen interruptions -------------------------------

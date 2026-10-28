@@ -498,3 +498,10 @@
 - 理由：模板是从工作室转换来的，写死了 UTC+8。主人在柏林时，下午一点 Sora 的家是夜里八点，网页的天色和心智体看到的"当地时间"都和她们自己的时钟对不上，她们每次心跳都会注意到。
 - 已知限制：时区按启动时计算，夏令时切换要等下一次启动才会更新。
 - 改回：`house.py` 里不再把 `utc_offset` 传给 `seed.ensure_records`。
+
+## 2026-10-27 心跳改用 Sonnet 5.5、effort high
+- 选择：demo 配置的后台路由（心跳、闹钟、伙伴消息等，凡不是主人对话触发的唤醒）从 Haiku 5.5 low 改为 Sonnet 5.5 high；后台每次唤醒的花费上限默认从 $0.1 提到 $0.5。现有三个心智体的 `var/minds/*/mind.toml` 同步修改（备份在 `mind.toml.bak-haiku`）。
+- 理由：用户的要求。日志显示，Haiku 在 low effort 下几乎每次心跳都判断"没有什么在叫我"然后休息，提示"你有精力"时也一样；希望更强的模型和更深的思考能让她们主动做事。上限不提高的话，Sonnet high 的心跳走几步就会被截断。
+- 代价：粗算每次心跳 $0.02–0.05，三人常驻每小时约 $0.4–0.9，一直开着一天约 $10–20；到总上限（$50）时自动暂停。
+- 改回：`mind.default.toml` 的 `[llm.profiles.demo] background` 和 `[llm.params.background] effort`，以及 `harness.ACTIVATION_BUDGET_USD`；现有心智体用备份覆盖。
+

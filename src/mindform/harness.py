@@ -71,7 +71,7 @@ Interrupt = Callable[[], Awaitable[UserTurn | None]]
 MAX_RESULT_CHARS = 8000
 HARNESS = Interface("harness", 1)
 # cost cap of one activation per (parameter) route, unless llm.activation_budget_usd.<route> says otherwise
-ACTIVATION_BUDGET_USD = {"interactive": 1.0, "voice": 0.5, "background": 0.1}
+ACTIVATION_BUDGET_USD = {"interactive": 1.0, "voice": 0.5, "background": 0.5}
 REPEAT_STEPS = 3  # the same calls with the same results this many steps in a row end the activation
 FAILED_STEPS = 6  # this many steps in a row in which every tool result is an error end it too
 

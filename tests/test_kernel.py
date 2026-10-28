@@ -225,6 +225,11 @@ async def test_backends_and_router_follow_the_config_routes(home, journal, ledge
     assert mind.plan()["llm"] == "fake" and isinstance(mind.composition.get("llm"), FakeBackend)
     assert mind.router.routes == {"interactive": "llm", "background": "llm"}
     assert mind.router.pick("interactive") is mind.router.pick("background")
+    text = home.config_path.read_text(encoding="utf-8")  # two different models on the two routes
+    home.config_path.write_text(
+        text.replace('background = "anthropic:claude-sonnet-5-5"', 'background = "anthropic:claude-haiku-5-5"', 1),
+        encoding="utf-8",
+    )
     two = build_mind(home, profile="demo", journal=journal, ledger=ledger, heartbeat_seconds=0)
     assert {n: f for n, f in two.plan().items() if f == "anthropic"} == {
         "llm_background": "anthropic", "llm_interactive": "anthropic"
