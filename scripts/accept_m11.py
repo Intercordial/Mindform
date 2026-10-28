@@ -560,8 +560,9 @@ class Scenario:
                         async with asyncio.timeout(20):
                             while pushed is None:
                                 line = (await stream.content.readline()).decode().strip()
-                                if line == "event: report":
-                                    pushed = json.loads((await stream.content.readline()).decode()[6:])
+                                if line == "event: report":  # (the first one is the hello: the seq so far)
+                                    event = json.loads((await stream.content.readline()).decode()[6:])
+                                    pushed = event if event.get("seq", 0) > data["seq"] else None
                     except TimeoutError:
                         pass
                     edit_config(self.home, lambda d: d["envs"]["enabled"].remove("board"))

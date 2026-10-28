@@ -1,6 +1,14 @@
 # 进度
 
-## 当前：XR（Vision Pro）已合入 main（2026-10-27，分支 `xr-into-main` 快进，f9e806e）
+## 当前：三个分支合入 main（2026-10-28，集成分支 `integrate-1028`）
+
+- `fix-xirang-tz`：主人的地块用主人的时区（原来模板写死 UTC+8）。
+- `config-sonnet-heartbeats`：demo 的心跳改用 Sonnet 5.5、effort high，后台每次唤醒上限 $0.5（用户的要求；DECISIONS 里估算常开每天约 $10–20）。
+- `worktree-m11-modtool`：M11 第 5 波，模块网站（`mindform modules serve|export`、SSE、Agent API、`guard.py`）及页面端。
+  合并前做了独立审查，成立的问题在集成分支上修复（4df5161，见 `docs/reports/M11.md` 第 5 波一节）。
+- 做法与结果：见 DECISIONS "2026-10-28 三个分支合入 main"。
+
+## XR（Vision Pro）已合入 main（2026-10-27，分支 `xr-into-main` 快进，f9e806e）
 
 - XR-1 在分支 `xr`（基于 M7 之前的 a98c1d6）上完成：WebXR 沉浸模式、目光加捏合、3D 标签和面板、空间音频、主人在场、遥测、IWER 测试。报告 `docs/reports/XR-1.md`。
 - XR-2 把它移植到 Xirang 之后的 main（合并提交 a4ef162，做法同 R1 合入 main）。报告 `docs/reports/XR-2.md`；设计 `docs/design/XR.md` 第 11 节；决定 `docs/DECISIONS.md` 2026-10-27 "XR 合入 main" 和 "XR-1 的自主决策"。
@@ -13,7 +21,7 @@
 
 ## M11 模块工具与模块管理，已合入 main（2026-10-27，分支 `worktree-m11-modtool`）
 
-- 第 5 波（网站工具，设计 §10）服务器端已做：`src/mindform/modsite.py`（`HomeSource` 轮询 + `HouseSource` + `Site` + SSE + Agent API + 静态导出）、`src/mindform/guard.py`（从 Gateway 抽出的 [W-10] 守卫，Gateway 行为不变）、`mindform modules serve|export`（`--open` 是 `serve --open` 的别名）、规范 [S-15]、`tests/test_modsite.py`（11 个）、验收第 8 项。页面端（路由、首页视图、SSE 客户端、导出模式）由另一位 agent 在 `web/` 并行做；服务器与页面的契约见 `modsite.py` 模块文档和 `/api/docs`。决策：DECISIONS "M11 W5 site"。
+- 第 5 波（网站工具，设计 §10，2026-10-28 合入 main）：`src/mindform/modsite.py`（`HomeSource` 轮询 + `HouseSource` + `Site` + SSE + Agent API + 静态导出）、`src/mindform/guard.py`（从 Gateway 抽出的 [W-10] 守卫，Gateway 行为不变）、`mindform modules serve|export`（`--open` 是 `serve --open` 的别名）、规范 [S-15]、`tests/test_modsite.py`（11 个）、验收第 8 项。页面端（路由、首页视图、SSE 客户端、导出模式）在 `web/src/modules/`；服务器与页面的契约见 `modsite.py` 模块文档和 `/api/docs`。决策：DECISIONS "M11 W5 site"。
 - 报告：`docs/reports/M11.md`（末尾一段记录合入 main 时的适配）。验收 `scripts/accept_m11.py` 全过；独立审查的全部问题已修复。
 - 工具已发布：https://claude.ai/artifact/Me7LoaE8WiNepnSTK4KSHs
 - 设计：`docs/design/M11.md`；决策：`docs/DECISIONS.md` 2026-10-27 "M11" 各条，以及 "M11 合入 main：genome → definition"。
