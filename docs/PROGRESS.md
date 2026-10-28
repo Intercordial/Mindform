@@ -1,5 +1,19 @@
 # 进度
 
+## 当前：SPLIT-1 一个仓库里的四个包（2026-10-28，分支 `worktree-split-1`，未合入 main）
+
+- 仓库已转到组织 Intercordial（心际穿越）：`Intercordial/Mindform`，私有；本地 `origin` 已改。本地 main 领先远程
+  10 个提交，没有推送 main。
+- 布局：`packages/kit`（模块系统）、`packages/mind`（心智体）、`packages/xirang`（息壤，导入名 `xirang`）、
+  `apps/house`（演示和 `mindform` 命令），`world/plots` 是世界实例。`uv sync` 装全部。
+- 边界由 `tests/test_boundaries.py` 强制；每个包的测试能在只装它和它的依赖的环境里通过；规范按包拆开，
+  `tests/test_spec_coverage.py` 加上每包的 `spec/covered-downstream.txt`（棘轮）。
+- 设计 `docs/design/SPLIT.md`；决定 `docs/DECISIONS.md` 2026-10-28 两条；报告 `docs/reports/SPLIT-1.md`；
+  验收 `scripts/accept_split1.py`。
+- 已有的 worktree 和分支要按新布局变基（`src/mindform/x.py` 现在在某个包的 `src/mindform/` 下，
+  `mindform.xirang` 改名 `xirang`）。
+- 需要用户决定的：许可证、息壤的定位、第二步的时机、是否快进 main（报告第 5 节）。
+
 ## 当前：三个分支合入 main（2026-10-28，集成分支 `integrate-1028`）
 
 - `fix-xirang-tz`：主人的地块用主人的时区（原来模板写死 UTC+8）。

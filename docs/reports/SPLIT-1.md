@@ -1,0 +1,70 @@
+# SPLIT-1 报告：一个仓库里的四个包
+
+日期：2026-10-28。设计：`docs/design/SPLIT.md`。分支 `worktree-split-1`（worktree `.claude/worktrees/split-1`），
+基于本地 main 7a71d30。仓库已转到 `Intercordial/Mindform`（私有）。
+
+## 1. 做了什么
+
+用户的决定：新组织叫 Intercordial（心际穿越），项目搬过去，然后做拆分的第一步：在这个仓库里把边界变硬。
+
+- **仓库转移**：`Intercordial/Mindform` → `Intercordial/Mindform`，仍私有；本地 `origin` 已改。
+- **四个包**（uv 工作区，`uv sync` 全部装上，可编辑）：
+
+  | 包 | 目录 | 导入名 | 可以依赖 | Python 行数 |
+  |---|---|---|---|---|
+  | 模块系统 `mindform-kit` | `packages/kit` | `mindform.*` | — | 约 4.1k |
+  | 心智体 `mindform-mind` | `packages/mind` | `mindform.*` | kit | 约 12.5k |
+  | 息壤 `xirang` | `packages/xirang` | `xirang.*` | kit | 约 10.9k |
+  | 演示 `mindform-house` | `apps/house` | `mindform.*` | kit、mind、xirang | 约 6.2k（含模块工具） |
+
+  另有世界实例 `world/plots/`（数据）。心智体和息壤互不依赖，只在 house 里相遇（`house_catalog.py` 把
+  `XirangEnv` 放进心智体的目录）。
+- **切断的越界**（第一个提交 adc997b）：密钥和签名原语（`keys.py`、`canon.py`）、日志脱敏（`redact.py`）、`Tunable`、
+  `Tier`、引号工具下沉到 kit；`TONES`、注意力、乐谱、标准词表、心智体一侧的息壤模块归息壤；`Services` 按名字；
+  `assembly.py` 只剩心智体自己的函子，演示的五个函子在 `house_catalog.py`；模块检查的结果格式归 kit。详见
+  `docs/DECISIONS.md` 2026-10-28 两条。
+- **边界检查**（`tests/test_boundaries.py`，随 `uv run pytest` 跑）：读全部源码和测试的 import（函数里的延迟导入、
+  `TYPE_CHECKING` 也算），允许的方向之外一律失败；第三方导入必须是该包声明的依赖；各包声明的工作区依赖正好是
+  允许的那些；`mindform` 必须是命名空间包。用一个故意越界的探针文件验证过：两种违规都被抓到。
+- **每个包单独可测**：`uv run --isolated --package <包>` 的环境里只有这个包和它的依赖，四个包的测试各自通过。
+- **规范按包拆开**：每个包有自己的 `spec/`，编号不变；根目录 `spec/README.md` 是索引。`tests/test_spec_coverage.py`
+  要求每个包用自己的测试覆盖自己的条文；只有下游才测得到的列在 `spec/covered-downstream.txt`，这个清单只能变短。
+
+## 2. 怎么跑
+
+```
+uv sync
+uv run pytest -q                                  # 全部（含边界和规范覆盖）
+uv run pytest -q tests                            # 只看边界和规范覆盖
+uv run --isolated --package xirang --with pytest --with pytest-asyncio pytest -q packages/xirang/xirang_tests
+uv run python scripts/accept_split1.py            # 验收（--quick 不跑旧验收）
+```
+
+## 3. 验收
+
+（见第 6 节填写的结果。）
+
+## 4. 拆分还欠的（第二步之前要还的）
+
+- **kit 的 26 条规范只有下游测试覆盖**（S-1..15、E-5、7..11、P-1..3、5、6）：模块一致性测试都是在整个心智体上测的
+  （`house_tests/conformance/test_module_conformance.py`、`test_packages.py`、`test_modpkg.py`、`test_modsite.py`、
+  `mind_tests/test_modhost.py`）。kit 要成为独立仓库，先要有不依赖心智体的模块和组合测试。这和调研的结论一致：
+  模块系统还在和心智体一起变。
+- 息壤 7 条（X-1、3、5、40..43）、心智体 1 条（L-7）同样只在下游测到；X-40..43 本来就是"心智体怎么用息壤"的规则，
+  息壤独立时可能要搬到心智体的规范里。
+- house 的测试借用 `xirang_tests.fixtures`（部署夹具）和 `mind_tests.conftest`（心智体夹具）；搬仓库时要么随包发布
+  测试工具（例如 `xirang.testing`），要么复制。
+- `modpkg` 按名字运行 house 的检查器（`python -m mindform.modcheck`）：kit 单独存在时这个名字要能配置或换成插件点。
+- 心智体的 `identity.DEFAULT_POLICY` 和 `house_catalog` 里仍以字符串写着息壤的调用方和服务名（`xirang_land`、
+  `services.get("xirang")`）：不是 import，但是约定。
+- 签名的域前缀对模块包也是 `xirang/…`（线上格式，没改）。
+- 网页没拆；kit、mind 仍是 `mindform.*`（名字等独立时再定）；没有 LICENSE。
+
+## 5. 需要用户决定的事
+
+1. 许可证：kit 和息壤用什么开源许可（例如 Apache-2.0）；演示部分受 the characters' license 约束只能非商业。
+2. 息壤的定位：Mindform 的子项目，还是独立项目（它的"不发币、不卖地、不做边玩边赚"现在的理由之一是 the character license）。
+3. 第二步的时机：设计第 8 节的触发条件是否合适（息壤在 M9 开始时先搬）。
+4. 合并：`worktree-split-1` 快进进 main？（所有正在进行的分支都要按新布局变基；现在没有别的分支。）
+
+## 6. 结果

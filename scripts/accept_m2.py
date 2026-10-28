@@ -31,7 +31,7 @@ from mindform.config import MindConfig
 from mindform.env.social import Contact
 from mindform.env.user import QueueFrontend
 from mindform.house import House
-from mindform.identity import SealedCodec, canonical
+from mindform.identity import DEFAULT_POLICY, SealedCodec, canonical
 from mindform.journal import Journal
 from mindform.keys import KEY_FILE, Signer, b64, unb64
 from mindform.llm.base import LLMRequest
@@ -121,7 +121,8 @@ class Scenario:
         await house.start()
         sora, yui = house.minds["sora"], house.minds["yui"]
         eve_dir = self.root / "eve"
-        eve = Signer.generate(eve_dir / "keystore")
+        Signer.generate(eve_dir / "keystore")
+        eve = Signer.load(eve_dir / "keystore", DEFAULT_POLICY)  # a mind's key policy (social signs without asking)
         t = 600 if self.real else 20
         try:
             # a normal, encrypted exchange: the owner asks Sora to pass a secret on to Yui

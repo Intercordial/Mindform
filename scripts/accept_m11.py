@@ -76,7 +76,7 @@ from mindform.perception import Perception, Trust
 
 MIND = "sora"
 ENABLED = ["time", "user", "self", "design", "library"]  # + library_remote once check 3 has installed it
-LIBRARY_PACKAGE = REPO_ROOT / "packages" / "library"
+LIBRARY_PACKAGE = REPO_ROOT / "packages" / "mind" / "modules" / "library"
 GREEDY_PACKAGE = REPO_ROOT / "testdata" / "packages" / "greedy"
 SAME_ACTIONS: list[tuple[str, dict[str, Any]]] = [
     ("list", {"shelf": ""}),
