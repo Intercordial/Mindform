@@ -539,3 +539,11 @@
 - `paths.REPO_ROOT`：`MINDFORM_ROOT`，否则按 `paths.py` 在仓库里的位置算。
 - 这一步不做：不改 kit 和 mind 的导入名、不发布到 PyPI、不搬仓库、不加 LICENSE（许可证要用户决定）、不拆网页。
 - 改回：整个分支不合并即可；单项见各文件的提交（`worktree-split-1`）。
+
+## 2026-10-28 先不做独立项目，先把边界硬化合入 main（用户的决定）
+- 选择：模块系统、心智体、息壤暂不拆成独立项目，也不搬成独立仓库（`docs/design/SPLIT.md` 的第二步暂缓，第 8 节的
+  条件只作将来参考）；四个包留在 `Intercordial/Mindform` 一个仓库里，SPLIT-1 的硬化边界快进合入 main。
+- 保持不变：息壤的导入名 `xirang`、各包的 `spec/` 与 `covered-downstream.txt`、边界检查。它们不以独立为前提：
+  边界检查和覆盖棘轮在一个仓库里同样有用；改回 `mindform.xirang` 只会再动一遍全部导入。
+- 理由：用户的决定。调研的结论本来就是先在一个仓库里硬化边界；独立的时机看接口是否稳定、有没有外部使用者。
+- 改回：要独立时按 `docs/design/SPLIT.md` 第 8 节做第二步。

@@ -95,6 +95,8 @@ design / xirang plots / module list|check|publish|install` 都能用。按名字
 
 ## 5. 需要用户决定的事
 
+2026-10-28 用户的回答：先不做独立项目（第 2、3 项：息壤留在 Mindform 里，第二步暂缓），先把边界硬化合入 main（第 4 项：已快进）。第 1 项（许可证）仍待定。
+
 1. 许可证：kit 和息壤用什么开源许可（例如 Apache-2.0）；演示部分受 the characters' license 约束只能非商业。
 2. 息壤的定位：Mindform 的子项目，还是独立项目（它的"不发币、不卖地、不做边玩边赚"现在的理由之一是 the character license）。
 3. 第二步的时机：设计第 8 节的触发条件是否合适（息壤在 M9 开始时先搬）。

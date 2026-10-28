@@ -1,6 +1,6 @@
 # 进度
 
-## 当前：SPLIT-1 一个仓库里的四个包（2026-10-28，分支 `worktree-split-1`，未合入 main）
+## 当前：SPLIT-1 一个仓库里的四个包，已合入 main（2026-10-28，分支 `worktree-split-1` 快进）
 
 - 仓库已转到组织 Intercordial（心际穿越）：`Intercordial/Mindform`，私有；本地 `origin` 已改。本地 main 领先远程
   10 个提交，没有推送 main。
@@ -12,7 +12,8 @@
   验收 `scripts/accept_split1.py`。
 - 已有的 worktree 和分支要按新布局变基（`src/mindform/x.py` 现在在某个包的 `src/mindform/` 下，
   `mindform.xirang` 改名 `xirang`）。
-- 需要用户决定的：许可证、息壤的定位、第二步的时机、是否快进 main（报告第 5 节）。
+- 用户决定：先不做独立项目，第二步（搬成独立仓库）暂缓；边界硬化已合入 main。还待定：许可证。
+- 合入后要做：在主检出里 `uv sync`（包布局变了）；之前起的模块网站（`mindform modules serve`）要重启。
 
 ## 当前：三个分支合入 main（2026-10-28，集成分支 `integrate-1028`）
 
