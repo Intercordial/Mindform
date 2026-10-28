@@ -172,9 +172,15 @@ def test_no_module_is_defined_by_two_packages():
     assert not twice, twice
 
 
-def test_mindform_is_a_namespace_package():
-    """kit, mind and house each add modules to `mindform`; an `__init__.py` in one of them would hide the others
-    (and so would one in `mindform/env/`, which kit, mind and house share too)."""
-    for pkg in ("kit", "mind", "house"):
-        for shared in ("mindform", "mindform/env"):
-            assert not (src(pkg) / shared / "__init__.py").exists(), f"{pkg}: {shared}/__init__.py"
+def test_shared_directories_are_namespace_packages():
+    """kit, mind and house each add modules to `mindform` (and to `mindform/env/`): a directory that two packages
+    both have must have no `__init__.py` in either, or one package would hide the other's modules."""
+    dirs: dict[str, set[str]] = {}
+    for pkg in PACKAGES:
+        for d in [src(pkg), *(p for p in src(pkg).rglob("*") if p.is_dir() and p.name != "__pycache__")]:
+            if d != src(pkg):
+                dirs.setdefault(str(d.relative_to(src(pkg))), set()).add(pkg)
+    shared = {d: pkgs for d, pkgs in dirs.items() if len(pkgs) > 1}
+    assert "mindform" in shared and "mindform/env" in shared
+    bad = [f"{p}: {d}/__init__.py" for d, pkgs in shared.items() for p in pkgs if (src(p) / d / "__init__.py").exists()]
+    assert not bad, bad

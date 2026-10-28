@@ -466,7 +466,7 @@
       "requires": []
     },
     {
-      "cls": "mindform.env.xirang.XirangEnv",
+      "cls": "xirang.env.XirangEnv",
       "config": [
         "aliases",
         "avatar",
@@ -2260,7 +2260,7 @@
                 }
               }
             ],
-            "cls": "mindform.env.xirang.XirangEnv",
+            "cls": "xirang.env.XirangEnv",
             "functor": "xirang",
             "kind": "env",
             "name": "xirang",

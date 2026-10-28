@@ -53,7 +53,7 @@ START_TIMEOUT_S = 10.0
 RECYCLE_CPU_S = 30.0  # restart the worker before its RLIMIT_CPU (60 s) could end a call
 LINE_LIMIT = 8 << 20
 MAX_ERROR = 300
-SRC_ROOT = Path(__file__).resolve().parents[2]  # the directory that holds the `mindform` package
+SRC_ROOT = Path(__file__).resolve().parents[1]  # the directory that holds the `xirang` package
 
 
 def _never_disabled(kind: str) -> bool:

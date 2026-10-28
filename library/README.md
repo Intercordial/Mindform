@@ -1,6 +1,6 @@
 # Library corpus
 
-Books for the minds' `library` environment (`src/mindform/env/library.py`, spec: `spec/library.md`).
+Books for the minds' `library` environment (`packages/mind/src/mindform/env/library.py`, spec: `packages/mind/spec/library.md`).
 
 ```
 catalog.json          one entry per work, sorted by shelf, then id

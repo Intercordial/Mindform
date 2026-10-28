@@ -340,14 +340,16 @@ def cmd_modules(a: argparse.Namespace) -> int:
             print(f"no mind named {name!r}; run `mindform birth {name}` first", file=sys.stderr)
             return 1
         homes.append(home)
-    log = logging.getLogger("mindform")
-    level = log.level
-    log.setLevel(logging.ERROR)  # the plan's notes (no Xirang deployment) are not output
+    logs = [logging.getLogger(n) for n in ("mindform", "xirang")]
+    levels = [log.level for log in logs]
+    for log in logs:
+        log.setLevel(logging.ERROR)  # the plan's notes (no Xirang deployment) are not output
     try:
         xirang = None if a.no_world else xirang_standin()  # nothing connects: the Xirang environments compose
         data = plan_minds(homes, profile=a.profile, xirang=xirang)
     finally:
-        log.setLevel(level)
+        for log, level in zip(logs, levels, strict=True):
+            log.setLevel(level)
     if a.open:  # the site on a free loopback port, in the browser (`modules serve --open`)
         from mindform.modsite import HomeSource, Site, run
         from mindform.paths import modules_dir

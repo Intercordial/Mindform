@@ -192,15 +192,17 @@ class HomeSource:
         from mindform.house_catalog import catalog
 
         homes = [MindHome(self.minds / n) for n in self.names()]
-        root = logging.getLogger("mindform")
-        level = root.level
-        root.setLevel(logging.ERROR)  # the plans' notes (no Xirang deployment) are not for the server's log
+        logs = [logging.getLogger(n) for n in ("mindform", "xirang")]
+        levels = [log.level for log in logs]
+        for log in logs:
+            log.setLevel(logging.ERROR)  # the plans' notes (no Xirang deployment) are not for the server's log
         try:
             self.catalog = catalog(self.modules)
             return plan_minds(homes, profile=self.profile, xirang=xirang_standin() if self.world else None,
                               catalog=self.catalog)  # fmt: skip
         finally:
-            root.setLevel(level)
+            for log, level in zip(logs, levels, strict=True):
+                log.setLevel(level)
 
 
 class HouseSource:

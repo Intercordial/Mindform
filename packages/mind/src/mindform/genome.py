@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import tomli_w
 
-from mindform.module import Tunable
+from mindform.module import Tunable, TunableError
 
 if TYPE_CHECKING:
     from mindform.catalog import Catalog, Functor
@@ -152,7 +152,10 @@ class Genome:
         for key, value in self.tunables.items():
             if key not in tunables:
                 raise GenomeError(f"unknown tunable {key!r} (tunables: {', '.join(sorted(tunables)) or 'none'})")
-            values[key] = tunables[key].check(value)
+            try:
+                values[key] = tunables[key].check(value)
+            except TunableError as exc:
+                raise GenomeError(str(exc)) from None
         if plan is None and catalog is not None:
             from mindform.kernel import KERNEL_FUNCTOR
 

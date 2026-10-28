@@ -29,9 +29,11 @@
 
 ## 2. 边界怎么保证
 
-- `tests/test_boundaries.py`（根目录，随 `uv run pytest` 跑）：用 `ast` 读每个包的全部源码，包括函数里的延迟导入和
-  `TYPE_CHECKING` 块，检查（1）只导入第 1 节允许的包；（2）第三方导入都在该包 `pyproject.toml` 的依赖里；
-  （3）同一个模块名不出现在两个包里（命名空间包的前提）。不加新依赖（不用 import-linter）。
+- `tests/test_boundaries.py`（根目录，随 `uv run pytest` 跑）：用 `ast` 读每个包的全部源码和测试，包括函数里的
+  延迟导入和 `TYPE_CHECKING` 块，检查（1）只导入第 1 节允许的包；（2）源码的第三方导入都在该包 `pyproject.toml`
+  的依赖里；（3）各包声明的工作区依赖正好是允许的；（4）同一个模块名不出现在两个包里，两个包共有的目录都没有
+  `__init__.py`（命名空间包的前提）。不加新依赖（不用 import-linter）。只看 import：按名字运行的子进程
+  （`modpkg.CHECKER`）它看不见。
 - 每个包可以单独测试：`uv run --isolated --package <包> pytest <包>/tests`，只装这个包和它的依赖。
   `scripts/accept_split1.py` 对四个包各跑一次。
 
@@ -39,7 +41,7 @@
 
 | 越界 | 处理 |
 |---|---|
-| `module.py` 用 `genome.Tunable` | `Tunable` 搬进 `module.py`，抛 `TunableError`；`genome.GenomeError` 是它的子类，旧的捕获照常 |
+| `module.py` 用 `genome.Tunable` | `Tunable` 搬进 `module.py`，抛 `TunableError`（`ValueError`）；`Genome` 检查可调项时把它转成 `GenomeError`，和以前一样 |
 | `env/base.py` 用 `llm.base.Tier` | `Tier`、`TIER_ORDER` 搬进 `env/base.py`，`llm.base` 从那里导入 |
 | `xirang/canon.py` 用 `identity`；`modpkg.py` 用 `xirang.canon` | 密钥原语和 `Signer`/`SignerHandle`/`mind_initiated` 搬进 kit 的 `keys.py`；`canon.py` 搬进 kit。签名的域前缀仍是 `xirang/<purpose>/v1`（线上格式不变，模块包已有的签名照样有效）。`Signer` 的缺省策略在 kit 里是全部 `ask`，心智体的调用方表 `identity.DEFAULT_POLICY` 由装配时合并 |
 | `journal` 的脱敏被 `identity`、`env/remote` 用 | `register_secret` / `redact` 搬进 kit 的 `redact.py`；`journal` 照用 |
@@ -57,14 +59,17 @@
 
 - 每个包有自己的 `spec/`：kit 是 `module.md`、`environment.md`、`perception.md`（和 `draft/streams.md`），
   息壤是 `xirang.md`（和 `draft/xirang.md`），house 是 `world.md`、`voice_vision.md`、`presence.md`，其余归 mind。
-- 每个包有自己的覆盖测试：它的每条规范都要有它自己测试目录里的一致性测试。根目录的 `spec/README.md` 是索引，
-  根目录的测试检查编号在全部规范里不重复、测试只引用存在的编号。
+- 每个包的每条规范都要有它自己测试包里的一致性测试；暂时只有下游测得到的列在该包的
+  `spec/covered-downstream.txt`，它只能变短（`tests/test_spec_coverage.py` 记着 2026-10-28 的清单）。根目录的
+  `spec/README.md` 是索引，根目录的测试检查编号在全部规范里不重复、测试只引用存在的编号。
 - 规范条文和编号不变，只是搬家。
 
 ## 5. 测试
 
-- 测试按它需要的最上层的包放进 `<包>/tests/`；共用的息壤部署夹具变成 `xirang.testing`（随包发布，测试和
-  下游都能用）。同时需要心智体和息壤的测试放在 house。
+- 测试按它需要的最上层的包放进各包的测试包（`kit_tests`、`mind_tests`、`xirang_tests`、`house_tests`，名字不同，
+  一起跑不冲突）。息壤的部署夹具在 `xirang_tests/fixtures.py`，心智体的身体在 `house_tests/bodies.py`；house 的
+  测试可以借用上游的测试工具，反过来不行。它们不随包发布：搬仓库时再决定是否做成 `xirang.testing`。同时需要心智体
+  和息壤的测试放在 house。
 - 根目录 `tests/` 只留跨包的检查（边界、规范索引）。
 
 ## 6. 不在这一步做

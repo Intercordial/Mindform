@@ -2,7 +2,8 @@
 
 Each package's `spec/*.md` holds its statements and its tests directory the tests that mark them. A statement its
 package cannot test yet (only a downstream package can) is listed in `spec/covered-downstream.txt`; that list is a
-ratchet: it names exactly the statements without a test of their own package, each of them covered downstream.
+ratchet: it names exactly the statements without a test of their own package, each of them covered by a package
+downstream, and it never grows beyond what it was when the packages were split (`BASELINE`).
 """
 
 import re
@@ -16,6 +17,46 @@ PACKAGES = {  # package -> (its directory, its tests), in dependency order
     "mind": ("packages/mind", "mind_tests"),
     "xirang": ("packages/xirang", "xirang_tests"),
     "house": ("apps/house", "house_tests"),
+}
+DOWNSTREAM_OF = {  # package -> the packages that depend on it (only they can test what it cannot)
+    "kit": ("mind", "xirang", "house"),
+    "mind": ("house",),
+    "xirang": ("house",),
+    "house": (),
+}
+# the covered-downstream lists at the split (2026-10-28): a list may lose entries, never gain one beyond these
+BASELINE = {
+    "kit": {
+        "E-5",
+        "E-7",
+        "E-8",
+        "E-9",
+        "E-10",
+        "E-11",
+        "P-1",
+        "P-2",
+        "P-3",
+        "P-5",
+        "P-6",
+        "S-1",
+        "S-2",
+        "S-3",
+        "S-4",
+        "S-5",
+        "S-6",
+        "S-7",
+        "S-8",
+        "S-9",
+        "S-10",
+        "S-11",
+        "S-12",
+        "S-13",
+        "S-14",
+        "S-15",
+    },
+    "mind": {"L-7"},
+    "xirang": {"X-1", "X-3", "X-5", "X-40", "X-41", "X-42", "X-43"},
+    "house": set(),
 }
 ID = re.compile(r"\*\*\[([A-Z]-\d+)\]\*\*")
 MARK = re.compile(r"""pytest\.mark\.spec\(\s*["']([A-Z]-\d+)["']""")
@@ -92,3 +133,8 @@ def test_a_package_covers_its_own_statements(pkg):
         f"{pkg}: tested in the package now, remove from {DOWNSTREAM}: {sorted(listed - own, key=key)}"
     )
     assert listed <= spec_ids(pkg), f"{pkg}: {DOWNSTREAM} names statements of other packages"
+    grown = sorted(listed - BASELINE[pkg], key=key)
+    assert not grown, f"{pkg}: {DOWNSTREAM} may only shrink; new entries need a test of their own package: {grown}"
+    below = set().union(*(covered(p) for p in DOWNSTREAM_OF[pkg])) if DOWNSTREAM_OF[pkg] else set()
+    orphans = sorted(listed - below, key=key)
+    assert not orphans, f"{pkg}: listed as covered downstream, but no downstream package tests them: {orphans}"

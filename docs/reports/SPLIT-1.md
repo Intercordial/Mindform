@@ -40,9 +40,42 @@ uv run --isolated --package xirang --with pytest --with pytest-asyncio pytest -q
 uv run python scripts/accept_split1.py            # 验收（--quick 不跑旧验收）
 ```
 
-## 3. 验收
+## 3. 独立审查
 
-（见第 6 节填写的结果。）
+一位没看过我的结论的审查者拿到代码和设计（3d65db5），确认的问题全部修了：
+
+| 问题 | 处理 |
+|---|---|
+| `accept_m2` 的攻击者密钥没给策略，新的缺省（全部 ask）让它签不了名 | 显式给心智体的策略（c6f7fc0） |
+| `accept_m11` 还找 `packages/library` | 改到 `packages/mind/modules/library`（c6f7fc0） |
+| `accept_m1` 一行没格式化，`accept_m8` 和 `accept_split1` 的 ruff 检查因此失败 | 格式化（c6f7fc0） |
+| 脚本宿主 `SRC_ROOT` 多上了一级（`packages/xirang` 而不是 `src`）；有可编辑安装时看不出来 | `parents[1]` |
+| 规范覆盖的"棘轮"只要求清单等于未覆盖的条文，新条文可以加进清单；也没核对清单里的条文真在下游测到 | 测试里记下拆分时的清单（`BASELINE`），只许变短；清单里的每条都要有下游包的测试；用审查者的场景（新 S-16 只在 house 测、加进清单）验证会失败 |
+| `mindform modules` 只压低 `mindform` 日志，息壤模块的日志名已是 `xirang.env` | 两个都压低（`cli.py`、`modsite.py`） |
+| `testdata/modules_sample.json` 里的类名还是 `mindform.env.xirang.XirangEnv` | 改为 `xirang.env.XirangEnv`（与重新生成的输出一致） |
+| `Genome` 检查可调项时抛的异常从 `GenomeError` 变成了 `TunableError`；设计文档说的子类关系不成立 | 在 `Genome` 里转回 `GenomeError`，设计文档改为实际做法 |
+| 设计文档说会有随包发布的 `xirang.testing`，实际是测试代码 | 改文档 |
+| `prefab/README.md`、`library/README.md`、`xirang/__init__.py` 里的旧路径 | 改 |
+| 命名空间检查只看 `mindform/` 和 `mindform/env/` | 改为：两个包共有的任何目录都不能有 `__init__.py` |
+
+审查者另外确认：没有丢测试（测试名一致，只多了工作区检查），189 个规范编号都在，`Services` 与旧字段等价，
+函子顺序不变，签名域不变，kit 单独的环境确实导入不了心智体、息壤、house 和 aiohttp，`mindform birth / modules /
+design / xirang plots / module list|check|publish|install` 都能用。按名字运行检查器（`modpkg.CHECKER`）这种字符串
+依赖边界检查看不见，已记在第 4 节。
+
+## 3b. 验收
+
+`uv run python scripts/accept_split1.py`（假后端，离线），2026-10-28 16:10，ALL PASS，API 花费 $0：
+
+| 检查 | 结果 |
+|---|---|
+| 1 边界和规范覆盖（`tests/`） | 22 通过 |
+| 2 kit 单独 / mind 单独 / 息壤单独 / house 单独 | 32 / 369 / 666 / 384 通过（house 跳过 1 个：XR 浏览器测试需要角色模型，按需打开） |
+| 3 全部测试和 ruff | 1473 通过、1 跳过（同上）；ruff check、format 干净 |
+| 4 旧验收 m0–m8、m11、r1、r2、xr（xr 不跑浏览器） | 13 个全部通过 |
+| 5 网页 `npm test`、`npm run build` | 89 个通过；构建成功（`world/plots` 和标准词表的新位置） |
+
+第一次运行有 4 项失败（`accept_m2` 的密钥策略、`accept_m11` 的旧路径、一行格式），已修复，见第 3 节。
 
 ## 4. 拆分还欠的（第二步之前要还的）
 
@@ -67,4 +100,3 @@ uv run python scripts/accept_split1.py            # 验收（--quick 不跑旧�
 3. 第二步的时机：设计第 8 节的触发条件是否合适（息壤在 M9 开始时先搬）。
 4. 合并：`worktree-split-1` 快进进 main？（所有正在进行的分支都要按新布局变基；现在没有别的分支。）
 
-## 6. 结果
