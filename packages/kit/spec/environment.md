@@ -31,7 +31,7 @@ functors, instances and compositions are defined for all of a mind's modules in
   `module__action`.
 - **[E-2]** Parallel composition `A ⊕ B` of independent modules has the union of
   their actions and streams. Two modules with the same name cannot be composed
-  (namespace conflict). (Lean: Mindform.compose)
+  (namespace conflict). (Lean: Mindform.members_distinct_names, Mindform.compose)
 - **[E-3]** The empty composition `∅` is the unit: `A ⊕ ∅ = ∅ ⊕ A = A`
   (same signature), and composition is associative. (Lean: Mindform.compose_assoc, Mindform.compose_nil)
 - **[E-4]** A composition must contain every module that any member depends on;
@@ -39,7 +39,7 @@ functors, instances and compositions are defined for all of a mind's modules in
   reverse order. (Lean: Mindform.order_after_deps, Mindform.order_complete)
 - **[E-5]** Removing a module from a composition leaves a valid environment for
   the mind: the mind keeps running with the remaining modules (e.g. without the
-  communication environment, only time and user remain). (Lean: Mindform.checkComp_remove)
+  communication environment, only time and user remain). (Lean: Mindform.checkComp_remove_drop, Mindform.checkComp_remove)
 - **[E-6]** An action invocation returns a result to the mind; failures are
   returned as error results, not raised into the harness. Unknown actions
   produce an error result.
@@ -73,7 +73,7 @@ module's.
   removed ones stop, inbox and gate follow the new streams, and the mind is
   told what changed at its next wake. A change that does not compose or
   whose modules fail to start leaves the running composition untouched and is
-  not retried until something changes. (Lean: Mindform.resolveReq_replace)
+  not retried until something changes. (Lean: Mindform.applyChange_refused, Mindform.applyChange_local)
 - **[E-10]** Within one wake the set of tools and streams is fixed, so the
   transcript of a wake stays consistent (and provider-side caches and thinking
   blocks stay valid); changes made during a wake apply at the next boundary.

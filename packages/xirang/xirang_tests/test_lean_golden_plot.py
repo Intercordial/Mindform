@@ -5,12 +5,19 @@
 (`lake exe golden`): a small world on one plot (its information, the registry's facts, the sessions) and a scripted
 sequence of (session, action) rows with the outcome `Plot.run` gives each, the clock driven by the rows' times. This
 test builds that world on a real `PlotServer` (`xirang_tests.fixtures.xirang_world`) and replays every row through
-the plot protocol, comparing the server's answer (the error code, or none) with the golden's.
+the plot protocol, comparing the server's answer (the error code, or none) with the golden's and, after every
+accepted row, the projection of the served plot (elements, zones, areas, floors, kinds, grants, bans, presences)
+with the golden's `state`.
 
 Keys: the golden names keys ("holder", "agent", ...); they are mapped onto deterministic test keys (the steward is
 the deployment's owner). Signatures: the golden's `valid_sig` stand-in means "signed by the named key" and is
 replaced by a real signature (elements by their author, grants by the holder, kinds by their author, actions by the
-session); `forged_sig` (well formed, never verifying) is sent as it is.
+session); `forged_sig` (well formed, never verifying) is sent as it is. A session's certificate whose agent the
+registry does not know is issued by the named operator and shown, not registered.
+
+Registry events (a suspension, a new denylist) are rows without a session: the record is submitted, the server
+syncs, and the state is compared. The server then closes the sessions of the sanctioned keys, where the Lean model
+refuses their next signed action: the test reads the code the key is refused with when its session is reopened.
 """
 
 from __future__ import annotations
@@ -144,9 +151,8 @@ async def setup(w: XirangWorld, g: dict[str, Any], keys: Keys, signer: Signer, p
     await w.server.sync()
     assert await w.server.seed(plot, await template(g, signer), holder.holder)
     for a in g["facts"]["agents"]:
-        assert a["operator"] == "holder"
         days = (a["expires"] - g["t0"]) // 86400
-        cert = await w.certify(holder, keys.who[a["agent"]], days=days)
+        cert = await w.certify(keys.who[a["operator"]], keys.who[a["agent"]], days=days)
         assert cert["expires"] == a["expires"]
     for name in g["facts"]["suspended"]:
         await w.submit(w.owner.steward, "suspend", target={"key": keys.key[name]}, reason="abuse")
@@ -155,13 +161,25 @@ async def setup(w: XirangWorld, g: dict[str, Any], keys: Keys, signer: Signer, p
     await w.server.sync()
 
 
+async def cert_for(w: XirangWorld, s: dict[str, Any], keys: Keys) -> dict[str, Any] | None:
+    """The certificate the golden session shows: the registered one of its key, or one the named operator issues
+    for the session alone (registered nowhere)."""
+    if s["cert"] is None:
+        return None
+    who = keys.who[s["key"]]
+    if who.cert is None:
+        operator = keys.who[s["cert"]["operator"]]
+        days = (s["cert"]["expires"] - s["cert"]["issued"]) // 86400
+        who.cert = await protocol.issue_cert(operator.scoped("cert"), who.key, s["cert"]["issued"], days)
+    assert who.cert["expires"] == s["cert"]["expires"]
+    return who.cert
+
+
 async def open_sessions(w: XirangWorld, g: dict[str, Any], keys: Keys) -> dict[str, Conn]:
     conns: dict[str, Conn] = {}
     for s in g["sessions"]:
         who = keys.who[s["key"]]
-        cert = who.cert if s["cert"] is not None else None
-        if s["cert"] is not None:
-            assert cert is not None and cert["expires"] == s["cert"]["expires"]
+        cert = await cert_for(w, s, keys)
         try:
             conns[s["name"]] = await w.connect(who, cert=cert, name=s["name"])
             outcome = "welcome"
@@ -169,6 +187,34 @@ async def open_sessions(w: XirangWorld, g: dict[str, Any], keys: Keys) -> dict[s
             outcome = e.code
         assert outcome == s["outcome"], s["name"]
     return conns
+
+
+async def apply_event(w: XirangWorld, event: dict[str, Any], keys: Keys, version: list[int]) -> None:
+    """A registry event: the steward's record, then the plot server's sync."""
+    if "suspend" in event:
+        await w.submit(w.owner.steward, "suspend", target={"key": keys.key[event["suspend"]]}, reason="abuse")
+        await w.server.sync()
+    else:
+        version[0] += 1
+        await w.publish_denylist(version[0], keys=[keys.key[n] for n in event["denylist"]])
+    await w.settle()
+
+
+async def send(conn: Conn, t: str, **fields: Any) -> str | None:
+    """Send a request on the session; the server's error code, or None. A session the server closed (its key was
+    sanctioned meanwhile) is reopened, and the code it is refused with at the door is the answer."""
+    try:
+        await conn.client.request(t, **fields)
+    except PlotError as e:
+        if e.code != "unavailable":
+            return e.code
+        await conn.client.close()
+        try:
+            await conn.client.connect()
+        except PlotRefused as refused:
+            return refused.code
+        raise
+    return None
 
 
 async def replay_row(
@@ -180,29 +226,79 @@ async def replay_row(
     client = conn.client
     try:
         if row["replay_of"] is not None:
-            await client.request(REQUEST[t], action=sent[row["replay_of"]])
-        elif t == "move":
-            await client.move(plot, zone=a["zone"], pos=a["pos"])
-        elif t == "emote":
-            await client.emote(plot, expression=a["expression"], gesture=a["gesture"])
-        else:
-            fields = {k: v for k, v in a.items() if k not in protocol.COMMON}
-            if t == "enter":
-                fields = {"at": a["at"], **({"window": True} if a["window"] else {})}
-            elif t == "build":
-                fields = {"ops": [await signer.op(op) for op in a["ops"]]}
-            ts = protocol.now_ms(client.clock.now()) + (a["ts"] - row["time"] * 1000)
-            action = await sign_action(client.signer, make_action(t, plot, ts=ts, **fields))
-            if a["sig"] == forged:
-                action["sig"] = forged
-            sent.append(action)
-            await client.request(REQUEST[t], action=action)
-    except PlotError as e:
-        return e.code
+            return await send(conn, REQUEST[t], action=sent[row["replay_of"]])
+        if t == "move":
+            return await send(conn, "move", plot=plot, zone=a["zone"], pos=a["pos"])
+        if t == "emote":
+            return await send(conn, "emote", plot=plot, expression=a["expression"], gesture=a["gesture"])
+        fields = {k: v for k, v in a.items() if k not in protocol.COMMON}
+        if t == "enter":
+            fields = {"at": a["at"], **({"window": True} if a["window"] else {})}
+        elif t == "build":
+            fields = {"ops": [await signer.op(op) for op in a["ops"]]}
+        ts = protocol.now_ms(client.clock.now()) + (a["ts"] - row["time"] * 1000)
+        action = await sign_action(client.signer, make_action(t, plot, ts=ts, **fields))
+        if a["sig"] == forged:
+            action["sig"] = forged
+        sent.append(action)
+        return await send(conn, REQUEST[t], action=action)
     finally:
         if row["replay_of"] is not None or t in ("move", "emote"):
             sent.append({})
-    return None
+
+
+def project(rt: Any, keys: Keys) -> dict[str, Any]:
+    """The served plot as the golden's `state` projects a world (keys by their golden names)."""
+    n = keys.name_of
+
+    def by(item: dict[str, Any]) -> dict[str, Any]:
+        return {"by": n(item["by"])} if "by" in item else {}
+
+    return {
+        "elements": sorted(
+            (
+                {
+                    "id": e["id"],
+                    "kind": e["kind"],
+                    "pos": e["pos"],
+                    "yaw": e["yaw"],
+                    "params": e["params"],
+                    "area": e["area"],
+                    "zone": e.get("zone"),
+                    "by": n(e["by"]),
+                    "attributed": plotinfo.attributed(e),
+                }
+                for e in rt.info["elements"]
+            ),
+            key=lambda e: e["id"],
+        ),
+        "zones": sorted(
+            (
+                {
+                    "id": z["id"],
+                    "area": z["area"],
+                    "pos": z["pos"],
+                    "links": z.get("links", []),
+                    "gate": "gate" in z,
+                    **by(z),
+                }
+                for z in rt.info["zones"]
+            ),
+            key=lambda z: z["id"],
+        ),
+        "areas": sorted(({"id": a["id"], **by(a)} for a in rt.info["areas"]), key=lambda a: a["id"]),
+        "floors": [{"area": f["area"], "y": f["y"], "polygon": f["polygon"]} for f in rt.info["floors"]],
+        "kinds": sorted(({"id": k["id"], "author": n(k["author"])} for k in rt.info["kinds"]), key=lambda k: k["id"]),
+        "grants_to": sorted(n(gr["to"]) for gr in rt.grants),
+        "bans": sorted(n(k) for k in rt.bans),
+        "presences": sorted(
+            (
+                {"key": n(p.key), "window": p.window, "zone": p.zone, "pos": p.pos, "area": p.area}
+                for p in rt.presences.values()
+            ),
+            key=lambda p: p["key"],
+        ),
+    }
 
 
 def test_constants_match_lean():
@@ -223,9 +319,20 @@ def test_constants_match_lean():
     assert c["max_presences"] == MAX_PRESENCES
     assert c["max_cert_s"] == protocol.MAX_CERT_DAYS * 86400
     for row in g["rows"]:
-        if row["action"]["type"] == "say":
+        if row["action"] is not None and row["action"]["type"] == "say":
             text = row["action"]["text"]
             assert protocol.max_duration_ms(text) == max(2 * max(1800, 1000 + len(text) * 1000 // 7), 3000) + 5000
+
+
+def test_std_boxes_match_lean():
+    """The standard kinds' bounding boxes the model carries (millimetres) are the vocabulary's."""
+    kinds = vocab.published_kinds(None, published=False)
+    boxes = {"std/sign@1": (800, 150), "std/computer@1": (1400, 700), "std/stone_lantern@1": (3000, 3000),
+             "std/keyboard_instrument@1": (1050, 500)}  # fmt: skip
+    for kid, (sx, sz) in boxes.items():
+        bbox = kinds(kid)["bbox"]
+        assert (round(bbox[0] * 1000), round(bbox[2] * 1000)) == (sx, sz), kid
+    assert kinds("std/box@1")["bbox"] == {"param": "size", "default": [1, 1, 1]}
 
 
 @pytest.mark.spec("X-7")
@@ -247,11 +354,19 @@ async def test_decisions_match_lean_row_by_row(tmp_path):
         await setup(w, g, keys, signer, plot)
         conns = await open_sessions(w, g, keys)
         sent: list[dict[str, Any]] = []
-        assert len(g["rows"]) >= 90
+        denylist_version = [2]
+        assert len(g["rows"]) >= 130
         for i, row in enumerate(g["rows"]):
             await w.clock.advance(row["time"] - w.clock.now())
-            code = await replay_row(row, conns[row["session"]], signer, g["forged_sig"], sent)
+            if row["event"] is not None:
+                await apply_event(w, row["event"], keys, denylist_version)
+                sent.append({})
+                code = None
+            else:
+                code = await replay_row(row, conns[row["session"]], signer, g["forged_sig"], sent)
             assert code == row["result"], (i, row["note"], code)
+            if row["state"] is not None:
+                assert project(w.server.served[plot], keys) == row["state"], (i, row["note"])
         await w.settle()
         rt = w.server.served[plot]
         final = g["final"]

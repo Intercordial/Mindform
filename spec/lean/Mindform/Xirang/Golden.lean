@@ -237,6 +237,37 @@ def script : Script := Id.run do
   sc := sc.put "the steward is not limited" steward (.publish "vocab" 3 snap)
   sc := sc.advance h
   sc := sc.put "an hour later" alice (.update (-1, 1) ep2)
+  -- the steward and the prober are not above the sequence rule [X-10]
+  sc := sc.advance h
+  sc := sc.put "a stale record from the steward" steward (.publish "vocab" 4 snap) (seq := some 1)
+  sc := sc.put "a stale record from the prober" prober (.lapse (2, 0) (evidenceFor sc.state sc.now none)) (seq := some 1)
+  -- a suspended plot does not lapse; unsuspending it restarts the window from the unsuspension [X-14] [X-38]
+  sc := sc.put "suspend carol's (2,0)" steward (.suspend (.plot (2, 0)) "spam")
+  sc := sc.put "a suspended plot does not lapse" prober (.lapse (2, 0) (evidenceFor sc.state sc.now none))
+  sc := sc.advance (7 * h)
+  sc := sc.put "unsuspend (2,0): its window starts again" steward (.unsuspend (.plot (2, 0)) "mistake")
+  sc := sc.put "evidence from before the plot's unsuspension" prober (.lapse (2, 0) (evidenceFor sc.state sc.now none))
+  sc := sc.advance (7 * h)
+  -- lapse evidence edge cases [X-32]
+  sc := sc.put "probes too far apart" prober
+    (.lapse (2, 0) { evidenceFor sc.state sc.now none with maxGap := 2 * sc.state.params.probe_s + 1 })
+  sc := sc.put "first after last" prober
+    (.lapse (2, 0) { evidenceFor sc.state sc.now none with first := sc.now + 1 })
+  sc := sc.put "the last probe is not recent" prober
+    (.lapse (2, 0) { evidenceFor sc.state sc.now none (first? := some (sc.now - 7 * h)) with last := sc.now - 3 * h })
+  sc := sc.put "lapse of (2,0) after a full window since the unsuspension" prober
+    (.lapse (2, 0) (evidenceFor sc.state sc.now (some snap)))
+  -- a claim next to a ruin [X-11]; an offer does not survive the plot's ruin [X-12]
+  sc := sc.put "a claim adjacent only to a ruin" carol (.claim (3, 0) ep)
+  sc := sc.put "offer (-1,1) to carol" alice (.transfer (-1, 1) carol none)
+  sc := sc.put "release (-1,1) while it is offered" alice (.release (-1, 1) none)
+  sc := sc.put "accept after the plot became a ruin" carol (.accept (-1, 1) ep)
+  -- certificates: renewal by the same operator; re-certification after expiry [X-7]
+  sc := sc.put "alice renews bob's certificate" alice (.certify bob sc.now (sc.now + 60 * day) validSig)
+  sc := sc.put "alice certifies carol for an hour" alice (.certify carol sc.now (sc.now + h) validSig)
+  sc := sc.put "while it holds, bob cannot take carol" bob (.certify carol sc.now (sc.now + day) validSig)
+  sc := sc.advance (2 * h)
+  sc := sc.put "after the expiry, bob certifies carol" bob (.certify carol sc.now (sc.now + day) validSig)
   return sc
 
 /-! ## Canon cases -/
@@ -270,7 +301,22 @@ def canonCases : List (String × J) :=
     ("record-like", .obj [("type", .str "claim"), ("plot", .arr [.int 1, .int (-2)]), ("endpoint", .str ep),
       ("seq", .int 7), ("signer", .str alice), ("world", .str "e6306096baad8b3f")]),
     ("snapshot-like", .obj [("info", .obj [("areas", .arr [.obj [("name", .str "studio"),
-      ("polygon", .arr [.arr [.dec 500, .dec (-1250)], .arr [.int 10, .dec 10001]])]])]), ("version", .int 3)]) ]
+      ("polygon", .arr [.arr [.dec 500, .dec (-1250)], .arr [.int 10, .dec 10001]])]])]), ("version", .int 3)]),
+    -- the depth limit: a value at depth 32 is the deepest allowed (`J.wf`, `canon.MAX_DEPTH`)
+    ("scalar at depth 32", nested 32 (.int 1)), ("empty array at depth 32", nested 32 (.arr [])) ]
+where
+  nested : Nat → J → J
+    | 0, v => v
+    | n + 1, v => .arr [nested n v]
+
+/-- Values with no canonical encoding (`J.wf = false`; Python raises `CanonError`). -/
+def refusedCases : List (String × J) :=
+  [ ("2^53", .int (2 ^ 53)), ("-2^53", .int (-(2 ^ 53))), ("decimal beyond 2^53", .dec (2 ^ 53 * 1000)),
+    ("scalar at depth 33", canonCases.nested 33 (.int 1)), ("empty array at depth 33", canonCases.nested 33 (.arr [])) ]
+
+-- every refused case is refused by `J.wf` (of the normal form: Python's `normalize` raises), every other accepted
+#guard refusedCases.all fun (_, v) => !(normalize v).wf
+#guard canonCases.all fun (_, v) => (normalize v).wf
 
 /-! ## Export -/
 
@@ -278,10 +324,14 @@ def canonGolden : J :=
   .obj [("cases", .arr (canonCases.map fun (name, v) =>
       .obj [("name", .str name), ("value_json", .str (rawText v)), ("canonical", .str (canonical v)),
         ("digest", .str (digest v))])),
+    ("refused", .arr (refusedCases.map fun (name, v) => .obj [("name", .str name), ("value_json", .str (rawText v))])),
     ("purposes", .arr (Purpose.all.map fun p => .str p.name)),
     ("domains", .obj (Purpose.all.map fun p => (p.name, .str (domain p)))),
     ("signing_bytes", .obj [("purpose", .str "record"), ("value_json", .str (rawText (canonCases.getD 21 ("", .null)).2)),
       ("text", .str (signingBytes .record (canonCases.getD 21 ("", .null)).2))]),
+    ("scopes", .obj [("xirang", .arr (worldPurposes.map fun p => .str p.name)),
+      ("xirang_land", .arr (landPurposes.map fun p => .str p.name)),
+      ("xirang_host", .arr (hostPurposes.map fun p => .str p.name))]),
     ("max_safe", .int maxSafe), ("max_depth", .int maxDepth)]
 
 def registryGolden : J :=
@@ -312,20 +362,26 @@ def exportRegistry (dir : String) : IO Unit := writeGolden (dir ++ "/registry_go
 
 /-! ## The plot protocol: a permission table (wave L3)
 
-A small world on plot `(2, 0)`: one holder, its certified agent, an agent whose certification
-expired, a visitor, the steward (a visitor on this plot), a grantee (`build` in a region), a
-scripter (`build` and `script` in another), a suspended and a denylisted key. Keys are the
-names themselves; the Python test maps them onto real keys and re-signs what carries `validSig`
-with the named key (`forgedSig` stays, well formed and never verifying). Then a scripted
-sequence of (session, action) rows with the outcome `Plot.run` computes for each, the clock
-driven by the rows' `time`. -/
+A small world on plot `(2, 0)`: one holder (itself an agent certified by `operator`, who may
+open a window [X-8]), its certified agent (with a second, certificate-less session), an aide
+certified only by the certificate its session shows (and a certificate-less session of the
+same key), an agent whose certification expired, a visitor, the steward (a visitor on this
+plot), a grantee (`build` in a region), a scripter (`build` and `script` in another), a
+suspended and a denylisted key. Keys are the names themselves; the Python test maps them onto
+real keys and re-signs what carries `validSig` with the named key (`forgedSig` stays, well
+formed and never verifying). Then a scripted sequence of (session, action) rows with the outcome
+`Plot.run` computes for each, the clock driven by the rows' `time`; an accepted row (and a
+registry event: a suspension, a new denylist) also carries the projection of the world after it
+(`stateJ`), which the Python test compares with the served plot. -/
 
 namespace PlotG
 
 open Mindform.Xirang.Plot
 
 def holder : Key := "holder"
+def operator : Key := "operator"
 def agent : Key := "agent"
+def aide : Key := "aide"
 def expired : Key := "expired"
 def visitor : Key := "visitor"
 def steward : Key := "steward"
@@ -335,7 +391,8 @@ def suspended : Key := "suspended"
 def denylisted : Key := "denylisted"
 def prober : Key := "prober"
 
-def keys : List Key := [holder, agent, expired, visitor, steward, grantee, scripter, suspended, denylisted, prober]
+def keys : List Key :=
+  [holder, operator, agent, aide, expired, visitor, steward, grantee, scripter, suspended, denylisted, prober]
 
 def plot : Plot := (2, 0)
 def otherPlot : Plot := (0, 5)
@@ -344,19 +401,22 @@ def rowGap : Nat := 5
 def now0 : Nat := t0 + day + h
 
 def agentCert : Cert := { agent := agent, operator := holder, issued := t0, expires := t0 + 30 * day, sig := validSig }
+/-- Shown by the aide's session, registered nowhere. -/
+def aideCert : Cert := { agent := aide, operator := holder, issued := t0, expires := t0 + 30 * day, sig := validSig }
 def expiredCert : Cert := { agent := expired, operator := holder, issued := t0, expires := t0 + day, sig := validSig }
 
 def facts : Facts :=
-  { prober := prober, agents := [(agent, (holder, t0 + 30 * day)), (expired, (holder, t0 + day))],
+  { prober := prober,
+    agents := [(holder, (operator, t0 + 30 * day)), (agent, (holder, t0 + 30 * day)), (expired, (holder, t0 + day))],
     suspendedKeys := [suspended], denylisted := [denylisted] }
 
 def zone (id : String) (x z : Int) (links : List String) (gate : Bool := false) : Zone :=
   { id := id, area := "field", pos := (x, 0, z), gate := gate, links := links }
 
 def element (id kind : String) (x z : Int) (placedBy : Key := holder) (zone : Option String := none)
-    (sig : Sig := validSig) : Element :=
-  { id := id, kind := kind, pos := (x, 0, z), area := "field", zone := zone, author := placedBy, sig := sig,
-    placedBy := placedBy }
+    (sig : Sig := validSig) (params : J := .obj []) (yaw : Int := 0) : Element :=
+  { id := id, kind := kind, pos := (x, 0, z), yaw := yaw, params := params, area := "field", zone := zone,
+    author := placedBy, sig := sig, placedBy := placedBy }
 
 def grantOf (to : Key) (region : Rect) (rights : List Right) (sig : Sig := validSig) (plot : Plot := plot) : Grant :=
   { to := to, region := region, rights := rights, plot := plot, sig := sig }
@@ -376,16 +436,59 @@ def info0 : Info :=
       element "mine" "std/box@1" 20 90 (placedBy := grantee), element "box" "std/box@1" 60 90 ],
     grants := [grantOf grantee granteeRegion [.build], grantOf scripter scripterRegion [.build, .script]] }
 
-def world0 : World := { info := info0, facts := facts, now := now0 }
-
-/-- The sessions, in order: (name, session). -/
+/-- The sessions, in order: (name, session). Two keys open two sessions each: `agent_bare` and
+`aide_bare` show no certificate. -/
 def sessions : List (String × Session) :=
-  [ ("holder", { key := holder }), ("agent", { key := agent, cert := some agentCert }),
+  [ ("holder", { key := holder }), ("operator", { key := operator }),
+    ("agent", { key := agent, cert := some agentCert }), ("agent_bare", { key := agent }),
+    ("aide", { key := aide, cert := some aideCert }), ("aide_bare", { key := aide }),
     ("expired_cert", { key := expired, cert := some expiredCert }), ("expired", { key := expired }),
     ("visitor", { key := visitor }), ("steward", { key := steward }), ("grantee", { key := grantee }),
     ("scripter", { key := scripter }), ("suspended", { key := suspended }), ("denylisted", { key := denylisted }) ]
 
+/-- The sessions the server admitted (`admit`), in order. -/
+def admitted : List Session :=
+  (sessions.filter fun (_, s) => (admit goldenCrypto facts s now0).isNone).map (·.2)
+
+def world0 : World := { info := info0, sessions := admitted, facts := facts, now := now0 }
+
 def session? (name : String) : Session := ((sessions.find? (·.1 == name)).map (·.2)).getD { key := name }
+
+def sortedStrs (l : List String) : List String := l.mergeSort (fun a b => decide (a ≤ b))
+
+def strsJ (l : List String) : J := .arr ((sortedStrs l).map J.str)
+
+def byJ : Option Key → List (String × J)
+  | some k => [("by", .str k)]
+  | none => []
+
+def sortBy (l : List J) (key : J → String) : List J := l.mergeSort (fun a b => decide (key a ≤ key b))
+
+def idOf : J → String
+  | .obj kvs => match AList.get? kvs "id" with | some (.str s) => s | _ => ""
+  | _ => ""
+
+/-- **The projection of a world** the Python test compares with the served plot after every
+accepted row: the elements (placement, parameters, who placed them, whether attributed), the
+zones (with their links as the server keeps them), the areas, the floors, the kinds, the
+valid grants, the bans and the presences. -/
+def stateJ (w : World) : J :=
+  .obj [("elements", .arr (sortBy (w.info.elements.map fun e =>
+      .obj ([("id", .str e.id), ("kind", .str e.kind), ("pos", posJ e.pos), ("yaw", .int e.yaw),
+        ("params", e.params), ("area", .str e.area), ("zone", optStrJ e.zone), ("by", .str e.placedBy),
+        ("attributed", .bool (e.attributed goldenCrypto))])) idOf)),
+    ("zones", .arr (sortBy (w.info.zones.map fun z =>
+      .obj ([("id", .str z.id), ("area", .str z.area), ("pos", posJ z.pos), ("links", .arr (z.links.map J.str)),
+        ("gate", .bool z.gate)] ++ byJ z.writtenBy)) idOf)),
+    ("areas", .arr (sortBy (w.info.areas.map fun a => .obj ([("id", .str a.id)] ++ byJ a.writtenBy)) idOf)),
+    ("floors", .arr (w.info.floors.map Floor.toJ)),
+    ("kinds", .arr (sortBy (w.info.kinds.map fun k =>
+      .obj [("id", .str k.id), ("author", optStrJ k.author)]) idOf)),
+    ("grants_to", strsJ ((w.info.validGrants goldenCrypto).map (·.to))),
+    ("bans", strsJ w.bans),
+    ("presences", .arr ((w.presences.mergeSort (fun a b => decide (a.key ≤ b.key))).map fun p =>
+      .obj [("key", .str p.key), ("window", .bool p.window), ("zone", optStrJ p.zone),
+        ("pos", match p.pos with | some q => posJ q | none => .null), ("area", optStrJ p.area)]))]
 
 structure Script where
   world : World
@@ -400,8 +503,13 @@ def resultJ : Except Err World → J
   | .ok _ => .null
   | .error e => .str e.name
 
-/-- One row: the clock moves `rowGap` on, the session acts; the outcome and the world after it
-are recorded. `sig`, `tsOffset` and `plot` make the malformed cases. -/
+def stateOf : Except Err World → J
+  | .ok w => stateJ w
+  | .error _ => .null
+
+/-- One row: the clock moves `rowGap` on, the session acts; the outcome and (when accepted) the
+projection of the world after it are recorded. `sig`, `tsOffset` and `plot` make the malformed
+cases. -/
 def Script.row (sc : Script) (note : String) (who : String) (act : Act) (sig : Sig := validSig)
     (tsOffset : Int := 0) (plot : Plot := plot) : Script :=
   let sc := sc.advance rowGap
@@ -411,7 +519,7 @@ def Script.row (sc : Script) (note : String) (who : String) (act : Act) (sig : S
   let w := { sc.world with now := sc.now }
   let res := Plot.run goldenCrypto w s a
   let entry := J.obj [("note", .str note), ("session", .str who), ("time", .int sc.now), ("action", a.toJ),
-    ("replay_of", .null), ("result", resultJ res)]
+    ("replay_of", .null), ("event", .null), ("result", resultJ res), ("state", stateOf res)]
   { sc with world := Plot.step goldenCrypto w s a, n := sc.n + 1, actions := sc.actions.push a,
             steps := sc.steps.push entry }
 
@@ -423,15 +531,36 @@ def Script.replay (sc : Script) (note : String) (who : String) (i : Nat) : Scrip
   let w := { sc.world with now := sc.now }
   let res := Plot.run goldenCrypto w s a
   let entry := J.obj [("note", .str note), ("session", .str who), ("time", .int sc.now), ("action", a.toJ),
-    ("replay_of", .int i), ("result", resultJ res)]
+    ("replay_of", .int i), ("event", .null), ("result", resultJ res), ("state", stateOf res)]
   { sc with world := Plot.step goldenCrypto w s a, actions := sc.actions.push a, steps := sc.steps.push entry }
+
+/-- A registry event the plot server learns of at its next sync: the facts change, and the
+presences and sessions of keys now blocked are dropped (`World.enforceKeys`). `event` is
+`{suspend: key}` or `{denylist: [keys]}` (the whole published list). -/
+def Script.event (sc : Script) (note : String) (event : J) (facts : Facts) : Script :=
+  let sc := sc.advance rowGap
+  let w := { sc.world with now := sc.now, facts := facts }.enforceKeys
+  let entry := J.obj [("note", .str note), ("session", .null), ("time", .int sc.now), ("action", .null),
+    ("replay_of", .null), ("event", event), ("result", .null), ("state", stateJ w)]
+  { sc with world := w, steps := sc.steps.push entry }
+
+def Script.suspend (sc : Script) (note : String) (k : Key) : Script :=
+  sc.event note (.obj [("suspend", .str k)])
+    { sc.world.facts with suspendedKeys := sc.world.facts.suspendedKeys ++ [k] }
+
+def Script.denylist (sc : Script) (note : String) (ks : List Key) : Script :=
+  sc.event note (.obj [("denylist", .arr (ks.map J.str))]) { sc.world.facts with denylisted := ks }
 
 def hello : Act := .say "hello" 1800
 def longLine : Act := .say (String.ofList (List.replicate 300 'x')) 70000
 def showText (text : String) : Act := .use "computer" "show" (.obj [("text", .str text)])
-def place (id : String) (x z : Int) (author : Key) (sig : Sig := validSig) (kind : String := "std/box@1") : Op :=
-  .place (element id kind x z (placedBy := author) (sig := sig))
+def place (id : String) (x z : Int) (author : Key) (sig : Sig := validSig) (kind : String := "std/box@1")
+    (params : J := .obj []) (yaw : Int := 0) : Op :=
+  .place (element id kind x z (placedBy := author) (sig := sig) (params := params) (yaw := yaw))
 def kindBy (id : String) (author : Key) : KindDef := { id := id, author := some author, sig := validSig }
+/-- A `std/box@1` of `size` metres (x, y, z). -/
+def sized (x y z : Int) : J := .obj [("size", .arr [.int x, .int y, .int z])]
+def floor (x0 z0 x1 z1 : Int) : Floor := { area := "field", rect := ⟨x0, z0, x1, z1⟩ }
 
 /-- The rows. -/
 def script : Script := Id.run do
@@ -443,8 +572,22 @@ def script : Script := Id.run do
   sc := sc.row "the visitor enters at the spawn" "visitor" (.enter none false)
   sc := sc.row "the visitor enters at the gate" "visitor" (.enter (some "gate_w") false)
   sc := sc.row "the holder opens a window" "holder" (.enter none true)
+  sc := sc.row "the window speaks: heard plot-wide, at once" "holder" hello
+  sc := sc.row "the operator of an agent holder opens a window too" "operator" (.enter none true)
+  sc := sc.row "the operator's window speaks" "operator" hello
+  sc := sc.row "a window cannot use things" "operator" (showText "hi")
+  sc := sc.row "the operator is otherwise a visitor: no building" "operator"
+    (.build [place "obox" 50 30 operator])
   sc := sc.row "no window for the holder's agent" "agent" (.enter none true)
   sc := sc.row "the agent enters at the desk" "agent" (.enter (some "desk") false)
+  sc := sc.row "the aide, certified only by the certificate its session shows, enters at the desk" "aide"
+    (.enter (some "desk") false)
+  sc := sc.row "the aide's second session shows no certificate: judged by its other session's, it enters at the desk"
+    "aide_bare" (.enter (some "desk") false)
+  sc := sc.row "but it moves like a person: the certificate is the session's" "aide_bare"
+    (.move none (some (45, 0, 64)))
+  sc := sc.row "the certified session moves from zone to zone only" "aide" (.move none (some (45, 0, 64)))
+  sc := sc.row "the aide leaves" "aide" .leave
   sc := sc.row "an agent whose certification expired is a visitor: not at the desk" "expired"
     (.enter (some "desk") false)
   sc := sc.row "it enters at the gate" "expired" (.enter (some "gate_w") false)
@@ -502,17 +645,44 @@ def script : Script := Id.run do
   sc := sc.row "only the holder grants" "agent" (.build [.grant (grantOf agent ⟨0, 0, 9, 9⟩ [.build])])
   sc := sc.row "only the holder re-enables a kind" "agent" (.build [.enable "plot/x"])
   sc := sc.row "the agent removes what anyone placed" "agent" (.build [.remove "abox"])
-  -- building: the grantee
+  sc := sc.row "the holder adds a floor" "holder" (.build [.floor (floor 0 0 10 10)])
+  sc := sc.row "no such floor" "holder" (.build [.removeFloor 9])
+  sc := sc.row "the holder removes the floor it added" "holder" (.build [.removeFloor 1])
+  sc := sc.row "no such package" "holder" (.build [.unasset "pkg"])
+  sc := sc.row "removing the spawn leaves the plot invalid" "holder" (.build [.removeZone "path"])
+  sc := sc.row "no such zone to remove" "holder" (.build [.removeZone "attic"])
+  -- building: the grantee, judged by footprints
   sc := sc.row "a grantee places in its region" "grantee" (.build [place "gbox" 20 85 grantee])
   sc := sc.row "not outside it" "grantee" (.build [place "gout" 50 85 grantee])
+  sc := sc.row "a box centred on the region's edge crosses it" "grantee" (.build [place "gedge" 10 85 grantee])
+  sc := sc.row "a 4 m wide box whose footprint fits" "grantee"
+    (.build [place "gwide" 12 85 grantee (params := sized 4 1 2)])
+  sc := sc.row "the same box a metre further crosses the edge" "grantee"
+    (.build [place "gwide2" 11 85 grantee (params := sized 4 1 2)])
+  sc := sc.row "turned by a quarter turn it fits" "grantee"
+    (.build [place "gturn" 11 85 grantee (params := sized 4 1 2) (yaw := 90)])
   sc := sc.row "it moves its own element inside the region" "grantee" (.build [.moveEl "mine" (25, 0, 90) 0])
+  sc := sc.row "not onto the edge" "grantee" (.build [.moveEl "mine" (30, 0, 90) 0])
   sc := sc.row "not out of the region" "grantee" (.build [.moveEl "mine" (35, 0, 90) 0])
   sc := sc.row "the holder's box is not its to move" "grantee" (.build [.moveEl "box" (61, 0, 90) 0])
   sc := sc.row "nor to remove" "grantee" (.build [.remove "box"])
-  sc := sc.row "a zone inside the region" "grantee" (.build [.zone (zone "nook" 20 95 ["path"])])
+  sc := sc.row "a zone inside the region (the reverse link is added, sorted)" "grantee"
+    (.build [.zone (zone "nook" 20 95 ["path"])])
   sc := sc.row "a zone outside it" "grantee" (.build [.zone (zone "farz" 90 90 [])])
+  sc := sc.row "the grantee edits its zone: a link to the hall too" "grantee"
+    (.build [.zone (zone "nook" 20 95 ["path", "hall"])])
+  sc := sc.row "a grantee does not remove a zone outside its region" "grantee" (.build [.removeZone "far"])
+  sc := sc.row "it removes its zone; the reverse links go" "grantee" (.build [.removeZone "nook"])
+  sc := sc.row "a grantee adds a floor inside its region" "grantee" (.build [.floor (floor 12 82 28 98)])
+  sc := sc.row "not one crossing it" "grantee" (.build [.floor (floor 12 82 40 98)])
+  sc := sc.row "nor does it remove the plot's floor" "grantee" (.build [.removeFloor 0])
+  sc := sc.row "it removes its floor" "grantee" (.build [.removeFloor 1])
   sc := sc.row "grantees do not remove areas" "grantee" (.build [.removeArea "field"])
   sc := sc.row "grantees add areas" "grantee" (.build [.area { id := "annex" }])
+  sc := sc.row "but do not edit existing ones" "grantee" (.build [.area { id := "field" }])
+  sc := sc.row "not even the ones they added" "grantee" (.build [.area { id := "annex" }])
+  sc := sc.row "the holder edits an area (its words: no `by`)" "holder" (.build [.area { id := "annex" }])
+  sc := sc.row "grantees do not remove packages" "grantee" (.build [.unasset "pkg"])
   sc := sc.row "defining kinds needs the script right" "grantee" (.build [.kind (kindBy "plot/g" grantee)])
   sc := sc.row "a grantee does not ban" "grantee" (.build [.ban visitor])
   sc := sc.row "nor grant" "grantee" (.build [.grant (grantOf grantee ⟨0, 0, 9, 9⟩ [.build])])
@@ -551,16 +721,20 @@ def script : Script := Id.run do
   sc := sc.row "the holder leaves" "holder" .leave
   sc := sc.row "and cannot speak from outside" "holder" hello
   sc := sc.row "the holder's side may hold the floor longer" "agent" longLine
+  -- sanctions reach a key in the middle of its session [X-7]
+  sc := sc.suspend "the steward suspends the scripter's key: its presence is dropped" scripter
+  sc := sc.row "a suspended key cannot speak" "scripter" hello
+  sc := sc.row "nor build" "scripter" (.build [place "sbox2" 70 90 scripter])
+  sc := sc.row "nor come back" "scripter" (.enter none false)
+  sc := sc.denylist "the steward denylists the grantee's key: its presence is dropped" [denylisted, grantee]
+  sc := sc.row "a denylisted key cannot act" "grantee" hello
+  sc := sc.row "the agent is unaffected" "agent" (showText "still here")
   return sc
 
 def sessionsJ : J :=
   .arr (sessions.map fun (name, s) =>
     .obj [("name", .str name), ("key", .str s.key), ("cert", match s.cert with | some c => c.toJ | none => .null),
       ("outcome", match admit goldenCrypto facts s now0 with | none => .str "welcome" | some e => .str e.name)])
-
-def sortedStrs (l : List String) : List String := l.mergeSort (fun a b => decide (a ≤ b))
-
-def strsJ (l : List String) : J := .arr ((sortedStrs l).map J.str)
 
 /-- The projection of the final world the Python test compares with the served plot. -/
 def finalJ (w : World) : J :=

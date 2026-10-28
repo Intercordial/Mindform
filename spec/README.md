@@ -42,8 +42,10 @@ Lean counterpart, the Lean is normative and the Markdown is its explanation; the
 interaction, voice) stay Markdown plus conformance tests.
 
 - **Links.** A statement that Lean specifies ends with `(Lean: Mindform.Plan.check, Mindform.Plan.order)`: the
-  declarations (definitions and theorems) it is specified by, by full name. `tests/test_spec_coverage.py`
-  checks offline that every linked name is declared in `spec/lean/**/*.lean`; `lake build` is the real check.
+  declarations (definitions and theorems) it is specified by, by full name, at least one of them a theorem;
+  a statement that Lean only defines (no theorem says anything about it) links with `(Lean-def: ...)`.
+  `tests/test_spec_coverage.py` checks offline that every linked name is declared in `spec/lean/**/*.lean` and
+  that every `Lean:` link names a theorem; `lake build` is the real check.
 - **Golden sets.** `lake exe golden <dir>` (`spec/lean/Golden.lean`) exports what the Lean definitions compute
   into `testdata/lean_golden/`, committed so the tests run without Lean: `modules_golden.json` (the static check
   of plans), `definition_golden.json` (programs evaluated to plans), `canon_golden.json` (canonical bytes,

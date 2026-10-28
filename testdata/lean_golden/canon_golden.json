@@ -22,7 +22,9 @@
 {"canonical":"{\"B\":4,\"_\":5,\"a\":2,\"aa\":3,\"b\":1}","digest":"f2e2e00a77975e15ad89c884bcaa69816b3d63531faefd54bd018e1a6f58794e","name":"unsorted keys","value_json":"{\"b\": 1, \"a\": 2, \"aa\": 3, \"B\": 4, \"_\": 5}"},
 {"canonical":"{\"a\":{},\"z\":[{\"x\":[1,1.5,\"s\"],\"y\":null}]}","digest":"edd6682518beb11e5d830e5677bc27abf825fbacea041b752c6736fa98c6fcdf","name":"nested","value_json":"{\"z\": [{\"y\": null, \"x\": [1, 1.500, \"s\"]}], \"a\": {}}"},
 {"canonical":"{\"endpoint\":\"ws://127.0.0.1:8773/xirang\",\"plot\":[1,-2],\"seq\":7,\"signer\":\"1b9KP8znF7A4i8wnSevBSK2ZabI/Re4bYF/Vh3hXasQ=\",\"type\":\"claim\",\"world\":\"e6306096baad8b3f\"}","digest":"ab783c62505149c03bb776a399b4e70ad5aa36dff2e7d3bcbb8dc23ecd7a0900","name":"record-like","value_json":"{\"type\": \"claim\", \"plot\": [1, -2], \"endpoint\": \"ws://127.0.0.1:8773/xirang\", \"seq\": 7, \"signer\": \"1b9KP8znF7A4i8wnSevBSK2ZabI/Re4bYF/Vh3hXasQ=\", \"world\": \"e6306096baad8b3f\"}"},
-{"canonical":"{\"info\":{\"areas\":[{\"name\":\"studio\",\"polygon\":[[0.5,-1.25],[10,10.001]]}]},\"version\":3}","digest":"d328a1c1a344d47a85bfb068e6bab08e871ee8fdf4832e00509672a56bc4f422","name":"snapshot-like","value_json":"{\"info\": {\"areas\": [{\"name\": \"studio\", \"polygon\": [[0.500, -1.250], [10, 10.001]]}]}, \"version\": 3}"}
+{"canonical":"{\"info\":{\"areas\":[{\"name\":\"studio\",\"polygon\":[[0.5,-1.25],[10,10.001]]}]},\"version\":3}","digest":"d328a1c1a344d47a85bfb068e6bab08e871ee8fdf4832e00509672a56bc4f422","name":"snapshot-like","value_json":"{\"info\": {\"areas\": [{\"name\": \"studio\", \"polygon\": [[0.500, -1.250], [10, 10.001]]}]}, \"version\": 3}"},
+{"canonical":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]","digest":"9ced31b386b0d187e8fa72325269faa6e058cdcb36639d338ceaf0627c033443","name":"scalar at depth 32","value_json":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"},
+{"canonical":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]","digest":"ffba7a731546fa3b609b0503e5b88d1523824b0f082f1c2f9166b08b57933566","name":"empty array at depth 32","value_json":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"}
 ],
 "domains": {"action":"xirang/action/v1\n","asset":"xirang/asset/v1\n","cert":"xirang/cert/v1\n","denylist":"xirang/denylist/v1\n","element":"xirang/element/v1\n","grant":"xirang/grant/v1\n","kind":"xirang/kind/v1\n","module_index":"xirang/module_index/v1\n","module_package":"xirang/module_package/v1\n","probe":"xirang/probe/v1\n","record":"xirang/record/v1\n","session":"xirang/session/v1\n","snapshot":"xirang/snapshot/v1\n","vocab":"xirang/vocab/v1\n"},
 "max_depth": 32,
@@ -43,5 +45,13 @@
 "module_package",
 "module_index"
 ],
+"refused": [
+{"name":"2^53","value_json":"9007199254740992"},
+{"name":"-2^53","value_json":"-9007199254740992"},
+{"name":"decimal beyond 2^53","value_json":"9007199254740992.000"},
+{"name":"scalar at depth 33","value_json":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"},
+{"name":"empty array at depth 33","value_json":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"}
+],
+"scopes": {"xirang":["action","session","element","kind","asset","cert"],"xirang_host":["snapshot"],"xirang_land":["record","grant"]},
 "signing_bytes": {"purpose":"record","text":"xirang/record/v1\n{\"endpoint\":\"ws://127.0.0.1:8773/xirang\",\"plot\":[1,-2],\"seq\":7,\"signer\":\"1b9KP8znF7A4i8wnSevBSK2ZabI/Re4bYF/Vh3hXasQ=\",\"type\":\"claim\",\"world\":\"e6306096baad8b3f\"}","value_json":"{\"type\": \"claim\", \"plot\": [1, -2], \"endpoint\": \"ws://127.0.0.1:8773/xirang\", \"seq\": 7, \"signer\": \"1b9KP8znF7A4i8wnSevBSK2ZabI/Re4bYF/Vh3hXasQ=\", \"world\": \"e6306096baad8b3f\"}"}
 }

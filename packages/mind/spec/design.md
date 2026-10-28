@@ -22,7 +22,7 @@ reachable.
   `genome/`, version 0 being `return operator(me)`. Every version stays within
   the operator's bounds ([D-8]); the operator's later changes take effect under
   a definition that refers to `operator(me)` ([D-9]), and what a run lacks is
-  skipped with a note ([D-10]). (Lean: Mindform.Definition.v0, Mindform.Definition.v0_is_operator)
+  skipped with a note ([D-10]). (Lean: Mindform.Definition.v0_is_operator, Mindform.Definition.me_bound_to_kernel, Mindform.Definition.v0)
 - **[G-2]** A design change is proposed — a whole definition, or a short
   change (add, remove, tune, bind, a new organizer policy) turned into one —
   checked (syntax, types, bounds, the organizer policy, the composition's

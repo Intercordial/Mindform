@@ -33,22 +33,27 @@ Definitions
   one requirement, one member and a whole composition ([S-3], [S-4], [E-8]).
 * `Plan.members`, `Plan.check`, `Plan.order`, `Plan.result`, `Plan.composes`, `boundTo` — the static check of a plan
   from the catalog alone ([S-6]); `visit`/`topo` is the dependency order with cycle detection ([E-4]).
-* `Composition.remove`, `replaceMember`, `Table.boundTo` — removing a member ([E-5]) and hot-plugging one
-  ([E-9], [S-7]).
+* `Composition.remove`, `Binding.drop`, `Table.remove`, `Table.removable`, `replaceMember`, `Table.boundTo`,
+  `applyChange` — removing a member ([E-5]), hot-plugging one and the all-or-nothing apply step ([E-9], [S-7]).
 * `kernelSig`, `catalog`, `operatorPlan` and the examples — the kernel and the operator's design of Sora's house
   ([S-5]).
 
 Theorems
 * `compose_nil`, `nil_compose`, `compose_assoc` — the empty composition is the unit and `∥` is associative ([E-3]).
-* `check_deterministic` — resolution is a function of plan and catalog ([S-8]).
+* `members_distinct_names` — a plan whose members are built has distinct instance names; a name twice is the
+  failure `name` ([E-2]).
 * `resolveReq_required` — a required, single requirement is never left unbound ([S-3]).
 * `resolveReq_ok_iff` — the specification of `resolveReq`: exactly when it binds, and to what ([S-3], [S-4]).
 * `Ordered`, `topo_ordered`, `topo_complete`, `order_after_deps`, `order_complete` — the start order lists every
   member after all its dependencies, and lists every member ([E-4]).
 * `resolveReq_remove`, `checkComp_remove` — removing a member nobody is bound to leaves every other member's
-  bindings as they were ([E-5]).
-* `resolveReq_replace` — replacing a member changes no binding of another member unless that binding involved the
-  replaced one, before or after ([E-9], [S-7]).
+  bindings as they were; `resolveReq_remove_drop`, `checkComp_remove_drop` — removing a member no one needs
+  (`Table.removable`: no explicit bind to it, no required single binding to it) leaves a composition that
+  resolves, with the member dropped from `many` bindings and optional bindings to it empty ([E-5]).
+* `applyChange_refused`, `applyChange_ok`, `applyChange_local` — a change is applied all or nothing: a refused plan
+  leaves the running table untouched, an accepted one replaces it; replacing a member changes no binding of
+  another member unless that binding involved the replaced one, before or after (`resolveReq_replace`)
+  ([E-9], [S-7]).
 -/
 
 namespace Mindform
@@ -150,10 +155,13 @@ theorem compose_assoc (a b c : Composition) : (a ∥ b) ∥ c = a ∥ (b ∥ c) 
 
 def Composition.names (m : Composition) : List String := m.map (·.name)
 
+/-- The first name that occurs twice, if any. -/
+def firstDup : List String → Option String
+  | [] => none
+  | x :: xs => if xs.contains x then some x else firstDup xs
+
 /-- Namespace conflict: two members with the same name ([E-2]). -/
-def Composition.distinctNames (m : Composition) : Bool :=
-  let ns := m.names
-  ns.eraseDups.length == ns.length
+def Composition.distinctNames (m : Composition) : Bool := (firstDup m.names).isNone
 
 /-! ## Names ([E-1]; the reserved names of [S-3]) -/
 
@@ -342,7 +350,10 @@ def checkComp (m : Composition) (binds : List Bind) : Except Failure Table := do
 made ([S-6]): instances in name order, each name valid and, when reserved, of the
 reserved kind. -/
 def Plan.members (c : Catalog) (p : Plan) : Except Failure Composition :=
-  (p.instances.mergeSort fun a b => a.1 ≤ b.1).mapM fun (name, fid) =>
+  let sorted := p.instances.mergeSort fun a b => a.1 ≤ b.1
+  match firstDup (sorted.map (·.1)) with
+  | some name => .error (.name name)  -- a name twice: a namespace conflict ([E-2]; a dict in the implementation)
+  | none => sorted.mapM fun (name, fid) =>
     if !validName name then .error (.name name)
     else match c.lookup fid with
       | none => .error (.unknown name fid)
@@ -398,9 +409,10 @@ def Plan.result (c : Catalog) (p : Plan) : Except Failure (List String × Table)
 /-- Does a plan compose? -/
 def Plan.composes (c : Catalog) (p : Plan) : Bool := (p.result c).toOption.isSome
 
-/-- Resolution is a function of the plan and the catalog: the same inputs give the
-same bindings — the determinism [S-8] and the golden set rest on. -/
-theorem check_deterministic (c : Catalog) (p : Plan) : p.check c = p.check c := rfl
+-- Resolution is a function of the plan and the catalog: `Plan.check` is a pure function, so the
+-- determinism of [S-8] is its shape, not a theorem (the earlier `check_deterministic` was `rfl`);
+-- the golden set (`testdata/lean_golden/modules_golden.json`) is where it is checked against Python.
+example (c : Catalog) (p : Plan) : p.check c = p.check c := rfl
 
 /-! ## Removing and replacing members ([E-5], [E-9], [S-7]) -/
 
@@ -1158,5 +1170,277 @@ theorem resolveReq_replace (m : Composition) (binds : List Bind) (self n : Strin
     · rw [hp] at hp'; simp at hp'
     · rw [hp] at hp'; simp at hp'
     · rfl
+
+/-! ## Names are distinct ([E-2]) -/
+
+theorem mapM_names {ε : Type} {f : String × String → Except ε Member}
+    (hf : ∀ a b, f a = .ok b → b.name = a.1) :
+    ∀ (l : List (String × String)) (r : List Member), l.mapM f = .ok r → r.map (·.name) = l.map (·.1) := by
+  intro l
+  induction l with
+  | nil => intro r hr; rw [List.mapM_nil, Except.pure_eq_ok] at hr; subst hr; rfl
+  | cons a l ih =>
+    intro r hr
+    rw [List.mapM_cons, Except.bind_eq_ok] at hr
+    obtain ⟨b, hb, hr⟩ := hr
+    rw [Except.bind_eq_ok] at hr
+    obtain ⟨bs, hbs, hr⟩ := hr
+    rw [Except.pure_eq_ok] at hr
+    subst hr
+    simp [hf a b hb, ih bs hbs]
+
+/-- The members a plan builds have distinct names: two instances with the same name are the failure `name`
+([E-2]: a namespace conflict). -/
+theorem members_distinct_names (c : Catalog) (p : Plan) (m : Composition) (h : p.members c = .ok m) :
+    m.distinctNames = true := by
+  unfold Plan.members at h
+  simp only at h
+  split at h
+  · cases h
+  · rename_i hdup
+    have hn := mapM_names (fun a b hab => by
+      split at hab
+      · cases hab
+      · split at hab
+        · cases hab
+        · split at hab
+          · split at hab
+            · cases hab
+            · cases hab; rfl
+          · cases hab; rfl) _ _ h
+    unfold Composition.distinctNames Composition.names
+    rw [hn, hdup]
+    rfl
+
+/-! ## Removing a member others still use ([E-5]) -/
+
+/-- A binding without the member `n`: a `many` binding drops it, a single binding to it becomes `.none`. -/
+def Binding.drop (b : Binding) (n : String) : Binding :=
+  match b with
+  | .one p => if p = n then .none else .one p
+  | .all ps => .all (ps.filter (· != n))
+  | .none => .none
+
+/-- The table without the member `n`: its row removed, `n` dropped from every binding. -/
+def Table.remove (t : Table) (n : String) : Table :=
+  (t.filter (·.1 != n)).map fun (x, bs) => (x, bs.map fun (r, b) => (r, b.drop n))
+
+/-- When `n` may be removed from a resolved composition: no explicit bind names it as a provider, and every
+single binding to it is of an optional requirement that no other member offers at the wrong version (such an
+offer is tolerated only while a fit exists). Required single bindings to `n` make it indispensable. -/
+def Table.removable (m : Composition) (binds : List Bind) (t : Table) (n : String) : Prop :=
+  (∀ b ∈ binds, b.provider ≠ n) ∧
+  ∀ x ∈ t, ∀ z ∈ x.2, z.2 = .one n → z.1.optional = true ∧ wrongOf (candidates m binds x.1 z.1) z.1.iface = []
+
+theorem drop_of_not_mentions (b : Binding) (n : String) (h : b.mentions n = false) : b.drop n = b := by
+  cases b with
+  | one p =>
+    simp only [Binding.mentions, Binding.members, List.contains_cons, List.contains_nil, Bool.or_false, beq_eq_false_iff_ne] at h
+    simp [Binding.drop, Ne.symm h]
+  | all ps =>
+    simp only [Binding.mentions, Binding.members, List.contains_eq_mem, decide_eq_false_iff_not] at h
+    simp only [Binding.drop, Binding.all.injEq]
+    rw [List.filter_eq_self]
+    intro p hp; simp only [bne_iff_ne, ne_eq]; intro hpn; subst hpn; exact h hp
+  | none => rfl
+
+/-- Removing a member no one needs resolves every other member's requirement to its old binding without `n`
+([E-5]). -/
+theorem resolveReq_remove_drop (m : Composition) (binds : List Bind) (self n : String) (r : Requirement)
+    (b : Binding) (hself : self ≠ n) (h : resolveReq m binds self r = .ok b)
+    (hbind : ∀ bd ∈ binds, bd.provider ≠ n)
+    (hone : b = .one n → r.optional = true ∧ wrongOf (candidates m binds self r) r.iface = []) :
+    resolveReq (m.remove n) (removeBinds binds n) self r = .ok (b.drop n) := by
+  cases hm : b.mentions n with
+  | false => rw [drop_of_not_mentions b n hm]; exact resolveReq_remove m binds self n r b hself h hm
+  | true =>
+    -- `n` is among the fits, so there is no explicit bind (its provider is not `n`)
+    have hok := h
+    rw [resolveReq_ok_iff] at hok
+    obtain ⟨h1, h2, h3⟩ := hok
+    have hfit : n ∈ fitsOf (candidates m binds self r) r.iface := by
+      simp only [Binding.mentions, List.contains_eq_mem, decide_eq_true_eq] at hm
+      split at h3
+      · subst h3; exact hm
+      · rcases h3 with ⟨p, hp, rfl⟩ | ⟨-, -, rfl⟩
+        · simp only [Binding.members, List.mem_singleton] at hm; subst hm; rw [hp]; simp
+        · simp [Binding.members] at hm
+    have hcand : n ∈ (candidates m binds self r).map (·.name) := by
+      unfold fitsOf at hfit
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hfit
+      exact List.mem_map.mpr ⟨x, (List.mem_filter.mp hx).1, rfl⟩
+    have hex : explicitBind binds self r.iface.name = none := by
+      cases he : explicitBind binds self r.iface.name with
+      | none => rfl
+      | some bd =>
+        exfalso
+        have hbd := hbind bd (List.mem_of_find?_eq_some he)
+        unfold candidates at hcand
+        rw [he] at hcand
+        obtain ⟨x, hx, hxn⟩ := List.mem_map.mp hcand
+        have := (List.mem_filter.mp hx).2
+        simp only [beq_iff_eq] at this
+        exact hbd (by rw [← this]; exact hxn)
+    have hex' : explicitBind (removeBinds binds n) self r.iface.name = none := by
+      unfold explicitBind at hex
+      unfold explicitBind removeBinds
+      exact find?_filter_none binds hex
+    have hc' : candidates (m.remove n) (removeBinds binds n) self r = (candidates m binds self r).filter (·.name != n) := by
+      unfold candidates
+      rw [hex', hex]
+      simp only [Composition.remove, List.filter_filter]
+      apply List.filter_congr; intro x _; exact Bool.and_comm _ _
+    rw [resolveReq_ok_iff, hex', hc', fitsOf_filter, wrongOf_filter]
+    refine ⟨by simp, ?_, ?_⟩
+    · -- no provider at the wrong version is left: there was none, or (single binding to `n`) none by hypothesis
+      intro hw
+      exfalso
+      apply hw
+      split at h3
+      · rename_i hmany
+        have hw0 : wrongOf (candidates m binds self r) r.iface = [] := by
+          by_cases hw' : wrongOf (candidates m binds self r) r.iface = []
+          · exact hw'
+          · have := (h2 hw').1; simp [hmany] at this
+        rw [hw0]; rfl
+      · rcases h3 with ⟨p, hp, rfl⟩ | ⟨hfe, -, rfl⟩
+        · simp only [Binding.mentions, Binding.members, List.contains_cons, List.contains_nil, Bool.or_false,
+            beq_iff_eq] at hm
+          subst hm
+          rw [(hone rfl).2]; rfl
+        · rw [hfe] at hfit; simp at hfit
+    · split
+      · rename_i hmany
+        simp only [hmany, ↓reduceIte] at h3
+        subst h3
+        rfl
+      · rename_i hmany
+        simp only [hmany, Bool.false_eq_true, ↓reduceIte] at h3
+        rcases h3 with ⟨p, hp, rfl⟩ | ⟨hfe, -, rfl⟩
+        · simp only [Binding.mentions, Binding.members, List.contains_cons, List.contains_nil, Bool.or_false,
+            beq_iff_eq] at hm
+          subst hm
+          right
+          refine ⟨by rw [hp]; simp, (hone rfl).1, by simp [Binding.drop]⟩
+        · rw [hfe] at hfit; simp at hfit
+
+/-- `mapM` over `Except`: a pointwise refinement of the function maps the result. -/
+theorem mapM_map {ε α β γ : Type} {f : α → Except ε β} {f' : α → Except ε γ} {g : β → γ} :
+    ∀ (l : List α) (r : List β), l.mapM f = .ok r → (∀ a ∈ l, ∀ b, f a = .ok b → f' a = .ok (g b)) →
+      l.mapM f' = .ok (r.map g) := by
+  intro l
+  induction l with
+  | nil => intro r hr _; rw [List.mapM_nil, Except.pure_eq_ok] at hr; subst hr; rfl
+  | cons a l ih =>
+    intro r hr hf
+    rw [List.mapM_cons, Except.bind_eq_ok] at hr
+    obtain ⟨b1, h1, hr⟩ := hr
+    rw [Except.bind_eq_ok] at hr
+    obtain ⟨bs, h2, hr⟩ := hr
+    rw [Except.pure_eq_ok] at hr
+    subst hr
+    rw [List.mapM_cons, hf a List.mem_cons_self b1 h1]
+    simp [Bind.bind, Except.bind, ih bs h2 (fun x hx => hf x (List.mem_cons_of_mem _ hx)), Pure.pure, Except.pure]
+
+/-- The remaining binds still validate after removing `n`: their instance and provider are still members. -/
+theorem checkBinds_remove (m : Composition) (binds : List Bind) (n : String) (hb : checkBinds m binds = .ok ()) :
+    checkBinds (m.remove n) (removeBinds binds n) = .ok () := by
+  rw [checkBinds_ok_iff] at hb ⊢
+  intro b hb'
+  have hmem := (List.mem_filter.mp hb').1
+  have hbn := (List.mem_filter.mp hb').2
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hbn
+  have hok := hb b hmem
+  unfold checkBind at hok ⊢
+  cases hx : m.find? (·.name == b.inst) with
+  | none => rw [hx] at hok; simp at hok
+  | some x =>
+    rw [hx] at hok
+    have hxn : (x.name != n) = true := by
+      have := List.find?_some hx; simp at this; simp [this, hbn.1]
+    unfold Composition.remove
+    rw [find?_filter_of_find? m x hx hxn]
+    cases h1 : x.sig.requires.any (·.iface.name == b.iface)
+    · simp [h1] at hok
+    · cases h2 : m.any (·.name == b.provider)
+      · simp [h1, h2] at hok
+      · have h3 : (m.filter (·.name != n)).any (·.name == b.provider) = true := by
+          rw [List.any_eq_true] at h2 ⊢
+          obtain ⟨y, hy, hyp⟩ := h2
+          exact ⟨y, List.mem_filter.mpr ⟨hy, by simp at hyp; simp [hyp, hbn.2]⟩, hyp⟩
+        simp [h1, h3]
+
+/-- Removing a member no one needs (`Table.removable`) from a resolved composition leaves a composition that
+resolves, to the old table without that member: dropped from every `many` binding, optional single bindings
+to it now empty ([E-5]: the mind keeps running with the remaining modules). -/
+theorem checkComp_remove_drop (m : Composition) (binds : List Bind) (n : String) (t : Table)
+    (h : checkComp m binds = .ok t) (hr : Table.removable m binds t n) :
+    checkComp (m.remove n) (removeBinds binds n) = .ok (t.remove n) := by
+  unfold checkComp at h ⊢
+  rw [Except.bind_eq_ok] at h
+  obtain ⟨u, hb, h⟩ := h
+  cases u
+  rw [Except.bind_eq_ok]
+  refine ⟨(), checkBinds_remove m binds n hb, ?_⟩
+  unfold Table.remove
+  have hfil := mapM_filter (f' := fun x => (resolveMember m binds x).map (x.name, ·)) (q := (·.name != n))
+    (q' := (·.1 != n)) m t h (fun _ _ _ => rfl) (fun x _ y hy => by
+      rw [Except.map_eq_ok] at hy; obtain ⟨bs, _, rfl⟩ := hy; rfl)
+  apply mapM_map _ _ hfil
+  intro x hx y hy
+  have hxn : x.name ≠ n := by simpa [bne_iff_ne] using (List.mem_filter.mp hx).2
+  rw [Except.map_eq_ok] at hy
+  obtain ⟨bs, hbs, rfl⟩ := hy
+  rw [Except.map_eq_ok]
+  refine ⟨bs.map fun (r, b) => (r, b.drop n), ?_, rfl⟩
+  have hrow : (x.name, bs) ∈ t := by
+    obtain ⟨y, hy, hfy⟩ := mapM_ok_mem m t h x (List.mem_filter.mp hx).1
+    rw [Except.map_eq_ok] at hfy
+    obtain ⟨bs', hbs', rfl⟩ := hfy
+    rw [hbs] at hbs'
+    cases hbs'
+    exact hy
+  unfold resolveMember at hbs ⊢
+  apply mapM_map _ _ hbs
+  intro r hr' bz hbz
+  rw [Except.map_eq_ok] at hbz
+  obtain ⟨b, hb', rfl⟩ := hbz
+  rw [Except.map_eq_ok]
+  refine ⟨b.drop n, ?_, rfl⟩
+  have hz : (r, b) ∈ bs := by
+    obtain ⟨z, hz, hfz⟩ := mapM_ok_mem _ bs hbs r hr'
+    rw [Except.map_eq_ok] at hfz
+    obtain ⟨b', hb'', rfl⟩ := hfz
+    rw [hb'] at hb''
+    cases hb''
+    exact hz
+  exact resolveReq_remove_drop m binds x.name n r b hxn hb' hr.1 (hr.2 (x.name, bs) hrow (r, b) hz)
+
+/-! ## The apply step of a change ([S-7], [E-9]) -/
+
+/-- Applying a change: the composition's binding table becomes the new plan's when it checks; a plan that does not
+compose leaves the running table — all or nothing. -/
+def applyChange (old : Table) (c : Catalog) (p : Plan) : Table :=
+  match p.check c with
+  | .ok t => t
+  | .error _ => old
+
+/-- A refused change leaves every member and every binding as it was ([S-7], [E-9]). -/
+theorem applyChange_refused (old : Table) (c : Catalog) (p : Plan) (f : Failure) (h : p.check c = .error f) :
+    applyChange old c p = old := by
+  simp [applyChange, h]
+
+/-- An accepted change installs exactly the checked table ([S-7], [E-9]). -/
+theorem applyChange_ok (old : Table) (c : Catalog) (p : Plan) (t : Table) (h : p.check c = .ok t) :
+    applyChange old c p = t := by
+  simp [applyChange, h]
+
+/-- Locality of a hot-plug ([S-7], [E-9]): `resolveReq_replace` — replacing one member changes no binding of
+another member unless that binding involved the replaced one, before or after. -/
+theorem applyChange_local (m : Composition) (binds : List Bind) (self n : String) (s : Signature)
+    (r : Requirement) (b b' : Binding)
+    (h : resolveReq m binds self r = .ok b) (h' : resolveReq (replaceMember m n s) binds self r = .ok b')
+    (hn : b.mentions n = false) (hn' : b'.mentions n = false) : b' = b :=
+  resolveReq_replace m binds self n s r b b' h h' hn hn'
 
 end Mindform

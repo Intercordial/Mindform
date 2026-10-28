@@ -14,9 +14,9 @@ set is computed from it), and the land rules of §9–§10 are theorems about it
 Records ([X-2]): `Plot`, `Evidence`, `Target`, `Body` (one constructor per record
 type with its own fields), `Record` (the common fields and a body), `Record.toJ`,
 `Record.unsignedJ`; the grammar `endpointProblem`, `validKey`, `validSig`,
-`validHash`, `Record.ofJ` (a JSON value is a record only if it has exactly the
-fields of its type, each well formed, and its canonical encoding is at most
-`maxRecordBytes`). `Code` are the rejection codes (`records.CODES`).
+`validHash`, `Record.ofJ` (a JSON value is a record only if it has a canonical
+encoding (`J.wf`: Python's `CanonError` is `malformed`), exactly the fields of its
+type, each well formed, and its canonical encoding is at most `maxRecordBytes`). `Code` are the rejection codes (`records.CODES`).
 
 Genesis (§11): `Params` (the same names as `DEFAULT_PARAMS`), `Genesis`,
 `Genesis.toJ`, `Genesis.world` (= `digest[:16]`), `Genesis.valid`.
@@ -29,11 +29,17 @@ validity, one case per record type, giving an `Effect`), `runEffect`,
 `applyR`), `replay` (a fold of `step` over the log), `State.dump`.
 
 Theorems (each names its spec statement; all proved, no `sorry`):
-* `replay_deterministic` ([X-9]): `replay` is the fold of `stepEntry`; `replay_snoc`:
-  a replica continues from the state it holds.
+* `replay_snoc` ([X-9]): a replica continues from the state it holds; `State.dump_inj`,
+  `replay_dump_inj`: the dump a node serves determines its state (two replicas of one
+  world with equal dumps hold equal states). `replay` is by definition the fold of
+  `stepEntry` over the log, so "the state depends on nothing but the genesis and the
+  ordered, timed records" is its shape, not a theorem.
 * `rejected_leaves_state` ([X-10]): a rejection is a code, never a state.
 * `seq_monotone` ([X-10]): an accepted record's `seq` exceeds the signer's last and
   becomes it; `no_replay`: the same record is never accepted twice.
+* `accepted_record_signed_by_signer`, `accepted_record_not_forged` ([X-10], [X-14]):
+  under the real checks (`realCrypto`) an accepted record carries its signer's signature
+  over its unsigned form, which no other key produced (`verify_sound`, `sign_keys_disjoint`).
 * `claim_adjacent` ([X-11]): an accepted claim is of an unsuspended plot that is
   free next to a plot that is not free, or an open ruin.
 * `no_taking_active_land` ([X-14], [X-12]): an accepted record changes the holder
@@ -44,9 +50,11 @@ Theorems (each names its spec statement; all proved, no `sorry`):
   former holder's restore; `ruin_open_claimable`: an open ruin can be claimed by
   anyone; `claim_keeps_snapshot`: a claim keeps the ruin's snapshot.
 * `lapse_frozen_by_suspension`, `lapsed_ruin_stays_in_grace`,
-  `unsuspend_restarts_window` ([X-14], [X-38]): no lapse of a suspended plot or
-  of a plot whose holder is suspended; a lapsed ruin stays in grace while its
-  former holder is suspended; unsuspending restarts the lapse window.
+  `unsuspend_restarts_window`, `unsuspend_key_thaws` ([X-14], [X-38]): no lapse of a
+  suspended plot or of a plot whose holder is suspended; a lapsed ruin stays in grace
+  while its former holder is suspended; unsuspending a plot restarts its lapse window;
+  unsuspending a key restarts the windows of its live plots and renews the grace of
+  its lapsed ruins (`PlotEntry.thaw`).
 * `steward_bounds`, `steward_cannot_lapse`, `holder_rules_bind_everyone`,
   `steward_only` ([X-37], [X-38]): the steward's own record types touch no
   plot's tenancy; the steward signs no lapse; the holder-only records are
@@ -683,7 +691,7 @@ def bodyOfJ (g : Genesis) (ty : String) (kvs : List (String × J)) : Except Stri
 type, each well formed, canonical size within bounds (`records.validate`). -/
 def Record.ofJ (g : Genesis) (j : J) : Except String Record := do
   let .obj kvs := j | throw "a record is a JSON object"
-  unless noDupKeys kvs do throw "duplicate keys"
+  unless (normalize j).wf do throw "no canonical encoding (CanonError: number out of range, nested too deeply, duplicate keys)"
   let some (.str ty) := AList.get? kvs "type" | throw "type must be one of the record types"
   let some fields := typeFields ty | throw "type must be one of the record types"
   unless exactFields kvs (commonFields ++ fields) do throw (ty ++ ": missing or unexpected fields")
@@ -1066,7 +1074,7 @@ breaks a rule does not replay. -/
 def replay (c : Crypto) (g : Genesis) (log : List Entry) : Except ReplayError State :=
   log.foldlM (stepEntry c) (State.initial g)
 
-/-! ## Dump (`RegistryState.dump`): equal dumps = equal states -/
+/-! ## Dump (`RegistryState.dump`): equal dumps = equal states (`State.dump_inj`) -/
 
 def optJ (f : α → J) : Option α → J
   | none => .null
@@ -1089,6 +1097,131 @@ def State.dump (s : State) : J :=
     ("suspended_keys", .obj (s.suspendedKeys.map fun (k, r) => (k, .str r))),
     ("agents", .obj (s.agents.map fun (a, op, ex) => (a, .arr [.str op, .int ex]))),
     ("docs", .obj (s.docs.map fun (d, v, h) => (d, .arr [.int v, .str h])))]
+
+theorem natRepr_inj {a b : Nat} (h : Nat.repr a = Nat.repr b) : a = b :=
+  toDigits_inj (String.ofList_injective h)
+
+theorem natRepr_toList (n : Nat) : (Nat.repr n).toList = Nat.toDigits 10 n := by
+  simp [Nat.repr]
+
+theorem dash_toList : "-".toList = ['-'] := rfl
+theorem comma_toList : ",".toList = [','] := rfl
+
+theorem intRepr_inj {a b : Int} (h : Int.repr a = Int.repr b) : a = b := by
+  rw [Int.repr_eq_ite, Int.repr_eq_ite] at h
+  split at h <;> split at h
+  · have := natRepr_inj h; omega
+  · have := congrArg String.toList h
+    rw [natRepr_toList, String.toList_append, natRepr_toList, dash_toList] at this
+    obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := a.toNat)
+    rw [hc] at this
+    simp at this
+    rw [this.1] at hd
+    cases hd
+  · have := congrArg String.toList h
+    rw [natRepr_toList, String.toList_append, natRepr_toList, dash_toList] at this
+    obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := b.toNat)
+    rw [hc] at this
+    simp at this
+    rw [← this.1] at hd
+    cases hd
+  · have := congrArg String.toList h
+    rw [String.toList_append, String.toList_append, natRepr_toList, natRepr_toList, dash_toList] at this
+    simp only [List.cons_append, List.nil_append, List.cons.injEq, true_and] at this
+    have := toDigits_inj this
+    omega
+
+theorem intRepr_no_comma (a : Int) : ∀ c ∈ (Int.repr a).toList, (c != ',') = true := by
+  intro c hc
+  rw [Int.repr_eq_ite] at hc
+  split at hc
+  · rw [natRepr_toList] at hc
+    have := toDigits_digits c hc
+    cases hc' : c == ',' with
+    | true => rw [beq_iff_eq] at hc'; subst hc'; cases this
+    | false => simp [bne, hc']
+  · rw [String.toList_append, natRepr_toList, dash_toList] at hc
+    simp only [List.mem_append] at hc
+    rcases hc with hc | hc
+    · simp at hc; subst hc; decide
+    · have := toDigits_digits c hc
+      cases hc' : c == ',' with
+      | true => rw [beq_iff_eq] at hc'; subst hc'; cases this
+      | false => simp [bne, hc']
+
+theorem plotKey_inj {p q : Plot} (h : plotKey p = plotKey q) : p = q := by
+  unfold plotKey at h
+  have := congrArg String.toList h
+  simp only [String.toList_append, Int.toString_eq_repr, List.append_assoc, comma_toList] at this
+  obtain ⟨h1, h3⟩ := run_inj (p := fun c => c != ',') _ _ _ _ (intRepr_no_comma p.1) (intRepr_no_comma q.1)
+    (fun c hc => by simp at hc; subst hc; decide) (fun c hc => by simp at hc; subst hc; decide) this
+  have h1 := intRepr_inj (String.toList_injective h1)
+  simp only [List.cons_append, List.cons.injEq, true_and] at h3
+  have h3 := intRepr_inj (String.toList_injective h3)
+  exact Prod.ext h1 h3
+
+theorem PlotEntry.dump_inj (e e' : PlotEntry) (h : e.dump = e'.dump) : e = e' := by
+  obtain ⟨st, ho, ep, of, gu, sn, ts, tr, la⟩ := e
+  obtain ⟨st', ho', ep', of', gu', sn', ts', tr', la'⟩ := e'
+  simp only [PlotEntry.dump, J.obj.injEq, List.cons.injEq, Prod.mk.injEq, J.str.injEq, J.int.injEq, J.bool.injEq,
+    true_and, and_true] at h
+  obtain ⟨h1, rfl, h3, h4, h5, h6, h7, h8, rfl⟩ := h
+  cases st <;> cases st' <;> simp at h1
+  all_goals
+    cases ep <;> cases ep' <;> simp [optJ] at h3
+    all_goals
+      cases sn <;> cases sn' <;> simp [optHashJ] at h6
+      all_goals
+        cases gu <;> cases gu' <;> simp [optJ] at h5
+        all_goals
+          rcases of with _ | ⟨to, dl, snp⟩ <;> rcases of' with _ | ⟨to', dl', snp'⟩ <;> simp [optJ] at h4
+          all_goals
+            (try (cases snp <;> cases snp' <;> simp [optHashJ] at h4))
+            all_goals (simp_all; repeat' apply And.intro; all_goals omega)
+
+theorem State.dump_inj (s s' : State) (hg : s.genesis = s'.genesis) (h : s.dump = s'.dump) : s = s' := by
+  obtain ⟨g, w, ht, t, pl, sq, rc, rcl, sp, sk, ag, dc⟩ := s
+  obtain ⟨g', w', ht', t', pl', sq', rc', rcl', sp', sk', ag', dc'⟩ := s'
+  simp only at hg
+  subst hg
+  simp only [State.dump, J.obj.injEq, List.cons.injEq, Prod.mk.injEq, J.str.injEq, J.int.injEq, J.arr.injEq,
+    true_and, and_true] at h
+  obtain ⟨rfl, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := h
+  have h2 : ht = ht' := by omega
+  have h3 : t = t' := by omega
+  subst h2 h3
+  have hnat : ∀ (l l' : List Nat), l.map (fun t : Nat => J.int t) = l'.map (fun t : Nat => J.int t) → l = l' :=
+    fun l l' => (List.map_inj_right (fun x y hxy => by simp at hxy; omega)).mp
+  have h4 := (List.map_inj_right (fun (x y : Plot × PlotEntry) hxy => by
+    simp only [Prod.mk.injEq] at hxy
+    exact Prod.ext (plotKey_inj hxy.1) (PlotEntry.dump_inj _ _ hxy.2))).mp h4
+  have h5 := (List.map_inj_right (fun (x y : Key × Nat) hxy => by
+    simp only [Prod.mk.injEq, J.int.injEq] at hxy
+    exact Prod.ext hxy.1 (by have := hxy.2; omega))).mp h5
+  have h6 := (List.map_inj_right (fun (x y : Key × List Nat) hxy => by
+    simp only [Prod.mk.injEq, J.arr.injEq] at hxy
+    exact Prod.ext hxy.1 (hnat _ _ hxy.2))).mp h6
+  have h7 := hnat _ _ h7
+  have h8 := (List.map_inj_right (fun (x y : Plot × String) hxy => by
+    simp only [Prod.mk.injEq, J.str.injEq] at hxy
+    exact Prod.ext (plotKey_inj hxy.1) hxy.2)).mp h8
+  have h9 := (List.map_inj_right (fun (x y : Key × String) hxy => by
+    simp only [Prod.mk.injEq, J.str.injEq] at hxy
+    exact Prod.ext hxy.1 hxy.2)).mp h9
+  have h10 := (List.map_inj_right (fun (x y : Key × (Key × Nat)) hxy => by
+    obtain ⟨a, op, ex⟩ := x
+    obtain ⟨a', op', ex'⟩ := y
+    simp only [Prod.mk.injEq, J.str.injEq, J.int.injEq, List.cons.injEq, J.arr.injEq, and_true] at hxy
+    simp only [Prod.mk.injEq]
+    exact ⟨hxy.1, hxy.2.1, by have := hxy.2.2; omega⟩)).mp h10
+  have h11 := (List.map_inj_right (fun (x y : String × (Nat × Hash)) hxy => by
+    obtain ⟨d, v, hs⟩ := x
+    obtain ⟨d', v', hs'⟩ := y
+    simp only [Prod.mk.injEq, J.str.injEq, J.int.injEq, List.cons.injEq, J.arr.injEq, and_true] at hxy
+    simp only [Prod.mk.injEq]
+    exact ⟨hxy.1, by have := hxy.2.1; omega, hxy.2.2⟩)).mp h11
+  subst h4 h5 h6 h7 h8 h9 h10 h11
+  rfl
 
 /-! ## Theorems
 
@@ -1389,9 +1522,10 @@ section LandRules
 
 variable {c : Crypto} {s s' : State} {r : Record} {now : Nat}
 
-/-- **[X-9]** Replay is the fold of `stepEntry` from the genesis state: the state
-depends on nothing but the genesis and the ordered, timed records. -/
-theorem replay_deterministic (c : Crypto) (g : Genesis) (log : List Entry) :
+-- `replay` is *by definition* the fold of `stepEntry` from the genesis state ([X-9]): that the state depends
+-- on nothing but the genesis and the ordered, timed records is the shape of `replay`, not a theorem
+-- (the earlier `replay_deterministic` was `rfl`). What is proved: `replay_snoc` and `dump_inj`.
+example (c : Crypto) (g : Genesis) (log : List Entry) :
     replay c g log = log.foldlM (stepEntry c) (State.initial g) := rfl
 
 /-- **[X-9]** A replica that holds the state of a log continues from it: one more
@@ -1847,5 +1981,101 @@ theorem steward_only (h : applyR c s r now = .ok s')
     split at he <;> simp_all
 
 end LandRules
+
+section Replicas
+
+/-! ## Replay keeps the genesis; equal dumps of two replicas = equal states -/
+
+theorem runEffect_genesis (s : State) (now : Nat) (e : Effect) : (runEffect s now e).genesis = s.genesis := by
+  cases e <;> simp only [runEffect, State.setPlot, State.modifyPlot] <;> (try split) <;> rfl
+
+theorem bookkeep_genesis (s : State) (r : Record) (now : Nat) : (bookkeep s r now).genesis = s.genesis := by
+  simp only [bookkeep]; split <;> split <;> rfl
+
+theorem applyR_genesis {c : Crypto} {s s' : State} {r : Record} {now : Nat} (h : applyR c s r now = .ok s') :
+    s'.genesis = s.genesis := by
+  obtain ⟨-, e, -, rfl⟩ := applyR_ok h
+  rw [bookkeep_genesis, runEffect_genesis]
+
+theorem step_genesis {c : Crypto} {s s' : State} {j : J} {now : Nat} (h : step c s j now = .ok s') :
+    s'.genesis = s.genesis := by
+  unfold step at h
+  split at h
+  · cases h
+  · exact applyR_genesis h
+
+theorem stepEntry_genesis {c : Crypto} {s s' : State} {e : Entry} (h : stepEntry c s e = .ok s') :
+    s'.genesis = s.genesis := by
+  unfold stepEntry at h
+  split at h
+  · cases h
+  · split at h
+    · cases h; exact step_genesis ‹_›
+    · cases h
+
+/-- Every state a log replays to has the genesis the replay started from. -/
+theorem replay_genesis {c : Crypto} {g : Genesis} : ∀ (log : List Entry) (s : State),
+    replay c g log = .ok s → s.genesis = g := by
+  suffices ∀ (log : List Entry) (s₀ s : State), log.foldlM (stepEntry c) s₀ = .ok s → s.genesis = s₀.genesis by
+    intro log s h; exact this log _ s h
+  intro log
+  induction log with
+  | nil => intro s₀ s h; simp [List.foldlM_nil, pure, Except.pure] at h; subst h; rfl
+  | cons e log ih =>
+    intro s₀ s h
+    rw [List.foldlM_cons] at h
+    cases h₁ : stepEntry c s₀ e with
+    | error _ => simp [h₁, bind, Except.bind] at h
+    | ok s₁ =>
+      simp only [h₁, bind, Except.bind] at h
+      rw [ih s₁ s h, stepEntry_genesis h₁]
+
+/-- **[X-9]** Two replicas of one world whose dumps agree hold the same state: `State.dump`
+(what a node serves as its state) determines the state. -/
+theorem replay_dump_inj {c : Crypto} {g : Genesis} {log log' : List Entry} {s s' : State}
+    (h : replay c g log = .ok s) (h' : replay c g log' = .ok s') (hd : s.dump = s'.dump) : s = s' :=
+  State.dump_inj s s' (by rw [replay_genesis log s h, replay_genesis log' s' h']) hd
+
+/-! ## Signatures of accepted records -/
+
+/-- **[X-10]**, **[X-14]** Under the real signature checks an accepted record carries its signer's
+signature over its unsigned form (`verify_sound`): the record was signed by the key it names. -/
+theorem accepted_record_signed_by_signer {s s' : State} {r : Record} {now : Nat}
+    (h : applyR realCrypto s r now = .ok s') :
+    Canon.sign r.signer (signingBytes .record r.unsignedJ) = r.sig := by
+  obtain ⟨hc, -⟩ := applyR_ok h
+  exact (verify_sound _ _ _ (commonChecks_ok hc).2.1).1
+
+/-- **[X-14]** No other key produced an accepted record's signature (`sign_keys_disjoint`): a holder's
+records cannot be forged by the steward or anyone else. -/
+theorem accepted_record_not_forged {s s' : State} {r : Record} {now : Nat}
+    (h : applyR realCrypto s r now = .ok s') (k : Key) (hk : k ≠ r.signer) (m : String) :
+    Canon.sign k m ≠ r.sig := by
+  rw [← accepted_record_signed_by_signer h]
+  exact sign_keys_disjoint k r.signer m _ hk
+
+/-- **[X-14]** Unsuspending a key thaws what its suspension froze (`PlotEntry.thaw`): every live plot
+held by the key (or by an agent it certified) has its lapse window restarted, and every lapsed ruin
+of theirs has a grace period of at least `grace_s` from now. -/
+theorem unsuspend_key_thaws {c : Crypto} {s s' : State} {r : Record} {now : Nat} {p : Plot} {k : Key}
+    {reason : String} {e : PlotEntry} (h : applyR c s r now = .ok s')
+    (hb : r.body = .unsuspend (.key k) reason) (hp : s.plot? p = some e) (hk : e.holder ∈ s.frozenBy k now) :
+    ∃ e', s'.plot? p = some e' ∧ (e.status = .live → e'.tenureReset = now) ∧
+      (e.status = .ruin → e.lapsed = true → ∃ g, e'.graceUntil = some g ∧ now + s.params.grace_s ≤ g) := by
+  obtain ⟨-, eff, he, rfl⟩ := applyR_ok h
+  simp only [rule, hb] at he
+  split at he
+  · cases he
+  split at he
+  · cases he
+    rw [bookkeep_plot?, unsuspendKey_plot?, hp]
+    refine ⟨_, rfl, ?_, ?_⟩
+    · intro hl; simp [thawIf, PlotEntry.thaw, hk, hl]
+    · intro hr hl
+      simp [thawIf, PlotEntry.thaw, hk, hr, hl]
+      exact Nat.le_max_right _ _
+  · cases he
+
+end Replicas
 
 end Mindform.Xirang

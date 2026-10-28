@@ -36,6 +36,19 @@ def test_canonical_bytes_and_digests_match_lean():
 
 
 @pytest.mark.spec("X-4")
+def test_values_without_a_canonical_encoding_are_refused_as_in_lean():
+    """`J.wf` is false exactly where Python's `normalize` raises `CanonError` (numbers at 2^53, depth 33)."""
+    g = golden()
+    assert len(g["refused"]) >= 4
+    for case in g["refused"]:
+        value = json.loads(case["value_json"])
+        with pytest.raises(canon.CanonError):
+            canon.canonical(value)
+    names = {c["name"] for c in g["cases"]}
+    assert {"scalar at depth 32", "empty array at depth 32"} <= names  # the deepest values Lean and Python accept
+
+
+@pytest.mark.spec("X-4")
 @pytest.mark.spec("I-18")
 def test_purposes_domains_and_signing_bytes_match_lean():
     g = golden()

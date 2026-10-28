@@ -14,12 +14,37 @@ The steward has no role here: suspension and the denylist reach a plot only thro
 registry's facts; on a plot the steward's key is a visitor like any other
 (`stranger_is_visitor`).
 
+## What the model leaves out (not covered by the golden set either)
+
+* **Floors are rectangles** (`Rect`); on the wire a floor is a polygon of 3..64 points. A
+  floor's region check (`_floor_ok`) goes over the rectangle's four corners.
+* **Footprints turn by quarter turns only**: `turn` is exact for yaws that are multiples of
+  90°; any other yaw is read as yaw 0 (Python turns by the real angle). Bounding boxes are
+  whole millimetres; `std/path@1` (boxed by its points) is not modelled.
+* **The replay memory is unbounded** (`World.seen`); Python's `protocol.Nonces` forgets a
+  nonce once its time is out of the window and bounds the memory per key and in total.
+* **Speech timing**: the floor (one speaker at a time per area, the queue, `floor_busy`,
+  `speech_cut`) and the duration of a line are not modelled; `say` is the permission alone.
+* **Use-argument schemas** (`bad_args`), the script's run (`script_error`,
+  `script_disabled`) and the music notation of `play` are not modelled.
+* **The `asset` operation** (an upload) and the `blueprint` operation are not modelled;
+  `unasset` is. Sizes and bounds of the information (`too_large`, [X-16]) and the key /
+  id syntax are Python's.
+* **Sessions**: the syntax of `auth`, the endpoint, the world and the session capacity are not
+  modelled (`admit` keeps the certificate and the block); when a key is sanctioned the model
+  drops its presences and sessions (`World.enforceKeys`) and refuses its next signed action,
+  where Python also closes the connection.
+
 ## Definitions and theorems (index)
 
 Vocabulary: `Err` (the error codes, exactly `protocol.ERRORS` plus the session refusals),
 `Role` (holder / agent of the holder / grantee / visitor), `Right` (`build`, `script`),
 `expressions`, `gestures`, `holderOnlyOps`, the limits (`tsWindowS`, `maxVisitorLineMs`,
 `reachM`, `maxPresences`, ...).
+
+Geometry: `Pos`, `Pt` (metres), `Rect`, `inRect`, `inColumn`; `MPt` (millimetres), `turn`,
+`inRectMm`, `KindDef.extent`, `footprint` (`plotinfo.footprint` plus the position:
+what a grantee's placement is judged by).
 
 Certificates ([X-7]): `Cert`, `Cert.payload` (what the operator signs), `Cert.valid`
 (`protocol.check_cert`: the agent is the session's key, the times hold at `now`, and the
@@ -37,8 +62,10 @@ its author signed, `Element.attributed` whether it verifies [X-27]), `KindDef`, 
 `Info`, `Info.valid` (the part of `plotinfo.validate` the model keeps), `grantedIn`.
 
 Sessions and presences: `Session` (key and the certificate it showed), `Presence`, `World`
-(the plot, its bans and presences, the facts, the clock, the replay memory), `World.agentOf`,
-`World.role`, `World.mayWindow` ([X-8]), `World.holderSide`, `closeEnough` ([X-26]),
+(the plot, its bans and presences, the sessions, the facts, the clock, the replay memory),
+`World.certOf` (`_cert_of`: a certificate any session of the key showed), `World.agentOf`,
+`World.certFor` (the certificate a session is judged by), `World.role`, `World.mayWindow` ([X-8]),
+`World.holderSide`, `World.enforceKeys` (`_enforce_keys`), `closeEnough` ([X-26]),
 `reachable` ([X-15]).
 
 Actions ([X-20]): `Op` (the build operations), `Act`, `Action` (kind, fields, plot, key,
@@ -47,15 +74,20 @@ time, nonce, signature), `Action.unsignedJ` (what the signature covers), `signed
 
 The decision: `run cr w s a : Except Err World` (the error the server answers, or the world
 after the action), `decide`, `may`, `step`; `opGate`, `applySimple`, `applyDraft`, `applyOp`,
-`applyOps` (`_Build.apply`), `builder`, `build`.
+`applyOps` (`_Build.apply`), `builder`, `build`, `linkBack` (reverse links, sorted as Python
+sorts them).
 
-Theorems (all proved; the only axiom beyond Lean's own is `Canon.verify_sound`):
+Theorems (all proved; the axioms beyond Lean's own are `Canon.verify_sound` and
+`Canon.sign_keys_disjoint`):
 * `accepted_signed_by_key` ([X-20]): an accepted signed action is attributed to the session's
   key, and its signature is that key's holder's signature over exactly this action
   (`verify_sound`).
 * `holder_cannot_forge_visitor` ([X-20], §6): a signature the plot holder made (over anything)
-  is never accepted as another key's action, given that the two keys' signatures are
-  disjoint (`sep`; see the docstring).
+  is never accepted as another key's action (`sign_keys_disjoint`).
+* `accepted_targets_this_plot` ([X-20], "redirect"): every accepted action names the plot the
+  server decided it for; `replayed_nonce_refused` and `replay_of_accepted` ([X-20], "replay"):
+  a remembered (key, nonce) is never accepted — and, when the action is otherwise in order,
+  the answer is `replayed`; the world after an accepted signed action refuses that action.
 * `grant_by_holder_only` ([X-28]): a `grant` operation is accepted only from the holder's own
   session, and the grant it adds is for this plot and verifies under the holder's key;
   `valid_grant_signed_by_holder`: a valid grant carries the holder's signature over its payload.
@@ -65,17 +97,17 @@ Theorems (all proved; the only axiom beyond Lean's own is `Canon.verify_sound`):
   gives no agent (`agentOf_expired`) and so no agent role (`expired_cert_no_agent_role`);
   `agentOperator_expired`: the same for the registry's certification.
 * `element_signature_fixes_definition` ([X-27], [X-29]): two attributed elements with the
-  same author and signature have the same definition (kind, parameters, asset, author): a
-  design cannot be changed under its author's signature; `element_author_not_transferable`:
-  nor presented as someone else's (with `sep`); anyone may place a copy (`copy_attributed`).
+  same author and signature have the same canonical definition text: a design cannot be
+  changed under its author's signature; `element_author_not_transferable`: nor presented as
+  someone else's (`sign_keys_disjoint`); anyone may place a copy (`copy_attributed`).
 * `revoke_removes_right`, `revoked_holds_nothing` ([X-28]): after `revoke k` no grant to `k`
   remains, so `k` holds no right in any region; `revoke_by_holder_only`.
 * `window_only_holder_side` ([X-8]), `visitor_enters_at_gate` ([X-19]),
   `members_use_not_visitor` ([X-22]), `stranger_is_visitor`, `holder_role`.
 
-Helper lemmas (`may_run`, `run_ok_signed`, `signedChecks_none`, `role_holder`, `builder_ok`,
-`build_ok`, `applyOps_mem`, `applyOp_gate`, `opGate_holderOnly`, `may_build`, `remember_role`)
-live in the section `Lemmas`.
+Helper lemmas (`may_run`, `run_ok_signed`, `signedChecks_none`, `signedChecks_none_plot`,
+`role_holder`, `builder_ok`, `build_ok`, `applyOps_mem`, `applyOp_gate`, `opGate_holderOnly`,
+`may_build`, `remember_role`, `perform_seen`, `step_seen`) live in the section `Lemmas`.
 -/
 
 namespace Mindform.Xirang.Plot
@@ -182,6 +214,27 @@ def inColumn (p : Pt) : Bool := 0 ≤ p.1 && p.1 < plotEdge && 0 ≤ p.2 && p.2 
 
 def dist2 (a b : Pt) : Int := (a.1 - b.1) * (a.1 - b.1) + (a.2 - b.2) * (a.2 - b.2)
 
+/-- A ground point in millimetres: the corners of a bounding box (whole millimetres, halved)
+turned by a quarter turn are exact in this unit. -/
+abbrev MPt := Int × Int
+
+def Pt.mm (p : Pt) : MPt := (1000 * p.1, 1000 * p.2)
+
+/-- `geometry.in_rect` for a point in millimetres and a region in metres. -/
+def inRectMm (p : MPt) (r : Rect) : Bool :=
+  1000 * min r.x0 r.x1 ≤ p.1 && p.1 ≤ 1000 * max r.x0 r.x1 && 1000 * min r.z0 r.z1 ≤ p.2 &&
+    p.2 ≤ 1000 * max r.z0 r.z1
+
+/-- `geometry.footprint`'s turn about y (three.js `rotation.y`: `x' = x cos + z sin`,
+`z' = -x sin + z cos`), exact for the quarter turns; any other yaw is read as 0 (see the
+file's docstring). -/
+def turn (yaw : Int) (d : Int × Int) : Int × Int :=
+  match yaw % 360 with
+  | 90 => (d.2, -d.1)
+  | 180 => (-d.1, -d.2)
+  | 270 => (-d.2, d.1)
+  | _ => d
+
 def posJ (p : Pos) : J := .arr [.int p.1, .int p.2.1, .int p.2.2]
 def rectJ (r : Rect) : J := .arr [.int r.x0, .int r.z0, .int r.x1, .int r.z1]
 
@@ -268,14 +321,41 @@ structure Use where
   members : Bool := false
 deriving DecidableEq, Repr, Inhabited
 
-/-- A kind: its uses, whether it is an instrument, and (plot kinds) its author. -/
+/-- A kind: its uses, whether it is an instrument, its bounding box on the ground (x and z
+extents in millimetres; `bboxParam` names the parameter that replaces it, as `std/box@1`'s
+`size`) and (plot kinds) its author. -/
 structure KindDef where
   id : String
   uses : List Use := []
   instrument : Bool := false
+  bbox : Int × Int := (1000, 1000)
+  bboxParam : Option String := none
   author : Option Key := none
   sig : Sig := ""
 deriving DecidableEq, Repr, Inhabited
+
+/-- A JSON number in millimetres (`J.dec` counts thousandths). -/
+def mmOf : J → Option Int
+  | .int n => some (1000 * n)
+  | .dec t => some t
+  | _ => none
+
+/-- `vocab.extent` on the ground: the kind's box, or the element's parameter when the kind names
+one (`none` when that parameter is not three numbers: Python's `VocabError`). -/
+def KindDef.extent (k : KindDef) (params : J) : Option (Int × Int) :=
+  match k.bboxParam with
+  | none => some k.bbox
+  | some name =>
+    match params with
+    | .obj kvs =>
+      match AList.get? kvs name with
+      | none => some k.bbox
+      | some (.arr [sx, _, sz]) =>
+        match mmOf sx, mmOf sz with
+        | some x, some z => if 0 < x && 0 < z then some (x, z) else none
+        | _, _ => none
+      | some _ => none
+    | _ => some k.bbox
 
 structure Area where
   id : String
@@ -323,6 +403,18 @@ def Element.definitionJ (e : Element) : J :=
 /-- `plotinfo.attributed` [X-27]. -/
 def Element.attributed (cr : Crypto) (e : Element) : Bool := cr.verify e.author .element e.definitionJ e.sig
 
+/-- `_Build._footprint`: the corners of the element's box (its kind's extent, halved) turned by
+its yaw about its position, and the position itself — the points a grantee's placement,
+move and re-parameterization are judged by. In millimetres. -/
+def footprint (e : Element) (k : KindDef) : Option (List MPt) :=
+  (k.extent e.params).map fun (sx, sz) =>
+    let hx := sx / 2
+    let hz := sz / 2
+    let c := e.pos.xz.mm
+    ([(-hx, -hz), (hx, -hz), (hx, hz), (-hx, hz)].map fun d =>
+      let (tx, tz) := turn e.yaw d
+      (c.1 + tx, c.2 + tz)) ++ [c]
+
 /-- `Grant = {to, region, rights, plot, sig}` [X-28]. -/
 structure Grant where
   to : Key
@@ -351,12 +443,12 @@ structure Info where
   grants : List Grant := []
 deriving Inhabited
 
-/-- The standard kinds the model knows (their uses and instruments as `std/*.json` has them). -/
+/-- The standard kinds the model knows (their uses, instruments and boxes as `std/*.json` has them). -/
 def stdKinds : List KindDef :=
-  [ { id := "std/box@1" }, { id := "std/sign@1" },
-    { id := "std/computer@1", uses := [{ id := "show", members := true }] },
-    { id := "std/stone_lantern@1", uses := [{ id := "light" }, { id := "douse" }] },
-    { id := "std/keyboard_instrument@1", instrument := true } ]
+  [ { id := "std/box@1", bboxParam := some "size" }, { id := "std/sign@1", bbox := (800, 150) },
+    { id := "std/computer@1", uses := [{ id := "show", members := true }], bbox := (1400, 700) },
+    { id := "std/stone_lantern@1", uses := [{ id := "light" }, { id := "douse" }], bbox := (3000, 3000) },
+    { id := "std/keyboard_instrument@1", instrument := true, bbox := (1050, 500) } ]
 
 def Info.zone? (i : Info) (id : String) : Option Zone := i.zones.find? (·.id == id)
 def Info.element? (i : Info) (id : String) : Option Element := i.elements.find? (·.id == id)
@@ -369,9 +461,9 @@ def Info.validGrants (cr : Crypto) (i : Info) : List Grant :=
   i.grants.filter fun g => g.plot == i.plot && cr.verify i.holder .grant g.payload g.sig
 
 /-- `plotinfo.granted` over given grants: `key` holds `right` through a grant whose region holds
-every point (any region when there are none). -/
-def grantedIn (grants : List Grant) (key : Key) (right : Right) (pts : List Pt) : Bool :=
-  grants.any fun g => g.to == key && g.rights.contains right && pts.all (inRect · g.region)
+every point (in millimetres; any region when there are none). -/
+def grantedIn (grants : List Grant) (key : Key) (right : Right) (pts : List MPt) : Bool :=
+  grants.any fun g => g.to == key && g.rights.contains right && pts.all (inRectMm · g.region)
 
 def Info.floorAt (i : Info) (p : Pt) : Option Floor :=
   if inColumn p then i.floors.find? (inRect p ·.rect) else none
@@ -418,6 +510,8 @@ structure World where
   info : Info
   bans : List Key := []
   presences : List Presence := []
+  /-- the admitted sessions (`_by_key`): what `certOf` looks through -/
+  sessions : List Session := []
   facts : Facts
   /-- the clock, in seconds -/
   now : Nat
@@ -446,10 +540,22 @@ def World.agentOf (w : World) (k : Key) (cert : Option Cert) : Option Key :=
 
 def World.grants (cr : Crypto) (w : World) : List Grant := w.info.validGrants cr
 
-/-- `_role`: holder | agent (of the holder) | grantee | visitor. -/
+/-- `_cert_of`: a certificate that any session of `k` showed (the first, in session order). -/
+def World.certOf (w : World) (k : Key) : Option Cert :=
+  (w.sessions.find? fun s => s.key == k && s.cert.isSome).bind (·.cert)
+
+/-- The certificate a session's role is judged by: the one it showed, else one another session
+of its key showed. -/
+def World.certFor (w : World) (s : Session) : Option Cert :=
+  match s.cert with
+  | some c => some c
+  | none => w.certOf s.key
+
+/-- `_role`: holder | agent (of the holder) | grantee | visitor. A session that showed no
+certificate is judged by a certificate another session of its key showed (`certFor`). -/
 def World.role (cr : Crypto) (w : World) (s : Session) : Role :=
   if s.key == w.info.holder then .holder
-  else if w.agentOf s.key s.cert == some w.info.holder then .agent
+  else if w.agentOf s.key (w.certFor s) == some w.info.holder then .agent
   else if (w.grants cr).any (·.to == s.key) then .grantee
   else .visitor
 
@@ -463,6 +569,12 @@ def World.holderSide (w : World) (s : Session) : Bool :=
     w.facts.agentOperator w.info.holder w.now == some s.key
 
 def World.keyBlock (w : World) (k : Key) (cert : Option Cert) : Option Err := w.facts.keyBlock w.now k cert
+
+/-- `_enforce_keys`: after the facts changed, the presences and sessions of keys that are now
+blocked are dropped (Python also closes their connections). -/
+def World.enforceKeys (w : World) : World :=
+  { w with presences := w.presences.filter fun p => (w.keyBlock p.key p.cert).isNone,
+           sessions := w.sessions.filter fun s => (w.keyBlock s.key s.cert).isNone }
 
 /-- `_admit` (without the syntax, the world, the endpoint and the capacity): the certificate
 shown must verify for this key now, and the key must not be blocked. -/
@@ -805,14 +917,33 @@ deriving Inhabited
 def Ctx.member (c : Ctx) : Bool := c.role == .holder || c.role == .agent
 
 /-- `_Build._granted`: members always; a grantee through a grant holding every point. -/
-def Ctx.granted (c : Ctx) (pts : List Pt) (right : Right := .build) : Bool :=
+def Ctx.granted (c : Ctx) (pts : List MPt) (right : Right := .build) : Bool :=
   c.member || grantedIn c.grants c.key right pts
 
-/-- `_Build._own`: a grantee changes only the elements it placed, inside its region. -/
-def Ctx.own (c : Ctx) (el : Element) : Except Err Unit :=
+/-- `_Build._footprint`: an element's footprint, by the draft's kinds (`invalid_plot` when the kind
+is unknown or its box cannot be computed). -/
+def Draft.footprintOf (d : Draft) (el : Element) : Except Err (List MPt) :=
+  match d.info.kind? el.kind with
+  | none => .error .invalidPlot
+  | some k => match Plot.footprint el k with
+    | none => .error .invalidPlot
+    | some pts => .ok pts
+
+/-- `_Build._own`: a grantee changes only the elements it placed, whose footprint lies inside its
+region. -/
+def Ctx.own (c : Ctx) (d : Draft) (el : Element) : Except Err Unit :=
   if c.member then .ok ()
-  else if el.placedBy != c.key || !c.granted [el.pos.xz] then .error .notPermitted
-  else .ok ()
+  else if el.placedBy != c.key then .error .notPermitted
+  else do
+    let pts ← d.footprintOf el
+    if !c.granted pts then throw .notPermitted
+
+/-- A grantee's placement: the footprint must lie inside its region. -/
+def Ctx.inRegion (c : Ctx) (d : Draft) (el : Element) : Except Err Unit :=
+  if c.member then .ok ()
+  else do
+    let pts ← d.footprintOf el
+    if !c.granted pts then throw .notPermitted
 
 /-- `_signed_by`: an area or zone anyone but the holder writes is marked `by` them [X-28], [X-42]. -/
 def Ctx.byOf (c : Ctx) : Option Key := if c.key == c.holder then none else some c.key
@@ -820,10 +951,13 @@ def Ctx.byOf (c : Ctx) : Option Key := if c.key == c.holder then none else some 
 def Draft.setElement (d : Draft) (el : Element) : Draft :=
   { d with info := { d.info with elements := d.info.elements.map fun e => if e.id == el.id then el else e } }
 
-/-- `_link_back`: links stay symmetric; the server adds and removes the reverse links. -/
+def sortStrs (l : List String) : List String := l.mergeSort (fun a b => decide (a ≤ b))
+
+/-- `_link_back`: links stay symmetric; the server adds (sorted, as Python's `sorted`) and
+removes the reverse links. -/
 def linkBack (zones : List Zone) (zid : String) (old new : List String) : List Zone :=
   zones.map fun o =>
-    if new.contains o.id && !o.links.contains zid then { o with links := o.links ++ [zid] }
+    if new.contains o.id && !o.links.contains zid then { o with links := sortStrs (o.links ++ [zid]) }
     else if old.contains o.id && !new.contains o.id then { o with links := o.links.filter (· != zid) }
     else o
 
@@ -859,23 +993,23 @@ def applyDraft (cr : Crypto) (c : Ctx) (d : Draft) (op : Op) : Except Err Draft 
     if (d.info.element? el.id).isSome then throw .invalidPlot
     if (d.info.kind? el.kind).isNone then throw .invalidPlot
     let el := { el with placedBy := c.key }
-    if !c.member && !c.granted [el.pos.xz] then throw .notPermitted
+    c.inRegion d el
     pure { d with info := { d.info with elements := d.info.elements ++ [el] } }
   | .moveEl id pos yaw =>
     let some el := d.info.element? id | throw .unknownElement
-    c.own el
+    c.own d el
     let el := { el with pos := pos, yaw := yaw }
-    if !c.member && !c.granted [el.pos.xz] then throw .notPermitted
+    c.inRegion d el
     pure (d.setElement el)
   | .params id kid ps au sg =>
     let some el := d.info.element? id | throw .unknownElement
-    c.own el
+    c.own d el
     let el := { el with kind := kid, params := ps, author := au, sig := sg, asset := none }
-    if !c.member && !c.granted [el.pos.xz] then throw .notPermitted
+    c.inRegion d el
     pure (d.setElement el)
   | .remove id =>
     let some el := d.info.element? id | throw .unknownElement
-    c.own el
+    c.own d el
     pure { d with info := { d.info with elements := d.info.elements.filter (·.id != id) } }
   | .kind k =>
     if !k.id.startsWith "plot/" then throw .invalidPlot
@@ -898,23 +1032,23 @@ def applyDraft (cr : Crypto) (c : Ctx) (d : Draft) (op : Op) : Except Err Draft 
     if !d.info.hasArea id then throw .invalidPlot
     pure { d with info := { d.info with areas := d.info.areas.filter (·.id != id) } }
   | .floor f =>
-    if !c.granted f.rect.corners then throw .notPermitted
+    if !c.granted (f.rect.corners.map Pt.mm) then throw .notPermitted
     pure { d with info := { d.info with floors := d.info.floors ++ [f] } }
   | .removeFloor i =>
     let some f := d.info.floors[i]? | throw .invalidPlot
-    if !c.granted f.rect.corners then throw .notPermitted
+    if !c.granted (f.rect.corners.map Pt.mm) then throw .notPermitted
     pure { d with info := { d.info with floors := d.info.floors.eraseIdx i } }
   | .zone z =>
     let z := { z with writtenBy := c.byOf }
     let existing := d.info.zone? z.id
-    if !c.granted [z.pos.xz] || existing.any (fun e => !c.granted [e.pos.xz]) then throw .notPermitted
+    if !c.granted [z.pos.xz.mm] || existing.any (fun e => !c.granted [e.pos.xz.mm]) then throw .notPermitted
     let old := (existing.map (·.links)).getD []
     let zones := if existing.isSome then d.info.zones.map (fun e => if e.id == z.id then z else e)
       else d.info.zones ++ [z]
     pure { d with info := { d.info with zones := linkBack zones z.id old z.links } }
   | .removeZone id =>
     let some e := d.info.zone? id | throw .invalidPlot
-    if !c.granted [e.pos.xz] then throw .notPermitted
+    if !c.granted [e.pos.xz.mm] then throw .notPermitted
     pure { d with info := { d.info with zones := linkBack (d.info.zones.filter (·.id != id)) id e.links [] } }
   | .unasset pkg =>
     if !c.member then throw .notPermitted
@@ -1025,9 +1159,110 @@ theorem signedChecks_none {cr : Crypto} {w : World} {s : Session} {a : Action} (
   unfold signedChecks at h
   repeat (split at h <;> simp_all)
 
+/-- The signed checks passed: the action is for this open plot and its (key, nonce) is new. -/
+theorem signedChecks_none_plot {cr : Crypto} {w : World} {s : Session} {a : Action}
+    (h : signedChecks cr w s a = none) :
+    a.plot = w.info.plot ∧ w.closed = none ∧ (a.key, a.nonce) ∉ w.seen := by
+  unfold signedChecks at h
+  repeat (split at h <;> simp_all)
+
+theorem bind_ok_left {α β : Type} {x : Except Err α} {f : α → Except Err β} {b : β}
+    (h : (x >>= f) = .ok b) : ∃ a, x = .ok a := by
+  cases x with
+  | error e => simp [Bind.bind, Except.bind] at h
+  | ok a => exact ⟨a, rfl⟩
+
+theorem openPlot_ok {w : World} {a : Action} {u : Unit} (h : openPlot w a = .ok u) : a.plot = w.info.plot := by
+  unfold openPlot at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rename_i hp _ _
+      simpa using hp
+
 /-- The replay memory is all `remember` touches: the roles are the same. -/
 theorem remember_role (cr : Crypto) (w : World) (a : Action) (s : Session) :
     (w.remember a).role cr s = w.role cr s := rfl
+
+/-- No act touches the replay memory. -/
+theorem enter_seen {cr : Crypto} {w w' : World} {s : Session} {z : Option String} {win : Bool}
+    (h : enter cr w s z win = .ok w') : w'.seen = w.seen := by
+  unfold enter at h
+  repeat' split at h
+  all_goals (cases h <;> rfl)
+
+theorem move_seen {w w' : World} {s : Session} {z : Option String} {q : Option Pos}
+    (h : move w s z q = .ok w') : w'.seen = w.seen := by
+  unfold move at h
+  simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at h
+  repeat' split at h
+  all_goals (cases h <;> rfl)
+
+theorem emote_seen {w w' : World} {s : Session} {e g : Option String} (h : emote w s e g = .ok w') :
+    w'.seen = w.seen := by
+  unfold emote at h
+  simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at h
+  repeat' split at h
+  all_goals (cases h <;> rfl)
+
+theorem say_seen {cr : Crypto} {w w' : World} {s : Session} {d : Nat} (h : say cr w s d = .ok w') :
+    w'.seen = w.seen := by
+  unfold say at h
+  simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at h
+  repeat' split at h
+  all_goals (cases h <;> rfl)
+
+theorem use_seen {cr : Crypto} {w w' : World} {s : Session} {eid uid : String} (h : use cr w s eid uid = .ok w') :
+    w'.seen = w.seen := by
+  unfold use at h
+  repeat' split at h
+  all_goals (cases h <;> rfl)
+
+theorem play_seen {w w' : World} {s : Session} {eid : String} (h : play w s eid = .ok w') : w'.seen = w.seen := by
+  unfold play at h
+  simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at h
+  repeat' split at h
+  all_goals (cases h <;> rfl)
+
+theorem build_seen {cr : Crypto} {w w' : World} {s : Session} {ops : List Op} (h : build cr w s ops = .ok w') :
+    w'.seen = w.seen := by
+  unfold build at h
+  repeat' split at h
+  all_goals (cases h <;> rfl)
+
+theorem perform_seen {cr : Crypto} {w w' : World} {s : Session} {a : Action} (h : perform cr w s a = .ok w') :
+    w'.seen = w.seen := by
+  unfold perform at h
+  cases ha : a.act <;> simp only [ha] at h
+  · exact enter_seen h
+  · simp only [bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · cases h
+    · cases h; rfl
+  · obtain ⟨u, hu⟩ := bind_ok_left h
+    rw [hu] at h
+    simp only [bind, Except.bind] at h
+    exact move_seen h
+  · obtain ⟨u, hu⟩ := bind_ok_left h
+    rw [hu] at h
+    simp only [bind, Except.bind] at h
+    exact emote_seen h
+  · exact say_seen h
+  · exact use_seen h
+  · exact play_seen h
+  · exact build_seen h
+
+/-- After an accepted signed action the server remembers its (key, nonce). -/
+theorem step_seen {cr : Crypto} {w : World} {s : Session} {a : Action} (hs : a.act.signed = true)
+    (hm : may cr w s a = true) : (a.key, a.nonce) ∈ (step cr w s a).seen := by
+  obtain ⟨w', hr⟩ := may_run hm
+  obtain ⟨_, hp⟩ := run_ok_signed hr hs
+  have hseen : w'.seen = (w.remember a).seen := perform_seen hp
+  unfold step
+  rw [hr]
+  simp only [hseen, World.remember]
+  exact List.mem_cons_self
 
 theorem role_holder {cr : Crypto} {w : World} {s : Session} (h : w.role cr s = .holder) : s.key = w.info.holder := by
   unfold World.role at h
@@ -1131,28 +1366,73 @@ theorem accepted_signed_by_key (w : World) (s : Session) (a : Action) (hs : a.ac
 
 /-- **The holder cannot forge a visitor's action** ([X-20], §6 "characters belong to their own
 key"): a signature the plot's holder made (over any text) is never accepted as the action of
-another key. `sep` says that the holder's and the actor's signatures are disjoint (so the keys
-differ) — what "a key names its holder" means; it is not derivable from `verify_sound` alone,
-which fixes the text under one key, and is taken as a hypothesis rather than a second axiom. -/
+another key (`sign_keys_disjoint`: different keys' signatures are disjoint). -/
 theorem holder_cannot_forge_visitor (w : World) (s : Session) (a : Action) (hs : a.act.signed = true)
-    (sep : ∀ m m', Canon.sign w.info.holder m ≠ Canon.sign a.key m')
-    (forged : ∃ m, a.sig = Canon.sign w.info.holder m) : may realCrypto w s a = false := by
+    (hne : a.key ≠ w.info.holder) (forged : ∃ m, a.sig = Canon.sign w.info.holder m) :
+    may realCrypto w s a = false := by
   cases hmay : may realCrypto w s a
   · rfl
   · exfalso
     obtain ⟨_, h1, _⟩ := accepted_signed_by_key w s a hs hmay
     obtain ⟨m, hm⟩ := forged
-    exact sep m _ (hm.symm.trans h1.symm)
+    exact sign_keys_disjoint w.info.holder a.key m _ (Ne.symm hne) (hm.symm.trans h1.symm)
+
+/-- **No redirect** ([X-20]): every accepted action — signed or over the session — names the
+plot the server decided it for. -/
+theorem accepted_targets_this_plot {cr : Crypto} {w : World} {s : Session} {a : Action}
+    (hm : may cr w s a = true) : a.plot = w.info.plot := by
+  obtain ⟨w', hr⟩ := may_run hm
+  cases hs : a.act.signed
+  · unfold run at hr
+    rw [hs] at hr
+    simp only [Bool.false_eq_true, ite_false] at hr
+    unfold perform at hr
+    cases ha : a.act <;> simp only [ha] at hr <;> (try (rw [ha] at hs; cases hs))
+    · obtain ⟨u, hu⟩ := bind_ok_left hr
+      exact openPlot_ok hu
+    · obtain ⟨u, hu⟩ := bind_ok_left hr
+      exact openPlot_ok hu
+  · exact (signedChecks_none_plot (run_ok_signed hr hs).1).1
+
+/-- **No replay** ([X-20]): a (key, nonce) the server remembers is never accepted again — and when
+the action is otherwise in order (well formed, signed by the session's key for this open plot,
+fresh, from a key that is not blocked) the answer is `replayed`. -/
+theorem replayed_nonce_refused {cr : Crypto} {w : World} {s : Session} {a : Action}
+    (hs : a.act.signed = true) (hseen : (a.key, a.nonce) ∈ w.seen) :
+    may cr w s a = false ∧
+      (a.act.wellFormed = true → cr.verify a.key .action a.unsignedJ a.sig = true → a.key = s.key →
+        a.plot = w.info.plot → w.closed = none → fresh a w.now = true → w.keyBlock s.key s.cert = none →
+        run cr w s a = .error .replayed) := by
+  constructor
+  · cases hmay : may cr w s a
+    · rfl
+    · exfalso
+      obtain ⟨w', hr⟩ := may_run hmay
+      exact (signedChecks_none_plot (run_ok_signed hr hs).1).2.2 hseen
+  · intro hwf hv hk hp hc hf hb
+    have hsc : signedChecks cr w s a = some .replayed := by
+      rw [hk] at hv hseen
+      unfold signedChecks
+      simp [hwf, hv, hk, hp, hc, hf, hb, hseen]
+    unfold run
+    rw [hs]
+    simp [hsc]
+
+/-- **An accepted signed action cannot be replayed** ([X-20]): the world after it refuses the
+same action from any session. -/
+theorem replay_of_accepted {cr : Crypto} {w : World} {s : Session} {a : Action} (hs : a.act.signed = true)
+    (hm : may cr w s a = true) (s' : Session) : may cr (step cr w s a) s' a = false :=
+  (replayed_nonce_refused hs (step_seen hs hm)).1
 
 /-- A key that is not the holder, not an agent of the holder and holds no grant is a visitor —
 the steward's key included: suspension and the denylist reach a plot only as the registry's
 facts (§10). -/
 theorem stranger_is_visitor (cr : Crypto) (w : World) (s : Session) (hk : s.key ≠ w.info.holder)
-    (hag : w.agentOf s.key s.cert ≠ some w.info.holder) (hg : ∀ g ∈ w.info.validGrants cr, g.to ≠ s.key) :
-    w.role cr s = .visitor := by
+    (hag : w.agentOf s.key (w.certFor s) ≠ some w.info.holder)
+    (hg : ∀ g ∈ w.info.validGrants cr, g.to ≠ s.key) : w.role cr s = .visitor := by
   unfold World.role
   have h1 : (s.key == w.info.holder) = false := by simpa using hk
-  have h2 : (w.agentOf s.key s.cert == some w.info.holder) = false := by simpa using hag
+  have h2 : (w.agentOf s.key (w.certFor s) == some w.info.holder) = false := by simpa using hag
   have h3 : (w.grants cr).any (·.to == s.key) = false := by
     apply Bool.eq_false_iff.mpr
     intro hany
@@ -1176,7 +1456,7 @@ theorem build_not_visitor {cr : Crypto} {w : World} {s : Session} {a : Action} {
 builds only with a valid grant — one signed by the current holder for this plot — to its key. -/
 theorem visitor_build_needs_grant {cr : Crypto} {w : World} {s : Session} {a : Action}
     {ops : List Op} (hm : may cr w s a = true) (ha : a.act = .build ops)
-    (hk : s.key ≠ w.info.holder) (hag : w.agentOf s.key s.cert ≠ some w.info.holder) :
+    (hk : s.key ≠ w.info.holder) (hag : w.agentOf s.key (w.certFor s) ≠ some w.info.holder) :
     ∃ g ∈ w.info.validGrants cr, g.to = s.key := by
   apply Classical.byContradiction
   intro hno
@@ -1266,7 +1546,8 @@ theorem expired_cert_no_agent_role (cr : Crypto) (w : World) (k : Key) (c : Cert
     w.role cr { key := k, cert := some c } ≠ .agent := by
   intro hr
   unfold World.role at hr
-  rw [agentOf_expired w k c hreg h] at hr
+  have hc : w.certFor { key := k, cert := some c } = some c := rfl
+  rw [hc, agentOf_expired w k c hreg h] at hr
   split at hr
   · cases hr
   · split at hr
@@ -1275,8 +1556,9 @@ theorem expired_cert_no_agent_role (cr : Crypto) (w : World) (k : Key) (c : Cert
     · split at hr <;> cases hr
 
 /-- **A signature fixes the definition** ([X-27], [X-29]): two attributed elements with the same
-author and signature have the same definition text (kind, parameters, asset, author): nobody
-changes a design under its author's signature. -/
+author and signature have the same canonical definition text (the encoding of kind, parameters,
+asset and author): nobody changes a design under its author's signature. (That the definition
+*values* are equal needs `Canon.canonical_injective` on well-formed values, not used here.) -/
 theorem element_signature_fixes_definition (e e' : Element) (he : e.attributed realCrypto = true)
     (he' : e'.attributed realCrypto = true) (ha : e.author = e'.author) (hs : e.sig = e'.sig) :
     canonical e.definitionJ = canonical e'.definitionJ := by
@@ -1293,11 +1575,9 @@ theorem element_signature_fixes_definition (e e' : Element) (he : e.attributed r
   exact (List.append_cancel_left hl).symm
 
 /-- **An author is not transferable** ([X-27], §6): an attributed element presented as another
-key's (same signature, other author) is unattributed, given that the two keys' signatures are
-disjoint (`sep`, as in `holder_cannot_forge_visitor`). -/
+key's (same signature, other author) is unattributed (`sign_keys_disjoint`). -/
 theorem element_author_not_transferable (e e' : Element) (he : e.attributed realCrypto = true)
-    (hs : e'.sig = e.sig) (sep : ∀ m m', Canon.sign e.author m ≠ Canon.sign e'.author m') :
-    e'.attributed realCrypto = false := by
+    (hs : e'.sig = e.sig) (hne : e'.author ≠ e.author) : e'.attributed realCrypto = false := by
   cases hv : e'.attributed realCrypto
   · rfl
   · exfalso
@@ -1305,7 +1585,7 @@ theorem element_author_not_transferable (e e' : Element) (he : e.attributed real
     have h2 : Canon.verify e'.author (signingBytes .element e'.definitionJ) e'.sig = true := hv
     have ⟨hs1, _⟩ := verify_sound _ _ _ h1
     have ⟨hs2, _⟩ := verify_sound _ _ _ h2
-    exact sep _ _ (hs1.trans (hs ▸ hs2.symm))
+    exact sign_keys_disjoint e.author e'.author _ _ (Ne.symm hne) (hs1.trans (hs ▸ hs2.symm))
 
 /-- **Designs are not scarce** ([X-29]): a copy of a definition — the same kind, parameters, asset,
 author and signature, placed anywhere by anyone — is attributed exactly when the original is. -/

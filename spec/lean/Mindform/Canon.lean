@@ -16,10 +16,10 @@ for the purposes it was scoped to.
   integers, object keys are sorted (`normalize_idem`: it is idempotent).
 * `encode`, `canonical`, `canonicalBytes` — the canonical JSON text of a
   normalized value and its UTF-8 bytes; `canonical_of_normalize_eq`: values with
-  the same normal form have the same bytes; `canonical_injective`: distinct
-  well-formed normal forms have distinct bytes (stated; proof deferred, see the
-  docstring); `encode_head`: the first character of an encoding fixes the kind
-  of value.
+  the same normal form have the same bytes; `canonical_injective` (and
+  `encode_injective`): distinct normal forms have distinct bytes, proved by
+  reading the text back (`encode_inj`); `encode_head`: the first character of an
+  encoding fixes the kind of value.
 * `digest` — SHA-256 (hex) of the canonical bytes (executable, no library).
 * `Purpose` — the signature purposes, exactly `canon.PURPOSES`; `domain`,
   `signingBytes`; `domain_separation`: different purposes give different signing
@@ -137,15 +137,16 @@ def noDupKeys (kvs : List (String × J)) : Bool :=
   ks.eraseDups.length == ks.length
 
 mutual
-/-- Well-formed at nesting depth `d`: numbers in range, unique keys, depth bounded. -/
+/-- Well-formed at nesting depth `d`: no value deeper than `maxDepth` (Python's `normalize` refuses a
+value, scalar or container, at `_depth > MAX_DEPTH`), numbers in range, unique keys. -/
 def J.wfAt : Nat → J → Bool
-  | _, .null => true
-  | _, .bool _ => true
-  | _, .int n => decide (-maxSafe < n ∧ n < maxSafe)
-  | _, .dec n => decide (-maxSafe * 1000 < n ∧ n < maxSafe * 1000) && n % 1000 != 0
-  | _, .str _ => true
-  | d, .arr xs => d < maxDepth && J.wfListAt (d + 1) xs
-  | d, .obj kvs => d < maxDepth && noDupKeys kvs && J.wfObjAt (d + 1) kvs
+  | d, .null => d ≤ maxDepth
+  | d, .bool _ => d ≤ maxDepth
+  | d, .int n => d ≤ maxDepth && decide (-maxSafe < n ∧ n < maxSafe)
+  | d, .dec n => d ≤ maxDepth && decide (-maxSafe * 1000 < n ∧ n < maxSafe * 1000) && n % 1000 != 0
+  | d, .str _ => d ≤ maxDepth
+  | d, .arr xs => d ≤ maxDepth && J.wfListAt (d + 1) xs
+  | d, .obj kvs => d ≤ maxDepth && noDupKeys kvs && J.wfObjAt (d + 1) kvs
 
 def J.wfListAt : Nat → List J → Bool
   | _, [] => true
@@ -252,13 +253,552 @@ theorem encode_head (v : J) :
       | cons c cs => rfl
   | _ => rfl
 
+
+/-! ### Injectivity of the encoding
+
+`canonical_injective` ([X-4]) is proved by reading an encoding back: an encoded value followed by a
+*boundary* (the end of the text, `,`, `]` or `}`) determines the value and the remainder (`encode_inj`),
+by structural recursion over the value, with one lemma per kind of leaf (`encodeInt_inj`,
+`encodeDec_inj`, `encodeString_inj`) and the first character telling the kinds apart (`encode_tag`). -/
+
+/-- What may follow an encoded value inside a larger encoding: nothing, or `,`, `]`, `}`. -/
+def boundary (r : List Char) : Prop := ∀ c, r.head? = some c → c = ',' ∨ c = ']' ∨ c = '}'
+
+theorem boundary_nil : boundary [] := fun _ h => by simp at h
+
+theorem boundary_cons {c : Char} (r : List Char) (hc : c = ',' ∨ c = ']' ∨ c = '}') : boundary (c :: r) :=
+  fun d h => by simp only [List.head?_cons, Option.some.injEq] at h; subst h; exact hc
+
+theorem boundary_not_digit {r : List Char} (h : boundary r) : ∀ c, r.head? = some c → c.isDigit = false := by
+  intro c hc
+  rcases h c hc with rfl | rfl | rfl <;> decide
+
+theorem boundary_ne_dot {r : List Char} (h : boundary r) (t : List Char) : r ≠ '.' :: t := by
+  intro ht
+  rcases h '.' (by rw [ht]; rfl) with h' | h' | h' <;> cases h'
+
+/-- A maximal run of characters satisfying `p`, followed by something that does not, is read back uniquely. -/
+theorem run_inj {p : Char → Bool} : ∀ (l l' r r' : List Char), (∀ c ∈ l, p c = true) → (∀ c ∈ l', p c = true) →
+    (∀ c, r.head? = some c → p c = false) → (∀ c, r'.head? = some c → p c = false) →
+    l ++ r = l' ++ r' → l = l' ∧ r = r'
+  | [], [], _, _, _, _, _, _, h => ⟨rfl, h⟩
+  | [], c :: l', r, _, _, hl', hr, _, h => by
+    simp only [List.nil_append, List.cons_append] at h
+    have h1 := hr c (by rw [h]; rfl)
+    have h2 := hl' c List.mem_cons_self
+    simp [h1] at h2
+  | c :: l, [], _, r', hl, _, _, hr', h => by
+    simp only [List.nil_append, List.cons_append] at h
+    have h1 := hr' c (by rw [← h]; rfl)
+    have h2 := hl c List.mem_cons_self
+    simp [h1] at h2
+  | c :: l, c' :: l', r, r', hl, hl', hr, hr', h => by
+    simp only [List.cons_append, List.cons.injEq] at h
+    obtain ⟨rfl, h⟩ := h
+    have := run_inj l l' r r' (fun d hd => hl d (List.mem_cons_of_mem _ hd))
+      (fun d hd => hl' d (List.mem_cons_of_mem _ hd)) hr hr' h
+    exact ⟨by rw [this.1], this.2⟩
+
+/-- The number a run of decimal digits denotes. -/
+def natOfDigits (cs : List Char) : Nat := cs.foldl (fun n c => 10 * n + (c.toNat - 48)) 0
+
+theorem natOfDigits_toDigits (n : Nat) : natOfDigits (Nat.toDigits 10 n) = n := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    rw [Nat.toDigits_eq_ite (by decide)]
+    split
+    · simp [natOfDigits, Nat.toNat_digitChar_sub_48_of_lt_ten ‹_›]
+    · unfold natOfDigits
+      rw [List.foldl_append]
+      have := ih (n / 10) (Nat.div_lt_self (by omega) (by decide))
+      unfold natOfDigits at this
+      rw [this]
+      simp [Nat.toNat_digitChar_sub_48_of_lt_ten (Nat.mod_lt _ (by decide))]
+      omega
+
+theorem toDigits_inj {a b : Nat} (h : Nat.toDigits 10 a = Nat.toDigits 10 b) : a = b := by
+  have := congrArg natOfDigits h
+  simpa [natOfDigits_toDigits] using this
+
+theorem toDigits_digits {n : Nat} : ∀ c ∈ Nat.toDigits 10 n, c.isDigit = true :=
+  fun _ hc => Nat.isDigit_of_mem_toDigits (by decide) (by decide) hc
+
+theorem toDigits_head {n : Nat} : ∃ c cs, Nat.toDigits 10 n = c :: cs ∧ c.isDigit = true := by
+  cases h : Nat.toDigits 10 n with
+  | nil => exact absurd h Nat.toDigits_ne_nil
+  | cons c cs => exact ⟨c, cs, rfl, toDigits_digits c (h ▸ List.mem_cons_self)⟩
+
+theorem natOfDigits_zeros (k : Nat) (l : List Char) : natOfDigits (List.replicate k '0' ++ l) = natOfDigits l := by
+  induction k with
+  | zero => rfl
+  | succ k ih => simpa [natOfDigits, List.replicate_succ] using ih
+
+/-- A digit run followed by something that is not a digit is read back uniquely. -/
+theorem digits_append_inj {a b : Nat} {r r' : List Char}
+    (hr : ∀ c, r.head? = some c → c.isDigit = false) (hr' : ∀ c, r'.head? = some c → c.isDigit = false)
+    (h : Nat.toDigits 10 a ++ r = Nat.toDigits 10 b ++ r') : a = b ∧ r = r' := by
+  obtain ⟨h1, h2⟩ := run_inj _ _ _ _ toDigits_digits toDigits_digits hr hr' h
+  exact ⟨toDigits_inj h1, h2⟩
+
+theorem toDigits_length_le : ∀ (k n : Nat), 1 ≤ k → n < 10 ^ k → (Nat.toDigits 10 n).length ≤ k
+  | 0, _, hk, _ => by omega
+  | k + 1, n, _, hn => by
+    rw [Nat.toDigits_eq_ite (by decide)]
+    split
+    · simp
+    · rw [List.length_append, List.length_singleton]
+      have : n / 10 < 10 ^ k := by
+        rw [Nat.pow_succ] at hn
+        exact Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hn)
+      have hk : 1 ≤ k := by
+        cases k with
+        | zero => simp at hn; omega
+        | succ k => omega
+      have := toDigits_length_le k (n / 10) hk this
+      omega
+
+theorem mem_takeWhile {p : Char → Bool} : ∀ (l : List Char), ∀ a ∈ l.takeWhile p, p a = true
+  | [], _, h => by simp at h
+  | b :: l, a, h => by
+    rw [List.takeWhile_cons] at h
+    split at h
+    · rcases List.mem_cons.mp h with rfl | h
+      · assumption
+      · exact mem_takeWhile l a h
+    · simp at h
+
+/-- Trailing zeros removed. -/
+def stripZeros (l : List Char) : List Char := (l.reverse.dropWhile (· = '0')).reverse
+
+theorem stripZeros_pad (l : List Char) :
+    stripZeros l ++ List.replicate (l.length - (stripZeros l).length) '0' = l := by
+  unfold stripZeros
+  have hsplit := List.takeWhile_append_dropWhile (p := fun c => decide (c = '0')) (l := l.reverse)
+  have hrep : l.reverse.takeWhile (fun c => decide (c = '0')) =
+      List.replicate (l.reverse.takeWhile (fun c => decide (c = '0'))).length '0' := by
+    apply List.eq_replicate_iff.mpr
+    exact ⟨rfl, fun c hc => by simpa using mem_takeWhile _ c hc⟩
+  have hlen : l.length - (l.reverse.dropWhile (fun c => decide (c = '0'))).reverse.length =
+      (l.reverse.takeWhile (fun c => decide (c = '0'))).length := by
+    have := congrArg List.length hsplit
+    simp only [List.length_append, List.length_reverse] at this ⊢
+    omega
+  rw [hlen]
+  have hrev : (l.reverse.takeWhile (fun c => decide (c = '0'))).reverse =
+      l.reverse.takeWhile (fun c => decide (c = '0')) := by
+    rw [hrep, List.reverse_replicate]
+  calc (l.reverse.dropWhile (fun c => decide (c = '0'))).reverse ++
+        List.replicate (l.reverse.takeWhile (fun c => decide (c = '0'))).length '0'
+      = (l.reverse.dropWhile (fun c => decide (c = '0'))).reverse ++
+          (l.reverse.takeWhile (fun c => decide (c = '0'))).reverse := by
+        rw [hrev, ← hrep]
+    _ = (l.reverse.takeWhile (fun c => decide (c = '0')) ++ l.reverse.dropWhile (fun c => decide (c = '0'))).reverse := by
+        rw [List.reverse_append]
+    _ = l := by rw [hsplit, List.reverse_reverse]
+
+theorem mem_stripZeros {l : List Char} {c : Char} (h : c ∈ stripZeros l) : c ∈ l := by
+  unfold stripZeros at h
+  rw [List.mem_reverse] at h
+  exact List.mem_reverse.mp ((List.dropWhile_sublist _).subset h)
+
+/-- The fractional digits of a number of thousandths: three digits with trailing zeros removed. -/
+def fracDigits (a : Nat) : List Char :=
+  let frac := Nat.toDigits 10 (a % 1000)
+  stripZeros (List.replicate (3 - frac.length) '0' ++ frac)
+
+theorem fracDigits_digits {a : Nat} : ∀ c ∈ fracDigits a, c.isDigit = true := by
+  intro c hc
+  have := mem_stripZeros hc
+  rw [List.mem_append] at this
+  rcases this with h | h
+  · rw [List.eq_of_mem_replicate h]; decide
+  · exact toDigits_digits c h
+
+theorem pad3_length (a : Nat) :
+    (List.replicate (3 - (Nat.toDigits 10 (a % 1000)).length) '0' ++ Nat.toDigits 10 (a % 1000)).length = 3 := by
+  have := toDigits_length_le 3 (a % 1000) (by decide) (Nat.mod_lt _ (by decide))
+  simp only [List.length_append, List.length_replicate]
+  omega
+
+theorem fracDigits_inj {a b : Nat} (h : fracDigits a = fracDigits b) : a % 1000 = b % 1000 := by
+  unfold fracDigits at h
+  simp only at h
+  have ha := stripZeros_pad (List.replicate (3 - (Nat.toDigits 10 (a % 1000)).length) '0' ++ Nat.toDigits 10 (a % 1000))
+  have hb := stripZeros_pad (List.replicate (3 - (Nat.toDigits 10 (b % 1000)).length) '0' ++ Nat.toDigits 10 (b % 1000))
+  rw [pad3_length] at ha hb
+  rw [h] at ha
+  have := ha.symm.trans hb
+  have := congrArg natOfDigits this
+  rw [natOfDigits_zeros, natOfDigits_zeros, natOfDigits_toDigits, natOfDigits_toDigits] at this
+  exact this
+
+/-- The decimal encoding, spelled with `fracDigits`. -/
+theorem encodeDec_eq (n : Int) :
+    encodeDec n = (if n < 0 then ['-'] else []) ++ Nat.toDigits 10 (n.natAbs / 1000) ++ '.' :: fracDigits n.natAbs := by
+  simp [encodeDec, fracDigits, stripZeros]
+
+theorem encodeInt_inj {n m : Int} {r r' : List Char} (hr : boundary r) (hr' : boundary r')
+    (h : encodeInt n ++ r = encodeInt m ++ r') : n = m ∧ r = r' := by
+  unfold encodeInt at h
+  split at h <;> split at h
+  · simp only [List.cons_append, List.cons.injEq, true_and] at h
+    obtain ⟨h1, h2⟩ := digits_append_inj (boundary_not_digit hr) (boundary_not_digit hr') h
+    exact ⟨by omega, h2⟩
+  · obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := m.natAbs)
+    rw [hc] at h
+    simp only [List.cons_append, List.cons.injEq] at h
+    rw [← h.1] at hd
+    cases hd
+  · obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := n.natAbs)
+    rw [hc] at h
+    simp only [List.cons_append, List.cons.injEq] at h
+    rw [h.1] at hd
+    cases hd
+  · obtain ⟨h1, h2⟩ := digits_append_inj (boundary_not_digit hr) (boundary_not_digit hr') h
+    exact ⟨by omega, h2⟩
+
+theorem dot_not_digit (t : List Char) : ∀ c, ('.' :: t).head? = some c → c.isDigit = false := by
+  intro c hc
+  simp only [List.head?_cons, Option.some.injEq] at hc
+  subst hc; decide
+
+theorem encodeDec_inj {n m : Int} {r r' : List Char} (hr : boundary r) (hr' : boundary r')
+    (h : encodeDec n ++ r = encodeDec m ++ r') : n = m ∧ r = r' := by
+  rw [encodeDec_eq, encodeDec_eq] at h
+  have key : ∀ {a b : Nat}, Nat.toDigits 10 (a / 1000) ++ '.' :: fracDigits a ++ r =
+      Nat.toDigits 10 (b / 1000) ++ '.' :: fracDigits b ++ r' → a = b ∧ r = r' := by
+    intro a b h
+    simp only [List.append_assoc, List.cons_append] at h
+    obtain ⟨h1, h2⟩ := digits_append_inj (dot_not_digit _) (dot_not_digit _) h
+    simp only [List.cons.injEq, true_and] at h2
+    obtain ⟨h3, h4⟩ := run_inj _ _ _ _ fracDigits_digits fracDigits_digits (boundary_not_digit hr)
+      (boundary_not_digit hr') h2
+    have := fracDigits_inj h3
+    refine ⟨?_, h4⟩
+    have ha := Nat.div_add_mod a 1000
+    have hb := Nat.div_add_mod b 1000
+    omega
+  split at h <;> split at h
+  · simp only [List.cons_append, List.cons.injEq, true_and] at h
+    obtain ⟨h1, h2⟩ := key h
+    exact ⟨by omega, h2⟩
+  · obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := m.natAbs / 1000)
+    rw [hc] at h
+    simp only [List.nil_append, List.cons_append, List.cons.injEq] at h
+    rw [← h.1] at hd
+    cases hd
+  · obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := n.natAbs / 1000)
+    rw [hc] at h
+    simp only [List.nil_append, List.cons_append, List.cons.injEq] at h
+    rw [h.1] at hd
+    cases hd
+  · simp only [List.nil_append] at h
+    obtain ⟨h1, h2⟩ := key h
+    exact ⟨by omega, h2⟩
+
+/-- An integer and a decimal never share an encoding: the decimal has a `.` where the integer ends. -/
+theorem encodeInt_ne_encodeDec {n m : Int} {r r' : List Char} (hr : boundary r) :
+    encodeInt n ++ r ≠ encodeDec m ++ r' := by
+  intro h
+  rw [encodeDec_eq] at h
+  unfold encodeInt at h
+  have key : ∀ {a b : Nat}, Nat.toDigits 10 a ++ r = Nat.toDigits 10 (b / 1000) ++ '.' :: fracDigits b ++ r' → False := by
+    intro a b h
+    simp only [List.append_assoc, List.cons_append] at h
+    obtain ⟨-, h2⟩ := digits_append_inj (boundary_not_digit hr) (dot_not_digit _) h
+    exact boundary_ne_dot hr _ h2
+  split at h <;> split at h
+  · simp only [List.cons_append, List.cons.injEq, true_and] at h
+    exact key h
+  · obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := m.natAbs / 1000)
+    rw [hc] at h
+    simp only [List.nil_append, List.cons_append, List.cons.injEq] at h
+    rw [← h.1] at hd
+    cases hd
+  · obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := n.natAbs)
+    rw [hc] at h
+    simp only [List.nil_append, List.cons_append, List.cons.injEq] at h
+    rw [h.1] at hd
+    cases hd
+  · simp only [List.nil_append] at h
+    exact key h
+
+/-! Strings -/
+
+theorem hexDigit_inj : ∀ n, n < 16 → ∀ m, m < 16 → hexDigit n = hexDigit m → n = m := by decide
+
+theorem escapeChar_head (c : Char) (x : List Char) : (escapeChar c ++ x).head? ≠ some '"' := by
+  unfold escapeChar
+  split <;> (try split) <;> (try split) <;> (try split) <;> (try split) <;> (try split) <;> (try split) <;>
+    (try split) <;> simp_all
+
+def hexVal (c : Char) : Nat := if c.isDigit then c.toNat - 48 else c.toNat - 87
+
+theorem hexVal_hexDigit : ∀ n, n < 16 → hexVal (hexDigit n) = n := by decide
+
+/-- Reading one (possibly escaped) character back: the inverse of `escapeChar`. -/
+def unescape1 : List Char → Option (Char × List Char)
+  | '\\' :: '"' :: r => some ('"', r)
+  | '\\' :: '\\' :: r => some ('\\', r)
+  | '\\' :: 'n' :: r => some ('\n', r)
+  | '\\' :: 'r' :: r => some ('\r', r)
+  | '\\' :: 't' :: r => some ('\t', r)
+  | '\\' :: 'b' :: r => some (Char.ofNat 8, r)
+  | '\\' :: 'f' :: r => some (Char.ofNat 12, r)
+  | '\\' :: 'u' :: '0' :: '0' :: h1 :: h2 :: r => some (Char.ofNat (16 * hexVal h1 + hexVal h2), r)
+  | '\\' :: _ => none
+  | '"' :: _ => none
+  | c :: r => some (c, r)
+  | [] => none
+
+theorem unescape1_escapeChar (c : Char) (x : List Char) : unescape1 (escapeChar c ++ x) = some (c, x) := by
+  unfold escapeChar
+  repeat' split
+  all_goals (first | (subst_vars; rfl) | (rw [← Char.ofNat_toNat c, ‹c.toNat = _›]; rfl) | (simp only [List.cons_append, List.nil_append, unescape1]; rw [hexVal_hexDigit _ (by omega), hexVal_hexDigit _ (by omega), Nat.div_add_mod, Char.ofNat_toNat]) | (simp only [List.singleton_append]; rw [unescape1.eq_def]; simp [*]))
+
+theorem escapeChar_inj (c d : Char) (x y : List Char) (h : escapeChar c ++ x = escapeChar d ++ y) : c = d ∧ x = y := by
+  have := unescape1_escapeChar c x
+  rw [h, unescape1_escapeChar] at this
+  simpa using this.symm
+
+theorem esc_inj : ∀ (cs ds : List Char) (r r' : List Char),
+    cs.flatMap escapeChar ++ '"' :: r = ds.flatMap escapeChar ++ '"' :: r' → cs = ds ∧ r = r'
+  | [], [], _, _, h => by simpa using h
+  | [], d :: ds, r, r', h => by
+    simp only [List.flatMap_nil, List.nil_append, List.flatMap_cons, List.append_assoc] at h
+    exact absurd (by rw [← h]; rfl) (escapeChar_head d _)
+  | c :: cs, [], r, r', h => by
+    simp only [List.flatMap_nil, List.nil_append, List.flatMap_cons, List.append_assoc] at h
+    exact absurd (by rw [h]; rfl) (escapeChar_head c _)
+  | c :: cs, d :: ds, r, r', h => by
+    simp only [List.flatMap_cons, List.append_assoc] at h
+    obtain ⟨rfl, h2⟩ := escapeChar_inj c d _ _ h
+    have := esc_inj cs ds r r' h2
+    exact ⟨by rw [this.1], this.2⟩
+
+theorem encodeString_inj {s t : String} {r r' : List Char} (h : encodeString s ++ r = encodeString t ++ r') :
+    s = t ∧ r = r' := by
+  unfold encodeString at h
+  simp only [List.cons_append, List.cons.injEq, true_and, List.append_assoc] at h
+  obtain ⟨h1, h2⟩ := esc_inj _ _ _ _ h
+  exact ⟨String.toList_injective h1, h2⟩
+
+/-! The kind of value an encoding starts with -/
+
+/-- The kind of value a text starts: `null`, a boolean, a number, a string, an array, an object, or none. -/
+def headTag (l : List Char) : Nat :=
+  match l with
+  | [] => 6
+  | c :: _ =>
+    if c = '-' ∨ c.isDigit then 2 else if c = 'n' then 0 else if c = 't' ∨ c = 'f' then 1
+    else if c = '"' then 3 else if c = '[' then 4 else if c = '{' then 5 else 6
+
+def J.tag : J → Nat
+  | .null => 0 | .bool _ => 1 | .int _ => 2 | .dec _ => 2 | .str _ => 3 | .arr _ => 4 | .obj _ => 5
+
+theorem headTag_digits (n : Nat) (r : List Char) : headTag (Nat.toDigits 10 n ++ r) = 2 := by
+  obtain ⟨c, cs, hc, hd⟩ := toDigits_head (n := n)
+  rw [hc]
+  simp [headTag, hd]
+
+/-- The first character of an encoding fixes the kind of value (`encode_head`, for the injectivity proof). -/
+theorem encode_tag (v : J) (r : List Char) : headTag (encode v ++ r) = v.tag := by
+  cases v with
+  | bool b => cases b <;> rfl
+  | int n =>
+    simp only [encode, encodeInt, J.tag]
+    split
+    · rfl
+    · exact headTag_digits _ _
+  | dec n =>
+    simp only [encode, encodeDec_eq, J.tag]
+    split
+    · rfl
+    · simp only [List.nil_append, List.append_assoc]; exact headTag_digits _ _
+  | _ => rfl
+
+theorem tag_le (v : J) : v.tag ≤ 5 := by cases v <;> simp [J.tag]
+
+/-! Arrays and objects -/
+
+/-- What follows the first element of a sequence: nothing, or a comma and the rest. -/
+def sepTail (xs : List J) : List Char :=
+  match xs with
+  | [] => []
+  | _ :: _ => ',' :: sepBy ',' (encodeList xs)
+
+theorem sepBy_encodeList_cons (x : J) (xs : List J) : sepBy ',' (encodeList (x :: xs)) = encode x ++ sepTail xs := by
+  cases xs <;> simp [encodeList, sepBy, sepTail]
+
+theorem boundary_sepTail_arr (xs : List J) (r : List Char) : boundary (sepTail xs ++ ']' :: r) := by
+  cases xs <;> simp only [sepTail, List.nil_append, List.cons_append] <;> apply boundary_cons <;> simp
+
+theorem sepTail_arr_inj {xs ys : List J} {r r' : List Char} (h : sepTail xs ++ ']' :: r = sepTail ys ++ ']' :: r') :
+    (xs = [] ∧ ys = [] ∧ r = r') ∨
+    (xs ≠ [] ∧ ys ≠ [] ∧ sepBy ',' (encodeList xs) ++ ']' :: r = sepBy ',' (encodeList ys) ++ ']' :: r') := by
+  cases xs <;> cases ys <;> simp [sepTail] at h ⊢ <;> exact h
+
+def sepTailObj (kvs : List (String × J)) : List Char :=
+  match kvs with
+  | [] => []
+  | _ :: _ => ',' :: sepBy ',' (encodeObj kvs)
+
+theorem sepBy_encodeObj_cons (k : String) (v : J) (kvs : List (String × J)) :
+    sepBy ',' (encodeObj ((k, v) :: kvs)) = encodeString k ++ ':' :: encode v ++ sepTailObj kvs := by
+  cases kvs <;> simp [encodeObj, sepBy, sepTailObj]
+
+theorem boundary_sepTail_obj (kvs : List (String × J)) (r : List Char) : boundary (sepTailObj kvs ++ '}' :: r) := by
+  cases kvs <;> simp only [sepTailObj, List.nil_append, List.cons_append] <;> apply boundary_cons <;> simp
+
+theorem sepTail_obj_inj {xs ys : List (String × J)} {r r' : List Char}
+    (h : sepTailObj xs ++ '}' :: r = sepTailObj ys ++ '}' :: r') :
+    (xs = [] ∧ ys = [] ∧ r = r') ∨
+    (xs ≠ [] ∧ ys ≠ [] ∧ sepBy ',' (encodeObj xs) ++ '}' :: r = sepBy ',' (encodeObj ys) ++ '}' :: r') := by
+  cases xs <;> cases ys <;> simp [sepTailObj] at h ⊢ <;> exact h
+
+/-! Normal forms, element-wise -/
+
+theorem normalizeList_fixed : ∀ (xs : List J), normalizeList xs = xs → ∀ x ∈ xs, normalize x = x
+  | [], _, _, h => by simp at h
+  | x :: xs, h, y, hy => by
+    simp only [normalizeList, List.cons.injEq] at h
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact h.1
+    · exact normalizeList_fixed xs h.2 y hy
+
+theorem normalizeObj_fixed (kvs : List (String × J)) (h : sortKeys (normalizeObj kvs) = kvs) :
+    ∀ kv ∈ kvs, normalize kv.2 = kv.2 := by
+  intro kv hkv
+  have hmem : kv ∈ normalizeObj kvs := by
+    rw [← h] at hkv
+    exact (List.mergeSort_perm _ _).mem_iff.mp hkv
+  rw [normalizeObj_eq_map] at hmem
+  obtain ⟨kv', _, hkv'⟩ := List.mem_map.mp hmem
+  rw [← hkv']
+  simp only
+  exact normalize_idem kv'.2
+
+theorem dec_normalized (n : Int) (h : normalize (.dec n) = .dec n) : n % 1000 ≠ 0 := by
+  intro hz
+  simp [normalize, hz] at h
+
+/-! The main theorem -/
+
+mutual
+/-- An encoded value followed by a boundary is read back uniquely: two normalized values whose
+encodings agree, up to boundaries, are the same value with the same remainder. -/
+theorem encode_inj : ∀ (a b : J) (r r' : List Char), normalize a = a → normalize b = b →
+    boundary r → boundary r' → encode a ++ r = encode b ++ r' → a = b ∧ r = r'
+  | a, b, r, r', ha, hb, hr, hr', h => by
+    have htag := congrArg headTag h
+    rw [encode_tag, encode_tag] at htag
+    cases a <;> cases b <;> simp only [J.tag] at htag <;> (try (exact absurd htag (by decide)))
+    case null.null => simp only [encode, List.cons_append, List.cons.injEq, true_and] at h; exact ⟨rfl, h⟩
+    case bool.bool b1 b2 =>
+      cases b1 <;> cases b2 <;> simp only [encode, List.cons_append, List.cons.injEq, true_and] at h
+      · exact ⟨rfl, h⟩
+      · exact absurd h.1 (by decide)
+      · exact absurd h.1 (by decide)
+      · exact ⟨rfl, h⟩
+    case int.int n m =>
+      simp only [encode] at h
+      obtain ⟨rfl, h2⟩ := encodeInt_inj hr hr' h
+      exact ⟨rfl, h2⟩
+    case int.dec n m => simp only [encode] at h; exact absurd h (encodeInt_ne_encodeDec hr)
+    case dec.int n m => simp only [encode] at h; exact absurd h.symm (encodeInt_ne_encodeDec hr')
+    case dec.dec n m =>
+      simp only [encode] at h
+      obtain ⟨rfl, h2⟩ := encodeDec_inj hr hr' h
+      exact ⟨rfl, h2⟩
+    case str.str s t =>
+      simp only [encode] at h
+      obtain ⟨rfl, h2⟩ := encodeString_inj h
+      exact ⟨rfl, h2⟩
+    case arr.arr xs ys =>
+      simp only [encode, List.cons_append, List.cons.injEq, true_and, List.append_assoc] at h
+      simp only [normalize, J.arr.injEq] at ha hb
+      obtain ⟨h1, h2⟩ := encodeList_inj xs ys r r' (normalizeList_fixed xs ha) (normalizeList_fixed ys hb) hr hr' h
+      exact ⟨by rw [h1], h2⟩
+    case obj.obj xs ys =>
+      simp only [encode, List.cons_append, List.cons.injEq, true_and, List.append_assoc] at h
+      simp only [normalize, J.obj.injEq] at ha hb
+      obtain ⟨h1, h2⟩ := encodeObj_inj xs ys r r' (normalizeObj_fixed xs ha) (normalizeObj_fixed ys hb) hr hr' h
+      exact ⟨by rw [h1], h2⟩
+
+theorem encodeList_inj : ∀ (xs ys : List J) (r r' : List Char), (∀ x ∈ xs, normalize x = x) →
+    (∀ y ∈ ys, normalize y = y) → boundary r → boundary r' →
+    sepBy ',' (encodeList xs) ++ ']' :: r = sepBy ',' (encodeList ys) ++ ']' :: r' → xs = ys ∧ r = r'
+  | [], [], r, r', _, _, _, _, h => by simpa [encodeList, sepBy] using h
+  | [], y :: ys, r, r', _, _, _, _, h => by
+    rw [sepBy_encodeList_cons] at h
+    simp only [encodeList, sepBy, List.nil_append, List.append_assoc] at h
+    have := congrArg headTag h
+    rw [encode_tag] at this
+    have := tag_le y
+    simp [headTag] at *
+    omega
+  | x :: xs, [], r, r', _, _, _, _, h => by
+    rw [sepBy_encodeList_cons] at h
+    simp only [encodeList, sepBy, List.nil_append, List.append_assoc] at h
+    have := congrArg headTag h
+    rw [encode_tag] at this
+    have := tag_le x
+    simp [headTag] at *
+    omega
+  | x :: xs, y :: ys, r, r', hxs, hys, hr, hr', h => by
+    rw [sepBy_encodeList_cons, sepBy_encodeList_cons] at h
+    simp only [List.append_assoc] at h
+    obtain ⟨rfl, h2⟩ := encode_inj x y _ _ (hxs x List.mem_cons_self) (hys y List.mem_cons_self)
+      (boundary_sepTail_arr xs r) (boundary_sepTail_arr ys r') h
+    rcases sepTail_arr_inj h2 with ⟨rfl, rfl, rfl⟩ | ⟨-, -, h3⟩
+    · exact ⟨rfl, rfl⟩
+    · have := encodeList_inj xs ys r r' (fun z hz => hxs z (List.mem_cons_of_mem _ hz))
+        (fun z hz => hys z (List.mem_cons_of_mem _ hz)) hr hr' h3
+      exact ⟨by rw [this.1], this.2⟩
+
+theorem encodeObj_inj : ∀ (xs ys : List (String × J)) (r r' : List Char), (∀ x ∈ xs, normalize x.2 = x.2) →
+    (∀ y ∈ ys, normalize y.2 = y.2) → boundary r → boundary r' →
+    sepBy ',' (encodeObj xs) ++ '}' :: r = sepBy ',' (encodeObj ys) ++ '}' :: r' → xs = ys ∧ r = r'
+  | [], [], r, r', _, _, _, _, h => by simpa [encodeObj, sepBy] using h
+  | [], (k, v) :: ys, r, r', _, _, _, _, h => by
+    rw [sepBy_encodeObj_cons] at h
+    simp only [encodeObj, sepBy, encodeString, List.nil_append, List.append_assoc, List.cons_append] at h
+    simp at h
+  | (k, v) :: xs, [], r, r', _, _, _, _, h => by
+    rw [sepBy_encodeObj_cons] at h
+    simp only [encodeObj, sepBy, encodeString, List.nil_append, List.append_assoc, List.cons_append] at h
+    simp only [List.cons.injEq] at h; exact absurd h.1 (by decide)
+  | (k, v) :: xs, (k', v') :: ys, r, r', hxs, hys, hr, hr', h => by
+    rw [sepBy_encodeObj_cons, sepBy_encodeObj_cons] at h
+    simp only [List.append_assoc, List.cons_append] at h
+    obtain ⟨rfl, h2⟩ := encodeString_inj h
+    simp only [List.cons.injEq, true_and] at h2
+    obtain ⟨rfl, h3⟩ := encode_inj v v' _ _ (hxs (k, v) List.mem_cons_self) (hys (k, v') List.mem_cons_self)
+      (boundary_sepTail_obj xs r) (boundary_sepTail_obj ys r') h2
+    rcases sepTail_obj_inj h3 with ⟨rfl, rfl, rfl⟩ | ⟨-, -, h4⟩
+    · exact ⟨rfl, rfl⟩
+    · have := encodeObj_inj xs ys r r' (fun z hz => hxs z (List.mem_cons_of_mem _ hz))
+        (fun z hz => hys z (List.mem_cons_of_mem _ hz)) hr hr' h4
+      exact ⟨by rw [this.1], this.2⟩
+end
+
+/-- Distinct normal forms have distinct canonical text: the encoding is injective, so a hash or a
+signature names one value. (The whole text is an encoded value followed by the empty boundary.) -/
+theorem encode_injective (a b : J) (hna : normalize a = a) (hnb : normalize b = b) (h : encode a = encode b) :
+    a = b :=
+  (encode_inj a b [] [] hna hnb boundary_nil boundary_nil (by simpa using h)).1
+
+set_option linter.unusedVariables false in
 /-- Distinct well-formed normal forms have distinct canonical bytes ([X-4]: the
 encoding is an injective function of the value, so a hash or signature names one
-value). The proof needs a verified JSON parser (or a prefix-free argument over
-the whole grammar) and is deferred; `encode_head` is its first layer. -/
+value). Well-formedness is not needed for injectivity (`encode_injective`); it is
+what Python's `normalize` accepts, kept so that the statement speaks of the values
+Xirang signs. -/
 theorem canonical_injective (a b : J) (ha : a.wf = true) (hb : b.wf = true)
     (hna : normalize a = a) (hnb : normalize b = b) (h : canonical a = canonical b) : a = b := by
-  sorry
+  unfold canonical at h
+  rw [hna, hnb] at h
+  exact encode_injective a b hna hnb (String.ofList_injective h)
 
 /-! ## SHA-256 (executable; `canon.digest`) -/
 
@@ -465,8 +1005,19 @@ theorem sign_outside_scope (s : ScopedSigner) (p : Purpose) (v : J) (h : p ∉ s
     s.sign p v = none := by
   simp [ScopedSigner.sign, h]
 
-/-- The purposes of a mind's world capability (`IdentityEnv.xirang_signers().world`). -/
+/-- The purposes of a mind's world capability (`IdentityEnv.xirang_signers().world`, the `xirang` handle). -/
 def worldPurposes : List Purpose := [.action, .session, .element, .kind, .asset, .cert]
+
+/-- The purposes of a mind's land capability (`.land`, the `xirang_land` handle): registry records and grants. -/
+def landPurposes : List Purpose := [.record, .grant]
+
+/-- The purposes of a mind's host capability (`.host`, the `xirang_host` handle): snapshots. -/
+def hostPurposes : List Purpose := [.snapshot]
+
+/-- The three capabilities are disjoint: no purpose is signed by two of them. -/
+theorem capabilities_disjoint :
+    (worldPurposes.filter (landPurposes.contains ·)) = [] ∧ (worldPurposes.filter (hostPurposes.contains ·)) = [] ∧
+      (landPurposes.filter (hostPurposes.contains ·)) = [] := by decide
 
 /-- A `{world}` capability cannot sign a registry record ([I-9], [X-40]). -/
 theorem world_cannot_sign_record (k : Key) (v : J) :

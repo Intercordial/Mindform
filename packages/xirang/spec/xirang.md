@@ -38,7 +38,7 @@ module interfaces are in `docs/design/M7.md`; the choices behind them in
   canonical encoding is at most 2048 bytes. A record with a missing, extra,
   unknown or ill-formed field is rejected. (The signed snapshots and the
   steward's documents that records name by hash are kept by the registry node
-  beside the log, not in it.) (Lean: Mindform.Xirang.Record.ofJ)
+  beside the log, not in it.) (Lean-def: Mindform.Xirang.Record.ofJ)
 - **[X-3]** Information is separate from appearance. A plot's information says
   what is there (kinds, parameters bounded by each kind's schema, state,
   references to asset packages); how it looks is decided by each renderer. A
@@ -55,7 +55,7 @@ module interfaces are in `docs/design/M7.md`; the choices behind them in
   integral numbers written as integers. A signature covers a domain prefix
   `xirang/<purpose>/v1\n` followed by the canonical bytes, so a signature for
   one purpose is never valid for another; key capabilities sign canonical values
-  only for the purposes they were scoped to, never raw bytes ([I-9]). (Lean: Mindform.Canon.canonical, Mindform.Canon.domain_separation)
+  only for the purposes they were scoped to, never raw bytes ([I-9]). (Lean: Mindform.Canon.canonical_injective, Mindform.Canon.domain_separation, Mindform.Canon.canonical)
 
 ## 2. Geometry
 
@@ -94,13 +94,13 @@ Everyone in Xirang is an Ed25519 key; minds use the identity of
   present, and renderers mark certified agents (by a certificate that verified
   or a `certify` record) with their operator. A sanction against an operator
   key extends to the agents it certified, while their certificates hold: they
-  cannot submit records or enter plots.
+  cannot submit records or enter plots. (Lean: Mindform.Xirang.Plot.cert_valid_expired, Mindform.Xirang.Plot.agentOperator_expired, Mindform.Xirang.Plot.expired_cert_no_agent_role, Mindform.Xirang.Plot.Facts.keyBlock)
 - **[X-8]** A person's key may be held by their renderer or by a host they
   trust (the house signs for its owner's viewer behind the access token of
   [W-10]); either way the plot interface only sees signed actions. The holder
   of a plot (and the operator of a holder that is an agent) may be present as
   a window: a presence without a position, heard in every area of the plot,
-  that cannot move, use or play anything. No other key opens a window.
+  that cannot move, use or play anything. No other key opens a window. (Lean: Mindform.Xirang.Plot.window_only_holder_side, Mindform.Xirang.Plot.World.mayWindow)
 
 ## 4. Registry
 
@@ -124,7 +124,7 @@ signed records. In M7 a single node run by the steward keeps the log.
   exactly: the state depends on nothing but the genesis and the ordered
   records, each with the height and the (non-decreasing, integer) time the log
   assigned to it. A replica that follows the log computes the same state, and a
-  node replays its log when it starts. (Lean: Mindform.Xirang.replay_deterministic)
+  node replays its log when it starts. (Lean: Mindform.Xirang.replay_snoc, Mindform.Xirang.replay_dump_inj, Mindform.Xirang.State.dump_inj)
 - **[X-10]** A record is appended only if, in this order, it is well formed,
   it is for this world, its signature verifies, its signer is not suspended
   (nor an agent of a suspended operator), its per-signer sequence number is
@@ -132,7 +132,7 @@ signed records. In M7 a single node run by the steward keeps the log.
   (records per key per hour, except the steward and the prober; claims per hour
   in the whole world), and last, the signer is entitled to it (table above)
   and it is valid in the current state; otherwise it is rejected and neither
-  the state nor the log changes. (Lean: Mindform.Xirang.commonChecks, Mindform.Xirang.seq_monotone, Mindform.Xirang.no_replay)
+  the state nor the log changes. (Lean: Mindform.Xirang.seq_monotone, Mindform.Xirang.no_replay, Mindform.Xirang.accepted_record_signed_by_signer, Mindform.Xirang.rejected_leaves_state, Mindform.Xirang.commonChecks)
 - **[X-11]** A claim requires the plot to be free and edge-adjacent to a plot
   that is not free, or to be an open ruin; a suspended plot cannot be claimed.
   The genesis claims plot `(0, 0)` for the steward key. There is no limit on
@@ -155,7 +155,7 @@ signed records. In M7 a single node run by the steward keeps the log.
   served; no record lets the steward or anyone else do it. Suspending a plot,
   its holder or the operator of its holder freezes the plot's lapse clock, and
   a lapsed plot whose former holder is suspended stays in grace; unsuspending
-  starts the lapse window again and renews the grace of the key's lapsed ruins. (Lean: Mindform.Xirang.no_taking_active_land, Mindform.Xirang.lapse_frozen_by_suspension, Mindform.Xirang.unsuspend_restarts_window)
+  starts the lapse window again and renews the grace of the key's lapsed ruins. (Lean: Mindform.Xirang.no_taking_active_land, Mindform.Xirang.accepted_record_not_forged, Mindform.Xirang.lapse_frozen_by_suspension, Mindform.Xirang.unsuspend_restarts_window, Mindform.Xirang.unsuspend_key_thaws)
 - An endpoint is `ws://` or `wss://`, a lower-case host (a DNS name whose last
   label is not all digits, a dotted IPv4 address or a bracketed compressed IPv6
   address that is not IPv4-mapped), an optional port (never the scheme's
@@ -190,7 +190,7 @@ PlotInfo = {
   the neighbouring plot on that side. Minds (certified agents) move from zone
   to zone along links; people move by zone or to any position on a floor. A
   plot server accepts a position only if it lies on one of its floors, and
-  after the information changes every presence stands where the land still is.
+  after the information changes every presence stands where the land still is. (Lean-def: Mindform.Xirang.Plot.reachable, Mindform.Xirang.Plot.move)
 - **[X-16]** Plot information is bounded (areas, floors and their vertices,
   zones, elements, kinds, assets, grants, the size of the canonical encoding,
   the size of each element's state and of all states together) and validated
@@ -218,7 +218,7 @@ expression and status.
   never hand a participant over to each other, and the presence belongs to
   the participant. If refused, the participant stays where it was. A visitor
   enters at a gate or the spawn; the holder, its agents and grantees may
-  enter at any zone.
+  enter at any zone. (Lean: Mindform.Xirang.Plot.visitor_enters_at_gate, Mindform.Xirang.Plot.enter)
 - **[X-20]** Content-bearing actions (enter, leave, say, use, play and every
   build) are signed by the actor and bound to the plot, a time and a nonce;
   the plot server checks them and relays them with their signatures, and
@@ -229,7 +229,7 @@ expression and status.
   be replayed into the plot with the same index in the other one; see the
   draft). Movement, looking, emotes and status travel over the authenticated
   session, which is bound to the server's nonce, the endpoint the client
-  dialled and its world.
+  dialled and its world. (Lean: Mindform.Xirang.Plot.accepted_signed_by_key, Mindform.Xirang.Plot.holder_cannot_forge_visitor, Mindform.Xirang.Plot.accepted_targets_this_plot, Mindform.Xirang.Plot.replayed_nonce_refused, Mindform.Xirang.Plot.replay_of_accepted)
 - **[X-21]** Speech is heard by the minds in the speaker's area of the same
   plot, one speaker at a time per area (a performance holds its area's floor
   like a line, and a visitor's line holds it for at most 60 s); a window's
@@ -239,7 +239,7 @@ expression and status.
   subscribers. A mind receives speech with the trust of the speaker's key
   ([P-3]): `owner` for the owner key named for the mind, `known` for the keys
   of its contacts, `stranger` otherwise; a stranger's speech goes through the
-  trust gate ([M-1]) and never wakes the mind.
+  trust gate ([M-1]) and never wakes the mind. (Lean-def: Mindform.Xirang.Plot.say, Mindform.Xirang.Plot.maxVisitorLineMs)
 
 ### 5.3 Kinds and behaviour
 
@@ -251,7 +251,7 @@ expression and status.
   (`std/<name>@<version>`) form a vocabulary that the steward publishes and
   signs, scripts included; the vocabulary only grows: a published kind never
   changes, a change is a new version. A plot may define its own kinds
-  (`plot/<name>`), signed by their author, in its information.
+  (`plot/<name>`), signed by their author, in its information. (Lean: Mindform.Xirang.Plot.members_use_not_visitor)
 - **[X-23]** Behaviour runs as JavaScript in an isolated QuickJS context on the
   plot server, in a worker process with resource limits and a wall clock.
   Standard kinds run through the same script host as the plot's own kinds;
@@ -282,7 +282,7 @@ expression and status.
   people within reach) and names one of its uses with arguments that fit the
   use's schema; the script's result is applied, viewers receive the state
   change and the events, and minds in the area perceive the events without
-  waking.
+  waking. (Lean-def: Mindform.Xirang.Plot.closeEnough, Mindform.Xirang.Plot.use)
 
 ### 5.4 Building
 
@@ -305,7 +305,7 @@ by element through the model.
 - **[X-27]** Every element definition is signed by its author; the signature
   covers the kind, the parameters, the asset reference and the author, not the
   placement or the state. An element whose signature does not verify is shown
-  and perceived as unattributed.
+  and perceived as unattributed. (Lean: Mindform.Xirang.Plot.element_signature_fixes_definition, Mindform.Xirang.Plot.element_author_not_transferable, Mindform.Xirang.Plot.Element.attributed)
 - **[X-28]** A grant gives a key rights (`build`, `script`) in a region of the
   plot (a rectangle in x and z, all y). It is signed by the holder, revocable
   and kept by the plot server, not the registry; grants not signed by the
@@ -315,10 +315,10 @@ by element through the model.
   region, add areas and add asset packages; with the `script` right it may
   deploy kinds it authored. The holder's agents build like the holder, except
   that only the holder grants, revokes, bans and re-enables kinds. Areas and
-  zones that anyone but the holder adds or edits are marked as theirs (`by`).
+  zones that anyone but the holder adds or edits are marked as theirs (`by`). (Lean: Mindform.Xirang.Plot.grant_by_holder_only, Mindform.Xirang.Plot.valid_grant_signed_by_holder, Mindform.Xirang.Plot.visitor_build_needs_grant, Mindform.Xirang.Plot.build_not_visitor, Mindform.Xirang.Plot.revoke_removes_right, Mindform.Xirang.Plot.revoked_holds_nothing, Mindform.Xirang.Plot.applyDraft)
 - **[X-29]** Elements are not scarce: a definition is a signed design that may
   be placed any number of times, and holding one means authorship, not
-  exclusive ownership. Xirang has no unique transferable items.
+  exclusive ownership. Xirang has no unique transferable items. (Lean: Mindform.Xirang.Plot.copy_attributed)
 - A participant's inventory belongs to the participant: a mind's lives in its
   own state directory, never on a plot server. Private messages go through the
   communication environment ([I-4]), not through plots.
@@ -361,7 +361,7 @@ A holder keeps a plot by serving it.
   gap in the probing, since its tenure began or was last unfrozen, lapses: the
   lapse record is signed by the prober and carries compact evidence (first and
   last probe, count, largest gap, failure codes, the hash of the full list, the
-  last snapshot obtained). The reference plot server never refuses the prober. (Lean: Mindform.Xirang.evidenceProblem)
+  last snapshot obtained). The reference plot server never refuses the prober. (Lean-def: Mindform.Xirang.evidenceProblem)
 - In M7 the prober's key is held by the registry node, which the steward runs,
   so lapse evidence is only as honest as that node; M9 replaces the single
   prober ([draft/xirang.md](draft/xirang.md) §1).
