@@ -14,7 +14,7 @@ import { diffGraph, instanceGraph, type Graph } from './graph.ts';
 import { homeView } from './home.ts';
 import { renderLeft } from './left.ts';
 import { layout, type Layout, type Rect } from './layout.ts';
-import { LiveClient, type HouseSource } from './live.ts';
+import { LiveClient, type HomeState, type HouseSource } from './live.ts';
 import { packagesView } from './packages.ts';
 import { buildChrome, renderLegend, renderMenu, renderTop, showTextBox, type Chrome } from './panels.ts';
 import { parseReport, type MindReport } from './report.ts';
@@ -433,9 +433,9 @@ async function refetch(): Promise<void> {
   }
 }
 
-function setHouse(house: HouseSource | null): void {
+function setHouse(house: HouseSource | null, home?: HomeState): void {
   if (!st.report) return;
-  st.report.sources = { home: st.report.sources?.home ?? null, house };
+  st.report.sources = { home: home ?? st.report.sources?.home ?? null, house };
   if (st.view === 'home') render();
   else renderTop(chrome, st, actions);
 }
@@ -603,7 +603,11 @@ const actions: Actions = {
     render();
   },
   copyLink() {
-    const href = router.write(routeOf(), false);
+    const rs = routeOf();
+    router.write(rs, false);
+    // a link to pass on never carries the access token (this page keeps it in a cookie)
+    const { token: _token, ...extra } = rs.extra;
+    const href = new URL(routeHrefOf({ ...rs, extra }), location.href).href;
     const fallback = (): void => showTextBox(app, 'Link to this view (copy it)', href);
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(href).then(() => flash('link copied'), fallback);
     else fallback();

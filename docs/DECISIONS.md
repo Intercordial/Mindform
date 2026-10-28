@@ -509,3 +509,11 @@
 - 选择：（1）新模块 `src/mindform/modsite.py`（aiohttp）：`HomeSource`（`var/minds` + `var/modules`，按注入时钟每 2 s 轮询 `mind.toml`、`ontology/genome/`、模块目录的 mtime/size，变了就用 `plan_minds(read_only)` 重算，报告内容真的变了才 `seq+1` 并推 SSE；整体算不出来时保留上一份并在 `sources.home.error` 里说）、`HouseSource`（`--house URL[?token=]`，每 5 s 用 aiohttp 取 `/modules.json`，token 只发不显示；不可达时它的心智体从合并报告里退出、`ok/error` 进 `sources` 与 `/events` 的 `source` 事件）、`Site`（合并：同名心智体 house 优先，目录与包按 id 并集、服务取并集；每个心智体多一个 `source: "home" | "house"`；顶层多 `seq` 与 `sources`）。（2）路由按设计 §10.2；`/api/catalog`、`/api/packages` 返回 `{seq, catalog}` / `{seq, packages}`（对象而不是裸数组，可扩展）；`/api/check` 的 `catalog` 可选 `"house"`（默认，内置 + 包）或 `"builtin"`，目录里没有的函子 id 返回 `error_kind: "unknown"`（与页面引擎一致）；body 上限 1 MiB（aiohttp 的 413）。（3）守卫从 `gateway.py` 抽成 `src/mindform/guard.py`（`Guard`、`not_framed`、`LOOPBACK`、`hostname`、`netloc`、`viewer_host`），Gateway 在 `start()` 里构造 `Guard(host, allowed_hosts, lambda: self.access_token)`，行为与测试不变；网站用同一个 `Guard`（回环地址且无代理名时不要 token），cookie 名统一为 `mindform_token`。第 1 波 `modules_app` 自己的 Origin 全等检查让位于 Gateway 的 netloc 比较（浏览器不会发带路径或不同 scheme 同 host:port 的 Origin）。（4）命令：`mindform modules serve|export` 在 `main()` 里先于 argparse 分派（`modules` 的位置参数是心智体名，argparse 不能同时有子命令），`mindform modules [<mind>...] [--json]` 原样保留；`--open` 等于 `serve --open --port 0`；两者都接受 `--minds/--modules/--no-world/--profile`。（5）导出：`index.html`（全部心智体）、`m/<mind>.html`（单个）、`report.json`；报告以 `<script id="report" type="application/json">` 插在 `<body>` 开头（页面脚本是 `type="module"`，延迟执行），`<` 写成 `<`；导出的报告去掉 `seq` 与 `sources`；页面没构建时报错退出 1。（6）规范 [S-15] 与标 `S-15` 的测试在 `tests/test_modsite.py`；验收第 8 项用子进程起 `serve --port 0` 读打印的 URL，非回环用 `127.0.0.2`（和 Gateway 测试一样：守卫不认它是回环，但不暴露到网络）。
 - 理由：报告内容比较而不是 mtime 比较，避免空白编辑引发无意义的刷新；house 优先是因为那是正在运行的组合；守卫只抽不改，Gateway 的 42 个测试原样通过；预分派比重构 `modules` 为子命令改动小且不破坏既有用法。
 - 改回：`modsite.py` 一处；`Gateway.start()` 里的 `Guard(...)` 换回内联中间件；`cli.main()` 顶部三行。
+
+## 2026-10-28 三个分支合入 main（`integrate-1028`）
+- 问题：`fix-xirang-tz`、`config-sonnet-heartbeats`、`worktree-m11-modtool`（M11 第 5 波）各自基于 XR 之前的 main。
+- 选择：在集成分支 `integrate-1028` 上按从小到大的顺序各做一次合并提交，全部检查通过后快进 main。DECISIONS 的冲突都是
+  两边在文末追加，两边都保留；`gateway.py` 自动合并（XR 加的钩子和 M11 抽出的守卫不重叠，守卫函数 XR 没有改过）。
+- 第 5 波合并前做了独立审查，成立的问题在集成分支上修复，见 `docs/reports/M11.md` 第 5 波一节。
+- 改回：main 回到 c39684c，三个分支仍在。
+

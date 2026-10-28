@@ -124,6 +124,7 @@ async def test_events_push_a_report_after_a_config_change(home):
             assert stream.status == 200 and stream.headers["Content-Type"].startswith("text/event-stream")
             assert stream.headers["Cache-Control"] == "no-cache"
             assert (await stream.content.readline()) == b"retry: 2000\n"
+            assert await sse_event(stream) == ("report", {"seq": 1})  # on connecting: the seq so far
             await clock.advance(2.0)  # a poll: nothing changed
             enable(home, "board")
             await clock.advance(2.0)  # the poll sees mind.toml: the report is recomputed and pushed
@@ -210,8 +211,11 @@ async def test_house_minds_override_home_minds_and_degrade(home):
         try:
             stream = await c.get("/events")
             await until(lambda: source.ok)
+            assert await sse_event(stream) == ("report", {"seq": 1})  # on connecting
             assert await sse_event(stream) == ("report", {"seq": 2})
-            assert await sse_event(stream) == ("source", {"house": {"url": source.url, "ok": True, "error": None}})
+            kind, payload = await sse_event(stream)  # both sources: the page keeps the one it is not told of
+            assert kind == "source" and payload["house"] == {"url": source.url, "ok": True, "error": None}
+            assert payload["home"]["ok"] is True and payload["home"]["error"] is None
             data = await (await c.get("/modules.json")).json()
             assert list(data["minds"]) == ["sora", "testmind"]
             assert data["minds"]["sora"]["source"] == "house"
@@ -261,6 +265,63 @@ async def test_house_source_refuses_what_is_not_a_report():
     await unreachable.close()
 
 
+async def test_a_house_report_larger_than_one_chunk_is_read_whole(monkeypatch):
+    """A real house's report is hundreds of KB: it arrives in several chunks and is read to the end; the size
+    limit still holds for the whole body."""
+    big = {"schema": 2, "catalog": [], "packages": [], "services": [],
+           "minds": {"sora": {"composition": {}, "plan": {"instances": {}, "binds": {}}, "definition": {},
+                              "definitions": [], "pad": "x" * 600_000}}}  # fmt: skip
+    state = {"hits": 0, "down": False, "report": big}
+    server = TestServer(house_app(state))
+    await server.start_server()
+    source = HouseSource(f"http://127.0.0.1:{server.port}/?token=house-token")
+    assert await source.fetch() == (True, True) and source.ok and source.data == big
+    monkeypatch.setattr("mindform.modsite.MAX_HOUSE_BYTES", 300_000)
+    assert await source.fetch() == (True, True) and not source.ok and "over the size limit" in source.error
+    await source.close()
+    await server.close()
+
+
+async def test_a_failing_home_poll_keeps_the_site_up_and_says_so(home, monkeypatch):
+    """An unreadable mind directory for a while: the poll goes on, and the page is told of the home source's
+    state both ways."""
+    _configure(home)
+    clock = ManualClock()
+    site = Site(home_source(interval=2.0), clock=clock)
+    async with TestClient(TestServer(make_app(site))) as c:
+        await site.start()
+        try:
+            stream = await c.get("/events")
+            assert await sse_event(stream) == ("report", {"seq": 1})
+            real = site.home.stamp
+
+            def unreadable():
+                raise PermissionError("minds")
+
+            monkeypatch.setattr(site.home, "stamp", unreadable)
+            await clock.advance(2.0)
+            kind, payload = await sse_event(stream, ("source",))
+            assert payload["home"]["ok"] is False and "PermissionError" in payload["home"]["error"]
+            monkeypatch.setattr(site.home, "stamp", real)
+            await clock.advance(2.0)
+            kind, payload = await sse_event(stream, ("source",))
+            assert payload["home"] == {**payload["home"], "ok": True, "error": None}
+            assert all(not t.done() for t in site._tasks), "the polls are still running"
+            stream.close()
+        finally:
+            await site.stop()
+
+
+def test_a_close_reaches_a_subscriber_that_fell_behind():
+    site = Site(home_source(), clock=ManualClock())
+    q = site.subscribe()
+    for _ in range(q.maxsize + 5):
+        site.publish("ping", {})
+    site.publish("close", None)
+    items = [q.get_nowait() for _ in range(q.qsize())]
+    assert items[-1] == ("close", None) and len(items) == q.maxsize
+
+
 # ---- /api/check agrees with Python [S-15] -------------------------------------------------------------------
 @pytest.mark.spec("S-15")
 async def test_api_check_is_the_static_check(home):
@@ -306,6 +367,12 @@ async def test_api_check_is_the_static_check(home):
                          '{"plan": {"instances": {}}, "catalog": "mine"}'):  # fmt: skip
                 r = await c.post("/api/check", data=body)
                 assert r.status == 400, body
+            # the check runs on the event loop: a plan is bounded (a mind has ~15 instances), nesting too
+            many = {"plan": {"instances": {f"s{i}": "social" for i in range(257)}}}
+            r = await c.post("/api/check", json=many)
+            assert r.status == 400 and "at most 256 instances" in await r.text()
+            deep = await c.post("/api/check", data="[" * 200_000 + "]" * 200_000)
+            assert deep.status == 400
             big = await c.post("/api/check", data=b'{"plan": {"instances": {"a": "' + b"x" * (1024 * 1024) + b'"}}}')
             assert big.status == 413
             # nothing was instantiated or written: the design store has no new version

@@ -12,7 +12,7 @@ Routes (`make_app`):
 
     GET  /  /m/<mind>  /diff  /modules   the app page (web/dist/modules.html; a note when it is not built)
     GET  /modules.json  /api/report      the report: schema 2 + `seq`, `sources`, each mind's `source`; ?mind=
-    GET  /events                         SSE: `report` {seq}, `source` {house}, `ping`
+    GET  /events                         SSE: `report` {seq} (also on connecting), `source` {home, house}, `ping`
     GET  /api/catalog  /api/packages     {seq, catalog} / {seq, packages}
     POST /api/check                      {plan: {instances, binds}, catalog?: "house" | "builtin"} -> check_plan
     GET  /api/docs                       this API, as Markdown
@@ -52,6 +52,8 @@ HOUSE_POLL_S = 5.0  # how often a house's /modules.json is fetched
 HOUSE_TIMEOUT_S = 5.0
 PING_S = 15.0
 MAX_CHECK_BYTES = 1024 * 1024  # a plan to check
+MAX_CHECK_INSTANCES = 256  # instances and binds of a plan to check (the check runs on the loop; a mind has ~15)
+MAX_CHECK_BINDS = 1024
 MAX_HOUSE_BYTES = 16 * 1024 * 1024  # a house's report
 QUEUE_SIZE = 64  # events a slow SSE client may fall behind by before it loses some
 MIND_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
@@ -75,9 +77,10 @@ Everything here is read-only and JSON (`Cache-Control: no-store`). Nothing insta
   `Composite.resolve_plan` a wake boundary runs: `{"ok": true, "order": [...], "bindings": {"inst.iface":
   provider | [providers] | null}}` or `{"ok": false, "error_kind": "name" | "reserved" | "missing" |
   "ambiguous" | "version" | "bind" | "cycle" | "unknown", "message"}` (`unknown`: a functor id that is not in
-  the catalog). 400 on a malformed body.
-- `GET /events`: server-sent events. `report` (data `{"seq": n}`: fetch the report again), `source` (data
-  `{"house": {url, ok, error}}`: the house came or went), `ping` (every 15 s).
+  the catalog). 400 on a malformed body or a plan over 256 instances / 1024 binds.
+- `GET /events`: server-sent events. `report` (data `{"seq": n}`: fetch the report again if `n` is not the seq
+  last seen; one is sent on connecting, with the current seq), `source` (data `{"home": {minds_dir, modules_dir,
+  ok, error}, "house": {url, ok, error} | null}`: a source came, went or failed), `ping` (every 15 s).
 - `GET /health` -> `{ok, seq, sources}`.
 - `GET /api/docs`: this text.
 
@@ -163,7 +166,12 @@ class HomeSource:
 
     def refresh(self) -> bool:
         """Recompute the report if the files changed (or nothing was computed yet); True when the report changed."""
-        stamp = self.stamp()
+        try:
+            stamp = self.stamp()
+        except OSError as exc:  # a mind directory unreadable for a while: told, and recomputed once it is readable
+            self.error, self._stamp = f"{type(exc).__name__}: {exc}", None
+            log.warning("the home files could not be looked at: %s", self.error)
+            return False
         if stamp == self._stamp and self.data is not None:
             return False
         self._stamp = stamp
@@ -229,9 +237,11 @@ class HouseSource:
             async with self._session.get(self.url, params=params) as r:
                 if r.status != 200:
                     raise ValueError(f"HTTP {r.status}")
-                raw = await r.content.read(MAX_HOUSE_BYTES + 1)
-                if len(raw) > MAX_HOUSE_BYTES:
-                    raise ValueError("the report is over the size limit")
+                raw = bytearray()  # read(n) returns what is buffered, not the whole body: read to the end
+                async for chunk in r.content.iter_chunked(64 * 1024):
+                    raw += chunk
+                    if len(raw) > MAX_HOUSE_BYTES:
+                        raise ValueError("the report is over the size limit")
                 data = json.loads(raw)
                 if (
                     not isinstance(data, dict)
@@ -239,7 +249,7 @@ class HouseSource:
                     or not isinstance(data.get("minds"), dict)
                 ):
                     raise ValueError("not a schema 2 report")
-        except (aiohttp.ClientError, TimeoutError, ValueError, OSError) as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError, OSError) as exc:
             self.ok, self.error = False, f"{type(exc).__name__}: {exc}"[:200]
             changed, self.data = self.data is not None, None
         else:
@@ -280,8 +290,10 @@ class Site:
         for q in list(self.subscribers):
             try:
                 q.put_nowait((event, data))
-            except asyncio.QueueFull:
-                pass  # the client is behind; it gets the next event (a `report` always means "fetch again")
+            except asyncio.QueueFull:  # the client is behind; it gets the next event (a `report` means "fetch again")
+                if event == "close":  # but a client that fell behind is still let go at shutdown
+                    q.get_nowait()
+                    q.put_nowait((event, data))
 
     def bump(self) -> None:
         self.seq += 1
@@ -384,8 +396,16 @@ class Site:
     async def _poll_home(self) -> None:
         while True:
             await self.clock.sleep(self.home.interval)
-            if self.home.refresh():
+            was = self.home.error
+            try:
+                changed = self.home.refresh()
+            except Exception as exc:  # noqa: BLE001 - the poll goes on (a mind directory may be unreadable a while)
+                log.exception("the home files could not be looked at")
+                self.home.error, changed = f"{type(exc).__name__}: {exc}"[:200], False
+            if changed:
                 self.bump()
+            if self.home.error != was:
+                self.publish("source", self.sources())
 
     async def _poll_house(self) -> None:
         assert self.house is not None
@@ -399,7 +419,7 @@ class Site:
                 self.bump()
             if state_changed:
                 log.info("house %s: %s", self.house.url, "reachable" if self.house.ok else self.house.error)
-                self.publish("source", {"house": self.house.state()})
+                self.publish("source", self.sources())
             await self.clock.sleep(self.house.interval)
 
     async def _ping(self) -> None:
@@ -428,6 +448,8 @@ def _plan_of(body: Any) -> tuple[dict[str, str], dict[str, str], str]:
         isinstance(k, str) and "." in k and isinstance(v, str) for k, v in binds.items()
     ):
         raise ValueError('plan.binds maps "instance.interface" to a provider instance name (strings)')
+    if len(instances) > MAX_CHECK_INSTANCES or len(binds) > MAX_CHECK_BINDS:
+        raise ValueError(f"a plan has at most {MAX_CHECK_INSTANCES} instances and {MAX_CHECK_BINDS} binds")
     which = body.get("catalog", "house")
     if which not in ("house", "builtin"):
         raise ValueError('catalog is "house" (default: builtins + packages) or "builtin"')
@@ -459,7 +481,7 @@ def make_app(site: Site, guard: Guard | None = None) -> web.Application:
     async def check(request: web.Request) -> web.Response:
         try:
             body = json.loads(await request.read())
-        except ValueError:
+        except (ValueError, RecursionError):
             raise web.HTTPBadRequest(text="bad request: the body is not JSON") from None
         try:
             instances, binds, which = _plan_of(body)
@@ -484,7 +506,9 @@ def make_app(site: Site, guard: Guard | None = None) -> web.Application:
         await resp.prepare(request)
         q = site.subscribe()
         try:
-            await resp.write(f"retry: 2000\n: seq {site.seq}\n\n".encode())
+            # a real event (an SSE comment never reaches the page): a change between the page's fetch and this
+            # subscription is not lost
+            await resp.write(f"retry: 2000\nevent: report\ndata: {json.dumps({'seq': site.seq})}\n\n".encode())
             while True:
                 event, data = await q.get()
                 if event == "close":

@@ -1,7 +1,7 @@
 // The live client (docs/design/M11.md §10.3): an EventSource on the site's `/events`. The server sends
-// `report` ({seq}) when the report changed, `source` ({house}) when the house source came or went, and `ping`.
-// The page refetches on `report` (and after a reconnect, since a change may have passed while the connection
-// was down). Reconnects are ours, with exponential backoff, so the top bar can say "reconnecting" and, after
+// `report` ({seq}) when the report changed and once on connecting, `source` ({home, house}) when a source came,
+// went or failed, and `ping`. The page refetches on `report` (and after a reconnect, since a change may have passed
+// while the connection was down). Reconnects are ours, with exponential backoff, so the top bar can say "reconnecting" and, after
 // several failures, "offline" — the state machine is pure enough to test with a fake EventSource and timers.
 
 export type ConnState = 'off' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'paused';
@@ -12,10 +12,16 @@ export interface HouseSource {
   error: string | null;
 }
 
+export interface HomeState {
+  minds_dir: string;
+  ok: boolean;
+}
+
 export interface LiveHandlers {
   /** The report changed on the server (`seq` from the event), or the connection came back (`seq` null). */
   report(seq: number | null): void;
-  source(house: HouseSource | null): void;
+  /** `home` is absent when the event does not carry it (the page keeps what it has). */
+  source(house: HouseSource | null, home?: HomeState): void;
   state(s: ConnState): void;
 }
 
@@ -107,6 +113,7 @@ export class LiveClient {
       const reconnected = this.everConnected;
       this.everConnected = true;
       this.failures = 0;
+      this.lastSeq = null; // a restarted server counts from the start again; its first `report` is fetched
       this.set('connected');
       if (reconnected) this.handlers.report(null);
     });
@@ -123,7 +130,7 @@ export class LiveClient {
     });
     es.addEventListener('source', (e) => {
       if (this.es !== es) return;
-      this.handlers.source(houseOf(e.data));
+      this.handlers.source(houseOf(e.data), homeOf(e.data));
     });
   }
 
@@ -161,6 +168,17 @@ export function seqOf(data: string | undefined): number | null {
     return typeof v === 'number' && Number.isFinite(v) ? v : null;
   } catch {
     return null;
+  }
+}
+
+export function homeOf(data: string | undefined): HomeState | undefined {
+  try {
+    const h = (JSON.parse(data ?? '') as { home?: unknown }).home;
+    if (!h || typeof h !== 'object') return undefined;
+    const o = h as Record<string, unknown>;
+    return { minds_dir: typeof o.minds_dir === 'string' ? o.minds_dir : '', ok: Boolean(o.ok) };
+  } catch {
+    return undefined;
   }
 }
 

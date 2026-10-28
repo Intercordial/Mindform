@@ -3,7 +3,7 @@
 // pause and resume.  cd web && npm test
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LiveClient, connLabel, houseOf, seqOf, type ConnState, type EventSourceLike } from '../src/modules/live.ts';
+import { LiveClient, connLabel, homeOf, houseOf, seqOf, type ConnState, type EventSourceLike } from '../src/modules/live.ts';
 
 class FakeSource implements EventSourceLike {
   listeners = new Map<string, ((e: { data?: string }) => void)[]>();
@@ -30,9 +30,10 @@ function harness(opts: { offlineAfter?: number } = {}) {
   const states: ConnState[] = [];
   const reports: (number | null)[] = [];
   const houses: unknown[] = [];
+  const homes: unknown[] = [];
   const client = new LiveClient(
     '/events',
-    { report: (s) => reports.push(s), source: (h) => houses.push(h), state: (s) => states.push(s) },
+    { report: (s) => reports.push(s), source: (h, home) => (houses.push(h), homes.push(home)), state: (s) => states.push(s) },
     {
       open: (url) => {
         const s = new FakeSource(url);
@@ -59,7 +60,7 @@ function harness(opts: { offlineAfter?: number } = {}) {
     t.fn();
     return t.ms;
   };
-  return { client, sources, timers, states, reports, houses, fire, last: () => sources[sources.length - 1] };
+  return { client, sources, timers, states, reports, houses, homes, fire, last: () => sources[sources.length - 1] };
 }
 
 test('connect, report and source events reach the page; a repeated seq is skipped', () => {
@@ -170,7 +171,31 @@ test('parsers and labels', () => {
   assert.deepEqual(houseOf('{"house": {"url": "u", "ok": true}}'), { url: 'u', ok: true, error: null });
   assert.equal(houseOf('{"house": null}'), null);
   assert.equal(houseOf('{}'), null);
+  assert.deepEqual(homeOf('{"home": {"minds_dir": "/m", "ok": false, "error": "x"}, "house": null}'), { minds_dir: '/m', ok: false });
+  assert.equal(homeOf('{"house": null}'), undefined, 'absent: the page keeps the home it has');
   assert.equal(connLabel('connected'), 'live');
   assert.equal(connLabel('off'), '');
   assert.equal(connLabel('offline'), 'offline');
+});
+
+test('after a server restart the counter starts again: the same seq is not taken for a repeat', () => {
+  const t = harness();
+  t.client.start();
+  t.last().emit('open');
+  t.last().emit('report', '{"seq": 1}'); // the hello on connecting
+  t.last().emit('report', '{"seq": 2}');
+  t.last().emit('error'); // the server restarts: its seq is 1 again and grows to 2 with the first change
+  t.fire();
+  t.last().emit('open'); // (its hello may be lost or come from a server without one)
+  t.last().emit('report', '{"seq": 2}');
+  assert.deepEqual(t.reports, [1, 2, null, 2]);
+});
+
+test('a source event carries the home source too', () => {
+  const t = harness();
+  t.client.start();
+  t.last().emit('open');
+  t.last().emit('source', '{"home": {"minds_dir": "/m", "ok": false, "error": "PermissionError"}, "house": null}');
+  assert.deepEqual(t.houses, [null]);
+  assert.deepEqual(t.homes, [{ minds_dir: '/m', ok: false }]);
 });
