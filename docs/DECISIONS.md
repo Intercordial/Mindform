@@ -547,3 +547,7 @@
   边界检查和覆盖棘轮在一个仓库里同样有用；改回 `mindform.xirang` 只会再动一遍全部导入。
 - 理由：用户的决定。调研的结论本来就是先在一个仓库里硬化边界；独立的时机看接口是否稳定、有没有外部使用者。
 - 改回：要独立时按 `docs/design/SPLIT.md` 第 8 节做第二步。
+## 2026-10-28 M12 Lean 规范
+- 选择：规范改为 Lean 优先。有 Lean 对应的条文以 `spec/lean/`（lake 项目，核心 Lean v4.35，不依赖 Mathlib）为准，Markdown 保留编号、文字和到 Lean 声明的链接（`Lean: 名字`），覆盖测试检查链接存在。范围：Xirang 注册表状态机与土地规则定理、canon 编码与域分隔签名、模块系统与定义语言、地块协议与权限；harness / LLM / 界面不 Lean 化。每个模块先写可执行定义和黄金集导出，Python 与 TypeScript 对黄金集做差分；定理按最怕出错的性质排序；公理（签名、哈希）逐条列出。节点直接运行 Lean 编译程序的"B 路线"留到 M9 共识时决定。分工：agent 写初稿和证明，用户审定义与定理陈述（交付 `docs/reports/M12-statements.md`）。设计：`docs/design/M12.md`。
+- 理由：团队是形式化方向的学术团队，Lean 对用户比自然语言更精确；可诚实 claim "设计在 Lean 中形式化并证明性质，实现与 Lean 参考实现在黄金集上一致"（与 Cardano / Tezos 的规范同档）。
+- 改回：删除 `spec/lean/` 与 Markdown 里的 `Lean:` 链接，覆盖测试回到只查一致性测试。

@@ -1,0 +1,9 @@
+name = "mindform-spec"
+defaultTargets = ["Mindform"]
+
+[[lean_lib]]
+name = "Mindform"
+
+[[lean_exe]]
+name = "golden"
+root = "Golden"

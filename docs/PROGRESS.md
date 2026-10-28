@@ -1,6 +1,12 @@
 # 进度
 
-## 当前：SPLIT-1 一个仓库里的四个包，已合入 main（2026-10-28，分支 `worktree-split-1` 快进）
+## 当前：M12 Lean 规范，实现中（2026-10-28，分支 `worktree-m12-lean`）
+
+- 设计：`docs/design/M12.md`；决策：`docs/DECISIONS.md` 2026-10-28 "M12 Lean 规范"。
+- 内容：`spec/lean/`（Module、Definition、Canon、Xirang/Registry、Xirang/Plot、Golden 导出）；黄金集差分（pytest、node）；Markdown 条文链接到 Lean 声明；`docs/reports/M12-statements.md` 给用户审。
+- 顺序：L1（项目、Module、Definition、黄金集框架）∥ L2（Canon、Registry）→ L3（Plot）→ L4（陈述审定、独立审查、报告）。
+
+## 上一个状态：SPLIT-1 一个仓库里的四个包，已合入 main（2026-10-28，分支 `worktree-split-1` 快进）
 
 - 仓库已转到组织 Intercordial（心际穿越）：`Intercordial/Mindform`，私有；本地 `origin` 已改。本地 main 领先远程
   10 个提交，没有推送 main。
@@ -15,7 +21,7 @@
 - 用户决定：先不做独立项目，第二步（搬成独立仓库）暂缓；边界硬化已合入 main。还待定：许可证。
 - 合入后要做：在主检出里 `uv sync`（包布局变了）；之前起的模块网站（`mindform modules serve`）要重启。
 
-## 当前：三个分支合入 main（2026-10-28，集成分支 `integrate-1028`）
+## 上一个状态：三个分支合入 main（2026-10-28，集成分支 `integrate-1028`）
 
 - `fix-xirang-tz`：主人的地块用主人的时区（原来模板写死 UTC+8）。
 - `config-sonnet-heartbeats`：demo 的心跳改用 Sonnet 5.5、effort high，后台每次唤醒上限 $0.5（用户的要求；DECISIONS 里估算常开每天约 $10–20）。
