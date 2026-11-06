@@ -552,6 +552,29 @@
 - 理由：团队是形式化方向的学术团队，Lean 对用户比自然语言更精确；可诚实 claim "设计在 Lean 中形式化并证明性质，实现与 Lean 参考实现在黄金集上一致"（与 Cardano / Tezos 的规范同档）。
 - 改回：删除 `spec/lean/` 与 Markdown 里的 `Lean:` 链接，覆盖测试回到只查一致性测试。
 
+## 2026-10-29 息壤：宪法和 M7 之后的设计（用户的决定）
+- 问题：M7 之后的息壤怎么设计，用一部宪法写下哪些是保证。
+- 选择：宪法 `docs/SPEC-SEED/XirangConstitution.md`（53 条，附审计对照表）；设计和理由在 `docs/SPEC-SEED/Xirang.md` 第 5–15 节。要点：
+  - 世界是元素树，地形由种子生成、可以挖填，地块里地形的改变归地主；地块是地籍，随处申领，不设每人上限。
+  - 失效只有一个期限（不少于 30 天），期满成废墟，任何人（包括原地主）都可以申领；授权在换主后继续有效。
+  - 外观分两层：形状给规则，上传的模型只是皮肤；元素的类型和设计是普通的署名作品，不设管家发布的标准词表；闭源元素即服务；只做运动学。
+  - 协议没有货币，货币是模块，骗局算玩法；现实货币交易（包括法币买卖土地）的禁令是我们世界的服务条款，协议保持中立。
+  - 登记链最终是以合格地主为验证者的 BFT 许可链，管家不设为可信；世界只能加严；管家消失时按升级程序更换；升级须合格地主的特定多数。
+  - 不做：密钥的轮换和恢复、罢免仍在履职的管家。
+- 默认（Claude 定的）：失效期的下限 30 天；标为本地的开发测试世界不受期限下限约束。
+- 理由：见 Xirang.md（链游的教训；链是地籍不是经济；只有唯一且可转让的东西需要共识）。
+- 取代 2026-10-26 Xirang 各条中的：申领相邻、宽限期与 `restore`、管家发布标准词表、资源包决定外观、授权换主即清。规范和代码还是旧的，要改的地方列在审计对照表里，实现时先改 `docs/design/M7.md`。
+- 改回：宪法是新文件；Xirang.md 回到 1fc81c2 的版本。
+
+## 2026-11-01 vault 可以访问；公司规划放进 vault（用户的决定）
+- 选择：去掉 AGENTS.md 里“不访问 `~/vault`”的两处硬约束（用户：这条要求不对，直接去掉）。在 vault 的
+  `assets/2-areas/Intercordial/` 建 Intercordial 的 area，起一块 JSON Canvas 白板 `约束与决定.canvas`，说明在同目录的
+  `Intercordial.md`。
+- 默认（Claude 定的）：白板是总览，卡片位置归用户：Claude 不移动已有卡片，只改文字和连线，新卡片放「待整理」组；
+  细节仍以本仓库的 DECISIONS、`spec/`、`SPEC-SEED/` 为准，卡片注明来源。第一版的 49 张卡片由 Claude 从这些文件整理。
+- 理由：用户要一块基于文件的电子白板来统筹设计约束和决定，并且要保留位置信息（JSON Canvas 把位置存在文件里）。
+- 改回：AGENTS.md 的那两行见 git 历史；删掉 vault 里的 `assets/2-areas/Intercordial/`。
+
 ## 2026-11-04 模块系统简化：只用显式绑定、去掉 many、内核接口改走上下文（用户的决定）
 - 选择：D1 需求只绑定到定义里写明的成员，解析从不按接口搜索（`ambiguous` 消失，加成员不改动别的绑定，有定理）；
   D2 去掉 `many`，组织器和工具循环通过心智体的位置拿到同一份环境列表；D3 `kernel.events`、`kernel.services`、
@@ -641,7 +664,7 @@
   `~/vault/assets/1-projects/Reacting`。首个提交 `7232d6b`：README、信号接口 `docs/spec/graph-signals.md`（草案 1，与本仓库
   `docs/design/GraphSignals.md` 相同）、查看器设计 `docs/DESIGN.md`（结构、状态模型、视图、录制、性能、演示源、
   R0–R6 里程碑）。
-- 授权：CLAUDE.md 的硬约束原本禁止在 `~/vault` 里工作；用户在提醒之后明确要求放在 vault 里（先误建在 `~/vault/project`，随即按用户的更正移到 `~/vault/assets/1-projects`，误建的目录已删除）。agent 只
+- 授权：本分支分出得早，它的 CLAUDE.md 仍写着不要在 `~/vault` 里工作，agent 据此提醒过；其实 2026-11-01 的决定已去掉这条约束（见上）。用户明确要求放在 vault 里（先误建在 `~/vault/project`，随即按用户的更正移到 `~/vault/assets/1-projects`，误建的目录已删除）。agent 只
   新建了 Reacting 目录，没有读写 vault 的其他内容。`~/vault` 本身是 git 仓库，它的 `.gitignore` 忽略 `assets/`，
   所以嵌套的 Reacting 仓库不出现在 vault 的 git status 里。
 - 待定：信号接口以哪个仓库为家（建议 Reacting，Mindform 与 rxplus 引用它）；查看器的界面框架；许可证。
