@@ -729,3 +729,24 @@
     `/data/Mindform` 改为 `/data/House`。
 - 理由：`var/` 的状态属于旧的心智体，协议重写后不再沿用；书库是 House 的内容，mind 只需要读语料的模块。
 - 改回：回退本次提交；`git checkout pre-protocol -- library` 取回书库；`var/` 的内容无法恢复。
+
+## 2026-11-06 协议 v1 以 InteractionGraph 为底；设计定下来之前不动工（用户的决定）
+- 问题：新协议包 v1 的范围。agent 给的选项：按草案 4 星形、恰好一个 agent（推荐）；星形但允许多个 agent；先做
+  InteractionGraph。
+- 选择（用户）：从 InteractionGraph 开始；先不要开始做，设计决定还没完全定下来。
+- 含义：协议包从零写（同日「清理本仓库」一条），底子是反应式图（`docs/design/InteractionGraph.md` 草案 1），不是
+  AgentProtocol 草案 4 的星形；`SPLIT-PROTOCOL.md` 的 P2（把 kit 的协议一半搬进 `packages/protocol`）作废。草案 4 的
+  条目哪些留、星形在图里是什么，以及构造层，都在设计里定。设计说明第 11 节第 7 条（流系统视角）随之成为主线。
+- 改回：回到草案 4 星形，按 PROGRESS 2026-11-06 之前的计划做。
+
+## 2026-11-06 清理（续）：House 的模块网站删除，`runs/` 删除（用户的决定）
+- 选择（用户）：House 的模块网站删掉（后面暂时用不着）；`runs/` 的历史日志全部删掉；`cleanup` 与 House 的
+  `library-from-mindform` 快进进各自的 main。claude.ai 上的「IND-CCA 模块拼装」（Leanycrypt）保留。
+- 做法：House 分支 `remove-module-site`（9a4e61f）删掉 `mindform modules serve|export|--open`、Gateway 的
+  `/modules` 页面、`web/modules.html` 与 `web/src/modules/`、单文件 artifact 构建与其 node 测试、
+  `testdata/modules_sample.json`、`test_modsite.py`、`accept_m11` 的检查 8 和页面构建。组合报告
+  （`mindform modules [--json]`、Gateway 的 `/modules.json`）和 guard 留下。House 能收集的测试删前删后结果一致
+  （删掉的 14 个测试之外）；ruff 无新增。web 没装依赖，`npm test` 没跑。
+- 本仓库：kit 规范的 [S-15]（模块网站）描述的工具已不存在，仍列在 `packages/kit/spec/untested.txt`；`packages/`
+  先不动，随协议重写退役。
+- 改回：House 回退 9a4e61f；`runs/` 无法恢复。

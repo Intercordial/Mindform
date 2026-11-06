@@ -1,14 +1,15 @@
 # 进度
 
-## 当前：清理完毕，下一步从零写协议包（2026-11-06，标签 `pre-protocol` = ca5e961）
+## 当前：清理完毕；协议包以 InteractionGraph 为底，设计未定，不动工（2026-11-06，标签 `pre-protocol` = ca5e961）
 
-- 本地残留和 `var/` 已删，书库搬到 House（DECISIONS 2026-11-06「清理本仓库」）。pytest 420 过，ruff 干净；
-  untested 只剩 kit 的 26 条。
+- 本地残留、`var/`、`runs/` 已删，书库搬到 House，House 的模块网站删除（DECISIONS 2026-11-06「清理本仓库」
+  「清理（续）」）。pytest 420 过，ruff 干净；untested 只剩 kit 的 26 条（其中 [S-15] 描述的模块网站已不存在）。
 - 做法（用户 2026-11-06 同意）：新的协议包从零写，不迁就旧结构；旧的 kit 与 mind 只当材料，需要的文件整个搬过去
   再改，没人导入时删掉。`packages/` 在协议包起来之前不动。
-- 下一步：M13 协议包。开工前待用户定：v1 是否以草案 4（星形）为准、恰好一个 agent、InteractionGraph 搁置。
-  设计说明第 11 节其余问题属于参考 agent 与适配层，不挡协议包。
-- 待用户：`runs/` 里剩下的历史日志（253M）删不删；House 本次的改动（书库、GUIDE）要不要并进它的 main。
+- 协议 v1 以 InteractionGraph（反应式图，草案 1）为底（用户的决定，DECISIONS 同日）。用户明确：设计决定还没完全
+  定下来，先不要开始做。下一步是和用户把设计谈定（草案 4 的条目哪些留、星形在图里是什么、构造层、第 11 节其余
+  问题），之后才写 M13 的设计与实现。
+- 待用户：House 分支 `remove-module-site`（9a4e61f）要不要快进进 House 的 main。
 
 ## 上一个状态：拆成三个仓库，下一步做 AgentProtocol（2026-11-06，分支 `worktree-split-2`）
 
