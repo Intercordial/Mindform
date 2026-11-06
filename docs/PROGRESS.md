@@ -1,6 +1,21 @@
 # 进度
 
-## 当前：M12 Lean 规范，待用户审陈述与合并（2026-10-28，分支 `worktree-m12-lean`）
+## 当前：AgentProtocol 设计与协议独立成仓库的准备（2026-11-04，分支 `worktree-m12-lean`，未提交）
+
+- 模块系统母版 `docs/design/ModuleSystem.lean`：D1–D4（只用显式绑定、去掉 many、内核接口走上下文、搜索只是写作工具），
+  Lean 检查通过。主检出的同名文件仍是旧版，需要复制过去。
+- 协议规范 `docs/design/AgentProtocol.md`（草案 4，59 条）：心智体 = 运行时 + 一个 agent + 一组环境；agent 对外
+  只是感知流到动作流；类型、来源、组合检查、接收与至少一次的投递、动作派发、`mindform-agent/1` 与
+  `mindform-env/1`、MCP 映射。设计说明 `docs/design/AgentProtocol-notes.md`：信任、binary、媒体压平、唤醒的取舍，
+  回合制适配层，参考 agent，迁移，待定问题。
+- 拆分准备 `docs/design/SPLIT-PROTOCOL.md`：新仓库装什么、kit 怎么切、名字与依赖方式、P0–P4 步骤。P0 完成。
+- 交互规范 `docs/design/InteractionGraph.md`（草案 1，48 条）：反应式图，节点、端口、边、值、保证与 `mindform-graph/1`；构造层之后另写。
+- 观测信号接口 `docs/design/GraphSignals.md`（草案 1，25 条）：与库无关，报告一阶视图与活动，供实时可视化与录制回放。
+- 查看器项目 Reacting：私有仓库 `Intercordial/Reacting`，本地 `~/vault/assets/1-projects/Reacting`（首个提交 7232d6b，设计与信号接口，尚无代码）。
+- 待用户：AgentProtocol 设计说明第 11 节的待定问题；新仓库的名字、规范语言、许可证；之后做 P2（工作区包 `packages/protocol`）。
+- 决定：`docs/DECISIONS.md` 2026-11-04 各条（模块系统简化、AgentProtocol 与拆分、信任、binary、唤醒、媒体压平、交互层与构造层、可视化信号接口）。
+
+## 上一个状态：M12 Lean 规范，待用户审陈述与合并（2026-10-28，分支 `worktree-m12-lean`）
 
 - 报告 `docs/reports/M12.md`；陈述摘要 `docs/reports/M12-statements.md`（546 定义、330 定理、0 sorry、2 公理）；验收 `scripts/accept_m12.py` 7/7。
 - 独立审查的全部问题已修复（`f8f70cc`）。待用户：审定义与定理陈述；决定 canon 大小数的界、`verify_sound` 措辞、是否投入进展 / 保持定理。

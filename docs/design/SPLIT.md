@@ -94,3 +94,6 @@
 - 息壤：M9 开始时，或有人要不带心智体运行地块服务器时。`git filter-repo --path packages/xirang` 带历史搬出。
 - kit：连续几周没有和心智体代码一起改，或要发布时。
 - 世界实例：有了真正的 genesis（M10）时。
+
+2026-11-04 用户决定：agent 协议独立成 Intercordial 组织里的一个仓库。准备工作见 `docs/design/SPLIT-PROTOCOL.md`；
+它切走的是 kit 的协议一半，kit 的其余部分（密钥、签名、脱敏、模块包）仍留在本仓库。

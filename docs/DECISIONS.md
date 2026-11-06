@@ -551,3 +551,98 @@
 - 选择：规范改为 Lean 优先。有 Lean 对应的条文以 `spec/lean/`（lake 项目，核心 Lean v4.35，不依赖 Mathlib）为准，Markdown 保留编号、文字和到 Lean 声明的链接（`Lean: 名字`），覆盖测试检查链接存在。范围：Xirang 注册表状态机与土地规则定理、canon 编码与域分隔签名、模块系统与定义语言、地块协议与权限；harness / LLM / 界面不 Lean 化。每个模块先写可执行定义和黄金集导出，Python 与 TypeScript 对黄金集做差分；定理按最怕出错的性质排序；公理（签名、哈希）逐条列出。节点直接运行 Lean 编译程序的"B 路线"留到 M9 共识时决定。分工：agent 写初稿和证明，用户审定义与定理陈述（交付 `docs/reports/M12-statements.md`）。设计：`docs/design/M12.md`。
 - 理由：团队是形式化方向的学术团队，Lean 对用户比自然语言更精确；可诚实 claim "设计在 Lean 中形式化并证明性质，实现与 Lean 参考实现在黄金集上一致"（与 Cardano / Tezos 的规范同档）。
 - 改回：删除 `spec/lean/` 与 Markdown 里的 `Lean:` 链接，覆盖测试回到只查一致性测试。
+
+## 2026-11-04 模块系统简化：只用显式绑定、去掉 many、内核接口改走上下文（用户的决定）
+- 选择：D1 需求只绑定到定义里写明的成员，解析从不按接口搜索（`ambiguous` 消失，加成员不改动别的绑定，有定理）；
+  D2 去掉 `many`，组织器和工具循环通过心智体的位置拿到同一份环境列表；D3 `kernel.events`、`kernel.services`、
+  `context` 经模块上下文提供，不再是需求，`mind` 仍显式绑定到内核；D4 找唯一提供者只是写作工具（生成运营者设计、
+  展开 `propose` 简便写法），写下的结果是显式的。母版：`docs/design/ModuleSystem.lean`（12 定理、32 个 `#guard`、
+  0 sorry）。
+- 理由：用户要求简单；显式绑定让组合局部、可读，存下的定义写明每条边。
+- 尚未做：按母版重做 `module.md`、`environment.md` [E-8]、R2 §2.3、Python、黄金集、网页引擎、`spec/lean`。
+- 注意：母版在 `worktree-m12-lean` 工作树里；主检出的同名文件仍是旧版，需要复制过去。
+- 改回：旧版母版没有进过 git，它仍原样在主检出的 `docs/design/ModuleSystem.lean`；代码尚未改。
+
+## 2026-11-04 AgentProtocol 草案；协议独立成仓库（用户的决定）与准备
+- 选择（用户）：模块化的边界放在 agent 与环境之间；心智体 = 运行时 + 一个 agent + 一组环境，Kind 全部取消；
+  协议的设计和实现切出来，作为 Intercordial 组织里一个单独的仓库。
+- 草案：`docs/design/AgentProtocol.md`（纯规范，71 条 `[AP-n]`）与设计说明 `docs/design/AgentProtocol-notes.md`；准备：`docs/design/SPLIT-PROTOCOL.md`。
+- 默认（agent 取的，待用户确认）：溢出策略只留 `drop_old:N` 和 `latest`；去掉 `ActionSpec.confirm` 和可调参数
+  `tune`；`instructions`/`observe` 改为约定名的片段；`voice.utterance` 归为 `text` 感知；仓库名建议
+  `Intercordial/mindform-protocol`、导入名 `mindform_protocol`；规范条文建议英文；先在本仓库做工作区包
+  `packages/protocol`，满足触发条件后再搬出；远程仓库在用户同意前不创建。
+- 待用户：AgentProtocol 设计说明第 11 节的待定问题；名字、规范语言、许可证。
+- 改回：两份文档都是草案，代码未改；删除即可。
+
+## 2026-11-04 信任移出协议，改为来源（用户的意见，agent 赞同并据此修订）
+- 选择：五级信任不再是 AgentProtocol 的字段；协议只保留中性的来源 `origin`：按环境划分命名空间、由运行时加前缀，
+  派生感知只能继承来源（[AP-11]–[AP-13]）。信任是身份环境之上的社交/通信模块的性质；信任门的 `pending`、
+  `quarantine` 和信任授权 `assigns` 删除，陌生人消息由社交等环境自己处理；运行时只剩流的 `wake` 和按来源的限速，
+  主人不受限速用 `rate.overrides` 表达；需要信任判断的环境（如 claude_code）拿到 `cause_origins` 再问身份环境。
+- 同时：AgentProtocol 改写为纯规范（草案 2，71 条），背景、比较、参考 agent、迁移、待定问题移到
+  `docs/design/AgentProtocol-notes.md`。
+- 影响：`mid_turn` 的打断条件从“主人在交互流上说话”变成“任何触发唤醒的交互流感知”（设计说明第 11 节第 6 问）。
+- 改回：草案 1 没有进 git；要改回，就按设计说明第 2 节的描述重新加上五级信任字段、`assigns` 和信任门。代码未改。
+
+## 2026-11-04 二进制载荷统一为 binary（用户的决定）
+- 选择：AgentProtocol 的模态从 text、event、image、audio、video 改为 text、event、binary；binary 载荷是
+  `{ media_type, data, text?, duration? }`，`caption`、`transcript` 合并为 `text`。离散 binary 流声明 MIME 模式
+  `types`，agent 以 MIME 模式声明 `accepts`，签名检查按覆盖关系匹配（错误 `unsupported_type`）；流的形态 `media`
+  改名为 `live`，只用带参数的 `format`，与 agent 的 `live` 列表完全匹配。不做去掉数据只送文字的降级投递。
+- 理由：三种载荷结构相同，差别只在 MIME 类型；按 MIME 匹配更精确，也和实时流共用一套词汇。
+- 文档：`docs/design/AgentProtocol.md` [AP-11]、§3.5、§3.9、[AP-28]、[AP-29]；设计说明第 3 节。
+- 改回：恢复五种模态和按模态的 `accepts`；代码未改。
+
+## 2026-11-04 唤醒移出协议：agent 对外只是感知流到动作流（用户的决定）
+- 选择：AgentProtocol 草案 3 只规定边界上看得见的东西（[AP-5]）。删除回合模式与双工模式、`wake`/`done`/
+  `cancel`/`unseen`、退避、合并等待、中途打断、唤醒限速和预算；AgentSpec 只剩 `name`、`version`、`accepts`、
+  `live`。运行时与 agent 之间是有序的单条 `perceive`，加至少一次投递：`ack { upto }` 确认、确认窗口 `window`、
+  重启后重发未确认的感知；溢出时以 `loss` 报告。流的 `wake` 与 `interactive` 合为描述性的 `attention`
+  （`reply`、`notice`、`ambient`）。组合变化随时生效。规范从 71 条减到 63 条。
+- 移去哪里：今天运行时里的收件箱、触发、限速、合并等待、中途打断、重试退避、一回合内形状不变和预算，成为参考
+  实现的回合制适配层（设计说明第 6 节，非规范），参考 agent 和 Claude Code agent 共用。
+- 理由：全双工模型没有唤醒；从外界看重要的是输入和输出。规范与实现分开。
+- 改回：草案 3 之前的版本没有进 git；要恢复唤醒语义，按设计说明第 6 节的描述写回规范。代码未改。
+
+## 2026-11-04 媒体压平：帧即 binary 感知（用户的决定）
+- 选择：AgentProtocol 草案 4 删除实时流和媒体段（段的开始、块、结束、段编号、块序号、滞后丢弃、agent 的实时格式
+  列表）。连续的音视频是一串 binary 感知，每条一帧或一块；MIME 类型可以带参数，带参数的模式只匹配参数相同的类型。
+  流只剩一种。规范从 63 条减到 59 条。
+- 理由：来源、顺序、溢出、丢失报告、确认和重发对帧自动适用，不必另有一套平行机制；简单。
+- 代价：每帧一个感知外壳（帧取 100 毫秒以上时可忽略）；重启后可能重发过时的帧，由 agent 按 `ts` 丢弃；一句话的
+  起止成为环境的约定。
+- 文档：规范 [AP-11]、§3.5；设计说明第 4 节。
+- 改回：按设计说明第 4 节的描述恢复实时流；代码未改。
+
+## 2026-11-04 交互层与构造层分开；交互规范用反应式图（用户的决定）
+- 选择：先定交互接口。`docs/design/InteractionGraph.md`（草案 1，48 条 `[IG-n]`）以反应式图定义交互：一种节点，
+  四种端口（流、输入、服务、调用口），两种边（流边、调用边）；agent、环境和 kernel 都是节点。节点怎样构造、配置、
+  接线是构造层（函子、计划、显式绑定、热插拔）的事，之后另写；AgentProtocol 将重组为交互规范之上的 agent 用法说明。
+- 取的默认（agent 提议、用户同意）：状态流与事件流是同一种流的两种 `kind`，状态流的值是最新一项，连接时先发当前值；
+  动作与接口方法合为服务，动作是接口 `actions@1`；可靠投递是输入端口的属性，任何节点都可以要求。
+- 随之的取舍（agent 取的，待用户确认）：片段与 `render` 改为状态流（`instructions`、`state` 是约定名的状态流）；
+  `shape` 改为 `kernel.graph` 状态流；环境的 `hint` 改为普通的事件流；动作结果不再有 `is_error`，失败统一为调用错误
+  （`message` 对 `actions@1` 是给模型读的）；载荷模态 `event` 改名为 `json`，避免和事件流混淆；`internal` 标志删除，
+  谁收到由边决定；构造依赖要无环，数据流允许有环（[IG-21]）。
+- 改回：交互规范是新文件，删除即可；AgentProtocol 草案 4 仍在。
+
+## 2026-11-05 可视化：与库无关的信号接口 graph-signals/1（用户的决定）
+- 选择：观测不进交互规范。定义一个与具体反应式库无关的信号接口 `docs/design/GraphSignals.md`（草案 1，25 条
+  `[GS-n]`）：反应式图由元素和连接组成，信号源报告一阶视图（`snapshot` 加增量）和活动（按窗口聚合的流量、积压、
+  延迟，活动区间 `span`，按需采样的单项 `item`）；信号不改变被观察的图的行为，跟不上时丢旧信号并报告 `gap`，结构
+  信号丢了就重发快照；不带数据内容。录制即 JSON lines，可回放。第 9 节规定交互图运行时的映射。
+- 实现：在反应式库里内建钩子（不用 monkey patching），没有观察者时只付一次判断的代价；rxplus 实现它（用户提议）。
+- 待用户：是否把 kit 的 asyncio 反应式核心加上信号钩子做成 rxplus 2.0，并让协议仓库依赖它（原计划协议仓库只用
+  标准库）；查看器做在哪里（建议在模块网站的基础上做）。
+- 改回：删除该文件；交互规范不受影响。
+
+## 2026-11-06 查看器项目 Reacting（用户的决定）
+- 选择：反应式图的查看器独立成项目 Reacting：GitHub 私有仓库 `Intercordial/Reacting`，本地在
+  `~/vault/assets/1-projects/Reacting`。首个提交 `7232d6b`：README、信号接口 `docs/spec/graph-signals.md`（草案 1，与本仓库
+  `docs/design/GraphSignals.md` 相同）、查看器设计 `docs/DESIGN.md`（结构、状态模型、视图、录制、性能、演示源、
+  R0–R6 里程碑）。
+- 授权：CLAUDE.md 的硬约束原本禁止在 `~/vault` 里工作；用户在提醒之后明确要求放在 vault 里（先误建在 `~/vault/project`，随即按用户的更正移到 `~/vault/assets/1-projects`，误建的目录已删除）。agent 只
+  新建了 Reacting 目录，没有读写 vault 的其他内容。`~/vault` 本身是 git 仓库，它的 `.gitignore` 忽略 `assets/`，
+  所以嵌套的 Reacting 仓库不出现在 vault 的 git status 里。
+- 待定：信号接口以哪个仓库为家（建议 Reacting，Mindform 与 rxplus 引用它）；查看器的界面框架；许可证。
+- 改回：删除 GitHub 仓库与本地目录。
