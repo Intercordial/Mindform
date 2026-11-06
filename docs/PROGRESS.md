@@ -1,6 +1,6 @@
 # 进度
 
-## 当前：AgentProtocol 设计与协议独立成仓库的准备（2026-11-04，分支 `worktree-m12-lean`，未提交）
+## 当前：AgentProtocol 设计与协议独立成仓库的准备（2026-11-04，分支 `worktree-m12-lean` 提交 b505d15；用户 2026-11-06 指示快进合入 main）
 
 - 模块系统母版 `docs/design/ModuleSystem.lean`：D1–D4（只用显式绑定、去掉 many、内核接口走上下文、搜索只是写作工具），
   Lean 检查通过。主检出的同名文件仍是旧版，需要复制过去。
@@ -15,7 +15,7 @@
 - 待用户：AgentProtocol 设计说明第 11 节的待定问题；新仓库的名字、规范语言、许可证；之后做 P2（工作区包 `packages/protocol`）。
 - 决定：`docs/DECISIONS.md` 2026-11-04 各条（模块系统简化、AgentProtocol 与拆分、信任、binary、唤醒、媒体压平、交互层与构造层、可视化信号接口）。
 
-## 上一个状态：M12 Lean 规范，待用户审陈述与合并（2026-10-28，分支 `worktree-m12-lean`）
+## 上一个状态：M12 Lean 规范，待用户审陈述（2026-10-28，分支 `worktree-m12-lean`；用户 2026-11-06 指示随分支合入 main）
 
 - 报告 `docs/reports/M12.md`；陈述摘要 `docs/reports/M12-statements.md`（546 定义、330 定理、0 sorry、2 公理）；验收 `scripts/accept_m12.py` 7/7。
 - 独立审查的全部问题已修复（`f8f70cc`）。待用户：审定义与定理陈述；决定 canon 大小数的界、`verify_sound` 措辞、是否投入进展 / 保持定理。
