@@ -56,8 +56,8 @@ spec/README.md        the spec's index (which package owns which statements); sp
                       Definition, Canon; `lake exe golden <dir>`)
 scripts/              smoke_llm.py (one real call per backend), lean_check.sh
 sandbox/              Dockerfile of the minds' computer
-library/              the minds' library (catalog.json + texts; rebuilt by library/tools/build.py)
-testdata/             test prefabs, module packages, golden sets, test keys (_test_only)
+testdata/             test prefabs, module packages, golden sets, test keys (_test_only), a small library (the
+                      house's corpus is in House; MINDFORM_LIBRARY points the library module at one)
 docs/                 SPEC-SEED/ (spec seeds), design/ (per milestone; AgentProtocol*, ModuleSystem.lean,
                       InteractionGraph, GraphSignals), reports/, DECISIONS, PROGRESS
 var/  runs/           runtime state and logs (gitignored)

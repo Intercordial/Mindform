@@ -1,3 +1,2 @@
 # Statements of the mind without a test of the mind (spec/README.md, tests/test_spec_coverage.py). This list may
 # only shrink; the agent protocol rewrite tests them again or retires them.
-L-7  # the library's melody examples fit the world's play notation: tested by the house until it left (2026-11-06)

@@ -15,12 +15,6 @@ dist/
 build/
 *.egg-info/
 
-# node
-node_modules/
-web/dist/
-pet/dist/
-pet/out/
-
 # character model files and other licensed assets are downloaded, not committed
 assets/models/
 *.vrm

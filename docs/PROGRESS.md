@@ -1,6 +1,16 @@
 # 进度
 
-## 当前：拆成三个仓库，下一步做 AgentProtocol（2026-11-06，分支 `worktree-split-2`）
+## 当前：清理完毕，下一步从零写协议包（2026-11-06，标签 `pre-protocol` = ca5e961）
+
+- 本地残留和 `var/` 已删，书库搬到 House（DECISIONS 2026-11-06「清理本仓库」）。pytest 420 过，ruff 干净；
+  untested 只剩 kit 的 26 条。
+- 做法（用户 2026-11-06 同意）：新的协议包从零写，不迁就旧结构；旧的 kit 与 mind 只当材料，需要的文件整个搬过去
+  再改，没人导入时删掉。`packages/` 在协议包起来之前不动。
+- 下一步：M13 协议包。开工前待用户定：v1 是否以草案 4（星形）为准、恰好一个 agent、InteractionGraph 搁置。
+  设计说明第 11 节其余问题属于参考 agent 与适配层，不挡协议包。
+- 待用户：`runs/` 里剩下的历史日志（253M）删不删；House 本次的改动（书库、GUIDE）要不要并进它的 main。
+
+## 上一个状态：拆成三个仓库，下一步做 AgentProtocol（2026-11-06，分支 `worktree-split-2`）
 
 - 息壤改名为环屿 / Atoll（DECISIONS 2026-11-06）。Atoll 与 House 已作为快照搬出（`/data/Atoll`、`/data/House`，各一个导入
   提交，都不保证能跑）；本仓库只剩 kit 与 mind。

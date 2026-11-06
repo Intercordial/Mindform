@@ -707,3 +707,25 @@
   - 推送：在组织里建私有仓库，内容推到 `import` 分支，由用户设为 main（本会话的规则不直接推 main）。
 - 理由：Atoll 和 House 都要重做，先把它们修干净再搬是浪费；快照加不带历史最简单，旧历史都在本仓库里查得到。
 - 改回：在本仓库回退拆分的提交即可恢复全部内容；删除两个新仓库。
+
+## 2026-11-06 清理本仓库：本地残留、var、书库搬到 House、标签 `pre-protocol`（用户的决定，做法是 agent 的）
+- 选择（用户）：`var/` 里的状态不留，删掉；停掉旧的模块网站进程（`mindform modules serve --port 8780`）；`packages/`
+  先不动；打标签，新的协议包从零写；书库 `library/` 搬到 House。
+- 做法（agent 取的默认）：
+  - 删掉：`var/`（三个心智体的状态与身份密钥、主人密钥、本地环屿、账本）、`pet/` 与 `web/`（只剩 `node_modules`、
+    `dist`）、`packages/xirang/`（只剩 `__pycache__`）、`runs/worktrees/`、各处缓存。`runs/` 的其余历史日志留着。
+  - 账本删前 1072 条，共 $11.03（2026-10-25 至 11-01）。新账本从零记，$50 的上限从此按新账本算；要让上限继续
+    累计，把 `MINDFORM_BUDGET_USD` 设为 38.97。
+  - `var/library-src`、`var/motions-src` 不是状态，是 House 构建工具的输入（`library/tools/build.py`、
+    `scripts/fetch_motions.sh`、`scripts/motions/*.mjs`），搬到 `/data/House/var/`（gitignore）。
+  - 标签 `pre-protocol`（附注标签，ca5e961，只在本地）。
+  - 书库：`library/` 原样搬到 House。语料的两条 [L-1]、[L-7] 和测试跟着走（House 的 `spec/library.md`、
+    `house_tests/test_library_corpus.py`；`test_library_melodies.py` 改读 House 自己的 `library/`）；mind 的
+    `spec/untested.txt` 去掉 L-7。mind 留下模块和语料格式：新增 `paths.library_dir()`（`MINDFORM_LIBRARY`，否则
+    `library/`），`LibraryEnv()` 构造时读它；mind 的 conftest 把 `MINDFORM_LIBRARY` 指向 `testdata/library`（原语料里
+    挑 19 首，加一篇自造的三段样例；模块宿主的子进程继承这个变量）。pytest 423 → 420（3 个语料测试搬走）。
+  - House 钉的是 1be60e0 的 mind，那里还没有 `MINDFORM_LIBRARY`；House 重做时设 `MINDFORM_LIBRARY=/data/House/library`。
+  - 角色模型 `assets/models/*.vrm` 搬到 `/data/House/assets/models/`（gitignore）；House 的 GUIDE 里两处
+    `/data/Mindform` 改为 `/data/House`。
+- 理由：`var/` 的状态属于旧的心智体，协议重写后不再沿用；书库是 House 的内容，mind 只需要读语料的模块。
+- 改回：回退本次提交；`git checkout pre-protocol -- library` 取回书库；`var/` 的内容无法恢复。

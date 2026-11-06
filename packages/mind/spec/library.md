@@ -1,11 +1,8 @@
 # Library
 
 The library is an environment module (`library`) that gives a mind books to
-read: public-domain poetry (Tang and Song poetry, the Book of Songs, the Ogura
-Hyakunin Isshu, Bashō's haiku) and a few short handbooks written for the house
-(among them the composition handbook that documents the `xirang.play` notation).
-It has no perception streams; it contributes stable instructions, a bookmark in
-`observe`, and three actions:
+read from a corpus of works. It has no perception streams; it contributes
+stable instructions, a bookmark in `observe`, and three actions:
 
 ```
 library.list(shelf, page)     -- shelves with counts ('' ), or one shelf's works, paged
@@ -15,21 +12,14 @@ library.read(id, part)        -- one part of a work, with a "part n/m" header
 
 ## Corpus
 
-The corpus lives in `library/` (how it is built: `library/README.md`).
+The module reads the corpus from `MINDFORM_LIBRARY`, else from `library/` at
+the repository root. This repository has no corpus of its own: the house's
+(public-domain poetry and a few handbooks), with the statements about its
+content ([L-1], [L-7]), lives in House; the tests here use `testdata/library`.
 `catalog.json` is a JSON array of works
 `{id, title, author, era, shelf, lang, source, license, path, parts}`; each work
 is a UTF-8 markdown file: a title line, then the text. A long work is divided
 into parts by `## ` headings; text before the first heading belongs to part 1.
-
-- **[L-1]** Catalog integrity: ids are unique; every entry names its source and
-  licence and points to a non-empty file inside the library; `parts` equals the
-  number of `## ` sections of the file (1 without headings) and no part is longer
-  than about 2500 characters; the catalog is sorted by shelf, then id. Works
-  written for the library say so (source `original`, licence `CC0`).
-- **[L-7]** Every melody example in the library (a fenced block tagged `notes`
-  with its `bpm=`) is accepted by the `xirang.play` notation
-  (`mindform.music.parse`) at that tempo, i.e. it stays within the notation's
-  limits on tokens, duration, tempo and pitch.
 
 ## Module
 

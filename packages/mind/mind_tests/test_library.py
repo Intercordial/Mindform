@@ -1,20 +1,19 @@
 import json
-import re
 
 import pytest
 
 from mindform.clock import Clock
 from mindform.env.base import EnvContext
 from mindform.env.library import MAX_RESULT, PAGE_SIZE, LibraryEnv, split_parts
-from mindform.paths import REPO_ROOT
+from mindform.paths import library_dir
 
-LIBRARY = REPO_ROOT / "library"
-FIELDS = {"id", "title", "author", "era", "shelf", "lang", "source", "license", "path", "parts"}
-NOTES = re.compile(r"```notes([^\n]*)\n(.*?)\n```", re.S)
+# The corpus is the house's (House keeps it with its tests, [L-1] and [L-7]); these tests read the small one in
+# testdata/library that conftest points MINDFORM_LIBRARY at.
+LIBRARY = library_dir
 
 
 def catalog() -> list[dict]:
-    return json.loads((LIBRARY / "catalog.json").read_text(encoding="utf-8"))
+    return json.loads((LIBRARY() / "catalog.json").read_text(encoding="utf-8"))
 
 
 async def started(env: LibraryEnv, state_dir) -> LibraryEnv:
@@ -34,61 +33,6 @@ def tiny_library(root, works: dict[str, str]):
         )  # fmt: skip
     (root / "catalog.json").write_text(json.dumps(entries), encoding="utf-8")
     return root
-
-
-# ---- corpus -----------------------------------------------------------------------------------------
-@pytest.mark.spec("L-1")
-def test_catalog_integrity():
-    entries = catalog()
-    assert len(entries) > 700
-    ids = [e["id"] for e in entries]
-    assert len(ids) == len(set(ids)), "ids must be unique"
-    assert [(e["shelf"], e["id"]) for e in entries] == sorted((e["shelf"], e["id"]) for e in entries)
-    root = LIBRARY.resolve()
-    for e in entries:
-        assert set(e) == FIELDS, e["id"]
-        assert all(isinstance(e[k], str) and e[k].strip() for k in FIELDS - {"parts"}), e["id"]
-        path = (LIBRARY / e["path"]).resolve()
-        assert path.is_relative_to(root) and path.is_file(), e["id"]
-        text = path.read_text(encoding="utf-8")
-        assert text.startswith("# ") and len(text.splitlines()) > 2, f"{e['id']}: title line and text"
-        headings = sum(1 for line in text.splitlines() if line.startswith("## "))
-        assert e["parts"] == max(1, headings), e["id"]
-        parts = split_parts(text)
-        assert len(parts) == e["parts"]
-        assert all(p.strip() and len(p) <= 2600 for p in parts), e["id"]
-        if e["source"] == "original":
-            assert e["license"] == "CC0"
-
-
-@pytest.mark.spec("L-1")
-def test_shelves_hold_the_promised_books():
-    shelves: dict[str, int] = {}
-    for e in catalog():
-        shelves[e["shelf"]] = shelves.get(e["shelf"], 0) + 1
-    assert shelves["唐诗三百首"] == 320
-    assert shelves["宋词三百首"] >= 280
-    assert shelves["小仓百人一首"] == 100
-    assert 45 <= shelves["芭蕉俳句"] <= 60
-    assert 35 <= shelves["诗经"] <= 50
-    titles = {e["title"] for e in catalog()}
-    assert {"静夜思", "春晓", "登鹳雀楼", "将进酒", "关雎", "作曲小手册", "庭院手记"} <= titles
-    assert "水调歌头·明月几时有" in titles
-
-
-@pytest.mark.spec("L-1")
-def test_famous_texts_read_as_expected():
-    by_title = {e["title"]: e for e in catalog()}
-
-    def body(title):
-        return (LIBRARY / by_title[title]["path"]).read_text(encoding="utf-8")
-
-    assert "床前明月光，疑是地上霜。\n举头望明月，低头思故乡。" in body("静夜思")
-    assert "春眠不觉晓，处处闻啼鸟。" in body("春晓")
-    assert "但愿人长久，千里共婵娟。" in body("水调歌头·明月几时有")
-    assert "关关雎鸠，在河之洲。窈窕淑女，君子好逑。" in body("关雎")
-    assert "わが衣手は 露にぬれつつ" in body("秋の田の かりほの庵の")
-    assert "古池や蛙飛こむ水のおと" in body("古池や蛙飛こむ水のおと")
 
 
 # ---- module -----------------------------------------------------------------------------------------
@@ -142,12 +86,12 @@ async def test_bookmark_persists_per_mind(tmp_path):
     r = await sora.act("read", {"id": "tang-011", "part": 1})
     assert r.content.startswith("《静夜思》 (李白) — part 1/1")
     assert sora.observe() == "Last read: 《静夜思》 (李白), part 1/1."
-    await sora.act("read", {"id": "orig-compose", "part": 2})
+    await sora.act("read", {"id": "sample-parts", "part": 2})
     assert "part 2/" in sora.observe()
 
     again = await started(LibraryEnv(), tmp_path / "sora")  # a restart of the same mind
     assert again.observe() == sora.observe()
-    assert json.loads((tmp_path / "sora" / "library.json").read_text()) == {"id": "orig-compose", "part": 2}
+    assert json.loads((tmp_path / "sora" / "library.json").read_text()) == {"id": "sample-parts", "part": 2}
 
     yui = await started(LibraryEnv(), tmp_path / "yui")  # another mind has its own bookmark
     assert yui.observe() is None
@@ -171,7 +115,7 @@ async def test_bad_input_yields_error_results(tmp_path):
         ("read", {"id": "tang-011", "part": -1}, "between 1 and 1"),
         ("read", {"id": "tang-011", "part": "two"}, "invalid arguments"),
         ("list", {"shelf": "no such shelf", "page": 1}, "唐诗三百首"),
-        ("list", {"shelf": "唐诗三百首", "page": 99}, "between 1 and 8"),
+        ("list", {"shelf": "唐诗三百首", "page": 99}, "between 1 and 1"),
         ("search", {"query": "   ", "limit": 10}, "empty"),
         ("shelve", {}, "unknown action"),
     ]

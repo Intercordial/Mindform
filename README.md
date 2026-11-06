@@ -45,5 +45,4 @@ protocol's implementation brings new ones.
 | `packages/mind/` | The reference mind (`mindform-mind`): organizer, harness, codec, kernel and definition, LLM backends (`llm/`), the mind's own modules (`env/`), identity and relay. |
 | `spec/` | The index of the normative specification; each package keeps its own part in its `spec/`. Every numbered statement has a conformance test, or is listed in that package's `spec/untested.txt`. `spec/lean/` is the Lean model of the module system, the definition language and canon. |
 | `sandbox/` | The image of the minds' computer. |
-| `library/` | The minds' library (catalog and texts). |
 | `docs/` | Spec seeds, design per milestone, the agent protocol drafts, decisions, progress, reports. |

@@ -1,7 +1,7 @@
 """Library environment: shelves of public-domain books (and a few house handbooks) to read.
 
-The corpus lives in `library/`: `catalog.json` lists the works, each a markdown
-file whose `## ` sections are its parts (see library/README.md). The mind can
+The corpus lives in `paths.library_dir()`: `catalog.json` lists the works, each a
+markdown file whose `## ` sections are its parts (spec: library.md). The mind can
 list shelves, search titles, authors and lines, and read a work part by part.
 The texts are outside content, so every result is capped. Each mind keeps a
 bookmark (the last work and part it read) in its state directory, shown by
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from mindform.env.base import ActionError, ActionResult, ActionSpec, Env, EnvContext, schema
-from mindform.paths import REPO_ROOT
+from mindform.paths import library_dir
 
 MAX_RESULT = 4000  # characters, for every action result
 PAGE_SIZE = 40  # works per page of a shelf listing
@@ -72,9 +72,9 @@ def squash(text: str) -> str:
 class LibraryEnv(Env):
     name = "library"
 
-    def __init__(self, root: Path = REPO_ROOT / "library") -> None:
+    def __init__(self, root: Path | None = None) -> None:
         super().__init__()
-        self.root = Path(root)
+        self.root = Path(root) if root is not None else library_dir()
         self._works: list[Work] | None = None
         self._by_id: dict[str, Work] = {}
         self._texts: dict[str, str] = {}

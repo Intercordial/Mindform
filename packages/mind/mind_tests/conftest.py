@@ -20,9 +20,10 @@ TEST_CONSTITUTION = "# Test constitution\n\nYou act only through tools. Plain te
 
 @pytest.fixture(autouse=True)
 def isolated_dirs(tmp_path, monkeypatch):
-    """Never touch the real var/ or runs/ from tests; use a fixed test constitution."""
+    """Never touch the real var/ or runs/ from tests; use a fixed test constitution and the test library."""
     monkeypatch.setenv("MINDFORM_HOME", str(tmp_path / "var"))
     monkeypatch.setenv("MINDFORM_RUNS", str(tmp_path / "runs"))
+    monkeypatch.setenv("MINDFORM_LIBRARY", str(TESTDATA / "library"))  # inherited by module host children
     assets = tmp_path / "assets"
     shutil.copytree(REAL_ASSETS, assets, dirs_exist_ok=True)
     (assets / "constitution.md").write_text(TEST_CONSTITUTION, encoding="utf-8")
