@@ -696,7 +696,7 @@
     xirang→atoll、Xirang→Atoll、息壤→环屿、条目号 X-n→A-n；宪法序言里《山海经》的引文保留「息壤」，种子文档的命名
     一节按新名字重写。导入时 `lake build` 通过，pytest 378 过、4 失败、10 个文件缺示例世界（`world/plots` 带演示角色，
     留在 House，Atoll 不含 角色内容）。
-  - House（`/data/House`，用户原称 misc，agent 建议改名 House，待用户确认）：`apps/house` 全部（含命令行与模块工具）、
+  - House（`/data/House`，用户原称 misc，agent 建议改名 House，用户确认）：`apps/house` 全部（含命令行与模块工具）、
     `web`、`pet`、`prefab`、`world`、`assets`、全部旧验收脚本与演示脚本、演示的文档（GUIDE、M5、M6、XR、
     world-protocol、XRSupport、M4–M6 与 XR 报告）、一份 testdata；同样的机械替换。依赖用 git 钉在本仓库 1be60e0 的
     kit 与 mind 和 Atoll 上。

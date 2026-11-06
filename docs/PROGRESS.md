@@ -5,7 +5,8 @@
 - 息壤改名为环屿 / Atoll（DECISIONS 2026-11-06）。Atoll 与 House 已作为快照搬出（`/data/Atoll`、`/data/House`，各一个导入
   提交，都不保证能跑）；本仓库只剩 kit 与 mind。
 - 本仓库：pytest 423 过，ruff 干净，`spec/lean` 的 `lake build` 通过。因 house 离开没有测试的 27 条在 `spec/untested.txt`。
-- 待用户：确认演示仓库叫 House（原称 misc）；把两个新仓库的 `import` 分支设为 main；把本分支快进进 main。
+- 远程：`Intercordial/Atoll`（`import` 分支，02fa93f）、`Intercordial/House`（`import` 分支，77421e1），都是私有。
+- 待用户：把两个新仓库的 `import` 分支设为 main；把本分支快进进 main。
 - 下一步：AgentProtocol。需要用户先定设计说明第 11 节的待定问题，以及 v1 以草案 4（星形）为准、InteractionGraph 搁置、
   恰好一个 agent（2026-11-06 讨论里的建议）。
 - 已知：kit 与 mind 里还有 xirang 字样（签名域、`xirang_signers()` 等），随重构去掉；`modules_golden.json` 暂无回放测试。
