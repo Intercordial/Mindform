@@ -1,7 +1,6 @@
 import Golden.Json
 import Golden.Module
 import Golden.Definition
-import Mindform.Xirang.Golden
 
 /-!
 # Golden — `lake exe golden <dir>`
@@ -16,10 +15,9 @@ open Golden
 def exporters : List (String × (System.FilePath → IO Unit)) :=
   [ ("modules_golden.json", exportModule)
   , ("definition_golden.json", exportDefinition)
-  , ("canon_golden.json", fun d => Mindform.Xirang.Golden.exportCanon d.toString)
-  , ("registry_golden.json", fun d => Mindform.Xirang.Golden.exportRegistry d.toString)
-  , ("plot_golden.json", fun d => Mindform.Xirang.Golden.exportPlot d.toString)
   ]
+-- canon_golden.json was exported by the world's golden module, which moved to Atoll (2026-11-06); the committed
+-- file stays and `kit_tests/test_lean_golden_canon.py` replays it
 
 def main (args : List String) : IO UInt32 := do
   match args with

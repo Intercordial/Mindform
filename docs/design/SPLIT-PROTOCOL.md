@@ -1,5 +1,8 @@
 # 拆分准备：AgentProtocol 独立成仓库
 
+> 已被取代（2026-11-06）：协议留在 Mindform，搬出去的是息壤（改名 Atoll）和演示（House），见 `docs/DECISIONS.md`
+> 2026-11-06 两条。本文作为记录保留；第 2 节 kit 的切法在 AgentProtocol 重构时仍可参考。
+
 用户 2026-11-04 的决定：把 agent 协议的设计和实现从 Mindform 切出来，作为 Intercordial 组织里一个单独的仓库。
 本文是准备：新仓库装什么、kit 怎么切、名字和依赖方式、分几步走、每步怎样验收。它接着 `docs/design/SPLIT.md`
 （2026-10-28 的四包拆分）写；协议本身见 `docs/design/AgentProtocol.md`，模块系统的母版见

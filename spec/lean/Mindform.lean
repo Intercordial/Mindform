@@ -1,8 +1,6 @@
 import Mindform.Module
 import Mindform.Definition
 import Mindform.Canon
-import Mindform.Xirang.Registry
-import Mindform.Xirang.Plot
 
 /-!
 # Mindform — the Lean specification (M12)
@@ -12,10 +10,10 @@ import Mindform.Xirang.Plot
 * `Mindform.Definition` — the definition language: types and subtyping, programs, the type check, evaluation to
   a plan, the initial definition and the migration of old genomes ([D-1]..[D-5], [D-9]).
 * `Mindform.Canon` — canonical JSON (its encoding proved injective, `canonical_injective`), SHA-256 digests,
-  domain-separated signing and the scoped key capabilities ([X-4], [I-9], [I-18]).
-* `Mindform.Xirang.Registry` — the registry: records, genesis, the state machine and the land rules
-  ([X-2], [X-9]..[X-14], [X-32], [X-37], [X-38]).
-* `Mindform.Xirang.Plot` — the plot protocol: sessions, signed actions, grants and roles (wave L3).
+  domain-separated signing and the scoped key capabilities ([I-9], [I-18]).
+
+The registry and the plot protocol of the world (`Mindform.Xirang.*`) moved to the Atoll repository on
+2026-11-06, together with their golden sets and the exporter of `canon_golden.json`, which stays committed here.
 
 Each file opens with a "Definitions and theorems" index; `scripts/lean_check.sh` builds everything and lists
 the axioms every theorem depends on. No theorem uses `sorry`; the only axioms beyond Lean's own are the two

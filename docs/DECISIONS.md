@@ -669,3 +669,41 @@
   所以嵌套的 Reacting 仓库不出现在 vault 的 git status 里。
 - 待定：信号接口以哪个仓库为家（建议 Reacting，Mindform 与 rxplus 引用它）；查看器的界面框架；许可证。
 - 改回：删除 GitHub 仓库与本地目录。
+
+## 2026-11-06 息壤改名为环屿 / Atoll（用户的决定）
+- 选择：世界协议改名为「环屿」/ Atoll，此后完全用这个名字；标识符 `atoll`，签名域 `atoll/{purpose}/v1`。
+- 理由：百度的元宇宙「希壤」也写作 Xirang，同音同类；用户也觉得「息壤」字形重、Xirang 难念。名字写在每个签名的
+  域分隔里，世界离开本仓库、有了外部地主以后再改就是线上不兼容，所以趁拆分前改。Atoll 取达尔文的沉降说：中间的
+  火山岛（公司）沉下去，住户造的那圈礁留下来继续长；一个协议许多世界，即许多环礁合成群岛。「环屿」是一圈小岛，
+  读音同「寰宇」；不用「环礁」，因为「礁」字重，又有触礁、暗礁、南海岛礁和比基尼环礁的联想。比较过并放弃的：
+  兰亭（太熟）、方寸（英文难配）、共栖 / Convivia、陌邻（近陌陌）、比邻（已有同名社交应用）、Tessera（NFT 协议）、
+  Cordia（元宇宙 NFT）、Atrium（同类已有多个）。
+- 做法：改名在 Atoll 的快照里机械完成（见下一条）。本仓库剩下的代码里还有 xirang 字样（kit 的签名域、
+  `IdentityEnv.xirang_signers()` 等），随 AgentProtocol 重构去掉；DECISIONS、PROGRESS、reports 等历史记录不改。
+- 改回：Atoll 仓库里反向做一次同样的机械替换。
+
+## 2026-11-06 拆成 Mindform、Atoll、House 三个仓库（用户的决定，做法是 agent 简化后的）
+- 选择（用户）：原来息壤的全部给 Atoll，其余演示的东西（模型、桌宠、查看器等）给另一个仓库，都推到 Intercordial；
+  Mindform 只留 agent 协议与 agent 实现。可以 breaking change，代码跑不起来也没关系，Atoll 和 House 以后多半重做；
+  下一步先做 Mindform。取代 `docs/design/SPLIT-PROTOCOL.md` 另建协议仓库的方案（协议留在 Mindform）。
+- 做法（agent 取的默认）：
+  - Atoll 和 House 是快照：各一个导入提交，注明来自本仓库 1be60e0，不带 git 历史（历史留在这里）。用户在主检出里
+    未提交的 `docs/SPEC-SEED/Xirang.md`、`XirangConstitution.md` 按主检出的版本带走，`AGENTS.md` 的改动并进本仓库新的
+    `AGENTS.md`。
+  - Atoll（`/data/Atoll`）：`packages/xirang` 全部（含心智体的身体 `env.py`，它仍导入 Mindform，重做时换成讲 agent
+    协议环境接口的适配进程），规范、Lean 的 Canon 与 Xirang 部分、registry/plot/canon 黄金集、M7 设计与报告、种子
+    文档（Atoll、AtollConstitution、ArtStyle）；kit 的 canon、keys、redact、clock、schema_check 复制进去。机械替换
+    xirang→atoll、Xirang→Atoll、息壤→环屿、条目号 X-n→A-n；宪法序言里《山海经》的引文保留「息壤」，种子文档的命名
+    一节按新名字重写。导入时 `lake build` 通过，pytest 378 过、4 失败、10 个文件缺示例世界（`world/plots` 带演示角色，
+    留在 House，Atoll 不含 角色内容）。
+  - House（`/data/House`，用户原称 misc，agent 建议改名 House，待用户确认）：`apps/house` 全部（含命令行与模块工具）、
+    `web`、`pet`、`prefab`、`world`、`assets`、全部旧验收脚本与演示脚本、演示的文档（GUIDE、M5、M6、XR、
+    world-protocol、XRSupport、M4–M6 与 XR 报告）、一份 testdata；同样的机械替换。依赖用 git 钉在本仓库 1be60e0 的
+    kit 与 mind 和 Atoll 上。
+  - 本仓库：删掉上述内容；只留 kit、mind、沙箱、书库、Lean 的 Module/Definition/Canon、设计文档与历史记录。因 house
+    离开而没有测试的 27 条（kit 26 条、mind 的 L-7）列进各包的 `spec/untested.txt`（原 `covered-downstream.txt`），只减不增；
+    kit 与 mind 测试里指向息壤条目（X-4、X-40）的标记去掉，测试本身保留。`mindform` 命令、验收脚本和模块工具都随
+    House 走，agent 协议的实现再带来新的。
+  - 推送：在组织里建私有仓库，内容推到 `import` 分支，由用户设为 main（本会话的规则不直接推 main）。
+- 理由：Atoll 和 House 都要重做，先把它们修干净再搬是浪费；快照加不带历史最简单，旧历史都在本仓库里查得到。
+- 改回：在本仓库回退拆分的提交即可恢复全部内容；删除两个新仓库。

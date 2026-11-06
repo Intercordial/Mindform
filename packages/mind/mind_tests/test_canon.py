@@ -10,7 +10,6 @@ from mindform.identity import DEFAULT_POLICY
 from mindform.keys import Signer, unb64, verify
 
 
-@pytest.mark.spec("X-4")
 def test_canonical_numbers_match_javascript():
     assert canon.canonical({"b": [1.0, -0.0, 0.0625, -0.0625, 2.34567], "a": "é"}) == (
         '{"a":"é","b":[1,0,0.063,-0.063,2.346]}'.encode()
@@ -20,7 +19,6 @@ def test_canonical_numbers_match_javascript():
             canon.canonical(bad)
 
 
-@pytest.mark.spec("X-4")
 async def test_signatures_are_domain_separated():
     signer = Signer(SigningKey.generate(), {"t": "auto"})
     s = ScopedSigner(signer.handle("t"), {"record", "action"})
@@ -31,7 +29,6 @@ async def test_signatures_are_domain_separated():
     assert not canon.check(s.public_key, "record", {**value, "plot": [0, 2]}, sig)
 
 
-@pytest.mark.spec("X-4")
 @pytest.mark.spec("I-9")
 async def test_scoped_signer_refuses_other_purposes():
     signer = Signer(SigningKey.generate(), DEFAULT_POLICY)
@@ -46,7 +43,6 @@ async def test_scoped_signer_refuses_other_purposes():
         pickle.dumps(world)
 
 
-@pytest.mark.spec("X-40")
 @pytest.mark.spec("I-3")
 @pytest.mark.spec("I-9")
 async def test_identity_mints_scoped_xirang_signers(tmp_path):

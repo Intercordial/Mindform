@@ -1,6 +1,16 @@
 # 进度
 
-## 当前：AgentProtocol 设计与协议独立成仓库的准备（2026-11-04，分支 `worktree-m12-lean` 提交 b505d15；用户 2026-11-06 指示快进合入 main）
+## 当前：拆成三个仓库，下一步做 AgentProtocol（2026-11-06，分支 `worktree-split-2`）
+
+- 息壤改名为环屿 / Atoll（DECISIONS 2026-11-06）。Atoll 与 House 已作为快照搬出（`/data/Atoll`、`/data/House`，各一个导入
+  提交，都不保证能跑）；本仓库只剩 kit 与 mind。
+- 本仓库：pytest 423 过，ruff 干净，`spec/lean` 的 `lake build` 通过。因 house 离开没有测试的 27 条在 `spec/untested.txt`。
+- 待用户：确认演示仓库叫 House（原称 misc）；把两个新仓库的 `import` 分支设为 main；把本分支快进进 main。
+- 下一步：AgentProtocol。需要用户先定设计说明第 11 节的待定问题，以及 v1 以草案 4（星形）为准、InteractionGraph 搁置、
+  恰好一个 agent（2026-11-06 讨论里的建议）。
+- 已知：kit 与 mind 里还有 xirang 字样（签名域、`xirang_signers()` 等），随重构去掉；`modules_golden.json` 暂无回放测试。
+
+## 上一个状态：AgentProtocol 设计与协议独立成仓库的准备（2026-11-04，分支 `worktree-m12-lean` 提交 b505d15；用户 2026-11-06 指示快进合入 main）
 
 - 模块系统母版 `docs/design/ModuleSystem.lean`：D1–D4（只用显式绑定、去掉 many、内核接口走上下文、搜索只是写作工具），
   Lean 检查通过。主检出的同名文件仍是旧版，需要复制过去。

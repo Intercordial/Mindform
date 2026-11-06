@@ -26,7 +26,6 @@ def golden() -> dict[str, Any]:
 
 
 @pytest.mark.spec("I-9")
-@pytest.mark.spec("X-40")
 def test_xirang_signer_scopes_match_lean():
     scopes = golden()["scopes"]
     env = IdentityEnv(Signer(SigningKey.generate(), DEFAULT_POLICY), "sora")

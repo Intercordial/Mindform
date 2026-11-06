@@ -1,0 +1,31 @@
+# Statements of the module system without a test of the kit (spec/README.md, tests/test_spec_coverage.py). This list
+# may only shrink. They were tested downstream, by the demo house (its module conformance suite and module package
+# tests), until Atoll and the house left for repositories of their own on 2026-11-06; some are still exercised by
+# mind_tests (test_modhost.py). The agent protocol rewrite (docs/design/AgentProtocol.md) tests them again or
+# retires them.
+E-5
+E-7
+E-8
+E-9
+E-10
+E-11
+P-1
+P-2
+P-3
+P-5
+P-6
+S-1
+S-2
+S-3
+S-4
+S-5
+S-6
+S-7
+S-8
+S-9
+S-10
+S-11
+S-12
+S-13
+S-14
+S-15

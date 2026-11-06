@@ -1,10 +1,10 @@
 """The package boundaries (docs/design/SPLIT.md): who may import whom.
 
-kit <- mind, kit <- xirang, and the house over all three; mind and Xirang never import each other. Every import is
-read from the source (`ast`), including the ones inside functions and `TYPE_CHECKING` blocks, so a lazy import
-cannot cross a boundary either. Third-party imports in a package's source must be its declared dependencies (its
-tests may also use what those bring along), and the workspace dependencies declared in each `pyproject.toml` are
-exactly the allowed ones.
+kit <- mind: the kit imports nothing of the mind (Atoll and the demo house left for repositories of their own on
+2026-11-06). Every import is read from the source (`ast`), including the ones inside functions and
+`TYPE_CHECKING` blocks, so a lazy import cannot cross a boundary either. Third-party imports in a package's
+source must be its declared dependencies (its tests may also use what those bring along), and the workspace
+dependencies declared in each `pyproject.toml` are exactly the allowed ones.
 """
 
 from __future__ import annotations
@@ -22,12 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {  # package -> (directory, distribution, tests package)
     "kit": ("packages/kit", "mindform-kit", "kit_tests"),
     "mind": ("packages/mind", "mindform-mind", "mind_tests"),
-    "xirang": ("packages/xirang", "xirang", "xirang_tests"),
-    "house": ("apps/house", "mindform-house", "house_tests"),
 }
-ALLOWED = {"kit": set(), "mind": {"kit"}, "xirang": {"kit"}, "house": {"kit", "mind", "xirang"}}
+ALLOWED = {"kit": set(), "mind": {"kit"}}
 DISTRIBUTION_OF = {"nacl": "pynacl", "tomli_w": "tomli-w"}  # import name -> distribution, where they differ
-FIRST_PARTY = ("mindform", "xirang")
+FIRST_PARTY = ("mindform",)
 DEV = {"pytest"}  # what tests may import besides their package's dependencies
 
 
@@ -173,7 +171,7 @@ def test_no_module_is_defined_by_two_packages():
 
 
 def test_shared_directories_are_namespace_packages():
-    """kit, mind and house each add modules to `mindform` (and to `mindform/env/`): a directory that two packages
+    """kit and mind each add modules to `mindform` (and to `mindform/env/`): a directory that two packages
     both have must have no `__init__.py` in either, or one package would hide the other's modules."""
     dirs: dict[str, set[str]] = {}
     for pkg in PACKAGES:
