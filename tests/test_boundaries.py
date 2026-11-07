@@ -1,4 +1,4 @@
-"""The package boundaries (docs/design/SPLIT.md): who may import whom.
+"""The package boundaries: who may import whom.
 
 kit <- mind: the kit imports nothing of the mind (Atoll and the demo house left for repositories of their own on
 2026-11-06). Every import is read from the source (`ast`), including the ones inside functions and

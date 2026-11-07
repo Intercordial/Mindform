@@ -2,20 +2,20 @@
 
 Mindform is a specification plus a reference implementation for persistent LLM "minds" (心智体): an internal layer
 (ontology files, a data-driven context organizer, a self-written tool loop over replaceable LLM backends) and an
-external layer (composable modules that push perceptions and expose actions). The next step is the agent protocol
-(`docs/design/AgentProtocol.md`, with `AgentProtocol-notes.md`): a mind becomes a runtime, one agent and a set of
-environments, and the reference mind becomes that agent. Breaking changes are expected.
+external layer (composable modules that push perceptions and expose actions). The next step is a new agent
+protocol, written from scratch on the interaction graph (`docs/design/InteractionGraph.md`); its design is not
+settled, so nothing of it is built yet. Breaking changes are expected.
 
 The repository is `Intercordial/Mindform` (private; the organization Intercordial, 心际穿越, is the user's): one uv
 workspace of two packages, kit and mind. Sibling repositories (2026-11-06): `Intercordial/Atoll` (环屿, the open
 world of plots, formerly 息壤 / Xirang; locally `/data/Atoll`), `Intercordial/House` (the demo: Sora Amano and her
 partners, the owner's window, the desktop pet, WebXR; locally `/data/House`) and `Intercordial/Reacting` (the
 protocol and viewer for live reactive graphs; locally `~/vault/assets/1-projects/Reacting`). Atoll and House
-are snapshots taken from this repository at 1be60e0; their history and decisions up to then are here.
+are snapshots taken from this repository at 1be60e0; their history up to then is in this repository's git history.
+The old milestone designs, reports, decisions and progress log were removed on 2026-11-07; the tag `pre-protocol`
+has them.
 
-Spec seeds (the user's own documents the spec grows from): `docs/SPEC-SEED/PRODUCT.md`, `docs/SPEC-SEED/Module.md`.
-The normative spec (each package's `spec/`, indexed by `spec/README.md`) wins where they differ. Decisions:
-`docs/DECISIONS.md`. Status: `docs/PROGRESS.md`.
+The normative spec is each package's `spec/`, indexed by `spec/README.md`. A new spec follows `docs/SPEC4SPEC.md`.
 Company-level planning lives in the user's vault: `~/vault/assets/2-areas/Intercordial/`, a JSON Canvas board
 (`约束与决定.canvas`) of constraints and decisions; its rules are in `Intercordial.md` there (card positions are the
 user's: never move existing cards, put new ones in the 「待整理」 group). Follow `~/vault/AGENTS.md` inside the vault.
@@ -58,8 +58,8 @@ scripts/              smoke_llm.py (one real call per backend), lean_check.sh
 sandbox/              Dockerfile of the minds' computer
 testdata/             test prefabs, module packages, golden sets, test keys (_test_only), a small library (the
                       house's corpus is in House; MINDFORM_LIBRARY points the library module at one)
-docs/                 SPEC-SEED/ (spec seeds), design/ (per milestone; AgentProtocol*, ModuleSystem.lean,
-                      InteractionGraph, GraphSignals), reports/, DECISIONS, PROGRESS
+docs/                 SPEC4SPEC.md (how a spec is written); design/: InteractionGraph (the new protocol's base),
+                      AgentProtocol* and ModuleSystem.lean (earlier drafts, kept as material)
 var/  runs/           runtime state and logs (gitignored)
 ```
 
@@ -102,14 +102,13 @@ docker build -t mindform-sandbox:0.1 sandbox/   # the sandbox image
 
 - The user answers design questions but does not review code. Ask only at real decision points, with
   AskUserQuestion: 2-4 options, the recommended one first and marked "(Recommended)", each with its consequences
-  spelled out. Batch questions. Other choices: take the sensible default and record it in `docs/DECISIONS.md`
-  (date, question, choice, reason, how to revert).
+  spelled out. Batch questions. Other choices: take the sensible default and state it, with how to revert it, in
+  the design document it belongs to, else in the commit message.
 - Per milestone: a design in `docs/design/Mx.md`; the implementation with tests; an acceptance script
   `scripts/accept_mx.py` (fake backend by default, `--real` once with paid APIs, logs in `runs/`); an independent
   review at the end (a fresh reviewer given the code, not your conclusions), with the real findings fixed; a short
   report in `docs/reports/Mx.md` (what it does, how to run it, acceptance results, API spend, known issues,
   decisions the user needs to make). The next milestone starts only when the acceptance passes.
-- Keep `docs/PROGRESS.md` current (milestone, done, next, known issues), so work can resume after an interruption.
 
 ## Hard constraints
 

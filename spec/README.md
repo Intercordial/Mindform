@@ -13,8 +13,9 @@ Mindform specifies how a persistent LLM agent, a **mind**, is put together:
 - the **harness** runs a tool loop over a replaceable **LLM backend**.
 
 The world the minds lived in (Atoll, formerly Xirang) and the interaction layer (the demo house: the owner's
-window, voice, vision, presence) left for repositories of their own on 2026-11-06, with their specs. The agent
-protocol (`docs/design/AgentProtocol.md`, a draft) is to replace the module and environment statements here.
+window, voice, vision, presence) left for repositories of their own on 2026-11-06, with their specs. A new agent
+protocol, built on the interaction graph (`docs/design/InteractionGraph.md`, a draft), is to replace the module and
+environment statements here.
 
 ## Where the spec lives
 
@@ -25,10 +26,10 @@ protocol (`docs/design/AgentProtocol.md`, a draft) is to replace the module and 
 
 ## Lean specification
 
-Part of the spec is formalized in Lean 4 (`spec/lean/`, a lake project on core Lean, no Mathlib; the design is
-`docs/design/M12.md`): the module system (`Mindform/Module.lean`), the definition language
-(`Mindform/Definition.lean`) and the canonical encoding with the signature domains (`Mindform/Canon.lean`). Where
-a statement has a Lean counterpart, the Lean is normative and the Markdown is its explanation.
+Part of the spec is formalized in Lean 4 (`spec/lean/`, a lake project on core Lean, no Mathlib): the module
+system (`Mindform/Module.lean`), the definition language (`Mindform/Definition.lean`) and the canonical encoding
+with the signature domains (`Mindform/Canon.lean`). Where a statement has a Lean counterpart, the Lean is
+normative and the Markdown is its explanation.
 
 - **Links.** A statement that Lean specifies ends with `(Lean: Mindform.Plan.check, Mindform.Plan.order)`: the
   declarations it is specified by, by full name, at least one of them a theorem; a statement that Lean only
