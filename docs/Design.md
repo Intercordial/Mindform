@@ -11,6 +11,7 @@
 | 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
 | 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。 |
 | 镜像 | `system/Dockerfile` | 容器镜像 `mindform:0.1.0`：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。入口是 `system/entry.sh`。 |
+| 桌宠 | `apps/pet/` | macOS 上的桌面应用（Tauri 2），是 `pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸。不在镜像里，在主人的电脑上构建和运行。 |
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
 
@@ -60,14 +61,18 @@
             │ docker run / exec
 容器      启动器 ── 内核 ──┬── Agent（claude -p，流式输入，每个 session 一个进程）
                           ├── 模块 time
+                          ├── 模块 resource
                           ├── 模块 mail
-                          └── 模块 zulip
+                          ├── 模块 zulip
+                          └── 模块 pet ── face（在桌面上画出桌宠的程序，在容器之外）
 ```
 
 - 容器名是 `mindform-<名字>`，重启策略 `unless-stopped`。入口 `entry.sh` 以 root 启动，为调用者的 uid/gid 准备好用户，
   按授权写入 sudo 规则，然后降为该用户运行启动器。启动器、内核、模块和 Agent 都以该用户运行。
 - `mindform stop` 只停止容器，不删除它；下次 `start` 原样启动同一个容器，容器内的改动（安装的软件等）保留。
   授权有变化或给出 `--recreate` 时才新建容器，此时容器内的改动丢失。重新构建镜像后需要 `--recreate` 才会用上新镜像。
+- 发布到宿主机的端口在新建容器时确定：`patchbay.publish`（Mindform 的节点），以及 `pet` 模块启用时的 `modules.pet.publish`
+  （它的 `face_listen`）。设置与现有容器发布的端口不一致时，`start` 给出提示；需要 `--recreate` 才生效。
 - 内核是常驻进程，是 Mindform 的 Patchbay 节点，监听 `patchbay.listen`。
 - 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它。
 - 内核退出状态 0 表示停止，75 表示请求重启，其他表示崩溃。
@@ -226,12 +231,29 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `resource` | `usage`（限额与自身消耗）、`alert`（告警） | `agent`（Mindform 节点的同名输出）、`ask`（查询）、`set`（设置或取消告警） |
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
 | `zulip` | `message`（消息）、`error` | `send` |
+| `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`faces`（此刻连着的 face）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情） |
 
 `resource` 只知道 Mindform 节点在 `agent` 上报告的内容：订阅限额以最近一次报告它的回合为准。`init` 设两个初始告警：
 `five_hour` 和 `seven_day` 窗口的占用达到 0.8。
 
 `mail` 的 `accept_from` 决定谁的来信会被交给 Mindform，`allow_to` 决定它能发给谁；`init` 把两者都设为 `["*"]`。
 来信的信号带着 `headers`：收信服务器的验证结果（`Authentication-Results`）和表明自动邮件的头，原样给出。
+
+`pet` 是桌宠。它在一个进程里有两个节点，ID 都是 `pet`，各自只有自己一面的端口。面向 Mindform 的一面与其他模块相同。
+面向 face 的一面监听 `face_listen`，只在有密钥 `PET_KEY` 时监听。face 是在桌面上画出桌宠的程序，也是 Patchbay 节点，
+以 `ws://<地址>/?key=<PET_KEY>` 连接：握手时 key 不对，以 HTTP 401 拒绝；key 对，接受任何 `Origin`。可以有多个 face。
+
+- 给 face：`state`（保留）是 Mindform 的状态加上 `name`（Mindform 的节点 ID），Mindform 的节点没有连着模块时是
+  `{"status": "offline", "name"}`；`say` 原样转发；`express` 只转发皮肤里有的表情名和 `none`，其余的以 `error` 回报 Mindform。
+- 给 Mindform：face 发来的 `text`（非空文本，超过 4000 字截断）和 `touch`（`{"kind", "seconds"}`，多余的键丢弃）转发，
+  格式不对的丢弃。转发不限频率。
+- 给 Mindform：`faces`（保留，带 `flush`）是此刻连着的 face：`{"count", "faces": [节点 ID]}`。face 连上或断开，
+  并且这个集合保持 `settle_seconds` 秒（默认 2）不变后发出：立刻重连的 face 不算离开。第一个 face 连上之前不发。
+- 皮肤是本体里的一个文件夹（`skin`，默认 `modules/pet/skin/`）：`skin.json` 和它列出的 PNG。模块读取并检查它
+  （格式、`idle` 状态、每个文件在文件夹内、是 PNG、尺寸与帧数相符、整体不超过 8 MiB），整份作为保留信号 `skin` 发给 face，
+  带内容的 `hash`。模块每 `poll_seconds` 秒查看文件夹；文件变了并稳定一个间隔后重新读取，内容变了就重发，
+  并更新 `express` 的 `x-doc`：它列出皮肤里的表情，Mindform 在 `pb ports` 里看到。
+  检查不通过时 face 保留原有的皮肤，Mindform 收到 `error`；同一个错误只报一次。
 
 ## Agent 的命令
 
@@ -273,11 +295,17 @@ boot 工具不提供直接运行 Agent 底座的命令。
 `[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）。
-改动在内核重启后生效。
+`[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；`init` 写入时它是停用的。
+改动在内核重启后生效；`publish` 的改动在新建容器后生效。
 
 ## 未指定与未实现
 
-- Patchbay 连接没有认证。节点只在容器内的 `127.0.0.1` 上监听；`patchbay.publish` 会把 Mindform 的节点暴露给宿主机上的任何进程。
+- Patchbay 连接没有认证，`pet` 面向 face 的一面除外。其余节点只在容器内的 `127.0.0.1` 上监听；`patchbay.publish` 会把 Mindform 的节点暴露给宿主机上的任何进程。
+- face 只凭一个共享的密钥认证：`PET_KEY` 写在 URL 里，连接是明文的 `ws://`，TLS 由宿主机负责；握手的尝试次数不设限。
+  持有密钥的 face 都能向 Mindform 发 `text`，Mindform 无从区分一条 `text` 来自哪个 face。
+- `faces` 说的是 face 连着，不是主人在场：内核判断主人是否在场时不看它。
+- Mindform 的节点没有连着 `pet` 模块时，face 发来的 `text` 和 `touch` 丢弃，不补发。
+- 皮肤在 `modules/` 里：回滚和 `mindform repair` 把它连同模块的代码一起换掉，原有的留在 `broken/`。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
 - 授予 `--host` 后，Agent 在宿主机上没有任何限制。信号的来源不经验证（邮件、Zulip 对所有人开放），
   因此能让 Agent 读到一段文字的人，都可能促使它在宿主机上以 root 行动；唯一的屏障是 Agent 自己的判断。
@@ -304,4 +332,5 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:0.1.0 \
 - `tests/test_patchbay.py`：Patchbay 库对照规范。
 - `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
+- `tests/test_pet.py`：`pet` 模块：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
 - `tests/live_mail.py`：邮件模块对真实邮箱的回环测试，需要 `MAIL_PASSWORD`。

@@ -108,6 +108,14 @@ site = ""
 email = ""
 deliver = "direct+mentions"
 secrets = ["ZULIP_API_KEY"]
+
+[modules.pet]
+enabled = false
+port = 8715
+face_listen = "0.0.0.0:8716"   # where the faces of the desktop pet connect, inside the container
+publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8716"; empty: not published
+skin = "modules/pet/skin"      # the look of the pet, a folder of the body
+secrets = ["PET_KEY"]          # the key a face connects with; without it the module does not listen for faces
 """
 
 
@@ -209,6 +217,16 @@ class Body:
         labels = json.loads(result.stdout) if result.returncode == 0 else {}
         return {name: (labels or {}).get(f"mindform.{name}") == "1" for name in ("root", "host")}
 
+    def bound(self):
+        """The ports the container that exists publishes on the host, in the form of `published`."""
+        result = run("docker", "inspect", "-f", "{{json .HostConfig.PortBindings}}", self.container, check=False, capture=True)
+        ports = json.loads(result.stdout) if result.returncode == 0 else {}
+        return sorted(
+            (f"{binding['HostIp']}:" if binding["HostIp"] else "") + f"{binding['HostPort']}:{port.partition('/')[0]}"
+            for port, bindings in (ports or {}).items()
+            for binding in bindings or []
+        )
+
     def exec(self, *argv, tty=False, check=True, capture=False):
         if self.container_state() != "running":
             die(f"{self.name} is not running; `mindform start` first")
@@ -218,6 +236,18 @@ class Body:
 
 def find_body(args):
     return Body(args.C or os.environ.get("MINDFORM_HOME") or os.getcwd())
+
+
+def published(config):
+    """What the settings publish on the host, each as `[address:]port:port in the container` for `docker run -p`:
+    the mind's node (`patchbay.publish`) and the faces' side of the pet module (`modules.pet.publish`)."""
+    wanted = []
+    patchbay, pet = config.get("patchbay", {}), config.get("modules", {}).get("pet", {})
+    if patchbay.get("publish"):
+        wanted.append(f"{patchbay['publish']}:{patchbay.get('listen', '127.0.0.1:8700').rpartition(':')[2]}")
+    if pet.get("enabled") and pet.get("publish"):
+        wanted.append(f"{pet['publish']}:{pet.get('face_listen', '0.0.0.0:8716').rpartition(':')[2]}")
+    return wanted
 
 
 def trailing_comment(line):
@@ -401,7 +431,11 @@ def cmd_start(args):
     grants["root"] = grants["root"] or grants["host"]  # root on the host includes root in the container
     if state != "absent" and grants == before and not getattr(args, "recreate", False):
         run("docker", "start", body.container, capture=True)
-        return print(f"{body.name} is starting in its container as it was.")
+        print(f"{body.name} is starting in its container as it was.")
+        if sorted(port.replace("[", "").replace("]", "") for port in published(body.config)) != body.bound():
+            print("The settings publish other ports than this container does: a container keeps the ports it was made with.")
+            print("`mindform restart --recreate` makes a new one with them; what was changed inside the container is lost.")
+        return
     if state != "absent":
         run("docker", "rm", "-f", body.container, capture=True)
     config = body.config
@@ -414,9 +448,8 @@ def cmd_start(args):
     for name, flags in (("root", []), ("host", ["--privileged", "--pid=host"])):
         if grants[name]:
             argv += ["-e", f"MINDFORM_{name.upper()}=1", "--label", f"mindform.{name}=1", *flags]
-    publish = config.get("patchbay", {}).get("publish")
-    if publish:
-        argv += ["-p", f"{publish}:{config['patchbay']['listen'].rpartition(':')[2]}"]
+    for port in published(config):
+        argv += ["-p", port]
     run(*argv, IMAGE, capture=True)
     if grants != before:
         told = {

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import http
 import json
 import logging
 import re
@@ -468,15 +469,26 @@ class Node:
             if self.on_close:
                 self.on_close(conn)
 
-    async def listen(self, host="127.0.0.1", port=0, origins=(None,)):
+    async def listen(self, host="127.0.0.1", port=0, origins=(None,), admit=None):
         """Accept connections. `origins` lists the trusted Origin headers; None stands for no Origin (not a
-        browser). Returns the port."""
+        browser), and `origins=None` trusts every Origin. `admit(path)`, when given, is asked at each handshake
+        with the path and query of the request; a handshake it does not admit is refused with HTTP 401.
+        Returns the port."""
+
+        async def gate(first, second):  # websockets before 14: (path, headers); from 14: (connection, request)
+            legacy = isinstance(first, str)
+            if admit(first if legacy else second.path):
+                return None
+            refusal = http.HTTPStatus.UNAUTHORIZED, "unauthorized\n"
+            return (refusal[0], [], refusal[1].encode()) if legacy else first.respond(*refusal)
+
         server = await websockets.serve(
             self._serve,
             host,
             port,
             subprotocols=[SUBPROTOCOL],
-            origins=list(origins),
+            origins=None if origins is None else list(origins),
+            process_request=gate if admit else None,
             max_size=MAX_SIZE,
             ping_interval=10,
             ping_timeout=20,

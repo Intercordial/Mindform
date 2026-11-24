@@ -228,6 +228,18 @@ class Nodes(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Exception):
             await websockets.connect(f"ws://127.0.0.1:{port}", subprotocols=["patchbay.v1"], origin="https://evil.example")
 
+    async def test_a_listener_may_admit_handshakes_by_their_path(self):
+        node = self.node("pub")
+        port = await node.listen(origins=None, admit=lambda path: path == "/door?word=friend")
+        for path in ("", "/door", "/door?word=foe"):
+            with self.assertRaises(websockets.exceptions.InvalidHandshake) as caught:
+                await websockets.connect(f"ws://127.0.0.1:{port}{path}", subprotocols=["patchbay.v1"])
+            refusal = caught.exception  # websockets before 14 gives the status; later versions give the response
+            self.assertEqual(refusal.status_code if hasattr(refusal, "status_code") else refusal.response.status_code, 401)
+        ws = await websockets.connect(f"ws://127.0.0.1:{port}/door?word=friend", subprotocols=["patchbay.v1"], origin="https://any.example")
+        self.assertEqual(json.loads(await ws.recv())["id"], "pub")  # with `origins=None` every Origin is trusted
+        await ws.close()
+
 
 if __name__ == "__main__":
     unittest.main()

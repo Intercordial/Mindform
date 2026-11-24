@@ -130,6 +130,8 @@ class Life(unittest.TestCase):
         self.assertEqual(config["owner"]["addresses"], ["owner@example.org"])
         self.assertEqual((config["modules"]["mail"]["accept_from"], config["modules"]["mail"]["allow_to"]), (["*"], ["*"]))
         self.assertEqual(config["modules"]["time"]["port"], self.port + 1)
+        pet = {"enabled": False, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "modules/pet/skin", "secrets": ["PET_KEY"]}
+        self.assertEqual(config["modules"]["pet"], pet)
         self.assertIn("Testa", (self.home / "creed" / "identity" / "seed.md").read_text())
         self.assertIn("testa 的手册", (self.home / "CLAUDE.md").read_text())
         self.assertEqual(self.git_log(), ["genesis: the body of testa"])
@@ -254,6 +256,46 @@ class Life(unittest.TestCase):
         self.assertIn('"id": "status"', alerts)
         self.assertIn('"status": "allowed_warning"', alerts)
         self.assertNotIn('"id": "five-hour"', alerts)
+
+    def test_the_pet_module_between_the_mind_and_a_face(self):
+        import asyncio
+
+        import test_pet  # the skin and the face of the module's own tests
+        from patchbay import jsonsig, text
+
+        self.set("modules.pet.enabled", True)
+        (self.tmp / "key").write_text("a key+for/faces\n")
+        self.boot("-C", str(self.home), "secret", "set", "PET_KEY", "--file", str(self.tmp / "key"))
+        self.set("modules.pet.port", self.port + 3)
+        self.set("modules.pet.face_listen", f"127.0.0.1:{self.port + 4}")
+        self.set("modules.pet.poll_seconds", 0.2)
+        shutil.rmtree(self.home / "modules" / "pet" / "skin", ignore_errors=True)
+        test_pet.write_skin(self.home / "modules" / "pet" / "skin")
+        self.born()
+        self.until(lambda: "happy (开心), shy;" in self.pb("ports"), what="the expressions in `pb ports`")
+
+        async def owner():
+            face = test_pet.face_node()
+            face.dial(f"ws://127.0.0.1:{self.port + 4}/?key=a%20key%2Bfor%2Ffaces")
+            wait = lambda condition, what: asyncio.to_thread(self.until, condition, 30, what)  # noqa: E731
+            await wait(lambda: face.seen("skin") and face.seen("state"), "the retained signals")
+            state = face.seen("state")[-1]
+            self.assertEqual((state["status"], state["name"]), ("idle", "testa"))
+            self.assertEqual(face.seen("skin")[0]["manifest"]["name"], "测试")
+            await asyncio.to_thread(self.say, "RUN: pb emit pet express happy\nRUN: pb emit pet express angry\nSAY: 你好，主人")
+            await wait(lambda: face.seen("express") == ["happy"] and "你好，主人" in face.seen("say"), "the expression and the words")
+            self.assertIn("awake", [state["status"] for state in face.seen("state")])
+            face.send("text", text("SAY: 听到你打的字了"))
+            face.send("touch", jsonsig({"kind": "pet", "seconds": 1.5}))
+            await wait(lambda: "听到你打的字了" in face.seen("say"), "the answer to what the owner typed")
+            await face.close()
+
+        asyncio.run(owner())
+        self.until(lambda: not self.pb("status")["busy"], what="the end of the turns")
+        prompts = "\n".join(call["prompt"] for call in self.calls())
+        self.assertIn("── pet/text · ", prompts)
+        self.assertRegex(prompts, r'── pet/touch · [^\n]*\n\{\s*"kind": "pet",\s*"seconds": 1.5\s*\}')
+        self.assertIn("the skin has no expression 'angry'; it has: happy, shy", prompts)  # pet/error
 
     def test_heartbeat_wakes(self):
         self.set("modules.time.heartbeat_minutes", 0.03)
@@ -472,6 +514,22 @@ class Pieces(unittest.TestCase):
         self.assertIn("主人的地址：a@b.c, d@e.f。", prompt.render("system", facts))
         self.assertIn("{mind.name}", prompt.render("system", facts))  # no such fact: the field stays
         self.assertEqual([prompt.span(s) for s in (5, 3700, 90000)], ["5s ago", "1h1m ago", "1d1h ago"])
+
+    def test_what_the_settings_publish(self):
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("boot_tool", str(REPO / "mindform"))
+        boot = importlib.util.module_from_spec(importlib.util.spec_from_loader("boot_tool", loader))
+        loader.exec_module(boot)
+        config = {"patchbay": {"listen": "127.0.0.1:8700", "publish": ""}, "modules": {"pet": {"enabled": False, "face_listen": "0.0.0.0:8716", "publish": "127.0.0.1:9000"}}}
+        self.assertEqual(boot.published(config), [])  # a module that is not enabled publishes nothing
+        config["modules"]["pet"]["enabled"] = True
+        self.assertEqual(boot.published(config), ["127.0.0.1:9000:8716"])
+        config["patchbay"]["publish"] = "127.0.0.1:8700"
+        self.assertEqual(boot.published(config), ["127.0.0.1:8700:8700", "127.0.0.1:9000:8716"])
+        config["modules"]["pet"]["publish"] = ""
+        self.assertEqual(boot.published(config), ["127.0.0.1:8700:8700"])
 
     def test_window(self):
         from datetime import datetime
