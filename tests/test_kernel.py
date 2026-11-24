@@ -42,6 +42,7 @@ class Life(unittest.TestCase):
         self.set("patchbay.listen", f"127.0.0.1:{self.port}")
         self.set("modules.time.port", self.port + 1)
         self.set("modules.time.heartbeat_minutes", 600)
+        self.set("modules.resource.port", self.port + 2)
         self.launcher = None
 
     def tearDown(self):
@@ -182,7 +183,7 @@ class Life(unittest.TestCase):
         self.say("第二句")
         third, fourth = self.calls()[2:4]
         self.assertIn("── console/text · ", third["prompt"])
-        self.assertIn("连着的节点：console, time]", third["prompt"])
+        self.assertIn("连着的节点：console, resource, time]", third["prompt"])
         self.assertIn("session 的第 2 个回合", third["prompt"])
         sid = self.state()["session"]["id"]
         first = self.calls()[1]
@@ -225,12 +226,41 @@ class Life(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         self.assertIn("has no input", bad.stderr)
 
+    def test_the_resource_module_accounts_for_the_agent(self):
+        self.born()
+        self.say("RUN: pb emit resource ask '{}'")
+        asked, answer = self.calls()[2:4]
+        self.assertTrue(answer["injected"])  # the answer came back within the turn that asked
+        self.assertIn("── resource/usage · ", answer["prompt"])
+        usage = json.loads(answer["prompt"].split("── resource/usage · ")[1].split("\n", 1)[1])
+        self.assertEqual(usage["limits"]["unifiedWindows"]["seven_day"]["utilization"], 0.1)
+        self.assertEqual(usage["limits"]["status"], "allowed")
+        self.assertEqual(usage["own"]["last_hour"]["turns"], 2)  # the birth and the first waking; the asking turn is not over
+        self.assertEqual(usage["own"]["last_hour"]["output"], 10)
+        self.assertAlmostEqual(usage["own"]["last_hour"]["cost_usd"], 0.02)  # each turn's own cost, not the session's total
+        self.assertEqual(sorted(usage["alerts"]), ["five-hour", "week"])  # the alerts of the settings
+        turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
+        self.assertEqual([turn["cost_usd"] for turn in turns], [0.01, 0.01, 0.01])
+        self.assertEqual(turns[0]["tokens"], {"input": 10, "output": 5, "cache_read": 1000, "cache_write": 100})
+
+    def test_an_alert_of_the_resource_module_wakes_the_mind(self):
+        self.born()
+        (self.home / ".mindform" / "fake-limits.json").write_text(json.dumps({"status": "allowed_warning", "seven_day": 0.85}))
+        self.say("SAY: 这个回合里限额变了")
+        self.until(lambda: sum("resource/alert" in call["prompt"] for call in self.calls()) >= 1 and not self.pb("status")["busy"], what="the alerts")
+        alerts = "\n".join(call["prompt"] for call in self.calls() if "resource/alert" in call["prompt"])
+        self.assertIn('"id": "week"', alerts)
+        self.assertIn('"value": 0.85', alerts)
+        self.assertIn('"id": "status"', alerts)
+        self.assertIn('"status": "allowed_warning"', alerts)
+        self.assertNotIn('"id": "five-hour"', alerts)
+
     def test_heartbeat_wakes(self):
         self.set("modules.time.heartbeat_minutes", 0.03)
         self.born()
         self.idle_after(3)
         self.assertIn("time/tick", self.calls()[2]["prompt"])
-        self.assertIn("连着的节点：time]", self.calls()[2]["prompt"])
+        self.assertIn("连着的节点：resource, time]", self.calls()[2]["prompt"])
 
     def test_dream_ends_the_session(self):
         self.born()

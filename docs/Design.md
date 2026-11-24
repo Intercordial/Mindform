@@ -83,6 +83,7 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 | `sense` | 输入 | `*/*` | Mindform 感知到的一切。 |
 | `say` | 输出 | `text/plain` | Mindform 说出的话：回合中 Agent 输出的每段文字。做梦时不发送。 |
 | `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since": <秒>, "heard": <内核本次运行收到的信号数>, "pending": <尚未处理完的信号数>}`。 |
+| `agent` | 输出 | `application/json` | Agent 底座报告的事实。每个回合结束时：`{"event": "turn", "kind", "ok", "seconds", "context_tokens", "cost_usd", "tokens": {"input", "output", "cache_read", "cache_write"}, "models"}`；底座报告订阅限额时：`{"event": "limits", "limits": <底座给出的原样>}`。`cost_usd` 是这个回合按标价折算的成本。 |
 | 与对方每个输入同名 | 输出 | 与对方的输入相同 | 对方输入的镜像。Mindform 通过它向对方发信号。 |
 
 接线规则：
@@ -207,8 +208,12 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | 模块 | 输出 | 输入 |
 |---|---|---|
 | `time` | `tick`（心跳）、`alarm`（到点的闹钟） | `set`（设置或取消闹钟） |
+| `resource` | `usage`（限额与自身消耗）、`alert`（告警） | `agent`（Mindform 节点的同名输出）、`ask`（查询）、`set`（设置或取消告警） |
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
 | `zulip` | `message`（消息）、`error` | `send` |
+
+`resource` 只知道 Mindform 节点在 `agent` 上报告的内容：订阅限额以最近一次报告它的回合为准。`init` 设两个初始告警：
+`five_hour` 和 `seven_day` 窗口的占用达到 0.8。
 
 `mail` 的 `accept_from` 决定谁的来信会被交给 Mindform，`allow_to` 决定它能发给谁；`init` 把两者都设为 `["*"]`。
 来信的信号带着 `headers`：收信服务器的验证结果（`Authentication-Results`）和表明自动邮件的头，原样给出。
@@ -266,6 +271,8 @@ boot 工具不提供直接运行 Agent 底座的命令。
 - 语义记忆的检索方式：Agent 自己读文件，没有索引或搜索。
 - 没有打断：Agent 正在生成的回答不会被中断，期间到来的信号等这段回答结束。
 - 心跳从 `time` 模块启动时起算，重启后重新计时。
+- 订阅用量的官方接口（`/api/oauth/usage`）需要 `user:profile` 权限，`claude setup-token` 给出的 token 没有；
+  `resource` 不调用它，因此限额只在 Mindform 自己的回合里更新，也只包含 Agent 底座当时报告的窗口。
 - 升级：没有把仓库里新版本的内核合并进已有本体的办法；`repair` 是整体替换。
 - Agent 底座只有 Claude Code 一种；Claude Code 的自动压缩保持默认，作为上下文超限时的后备。
 - 多个 Mindform 之间的连接没有约定。

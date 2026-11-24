@@ -11,8 +11,9 @@ Events, given to the callback of `start` as (name, data):
     read        the tag of a message the agent has taken in
     text        something the agent said
     context     the size of the session's context, in tokens
-    rate_limit  what the provider says about the limits of the account
-    result      a turn ended: {"ok", "error", "cost_usd"}
+    rate_limit  what the provider says about the limits of the account, as it is
+    result      a turn ended: {"ok", "error", "total_cost_usd", "tokens", "models"}; the cost is that of the
+                whole session so far, at list price
     exit        the process ended: {"code", "error", "expected"}
 """
 
@@ -117,7 +118,15 @@ class ClaudeCode:
             elif kind == "result":
                 ok = not event.get("is_error")
                 error = "" if ok else str(event.get("result") or event.get("subtype") or "error")[:600]
-                self.on_event("result", {"ok": ok, "error": error, "cost_usd": event.get("total_cost_usd") or 0.0})
+                usage = event.get("usage") or {}
+                tokens = {
+                    "input": usage.get("input_tokens") or 0,
+                    "output": usage.get("output_tokens") or 0,
+                    "cache_read": usage.get("cache_read_input_tokens") or 0,
+                    "cache_write": usage.get("cache_creation_input_tokens") or 0,
+                }
+                report = {"ok": ok, "error": error, "total_cost_usd": event.get("total_cost_usd") or 0.0}
+                self.on_event("result", {**report, "tokens": tokens, "models": sorted(event.get("modelUsage") or {})})
         code = await proc.wait()
         error = (await stderr).decode(errors="replace").strip()[-600:]
         self.on_event("exit", {"code": code, "error": error, "expected": self.stopping})

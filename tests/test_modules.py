@@ -141,6 +141,114 @@ class Time(ModuleCase):
         self.assertIsNone(self.proc.poll())
 
 
+def turn(cost=1.0, output=100, ago=0):
+    tokens = {"input": 10, "output": output, "cache_read": 1000, "cache_write": 50}
+    return jsonsig({"event": "turn", "kind": "awake", "ok": True, "seconds": 3, "cost_usd": cost, "tokens": tokens, "models": ["m"]}, time=time.time() - ago)
+
+
+def limits(status="allowed", ago=0, **windows):
+    info = {name: {"utilization": value, "resetsAt": int(time.time()) + 3600, "status": "allowed"} for name, value in windows.items()}
+    return jsonsig({"event": "limits", "limits": {"status": status, "rateLimitType": "seven_day", "unifiedWindows": info}}, time=time.time() - ago)
+
+
+class Resource(ModuleCase):
+    module = "resource"
+    config = {"alerts": [{"id": "week", "window": "seven_day", "above": 0.8}, {"id": "broken"}]}
+
+    async def ask(self):
+        await asyncio.sleep(0.2)  # order holds within one subscription only: let what was sent on the others arrive
+        before = len(self.of("usage"))
+        self.peer.send("ask", jsonsig({}))
+        await self.until(lambda: len(self.of("usage")) > before)
+        return self.of("usage")[-1]
+
+    async def test_accounts_for_turns_and_limits(self):
+        usage = await self.ask()
+        self.assertIsNone(usage["limits"])  # nothing was reported yet
+        self.assertEqual(usage["own"]["last_24h"]["turns"], 0)
+        self.peer.send("agent", limits(seven_day=0.25, five_hour=0.5))
+        self.peer.send("agent", turn(cost=1.5, output=100))
+        self.peer.send("agent", turn(cost=0.25, output=40))
+        self.peer.send("agent", turn(cost=8, output=900, ago=2 * 86400))  # two days ago
+        usage = await self.ask()
+        self.assertEqual(usage["limits"]["status"], "allowed")
+        week = usage["limits"]["unifiedWindows"]["seven_day"]
+        self.assertEqual(week["utilization"], 0.25)
+        self.assertRegex(week["resets"], r"^\d{4}-\d\d-\d\dT")
+        self.assertRegex(usage["limits"]["reported"], r"^\d{4}-\d\d-\d\dT")
+        self.assertEqual(usage["own"]["last_hour"], {"cost_usd": 1.75, "turns": 2, "input": 20, "output": 140, "cache_read": 2000, "cache_write": 100})
+        self.assertEqual(usage["own"]["last_24h"]["turns"], 2)
+        self.assertEqual((usage["own"]["last_7d"]["turns"], usage["own"]["last_7d"]["cost_usd"]), (3, 9.75))
+        self.assertEqual(len(usage["days"]), 2)
+        self.assertEqual(sorted(usage["alerts"]), ["week"])  # the well-formed alert of the settings
+        self.assertEqual(self.of("alert"), [])
+
+    async def test_a_window_alert_rings_once_and_again_after_the_window_fell(self):
+        self.peer.send("agent", limits(seven_day=0.5))
+        self.peer.send("agent", limits(seven_day=0.82))
+        self.peer.send("agent", limits(seven_day=0.9))
+        await self.until(lambda: self.of("alert"))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.of("alert"), [{"id": "week", "window": "seven_day", "above": 0.8, "value": 0.82}])
+        self.peer.send("agent", limits(seven_day=0.05))  # the window was reset
+        self.peer.send("agent", limits(seven_day=0.8))
+        await self.until(lambda: len(self.of("alert")) == 2)
+        self.assertEqual(self.of("alert")[1]["value"], 0.8)
+
+    async def test_an_alert_on_the_minds_own_consumption(self):
+        self.peer.send("set", jsonsig({"id": "day", "own": "cost_usd", "hours": 24, "above": 5}))
+        self.peer.send("set", jsonsig({"id": "words", "own": "output", "hours": 1, "above": 1000}))
+        self.peer.send("agent", turn(cost=3, output=600))
+        self.peer.send("agent", turn(cost=4, output=10, ago=30 * 3600))  # outside the 24 hours
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.of("alert"), [])
+        self.peer.send("agent", turn(cost=2.5, output=300))
+        await self.until(lambda: self.of("alert"))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.of("alert"), [{"id": "day", "own": "cost_usd", "hours": 24, "above": 5, "value": 5.5}])
+        self.peer.send("agent", turn(cost=0.1, output=200))
+        await self.until(lambda: len(self.of("alert")) == 2)
+        self.assertEqual((self.of("alert")[1]["id"], self.of("alert")[1]["value"]), ("words", 1100))
+
+    async def test_a_change_of_status_is_always_told(self):
+        self.peer.send("agent", limits(seven_day=0.1))
+        self.peer.send("agent", limits(seven_day=0.1))
+        self.peer.send("agent", limits("allowed_warning", seven_day=0.1))
+        self.peer.send("agent", limits("allowed", seven_day=0.1))
+        await self.until(lambda: len(self.of("alert")) == 2)
+        first, second = self.of("alert")
+        self.assertEqual((first["id"], first["status"], first["was"]), ("status", "allowed_warning", "allowed"))
+        self.assertEqual((second["status"], second["was"]), ("allowed", "allowed_warning"))
+
+    async def test_cancel_and_malformed_alerts(self):
+        self.peer.send("set", jsonsig({"id": "week", "cancel": True}))
+        for bad in ({"id": "x"}, {"id": "x", "window": "seven_day", "above": "much"}, {"id": "x", "own": "joy", "above": 1}, {"window": "w", "above": 1}):
+            self.peer.send("set", jsonsig(bad))
+        await asyncio.sleep(0.2)
+        self.peer.send("agent", limits(seven_day=0.99))
+        usage = await self.ask()
+        self.assertEqual(usage["alerts"], {})
+        self.assertEqual(self.of("alert"), [])
+
+    async def test_everything_survives_a_restart(self):
+        self.peer.send("set", jsonsig({"id": "day", "own": "turns", "above": 2}))
+        self.peer.send("agent", limits(seven_day=0.9))
+        self.peer.send("agent", turn(cost=1))
+        await self.until(lambda: self.of("alert"))
+        await self.stop_module()
+        self.got.clear()
+        await self.start_module()
+        usage = await self.ask()
+        self.assertEqual(usage["own"]["last_hour"]["turns"], 1)
+        self.assertEqual(usage["limits"]["unifiedWindows"]["seven_day"]["utilization"], 0.9)
+        self.assertEqual(usage["alerts"]["week"], {"window": "seven_day", "above": 0.8, "armed": False})  # it rang before the restart
+        self.assertEqual(usage["alerts"]["day"]["armed"], True)
+        self.assertEqual(self.of("alert"), [])
+        self.peer.send("agent", turn(cost=1))
+        await self.until(lambda: self.of("alert"))
+        self.assertEqual(self.of("alert")[0]["id"], "day")
+
+
 class FakeZulip(BaseHTTPRequestHandler):
     """Enough of the Zulip API: users/me, register, events (long-poll), messages, flags and presence.
 

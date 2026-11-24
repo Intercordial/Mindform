@@ -25,7 +25,7 @@
 | `.claude/skills/` | 由程序记忆归纳成的 skills。 |
 | `workspace/` | 工作区：书、文件、多媒体、项目。不进 git。 |
 | `kernel/` | 你的内核：把信号变成回合、安排做梦。`kernel/prompts/` 是它对你说的话的模板，内核只往里填环境事实。 |
-| `modules/` | 你的模块，每个是一个独立的 Patchbay 节点（时间、邮件、Zulip）。 |
+| `modules/` | 你的模块，每个是一个独立的 Patchbay 节点（时间、资源、邮件、Zulip）；各自的 README 说明端口和用法。 |
 | `lib/patchbay.py` | Patchbay 协议的实现，内核和模块共用。 |
 | `bin/pb` | 你操作自己节点的工具。 |
 | `mindform.toml` | 你的设置。 |
@@ -55,6 +55,16 @@
       pb emit mail send '{"to": "someone@example.org", "subject": "...", "body": "..."}'
 
 - 同一个 session 里的回合共享上下文：你记得今天早些时候发生的事。
+
+## 用量
+
+你运行在一份订阅上，它有限额，而且可能和别的用途共用。资源模块替你记账：
+
+    pb emit resource ask '{}'                                              # 限额的占用情况，和你自己的消耗
+    pb emit resource set '{"id": "week", "window": "seven_day", "above": 0.8}'   # 设一个告警
+
+回答和告警都作为信号回来。消耗多少由你自己掌握：你可以改心跳的间隔、换模型或调低 effort（`mindform.toml`），
+少做不必要的事，或者早点去睡。
 
 ## 记忆
 

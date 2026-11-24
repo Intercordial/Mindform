@@ -12,6 +12,7 @@ What it does with a message is told by the message, line by line:
     WRITE: <seconds>    a long answer: nothing is read until the turn ends
     SAY: <text>         says the text
     a file `.mindform/fail-once`   the turn fails, once
+    a file `.mindform/fake-limits.json`   what it reports of the subscription's limits, whenever that changes
 
 As Claude Code does, it reads a message that arrived during a tool call when that call returns, within the same
 turn, and a message that arrived during an answer as a turn of its own. Every message it reads is appended to
@@ -64,6 +65,18 @@ def listen():
 
 threading.Thread(target=listen, daemon=True).start()
 turn = 0
+limits_told = None
+
+
+def tell_limits():
+    """Report the limits of the subscription when they have changed, as Claude Code does."""
+    global limits_told
+    path = runtime / "fake-limits.json"
+    limits = json.loads(path.read_text()) if path.exists() else {"status": "allowed", "seven_day": 0.1}
+    if limits != limits_told:
+        limits_told = limits
+        windows = {name: {"utilization": value, "resetsAt": int(time.time()) + 86400, "status": "allowed"} for name, value in limits.items() if name != "status"}
+        emit({"type": "rate_limit_event", "rate_limit_info": {"status": limits["status"], "rateLimitType": "seven_day", "unifiedWindows": windows}})
 
 
 def say(text):
@@ -126,5 +139,8 @@ while True:
         take(message, False)
         emit({"type": "result", "subtype": "error", "is_error": True, "result": "overloaded", "total_cost_usd": 0.0})
         continue
+    tell_limits()
     read(message, False)
-    emit({"type": "result", "subtype": "success", "is_error": False, "result": "", "total_cost_usd": 0.01})
+    usage = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100}
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "", "total_cost_usd": round(0.01 * turn, 2),
+          "usage": usage, "modelUsage": {"fake-model": {}}})  # fmt: skip

@@ -77,6 +77,14 @@ enabled = true
 port = 8711
 heartbeat_minutes = {heartbeat}
 
+[modules.resource]
+enabled = true
+port = 8714
+alerts = [                     # set at the first start; after that the mind sets its own (see modules/resource)
+    {{ id = "five-hour", window = "five_hour", above = 0.8 }},
+    {{ id = "week", window = "seven_day", above = 0.8 }},
+]
+
 [modules.mail]
 enabled = false
 port = 8712

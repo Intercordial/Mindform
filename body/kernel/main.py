@@ -60,6 +60,7 @@ class Mind:
             outputs=[
                 Port("say", ["text/plain"], doc="what the mind says aloud"),
                 Port("state", ["application/json"], retain=True, doc='{"status": idle|awake|dreaming|birth, "heard", "pending"}'),
+                Port("agent", ["application/json"], doc='what the agent reports: {"event": "turn", ...} | {"event": "limits", ...}'),
             ],
         )
         self.node.on_hello, self.node.on_signal = self.on_hello, self.on_signal
@@ -296,16 +297,23 @@ class Mind:
                 self.turn["context"] = data
         elif event == "rate_limit":
             self.state.update(rate_limit=data)
+            self.node.send("agent", patchbay.jsonsig({"event": "limits", "limits": data}, time=time.time()))
         elif event == "result":
-            self.settle(data["ok"], data["error"], data["cost_usd"])
+            self.settle(data["ok"], data["error"], data)
         elif event == "exit" and self.sent and not data["expected"]:
-            self.settle(False, data["error"] or f"the agent exited with status {data['code']}", 0.0)
+            self.settle(False, data["error"] or f"the agent exited with status {data['code']}")
         self.wake.set()
 
-    def settle(self, ok, error="", cost=0.0):
+    def settle(self, ok, error="", report=None):
         """A turn has ended. If it succeeded, the messages it read are done with. If it failed, everything written
         is pending again, and `step` starts the process afresh."""
         turn, session, kind = self.turn, self.state["session"], self.special or "awake"
+        report = report or {}
+        total, before = report.get("total_cost_usd") or 0.0, (session or {}).get("cost_usd", 0.0)
+        cost = round(total - before if total >= before else total, 6)  # the agent reports the cost of the session so far
+        if session:
+            session = {**session, "cost_usd": total or before}
+            self.state.update(session=session)
         if ok:
             for tag in [tag for tag, message in self.sent.items() if message["read"]]:
                 self.inbox.ack([(path, None) for path in self.sent.pop(tag)["paths"]])
@@ -324,10 +332,13 @@ class Mind:
             "seconds": round(time.time() - turn["started"], 1),
             "context_tokens": turn["context"],
             "cost_usd": cost,
+            "tokens": report.get("tokens") or {},
             "error": error,
             "prompts": turn["prompts"],
             "said": turn["said"],
         }
+        told = {k: record[k] for k in ("kind", "ok", "seconds", "context_tokens", "cost_usd", "tokens")}
+        self.node.send("agent", patchbay.jsonsig({"event": "turn", **told, "models": report.get("models") or []}, time=time.time()))
         with open(self.runtime / "logs" / "turns.jsonl", "a") as out:
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
         log.info("%s turn: %s in %.0fs, context %d", kind, "ok" if ok else error, record["seconds"], turn["context"])
