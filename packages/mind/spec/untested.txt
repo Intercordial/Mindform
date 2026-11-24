@@ -1,2 +1,0 @@
-# Statements of the mind without a test of the mind (spec/README.md, tests/test_spec_coverage.py). This list may
-# only shrink; the agent protocol rewrite tests them again or retires them.

@@ -1,9 +1,0 @@
-# A package whose [signature] restates something its class does not have: refused at load.
-id = "badsig"
-version = "1.0.0"
-kind = "env"
-entry = "mindform_badsig:BadSigEnv"
-
-[signature]
-provides = [{ name = "env", version = 1 }]
-requires = [{ name = "identity", version = 1 }]
