@@ -182,8 +182,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 - 有请求：Agent 运行了 `pb dream`，或主人运行了 `mindform dream`；
 - session 的上下文达到 `dream.context_tokens`；
-- 距上次做梦（没做过则距出生）达到 `dream.max_awake_hours`；
-- 距上次做梦达到 `dream.min_awake_hours`，当前时间在 `dream.window` 内（按 `owner.timezone`），
+- 当前 session 开始以来已达到 `dream.max_awake_hours`；
+- 当前 session 开始以来已达到 `dream.min_awake_hours`，当前时间在 `dream.window` 内（按 `owner.timezone`），
   并且控制台没有连着。
 
 做梦是当前 session 的最后一个回合。提示词要求 Agent：写时间线的一页（记录加一段散文式的梦）、

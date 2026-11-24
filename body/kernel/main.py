@@ -425,8 +425,9 @@ class Mind:
         cfg = self.config["dream"]
         if session["context_tokens"] >= cfg["context_tokens"]:
             return "the context is nearly full"
-        since = self.state["last_dream"] or self.state.data.get("born_at") or session["started"]
-        awake = time.time() - datetime.fromisoformat(since).timestamp()
+        # awake since the session began: time spent without a session (the kernel was down, nothing arrived) is not
+        # time awake
+        awake = time.time() - datetime.fromisoformat(session["started"]).timestamp()
         if awake >= cfg["max_awake_hours"] * 3600:
             return "awake for a long time"
         alone = self.node.peer("console") is None

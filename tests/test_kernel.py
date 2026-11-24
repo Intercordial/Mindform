@@ -341,6 +341,19 @@ class Life(unittest.TestCase):
         self.assertFalse(after["injected"])
         self.assertEqual(after["prompt"].count("── time/tick"), 1)  # of the heartbeats that came meanwhile, only the latest
 
+    def test_a_long_time_without_a_session_is_not_time_awake(self):
+        runtime = self.home / ".mindform"
+        runtime.mkdir(exist_ok=True)
+        (runtime / "state.json").write_text(json.dumps({"born": True, "born_at": "2026-04-30T19:33:00+02:00", "last_dream": "2026-05-01T07:02:00+02:00", "dreams": 3}))
+        self.start()
+        self.idle_after(1)
+        self.say("SAY: 醒着")
+        self.assertIn("上次做梦 ", self.calls()[0]["prompt"])
+        self.assertRegex(self.calls()[0]["prompt"], r"上次做梦 \d+d\d+h ago")
+        self.assertEqual(self.state()["dreams"], 3)  # months since the last dream, and yet no dream is due
+        self.assertFalse(any("[做梦]" in call["prompt"] or "[诞生]" in call["prompt"] for call in self.calls()))
+        self.assertEqual(self.state()["session"]["turns"], 2)
+
     def test_dream_when_the_context_is_full(self):
         self.set("dream.context_tokens", 50)
         self.born()
