@@ -1,0 +1,369 @@
+/* The window is transparent: whatever is not drawn here shows the desktop. */
+
+:root {
+  --paper: #fffdf8;
+  --ink: #2b2723;
+  --soft: #7a726a;
+  --line: #2b2723;
+  --wash: #f1ece3;
+  --accent: #d9622b;
+  color-scheme: light dark;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #26231f;
+    --ink: #f3eee6;
+    --soft: #a89f94;
+    --line: #f3eee6;
+    --wash: #38332d;
+    --accent: #ff9a62;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--ink);
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* In a browser there is no desktop behind the page: stand the window on a backdrop (?bg=…). */
+html.browser body {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 24px;
+  background: var(--backdrop, #6f8f8a);
+}
+html.browser #win {
+  outline: 1px dashed rgb(255 255 255 / 0.35); /* where the app's window would end */
+}
+
+#win {
+  position: relative;
+  width: 300px;
+  height: 380px;
+  /* set by main.js: the point the bubble points at, from the left and from the bottom of the window */
+  --anchor-x: 150px;
+  --anchor-y: 100px;
+  --lift: 0px;
+}
+#win.asking {
+  --lift: 40px;
+}
+
+/* ------------------------------------------------------------------------------------------------- the pet */
+
+#pet {
+  position: absolute;
+  left: var(--pet-left, 0px); /* a whole number of pixels, or the picture blurs */
+  bottom: 0;
+  image-rendering: pixelated;
+  -webkit-user-drag: none;
+  touch-action: none;
+  transform-origin: 50% 100%;
+}
+#pet.dim {
+  filter: grayscale(1) opacity(0.55);
+}
+/* reactions the skin has no picture for */
+#pet[data-react='petted'] {
+  animation: wiggle 0.36s ease-in-out infinite;
+}
+#pet[data-react='talk'] {
+  animation: nod 0.3s ease-in-out infinite;
+}
+@keyframes wiggle {
+  0%, 100% { transform: rotate(-3deg) scaleY(0.97); }
+  50% { transform: rotate(3deg) scaleY(0.94); }
+}
+@keyframes nod {
+  50% { transform: scaleY(0.96); }
+}
+
+/* ---------------------------------------------------------------------------------------------- the bubble */
+
+#bubble {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: calc(var(--anchor-y) + 9px + var(--lift));
+  z-index: 1; /* over the pet: the bubble point may lie inside the pet's cell */
+  display: flex;
+  justify-content: center;
+  pointer-events: none; /* only the bubble itself takes the pointer, not the row it sits in */
+  transition: opacity 0.4s;
+}
+#bubble.fading {
+  opacity: 0;
+}
+#bubble .box {
+  position: relative;
+  min-width: 56px;
+  max-width: 100%;
+  padding: 7px 11px;
+  border: 1.5px solid var(--line);
+  border-radius: 11px;
+  background: var(--paper);
+  pointer-events: auto;
+}
+#bubble .lines {
+  /* a long speech scrolls inside the bubble; the window never grows */
+  max-height: 172px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+  scrollbar-width: thin;
+}
+#bubble .lines p {
+  margin: 0;
+}
+#bubble .lines p + p {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--soft);
+}
+#bubble .close {
+  position: absolute;
+  top: -9px;
+  right: -7px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1.5px solid var(--line);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink);
+  font: 12px/1 sans-serif;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+#bubble .box:hover .close,
+#bubble .close:focus-visible {
+  opacity: 1;
+}
+#bubble .tail {
+  position: absolute;
+  left: calc(var(--anchor-x) - 6px - 6px);
+  bottom: -5.5px;
+  width: 12px;
+  height: 12px;
+  rotate: 45deg;
+  border: solid var(--line);
+  border-width: 0 1.5px 1.5px 0;
+  background: var(--paper);
+}
+
+/* ------------------------------------------------------------------------------------------ the line to type */
+
+#ask {
+  position: absolute;
+  z-index: 1;
+  left: 8px;
+  right: 8px;
+  bottom: calc(var(--anchor-y) + 6px);
+}
+#ask input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1.5px solid var(--line);
+  border-radius: 15px;
+  outline: none;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+#ask input:focus {
+  border-color: var(--accent);
+}
+#ask .note {
+  position: absolute;
+  left: 10px;
+  bottom: 34px;
+  padding: 1px 8px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------------------- the menu and the panels */
+
+.card {
+  position: absolute;
+  z-index: 2;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+#menu {
+  min-width: 132px;
+  padding: 4px;
+}
+#menu .head {
+  padding: 3px 8px 5px;
+  border-bottom: 1px solid var(--wash);
+  margin-bottom: 3px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#menu .status {
+  color: var(--soft);
+}
+#menu button {
+  display: block;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+}
+#menu button:hover,
+#menu button:focus-visible {
+  background: var(--accent);
+  color: #fff;
+  outline: none;
+}
+
+.panel {
+  left: 6px;
+  right: 6px;
+  top: 6px;
+  max-height: calc(100% - 12px);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.panel .title {
+  font-size: 13px;
+}
+#settings label {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  align-items: center;
+  gap: 8px;
+  color: var(--soft);
+}
+#settings label.check {
+  display: flex;
+  gap: 6px;
+  color: var(--ink);
+}
+#settings input[type='text'],
+#settings input[type='password'],
+#settings select {
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--soft);
+  border-radius: 6px;
+  outline: none;
+  background: var(--paper);
+  color: var(--ink);
+  -webkit-user-select: text;
+  user-select: text;
+}
+#settings input:focus,
+#settings select:focus {
+  border-color: var(--accent);
+}
+#settings .state {
+  margin: 0;
+  min-height: 1.5em;
+  color: var(--soft);
+  font-size: 12px;
+}
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.panel button {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--soft);
+  border-radius: 6px;
+  background: var(--paper);
+}
+.panel button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+#history {
+  max-height: 248px; /* the pet stays in view under it */
+}
+#history header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#history header .title {
+  flex: 1;
+}
+#history header button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+#history ol {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  scrollbar-width: thin;
+}
+#history li {
+  padding: 5px 0;
+  border-top: 1px solid var(--wash);
+}
+#history li time {
+  display: block;
+  color: var(--soft);
+  font-size: 11px;
+}
+#history li p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+#history li.me p {
+  color: var(--soft);
+}
+#history .empty {
+  margin: 0;
+  color: var(--soft);
+}

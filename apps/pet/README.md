@@ -1,0 +1,164 @@
+# The Mindform desktop pet
+
+A small transparent window on the macOS desktop that shows a Mindform: its state, what it says, the expressions it
+makes. You can type to it and pet it. It is a *face* of the pet module; the contract between the two is
+`body/modules/pet/README.md`.
+
+The app is a Tauri 2 shell (`src-tauri/`) around a plain web page (`src/`: no framework, no build step). The page
+is the whole pet and also runs in an ordinary browser, which is how it is developed and tested.
+
+```
+src/          the pet: index.html, style.css and ES modules
+  main.js       wires everything together
+  patchbay.js   the Patchbay node: one connection, kept alive, re-made with backoff
+  skin.js       reads the `skin` signal; keeps the last skin (IndexedDB)
+  sprite.js     draws: state, expression, reaction; frames, timing, sharp pixels
+  bubble.js     the speech bubble; the record of what was said
+  gesture.js    click, petting, dragging, the menu button
+  ui.js         the line to type in, the menu, the settings, the record
+  settings.js   address, key, scale (local storage; the query string in a browser)
+  host.js       the only file that knows about Tauri; does nothing harmful in a browser
+src-tauri/    the app: one window, a menu-bar item, three small commands (src/main.rs)
+dev/          a fake pet module, a test skin, the tests, the Linux checks
+```
+
+## On the Mac
+
+Needed once: Xcode's command line tools (`xcode-select --install`), Rust 1.90 or newer (`rustup update`; install
+from <https://rustup.rs>), Node 22 or newer.
+
+```sh
+cd apps/pet
+npm install
+npm run app          # development: builds the Rust side and opens the pet (tauri dev)
+npm run build        # the app: src-tauri/target/release/bundle/macos/Mindform Pet.app
+```
+
+`npm run tauri -- <anything>` passes through to the Tauri CLI (`npm run tauri -- build --bundles dmg` for a disk
+image, `npm run tauri -- build --target universal-apple-darwin` for Intel and Apple silicon in one). The app is not
+signed with a developer identity; one you built yourself runs on your own Mac. Copy `Mindform Pet.app` to
+`/Applications` before turning on "launch at login", which records where the app is.
+
+`PET_DEVTOOLS=1 npm run app` opens the web inspector with the pet (development builds only).
+
+### The address and the key
+
+The pet module must have `PET_KEY` among its secrets and its `face_listen` published to an address the Mac can
+reach (`[modules.pet]` in the Mindform's settings; see the module's README).
+
+On first launch the settings open by themselves. Later: the menu-bar item (the small face) or a right-click on the
+pet, then 设置…. Enter the address (`ws://host:8716/`; an address pasted with `?key=…` in it is taken apart) and
+the key, and save. Both are kept in the webview's local storage (`~/Library/WebKit/org.intercordial.mindform.pet`),
+in plain form. The page never prints the key and never shows it; the web inspector's own line about a failed
+connection does show the address with the key in it, because the contract puts the key in the address.
+
+A page cannot see why a WebSocket handshake failed, so a wrong key and an unreachable server look the same. After
+three failures with an address that has never worked, the settings open and say so.
+
+`npm run app` and the built app keep separate settings (their pages have different origins).
+
+### Using it
+
+| | |
+|---|---|
+| Click the pet | a line to type in; Enter sends it, Escape puts it away |
+| Press on the head and rub | petting; one `touch` goes out when you stop |
+| Press elsewhere on the pet and move | moves the pet; the place is remembered |
+| Right-click the pet, or the menu-bar item | settings, what was said recently, reconnect, quit |
+| Pointer on the bubble | it stays; × closes it; long speech scrolls |
+
+## In a browser, against the fake module
+
+```sh
+npm install
+npm run dev
+# open the address it prints: http://127.0.0.1:8715/?url=ws://127.0.0.1:8716/&key=dev
+```
+
+Type commands at the terminal (or `curl -d 'say 你好' http://127.0.0.1:8715/control`): `state awake`,
+`say TEXT`, `long`, `express happy`, `skin dev/skin-alt`, `drop`, `down`, `up`, `freeze`, `thaw`, `log`; `help`
+lists them. `npm run dev -- --skin ../../body/modules/pet/skin` shows the real art.
+In the address: `&bg=%23223344` sets the backdrop, `&scale=3` the size, `&log` sends the page's warnings to the
+terminal. The dashed outline is where the app's window would end.
+
+## Checks
+
+| Command | What it does |
+|---|---|
+| `npm test` | The page in headless Chrome against the fake module: 20 tests of everything the pet does, and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
+| `npm run test:webkit` | The same in WebKit, the engine of the app's webview, in Playwright's container. |
+| `npm run test:real` | The page against the real module `body/modules/pet/node.py` with the real skin (needs `uv`). |
+| `npm run check` | `cargo check` in a container, for Linux and for `aarch64-apple-darwin`: the second type-checks the macOS-only code without a Mac. It also validates `tauri.conf.json` and the capability file. |
+| `npm run smoke` | Builds the app for Linux, runs it without a screen against the fake module, moves the pointer over it and clicks it, and prints what the page reported. |
+
+The last three need Docker (or `uv`) and are for the Linux machine; `npm test` runs anywhere with Chrome
+(`PET_BROWSER=chromium` after `npx playwright-core install chromium` otherwise).
+`npm run skin` and `npm run icons` regenerate the test skins and the placeholder icons
+(`npm run tauri -- icon art.png` makes the bundle icons from real art; `src-tauri/icons/tray.png` is the menu-bar
+icon, black on transparent).
+
+## How it works
+
+- **One window**, sized from the skin: `cell × scale` at the bottom, 260 px of room above for the bubble, the line
+  to type in, the menu and the panels, at least 300 px wide. The window keeps this size; nothing is resized when
+  the bubble appears, so the pet never jumps.
+- **Clicks go through the empty part.** A transparent window still takes clicks on its transparent pixels. The
+  page asks the Rust side where the cursor is (25 times a second while it is near, 7 times otherwise) and, while
+  the cursor is over a part of the window where nothing is drawn (including the transparent pixels of the pet's own
+  cell), tells the window to ignore the cursor. With a panel open the whole window is solid. Can be turned off in
+  the settings.
+- **Dragging** asks the system to move the window (`startDragging`). If pointer movement keeps arriving, the
+  system did not take the drag, and the page moves the window itself.
+- **The connection** is re-made for ever, after 1 s, 2 s, 4 s … up to 30 s. A connection that died silently
+  (sleep, a network that went away) is noticed: after 15 s of silence the page subscribes to an output the module
+  does not have, which the module must answer with `ended`; no answer in 10 s and the connection is dropped. After
+  sleep, or when the network returns, it checks at once.
+- **The skin** is kept by its hash, so the pet appears at once on launch and stays while offline. Before any skin
+  has arrived a grey placeholder is drawn. A skin that cannot be read changes nothing.
+- **What the Mindform says is text**, never markup: it only becomes text nodes. The app's Content-Security-Policy
+  (in `tauri.conf.json`; the dev server sends the same one) allows scripts from the app only.
+- While the Mindform is offline (no connection, or the module says so), what you type stays in the line with a
+  note, and petting still plays but sends nothing: the module would drop both.
+
+## Not tried on a real Mac
+
+Everything above was checked on Linux: the page in Chrome and WebKit, the Rust side compiled for both systems and
+run on Linux. What only a Mac can show, most likely to need attention first:
+
+1. **Transparency.** `transparent: true` with `macOSPrivateApi: true` should give a clear window with no shadow.
+   If the window comes up white or grey, that is where to look.
+2. **Dragging.** Whether `startDragging`, asked for after the pointer has already moved, takes the drag. If not,
+   the fallback moves the window from the page, which works but may lag behind the pointer a little.
+3. **Click-through.** The cursor arithmetic follows how tao reports positions on macOS today (see `cursor` in
+   `src/main.rs`); with two displays of different scale it is worth a look. If clicks land wrong, turn off
+   空白处让鼠标点穿 in the settings (the menu-bar item always reaches them).
+4. **Typing.** The window takes the keyboard when the line opens (`setFocus`). The app is an accessory (no Dock
+   icon), and whether its window becomes key at once, and Chinese input methods compose properly in it, is untested;
+   the Enter that confirms a composition is ignored in both of the ways browsers report it.
+5. **Clicking the pet takes focus** from the app you were in, as any window does. See below.
+6. **`ws://` to a host name.** `Info.plist` lifts App Transport Security so that a plain `ws://` address works for
+   a name and not only for an IP address. Untested; `wss://` or an IP address avoids the question.
+7. **Launch at login** (the autostart plugin, a LaunchAgent): compiled and wired, never run.
+8. **Full-screen apps.** The pet is on every Space but will probably not show over a full-screen app.
+9. **The top of the screen.** The window is taller than the pet; dragged to the very top, the bubble is off-screen.
+10. The menu-bar icon (a template image) and the tooltip on the pet: cosmetic.
+
+## What a better version would need
+
+- A non-activating panel (`NSPanel`) instead of a window, so that petting does not take focus from the app in
+  front, and the pet can float over full-screen apps. That is native code, or the `tauri-nspanel` plugin.
+- A global mouse monitor on the Rust side instead of asking for the cursor on a timer.
+- The bubble in a window of its own, so the pet's window can be exactly the pet and sit anywhere on the screen.
+- The key in the Keychain.
+
+## Documentation relied on
+
+- The configuration schema, <https://schema.tauri.app/config/2>: window options, `macOSPrivateApi` (it says: a
+  no-op from Tauri 2.12.1, the APIs are always on; set here anyway together with the `macos-private-api` feature),
+  `security.csp`, `bundle`, the `Info.plist` next to the configuration being merged in.
+- <https://v2.tauri.app/learn/system-tray/>, <https://v2.tauri.app/learn/window-customization/> (the permission
+  for `startDragging`), <https://v2.tauri.app/plugin/autostart/>, <https://v2.tauri.app/security/csp/>,
+  <https://v2.tauri.app/start/prerequisites/>.
+- The sources that `cargo` fetched: `tauri 2.12.7` (`scripts/bundle.global.js` for the names under
+  `window.__TAURI__`), `tao 0.37.3` (macOS: how `cursor_position`, `outer_position` and `drag_window` behave),
+  `tauri-plugin-autostart 2.7.0` (its commands and permissions). Versions are pinned by `src-tauri/Cargo.lock`.

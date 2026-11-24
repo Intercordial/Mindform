@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mindform Pet</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <!-- The window: the pet at the bottom, room above it for what it says and for the panels. -->
+    <div id="win">
+      <div id="bubble" hidden>
+        <div class="box">
+          <div class="lines"></div>
+          <button class="close" type="button" title="关闭" aria-label="关闭">×</button>
+        </div>
+        <i class="tail"></i>
+      </div>
+
+      <div id="ask" hidden>
+        <input type="text" maxlength="4000" placeholder="对它说点什么，回车发送" aria-label="对它说"
+               autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" />
+        <span class="note" hidden></span>
+      </div>
+
+      <canvas id="pet"></canvas>
+
+      <div id="menu" class="card" role="menu" hidden>
+        <div class="head"><b class="name"></b> <span class="status"></span></div>
+        <button type="button" role="menuitem" data-do="settings">设置…</button>
+        <button type="button" role="menuitem" data-do="history">最近说的话</button>
+        <button type="button" role="menuitem" data-do="reconnect">重新连接</button>
+        <button type="button" role="menuitem" data-do="quit">退出</button>
+      </div>
+
+      <form id="settings" class="card panel" hidden autocomplete="off">
+        <b class="title">设置</b>
+        <label>地址
+          <input name="url" type="text" placeholder="ws://127.0.0.1:8716/" autocapitalize="off" autocorrect="off" spellcheck="false" />
+        </label>
+        <label>密钥
+          <input name="key" type="password" placeholder="PET_KEY" autocomplete="off" />
+        </label>
+        <label>大小
+          <select name="scale">
+            <option value="0">跟随皮肤</option>
+            <option value="1">1×</option><option value="2">2×</option><option value="3">3×</option>
+            <option value="4">4×</option><option value="5">5×</option><option value="6">6×</option>
+            <option value="8">8×</option>
+          </select>
+        </label>
+        <label class="check app-only"><input name="clickThrough" type="checkbox" /> 空白处让鼠标点穿</label>
+        <label class="check app-only"><input name="autostart" type="checkbox" /> 登录时启动</label>
+        <p class="state"></p>
+        <div class="buttons">
+          <button type="button" data-do="cancel">取消</button>
+          <button type="submit" class="primary">保存</button>
+        </div>
+      </form>
+
+      <section id="history" class="card panel" hidden>
+        <header>
+          <b class="title">最近说的话</b>
+          <button type="button" data-do="clear">清空</button>
+          <button type="button" data-do="close" title="关闭" aria-label="关闭">×</button>
+        </header>
+        <ol></ol>
+        <p class="empty" hidden>还没有说过话。</p>
+      </section>
+    </div>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

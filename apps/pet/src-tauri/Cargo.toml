@@ -1,0 +1,22 @@
+[package]
+name = "mindform-pet"
+version = "0.1.0"
+description = "The Mindform desktop pet"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+# tray-icon: the menu-bar item. image-png: its icon is a PNG in the binary.
+# macos-private-api: goes with `app.macOSPrivateApi` in tauri.conf.json (the transparent window).
+tauri = { version = "2.12.7", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-autostart = "2.7.0"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"
