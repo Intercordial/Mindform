@@ -1,0 +1,9 @@
+#!/bin/sh
+# host COMMAND...   run a command on the host, as root. Without a command: a root shell on the host.
+# Works only when the owner started the container with `mindform start --host`.
+if [ "$MINDFORM_HOST" != 1 ]; then
+    echo "host: the owner has not given this Mindform access to the host" >&2
+    exit 1
+fi
+[ $# -gt 0 ] || set -- bash -l
+exec sudo nsenter -t 1 -m -u -i -n -p -- "$@"

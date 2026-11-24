@@ -10,7 +10,7 @@
 | 启动器 | `system/launcher.py` | 容器的入口进程。持有单例锁，检查并启动内核，在内核无法启动时回滚。只用 Python 标准库。 |
 | 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
 | 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。 |
-| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:0.1.0`：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。 |
+| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:0.1.0`：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。入口是 `system/entry.sh`。 |
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
 
@@ -64,10 +64,25 @@
                           └── 模块 zulip
 ```
 
-- 容器名是 `mindform-<名字>`，以调用者的 uid 运行，重启策略 `unless-stopped`。
+- 容器名是 `mindform-<名字>`，重启策略 `unless-stopped`。入口 `entry.sh` 以 root 启动，为调用者的 uid/gid 准备好用户，
+  按授权写入 sudo 规则，然后降为该用户运行启动器。启动器、内核、模块和 Agent 都以该用户运行。
+- `mindform stop` 只停止容器，不删除它；下次 `start` 原样启动同一个容器，容器内的改动（安装的软件等）保留。
+  授权有变化或给出 `--recreate` 时才新建容器，此时容器内的改动丢失。重新构建镜像后需要 `--recreate` 才会用上新镜像。
 - 内核是常驻进程，是 Mindform 的 Patchbay 节点，监听 `patchbay.listen`。
 - 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它。
 - 内核退出状态 0 表示停止，75 表示请求重启，其他表示崩溃。
+
+## 授权
+
+授权是容器的属性，由主人在 `mindform start` / `restart` 时给出，记在容器的标签上；它不在本体里，Mindform 不能自己授予。
+不带授权参数时沿用现有容器的授权；没有容器时都不授予。
+
+| 参数 | 授予 | 实现 |
+|---|---|---|
+| `--root` / `--no-root` | 容器内的 root | 环境变量 `MINDFORM_ROOT=1`；入口为运行用户写入免密码的 sudo 规则。 |
+| `--host` / `--no-host` | 宿主机的 root（包含 `--root`） | `MINDFORM_HOST=1`，容器以 `--privileged --pid=host` 运行；`host COMMAND` 用 `nsenter` 进入宿主机的命名空间，以 root 执行命令。 |
+
+授权变化时，boot 工具在 `notices/` 留一句话。
 
 ## 单例
 
@@ -239,7 +254,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
 | `mindform build` | 构建镜像。 |
-| `mindform start` / `stop` / `restart` | 启停容器。 |
+| `mindform start` / `stop` / `restart` | 启停容器。`start` 和 `restart` 接受 `--root`/`--no-root`、`--host`/`--no-host`、`--recreate`（见“授权”）。 |
 | `mindform status` | 容器、锁、session、梦、模块、待处理信号。 |
 | `mindform chat` | 在容器里运行控制台。 |
 | `mindform say TEXT` | 说一句话，打印回答，直到 Mindform 再次空闲。 |
@@ -264,6 +279,8 @@ boot 工具不提供直接运行 Agent 底座的命令。
 
 - Patchbay 连接没有认证。节点只在容器内的 `127.0.0.1` 上监听；`patchbay.publish` 会把 Mindform 的节点暴露给宿主机上的任何进程。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
+- 授予 `--host` 后，Agent 在宿主机上没有任何限制。信号的来源不经验证（邮件、Zulip 对所有人开放），
+  因此能让 Agent 读到一段文字的人，都可能促使它在宿主机上以 root 行动；唯一的屏障是 Agent 自己的判断。
 - 谁是主人只作为环境事实告诉 Agent（`owner.name`、`owner.addresses`）；一条消息是否来自主人由 Agent 判断，没有机制保证。
   `mindform.toml` 在本体内，Agent 可以修改其中任何一项，包括 `[owner]` 和邮件的收发名单。
 - 邮件的发件人取自 `From` 头，模块不验证；自动邮件（退信、订阅、自动回复）与其他来信一样唤醒一个回合。

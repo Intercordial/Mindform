@@ -8,6 +8,9 @@ Mindform, and it does not expose the agent underneath.
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
     mindform build                                           build the container image
     mindform start | stop | restart                          run the Mindform in its container
+        --root / --no-root                                   give or take root inside the container (sudo)
+        --host / --no-host                                   give or take root on the host (`host COMMAND`)
+        --recreate                                           make a new container (what was changed inside is lost)
     mindform status                                          what it is doing
     mindform chat                                            talk with it
     mindform say TEXT                                        say one thing and print the answer
@@ -200,10 +203,16 @@ class Body:
             fcntl.flock(handle, fcntl.LOCK_UN)
         return False
 
+    def grants(self):
+        """What the owner granted to the container that exists: {"root": bool, "host": bool}."""
+        result = run("docker", "inspect", "-f", "{{json .Config.Labels}}", self.container, check=False, capture=True)
+        labels = json.loads(result.stdout) if result.returncode == 0 else {}
+        return {name: (labels or {}).get(f"mindform.{name}") == "1" for name in ("root", "host")}
+
     def exec(self, *argv, tty=False, check=True, capture=False):
         if self.container_state() != "running":
             die(f"{self.name} is not running; `mindform start` first")
-        flags = (["-it"] if sys.stdin.isatty() else ["-i"]) if tty else []
+        flags = ["--user", f"{os.getuid()}:{os.getgid()}", *((["-it"] if sys.stdin.isatty() else ["-i"]) if tty else [])]
         return run("docker", "exec", *flags, self.container, *argv, check=check, capture=capture)
 
 
@@ -375,6 +384,8 @@ def image_exists():
 
 
 def cmd_start(args):
+    """Start the container. One that exists is started again as it is, with whatever was changed inside it,
+    unless a grant changes or --recreate asks for a new one."""
     body = find_body(args)
     state = body.container_state()
     if state == "running":
@@ -385,28 +396,49 @@ def cmd_start(args):
         die("no OAuth token for the agent substrate; run `mindform auth` first")
     if not image_exists():
         cmd_build(args)
+    before = body.grants() if state != "absent" else {"root": False, "host": False}
+    grants = {name: before[name] if getattr(args, name, None) is None else getattr(args, name) for name in before}
+    grants["root"] = grants["root"] or grants["host"]  # root on the host includes root in the container
+    if state != "absent" and grants == before and not getattr(args, "recreate", False):
+        run("docker", "start", body.container, capture=True)
+        return print(f"{body.name} is starting in its container as it was.")
     if state != "absent":
         run("docker", "rm", "-f", body.container, capture=True)
     config = body.config
     for folder in ("home", "claude", "logs"):
         (body.runtime / folder).mkdir(parents=True, exist_ok=True)
     argv = ["docker", "run", "-d", "--name", body.container, "--hostname", body.name, "--init"]
-    argv += ["--restart", "unless-stopped", "--user", f"{os.getuid()}:{os.getgid()}"]
+    argv += ["--restart", "unless-stopped", "-e", f"MINDFORM_UID={os.getuid()}", "-e", f"MINDFORM_GID={os.getgid()}"]
     argv += ["-v", f"{body.home}:/mind", "-e", "HOME=/mind/.mindform/home"]
     argv += ["-e", f"TZ={config.get('owner', {}).get('timezone', 'UTC')}", "--label", f"mindform.home={body.home}"]
+    for name, flags in (("root", []), ("host", ["--privileged", "--pid=host"])):
+        if grants[name]:
+            argv += ["-e", f"MINDFORM_{name.upper()}=1", "--label", f"mindform.{name}=1", *flags]
     publish = config.get("patchbay", {}).get("publish")
     if publish:
         argv += ["-p", f"{publish}:{config['patchbay']['listen'].rpartition(':')[2]}"]
     run(*argv, IMAGE, capture=True)
-    print(f"{body.name} is starting. `mindform status` shows what it is doing; `mindform chat` talks with it.")
+    if grants != before:
+        told = {
+            "root": "root inside your container: `sudo` works without a password. What you install or change in the "
+            "container stays until the container is made anew",
+            "host": "root on the host: `host COMMAND` runs a command on the host as root",
+        }
+        given = [told[name] for name in told if grants[name] and not before[name]]
+        taken = [name for name in told if before[name] and not grants[name]]
+        if given:
+            body.notice("The owner gave you " + "; and ".join(given) + ".")
+        if taken:
+            body.notice("The owner took back: " + ", ".join(f"root on the host" if name == "host" else "root inside the container" for name in taken) + ".")
+    print(f"{body.name} is starting in a new container" + (f" with {', '.join(n for n in grants if grants[n])}" if any(grants.values()) else "") + ".")
 
 
 def cmd_stop(args):
+    """Stop the container. It stays, with whatever was changed inside it, for the next start."""
     body = find_body(args)
-    if body.container_state() == "absent":
+    if body.container_state() in ("absent", "exited", "created"):
         return print(f"{body.name} is not running.")
     run("docker", "stop", "-t", "30", body.container, capture=True)
-    run("docker", "rm", body.container, capture=True)
     print(f"{body.name} has stopped.")
 
 
@@ -419,7 +451,8 @@ def cmd_status(args):
     body = find_body(args)
     container = body.container_state()
     print(f"{body.name}  ({body.home})")
-    print(f"  container  {container}")
+    grants = [name for name, given in body.grants().items() if given] if container != "absent" else []
+    print(f"  container  {container}" + (f" (the owner granted: {', '.join(grants)})" if grants else ""))
     print(f"  lock       {'held' if body.locked() else 'free'}")
     state_path = body.runtime / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -547,8 +580,13 @@ def main():
     config.add_argument("action", choices=["get", "set"])
     config.add_argument("key", nargs="?")
     config.add_argument("value", nargs="?")
-    for name in ("build", "start", "stop", "restart", "status", "chat", "dream", "doctor"):
+    for name in ("build", "stop", "status", "chat", "dream", "doctor"):
         sub.add_parser(name)
+    for name in ("start", "restart"):
+        start = sub.add_parser(name)
+        start.add_argument("--root", action=argparse.BooleanOptionalAction, help="root inside the container (sudo)")
+        start.add_argument("--host", action=argparse.BooleanOptionalAction, help="root on the host (`host COMMAND`)")
+        start.add_argument("--recreate", action="store_true", help="make a new container")
     say = sub.add_parser("say")
     say.add_argument("text", nargs="+")
     say.add_argument("--timeout", type=float, default=1800)
