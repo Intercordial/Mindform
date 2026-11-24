@@ -142,9 +142,11 @@ class Time(ModuleCase):
 
 
 class FakeZulip(BaseHTTPRequestHandler):
-    """Enough of the Zulip API: register, events (long-poll) and messages."""
+    """Enough of the Zulip API: users/me, register, events (long-poll), messages, flags and presence.
 
-    events, sent, registered, forget_queue = [], [], 0, False
+    Like a server that hides addresses, it shows the account bot@example.org as user7@zulip.example."""
+
+    events, sent, registered, forget_queue, read, presence = [], [], 0, False, [], []
 
     def log_message(self, *args):
         pass
@@ -172,6 +174,12 @@ class FakeZulip(BaseHTTPRequestHandler):
         if self.path.endswith("/register"):
             cls.registered += 1
             return self.reply({"result": "success", "queue_id": f"q{cls.registered}", "last_event_id": -1})
+        if self.path.endswith("/messages/flags"):
+            cls.read.append((params["op"], params["flag"], json.loads(params["messages"])))
+            return self.reply({"result": "success", "messages": json.loads(params["messages"])})
+        if self.path.endswith("/users/me/presence"):
+            cls.presence.append(params)
+            return self.reply({"result": "success"})
         if self.path.endswith("/messages"):
             if params.get("to") == "nowhere":
                 return self.reply({"result": "error", "msg": "Channel 'nowhere' does not exist"}, 400)
@@ -180,6 +188,8 @@ class FakeZulip(BaseHTTPRequestHandler):
 
     def do_GET(self):
         cls, params = type(self), self.params()
+        if "/users/me" in self.path:
+            return self.reply({"result": "success", "user_id": 7, "email": "user7@zulip.example", "delivery_email": "bot@example.org"})
         if cls.forget_queue:
             cls.forget_queue = False
             return self.reply({"result": "error", "code": "BAD_EVENT_QUEUE_ID", "msg": "Bad event queue ID"}, 400)
@@ -192,13 +202,14 @@ class FakeZulip(BaseHTTPRequestHandler):
         self.reply({"result": "success", "events": []})
 
 
-def message(event_id, sender, content, kind="private", flags=(), channel="general", topic="hello"):
-    recipient = [{"email": sender}, {"email": "bot@example.org"}] if kind == "private" else channel
+def message(event_id, sender, content, kind="private", flags=(), channel="general", topic="hello", sender_id=3):
+    recipient = [{"email": sender}, {"email": "user7@zulip.example"}] if kind == "private" else channel
     return {
         "type": "message",
         "id": event_id,
         "flags": list(flags),
-        "message": {"id": 1000 + event_id, "type": kind, "sender_email": sender, "sender_full_name": sender.split("@")[0], "display_recipient": recipient, "subject": topic, "content": content},
+        "message": {"id": 1000 + event_id, "type": kind, "sender_email": sender, "sender_id": sender_id, "sender_full_name": sender.split("@")[0],
+                    "display_recipient": recipient, "subject": topic, "content": content},
     }  # fmt: skip
 
 
@@ -208,6 +219,7 @@ class Zulip(ModuleCase):
 
     async def asyncSetUp(self):
         FakeZulip.events, FakeZulip.sent, FakeZulip.registered, FakeZulip.forget_queue = [], [], 0, False
+        FakeZulip.read, FakeZulip.presence = [], []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeZulip)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.config = {"site": f"http://127.0.0.1:{self.server.server_port}/", "email": "bot@example.org"}
@@ -221,15 +233,26 @@ class Zulip(ModuleCase):
     async def test_receives_direct_messages_and_mentions_only(self):
         FakeZulip.events += [
             message(0, "ann@example.org", "你好"),
-            message(1, "bot@example.org", "my own message"),
+            message(1, "user7@zulip.example", "my own message, under the address the server shows", sender_id=7),
             message(2, "bob@example.org", "channel chatter", kind="stream"),
             message(3, "bob@example.org", "@**bot** 看这里", kind="stream", flags=["mentioned"]),
         ]
         await self.until(lambda: len(self.of("message")) == 2)
         direct, mention = self.of("message")
-        self.assertEqual((direct["sender"], direct["kind"], direct["content"]), ("ann@example.org", "direct", "你好"))
-        self.assertEqual(direct["to"], ["ann@example.org", "bot@example.org"])
+        self.assertEqual((direct["sender"], direct["sender_id"], direct["kind"], direct["content"]), ("ann@example.org", 3, "direct", "你好"))
+        self.assertEqual(direct["to"], ["ann@example.org", "user7@zulip.example"])
         self.assertEqual((mention["kind"], mention["channel"], mention["topic"], mention["mentioned"]), ("channel", "general", "hello", True))
+
+    async def test_delivered_messages_are_marked_read_and_the_account_is_present(self):
+        await self.until(lambda: FakeZulip.presence)
+        self.assertEqual(FakeZulip.presence[0]["status"], "active")
+        FakeZulip.events += [
+            message(0, "ann@example.org", "你好"),
+            message(1, "bob@example.org", "channel chatter, not delivered", kind="stream"),
+            message(2, "ann@example.org", "还有一句"),
+        ]
+        await self.until(lambda: sorted(i for _, _, ids in FakeZulip.read for i in ids) == [1000, 1002])
+        self.assertTrue(all((op, flag) == ("add", "read") for op, flag, _ in FakeZulip.read))
 
     async def test_registers_again_when_the_queue_is_forgotten(self):
         await self.until(lambda: FakeZulip.registered == 1)
@@ -240,12 +263,16 @@ class Zulip(ModuleCase):
 
     async def test_sends_and_reports_errors(self):
         self.peer.send("send", jsonsig({"to": "ann@example.org", "content": "私信"}))
+        self.peer.send("send", jsonsig({"to": [3, 4], "content": "按用户 ID"}))
+        self.peer.send("send", jsonsig({"to": 3, "content": "一个用户 ID"}))
         self.peer.send("send", jsonsig({"channel": "general", "topic": "t", "content": "频道"}))
         self.peer.send("send", jsonsig({"channel": "nowhere", "topic": "t", "content": "x"}))
         self.peer.send("send", jsonsig({"to": "ann@example.org"}))
-        await self.until(lambda: len(FakeZulip.sent) == 2 and len(self.of("error")) == 2)
+        await self.until(lambda: len(FakeZulip.sent) == 4 and len(self.of("error")) == 2)
         by_type = {sent["type"]: sent for sent in FakeZulip.sent}
-        self.assertEqual(by_type["private"], {"type": "private", "to": '["ann@example.org"]', "content": "私信"})
+        self.assertIn({"type": "private", "to": '["ann@example.org"]', "content": "私信"}, FakeZulip.sent)
+        self.assertIn({"type": "private", "to": "[3, 4]", "content": "按用户 ID"}, FakeZulip.sent)
+        self.assertIn({"type": "private", "to": "[3]", "content": "一个用户 ID"}, FakeZulip.sent)
         self.assertEqual(by_type["stream"], {"type": "stream", "to": "general", "topic": "t", "content": "频道"})
         errors = sorted(error["error"] for error in self.of("error"))
         self.assertIn("does not exist", errors[0])

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """The Zulip module: a Patchbay node for one Zulip account, over the Zulip REST API.
 
-    out message   application/json   a message that arrived: {"sender", "sender_name", "kind": direct|channel,
-                                     "channel", "topic", "to", "content", "id", "mentioned"}
-    in  send      application/json   {"to": "a@b" | [...], "content"}  or  {"channel", "topic", "content"}
+    out message   application/json   a message that arrived: {"sender", "sender_id", "sender_name",
+                                     "kind": direct|channel, "channel", "topic", "to", "content", "id", "mentioned"}
+    in  send      application/json   {"to": address or user ID, or a list, "content"}  or  {"channel", "topic", "content"}
     out error     application/json   a message that could not be sent: {"error", "request"}
 
 `deliver` chooses what arrives: "direct" (direct messages), "direct+mentions" (the default) or "all" (also every
 message of the channels the account is subscribed to). The API key comes from the environment variable
 ZULIP_API_KEY.
+
+While it runs, the node reports the account as present, and it marks each message it hands over as read: the
+server then does not also send the message by email as one that was missed.
 """
 
 import argparse
@@ -38,6 +41,7 @@ class Zulip:
         self.deliver_what = config.get("deliver", "direct+mentions")
         self.pending = deque(maxlen=1000)
         self.user_id = None
+        self.delivered = []  # IDs of messages handed over and not yet marked as read
         self.node = Node(
             config.get("id", "zulip"),
             inputs=[
@@ -82,6 +86,7 @@ class Zulip:
         recipients = message.get("display_recipient")
         return {
             "sender": message.get("sender_email", ""),
+            "sender_id": message.get("sender_id"),
             "sender_name": message.get("sender_full_name", ""),
             "kind": "direct" if direct else "channel",
             "channel": "" if direct else recipients,
@@ -129,11 +134,34 @@ class Zulip:
                 await asyncio.sleep(10)
 
     async def deliver(self):
-        """Hand over what arrived as soon as somebody subscribes to `message`."""
+        """Hand over what arrived as soon as somebody subscribes to `message`, and mark it as read."""
         while True:
             while self.pending and self.node.send("message", jsonsig(self.pending[0], time=time.time())):
-                self.pending.popleft()
+                self.delivered.append(self.pending.popleft()["id"])
+            if self.delivered and self.config.get("mark_read", True):
+                ids, self.delivered = self.delivered, []
+                try:
+                    params = {"messages": json.dumps(ids), "op": "add", "flag": "read"}
+                    reply = await asyncio.to_thread(self.call, "POST", "messages/flags", params)
+                    if reply.get("result") != "success":
+                        log.warning("marking as read failed: %s", reply.get("msg"))
+                except Exception as exc:
+                    log.warning("marking as read failed: %s", exc)
             await asyncio.sleep(0.5)
+
+    async def present(self):
+        """Report the account as present every minute; the server takes it for absent after 140 seconds."""
+        params = {"status": "active", "ping_only": "true", "new_user_input": "false"}
+        while True:
+            delay = 60
+            try:
+                reply = await asyncio.to_thread(self.call, "POST", "users/me/presence", params)
+                if reply.get("result") != "success":  # a bot has no presence, and is sent no email either
+                    log.info("presence is not reported: %s", reply.get("msg"))
+                    delay = 600
+            except Exception as exc:
+                log.warning("reporting presence failed: %s", exc)
+            await asyncio.sleep(delay)
 
     async def send(self, request):
         try:
@@ -143,7 +171,7 @@ class Zulip:
                 params = {"type": "stream", "to": request["channel"], "topic": request.get("topic", "")}
             else:
                 to = request.get("to")
-                params = {"type": "private", "to": json.dumps([to] if isinstance(to, str) else list(to or []))}
+                params = {"type": "private", "to": json.dumps([to] if isinstance(to, (str, int)) else list(to or []))}
             reply = await asyncio.to_thread(self.call, "POST", "messages", {**params, "content": request["content"]})
             if reply.get("result") != "success":
                 raise RuntimeError(reply.get("msg", "send failed"))
@@ -153,7 +181,7 @@ class Zulip:
 
     async def run(self):
         await self.node.listen("127.0.0.1", self.port)
-        await asyncio.gather(self.listen(), self.deliver())
+        await asyncio.gather(self.listen(), self.deliver(), self.present())
 
 
 if __name__ == "__main__":

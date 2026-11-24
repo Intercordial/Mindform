@@ -4,11 +4,15 @@ The Zulip module. A Patchbay node for one Zulip account (a bot or a user), over 
 
 | Port | Direction | Type | Content |
 |---|---|---|---|
-| `message` | output | `application/json` | A message that arrived: `{"sender", "sender_name", "kind", "channel", "topic", "to", "content", "id", "mentioned"}`. `kind` is `direct` or `channel`. |
-| `send` | input | `application/json` | `{"to": "a@b", "content"}` for a direct message (`to` may be a list), or `{"channel", "topic", "content"}`. |
+| `message` | output | `application/json` | A message that arrived: `{"sender", "sender_id", "sender_name", "kind", "channel", "topic", "to", "content", "id", "mentioned"}`. `kind` is `direct` or `channel`. `sender` and `to` are addresses as the server shows them, which may be `userN@<host>` instead of real addresses; `sender_id` is the user ID. |
+| `send` | input | `application/json` | `{"to", "content"}` for a direct message: `to` is an address as the server shows it or a user ID, or a list of them. `{"channel", "topic", "content"}` for a channel. |
 | `error` | output | `application/json` | A message that could not be sent: `{"error", "request"}`. |
 
-Settings (`[modules.zulip]`): `port`, `site`, `email`, `deliver`, `secrets = ["ZULIP_API_KEY"]`.
+Settings (`[modules.zulip]`): `port`, `site`, `email`, `deliver`, `mark_read`, `secrets = ["ZULIP_API_KEY"]`.
 
 `deliver` is `direct`, `direct+mentions` (default) or `all` (every message of the subscribed channels).
-The account's own messages are never delivered.
+The account's own messages are never delivered; they are recognised by the user ID of the account.
+
+While the node runs it reports the account as present once a minute, and it marks each delivered message as read
+(`mark_read`, default `true`). The server therefore does not send a delivered message again by email as a missed
+one. Messages that arrive while the node is not running are not delivered later.
