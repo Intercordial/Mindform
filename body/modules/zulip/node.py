@@ -37,6 +37,7 @@ class Zulip:
         self.auth = f"Basic {token}"
         self.deliver_what = config.get("deliver", "direct+mentions")
         self.pending = deque(maxlen=1000)
+        self.user_id = None
         self.node = Node(
             config.get("id", "zulip"),
             inputs=[
@@ -72,8 +73,8 @@ class Zulip:
 
     def payload(self, event):
         message, flags = event["message"], event.get("flags", [])
-        if message.get("sender_email") == self.email:
-            return None
+        if message.get("sender_id") == self.user_id or message.get("sender_email") == self.email:
+            return None  # my own message; the server may show my address as userN@..., so compare the ID
         direct = message.get("type") in ("private", "direct")
         mentioned = "mentioned" in flags or "wildcard_mentioned" in flags
         if not direct and self.deliver_what != "all" and not (mentioned and "mentions" in self.deliver_what):
@@ -97,6 +98,11 @@ class Zulip:
         while True:
             try:
                 if queue is None:
+                    if self.user_id is None:
+                        me = await asyncio.to_thread(self.call, "GET", "users/me", {})
+                        if me.get("result") != "success":
+                            raise RuntimeError(me.get("msg", "users/me failed"))
+                        self.user_id = me["user_id"]
                     reply = await asyncio.to_thread(
                         self.call, "POST", "register", {"event_types": '["message"]', "apply_markdown": "false"}
                     )
