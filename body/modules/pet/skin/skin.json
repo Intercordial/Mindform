@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "name": "Aki",
+  "cell": [56, 56],
+  "scale": 4,
+  "touch": [14, 8, 28, 25],
+  "bubble": [28, 7],
+  "states": {
+    "idle":     {"file": "idle.png", "frames": 9, "durations": [520, 280, 520, 280, 520, 280, 120, 400, 280]},
+    "awake":    {"file": "awake.png", "frames": 6, "durations": [160, 100, 110, 160, 130, 130]},
+    "dreaming": {"file": "dreaming.png", "frames": 4, "fps": 2},
+    "birth":    {"file": "birth.png", "frames": 9, "durations": [130, 130, 140, 140, 140, 240, 200, 700, 900], "loop": false},
+    "offline":  {"file": "offline.png", "frames": 4, "durations": [700, 500, 500, 900]}
+  },
+  "expressions": {
+    "happy":     {"file": "happy.png", "frames": 4, "fps": 7, "seconds": 3, "doc": "开心、事情顺利的时候"},
+    "shy":       {"file": "shy.png", "frames": 4, "fps": 4, "seconds": 4, "doc": "害羞、被夸奖、不好意思的时候"},
+    "sad":       {"file": "sad.png", "frames": 4, "fps": 3, "seconds": 4, "doc": "难过、失落、事情没做好的时候"},
+    "angry":     {"file": "angry.png", "frames": 4, "fps": 8, "seconds": 3, "doc": "生气、不满、被惹恼的时候"},
+    "surprised": {"file": "surprised.png", "frames": 5, "durations": [70, 100, 120, 600, 600], "seconds": 3, "doc": "惊讶、没想到的时候"},
+    "thinking":  {"file": "thinking.png", "frames": 4, "durations": [350, 350, 600, 600], "seconds": 5, "doc": "思考、琢磨、还没想明白的时候"},
+    "love":      {"file": "love.png", "frames": 6, "fps": 6, "seconds": 4, "doc": "喜欢、被打动、想表达爱意的时候"},
+    "sleepy":    {"file": "sleepy.png", "frames": 6, "durations": [500, 250, 700, 250, 450, 600], "seconds": 5, "doc": "困了、累了、想休息的时候"},
+    "proud":     {"file": "proud.png", "frames": 4, "fps": 5, "seconds": 4, "doc": "得意、自豪、做成了一件事的时候"},
+    "wave":      {"file": "wave.png", "frames": 4, "fps": 6, "seconds": 3, "doc": "打招呼、问好、道别的时候"}
+  },
+  "reactions": {
+    "petted":          {"file": "petted.png", "frames": 4, "fps": 8},
+    "petted@awake":    {"file": "petted-awake.png", "frames": 4, "fps": 8},
+    "petted@dreaming": {"file": "petted-dreaming.png", "frames": 4, "fps": 4},
+    "petted@offline":  {"file": "petted-offline.png", "frames": 2, "fps": 3},
+    "talk":            {"file": "talk.png", "frames": 4, "fps": 8},
+    "talk@awake":      {"file": "talk-awake.png", "frames": 4, "fps": 8},
+    "talk@dreaming":   {"file": "talk-dreaming.png", "frames": 4, "fps": 4}
+  }
+}
