@@ -282,6 +282,7 @@ class MailPieces(unittest.TestCase):
         payload = self.parse(
             "From: =?utf-8?b?5byg5LiJ?= <Zhang@Example.net>\nTo: agent@example.org\nSubject: =?utf-8?b?5L2g5aW9?=\n"
             "Message-ID: <abc@example.net>\nIn-Reply-To: <prev@example.org>\nDate: Tue, 24 Nov 2026 10:00:00 +0100\n"
+            "Authentication-Results: mx.example.org; dkim=pass;\n spf=pass; dmarc=pass header.from=example.net\nAuto-Submitted: auto-replied\n"
             "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=B\n\n"
             "--B\nContent-Type: text/html; charset=utf-8\n\n<html><style>p{}</style><p>正文 <b>在这里</b></p></html>\n"
             "--B\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=a.pdf\n\nJVBERg==\n--B--\n"
@@ -293,6 +294,10 @@ class MailPieces(unittest.TestCase):
         self.assertEqual(payload["in_reply_to"], "<prev@example.org>")
         self.assertEqual(payload["body"], "正文 在这里")
         self.assertEqual(payload["attachments"], ["a.pdf"])
+        self.assertEqual(
+            payload["headers"],
+            {"Authentication-Results": "mx.example.org; dkim=pass; spf=pass; dmarc=pass header.from=example.net", "Auto-Submitted": "auto-replied"},
+        )
 
     def test_own_mail_is_not_delivered_back(self):
         own = "From: agent@example.org\nTo: x@y.z\nSubject: s\nX-Mindform-Node: mail\n\nbody\n"
@@ -302,7 +307,7 @@ class MailPieces(unittest.TestCase):
     def test_long_bodies_are_cut(self):
         payload = self.parse("From: a@b.c\nSubject: s\n\n" + "x" * 30000)
         self.assertLess(len(payload["body"]), 20100)
-        self.assertIn("截断", payload["body"])
+        self.assertIn("the whole body has 30000 characters", payload["body"])
 
 
 if __name__ == "__main__":

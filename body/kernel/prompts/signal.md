@@ -1,0 +1,2 @@
+── {node}/{output} · {time}
+{data}

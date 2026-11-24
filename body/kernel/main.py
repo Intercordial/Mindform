@@ -5,6 +5,10 @@ It is a Patchbay node. It starts the modules, connects to them, and keeps what t
 time, it gives the pending signals to the agent as a turn of the one session. A dream ends the session: the agent
 writes the session into its memory, the kernel commits, and the next turn starts a new session.
 
+The kernel is part of the body, and the mind may read and change it, as it may change the modules, the settings
+and the templates in `prompts/` (the template `system` tells it so in every session). `pb restart` loads a change.
+The launcher, which the mind cannot change, rolls back a kernel that cannot start.
+
     main.py --check     verify that the kernel can start (settings, imports, modules), and exit
     exit status 0       stopped;  75  restart me (the launcher does)
 """
@@ -47,7 +51,6 @@ class Mind:
         self.state = store.State(self.runtime)
         self.inbox = store.Inbox(self.runtime)
         self.zone = ZoneInfo(self.config["owner"]["timezone"])
-        self.owner = {address.lower() for address in self.config["owner"]["addresses"]}
         self.agent = agents.SUBSTRATES[self.config["agent"]["substrate"]](self.config["agent"], home, self.secrets)
         self.node = Node(
             self.config["mind"]["name"],
@@ -64,7 +67,6 @@ class Mind:
         self.restart_requested = False
         self.dream_request = None
         self.dream_retry_at = 0.0
-        self.last_owner = 0.0
         self.processes = {}
         self.tasks = []
 
@@ -164,7 +166,7 @@ class Mind:
         if cmd == "emit":
             return self.emit(req)
         if cmd == "dream":
-            self.dream_request = req.get("reason") or "被请求"
+            self.dream_request = req.get("reason") or "requested"
             self.wake.set()
             return {"ok": True}
         if cmd == "restart":
@@ -180,10 +182,10 @@ class Mind:
         """Send a signal on the output that mirrors an input of a connected node."""
         conn = self.node.peer(req.get("node"))
         if conn is None:
-            return {"error": f"没有连接到节点 {req.get('node')!r}"}
+            return {"error": f"no node {req.get('node')!r} is connected"}
         port = conn.peer_inputs.get(req.get("port"))
         if port is None or port.id not in conn.outputs:
-            return {"error": f"节点 {conn.peer_id} 没有输入端口 {req.get('port')!r}"}
+            return {"error": f"the node {conn.peer_id} has no input {req.get('port')!r}"}
         data, kind = req.get("data", ""), req.get("type")
         if not kind:
             concrete = [t for t in port.types if patchbay.parse_type(t)]
@@ -197,13 +199,13 @@ class Mind:
                     kind = "text/plain"
         media = patchbay.parse_type(kind)
         if media is None or not any(patchbay.matches(pattern, kind) for pattern in port.types):
-            return {"error": f"端口 {port.id} 接受 {port.types}，不接受 {kind!r}"}
+            return {"error": f"the input {port.id} accepts {port.types}, not {kind!r}"}
         if media[:2] == ("application", "json") or media[1].endswith("+json"):
             data = json.loads(data)
         elif media[0] != "text":
             data = __import__("base64").b64decode(data)
         if not conn.send(port.id, Signal(kind, data, time=time.time())):
-            return {"error": f"节点 {conn.peer_id} 还没有订阅端口 {port.id}"}
+            return {"error": f"the node {conn.peer_id} has not subscribed to {port.id} yet"}
         return {"ok": True, "type": kind}
 
     # ----------------------------------------------------------------------------------------------- turns
@@ -222,12 +224,33 @@ class Mind:
             system.parent.mkdir(parents=True, exist_ok=True)
             for old in system.parent.glob("*.md"):
                 old.unlink()
-            system.write_text(prompt.identity(self.home, self.state["born"]))
+            system.write_text(prompt.system(self.home, self.facts()))
         return session, system
 
-    def header(self):
-        console = self.node.peer("console") is not None
-        return prompt.header(self.now(), self.state, console, self.config["dream"]["context_tokens"])
+    def facts(self, **more):
+        """The facts about the environment that the templates may name, beside the settings."""
+
+        def ago(iso):
+            return prompt.span(time.time() - datetime.fromisoformat(iso).timestamp() if iso else None)
+
+        session = self.state["session"] or {}
+        return {
+            **self.config,
+            "now": f"{self.now():%Y-%m-%d %H:%M %a}",
+            "session": {"turn": session.get("turns", 0) + 1},
+            "since": {
+                "turn": ago(self.state["last_turn"]),
+                "dream": ago(self.state["last_dream"]),
+                "birth": ago(self.state.data.get("born_at")),
+            },
+            "dreams": self.state["dreams"],
+            "context": {
+                "used": f"{session.get('context_tokens', 0) // 1000}k",
+                "limit": f"{self.config['dream']['context_tokens'] // 1000}k",
+            },
+            "nodes": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
+            **more,
+        }
 
     async def run_agent(self, text, status):
         """One turn of the agent in the session. What it says goes out on `say`, except in a dream."""
@@ -272,29 +295,20 @@ class Mind:
         return turn
 
     async def wake_turn(self, batch):
-        session, _ = self.session()
-        parts = [self.header()]
-        if session["turns"] == 0:
-            parts.append(prompt.morning(self.home, self.state))
+        facts = self.facts()
+        parts = [prompt.render("turn", facts)]
         for _, item in batch:
-            parts.append(prompt.render_signal(self.home, item, self.owner, self.zone))
-            sender = item["data"].get("sender") if isinstance(item.get("data"), dict) else None
-            if item["node"] == "console" or (isinstance(sender, str) and sender.lower() in self.owner):
-                self.last_owner = time.time()
-        turn = await self.run_agent("\n\n".join(parts) + "\n", "awake")
+            when = datetime.fromtimestamp(item.get("time") or item["received"], self.zone)
+            parts.append(prompt.signal(self.home, item, facts, when))
+        turn = await self.run_agent("\n".join(parts), "awake")
         if turn.ok:
             self.inbox.ack(batch)
         return turn.ok
 
     async def birth(self):
         """The first turn of a life: the agent reads its seed and writes its own identity layer."""
-        now = self.now()
-        text = self.header() + "\n\n" + prompt.template(
-            "birth",
-            name=self.config["mind"]["name"],
-            owner=self.config["owner"]["name"] or "（未说明）",
-            entry=f"creed/episodic/{now:%Y}/{now:%Y-%m-%d}-0000.md",
-        )
+        facts = self.facts()
+        text = prompt.render("turn", facts) + "\n" + prompt.render("birth", facts)
         turn = await self.run_agent(text, "birth")
         if not turn.ok:
             return False
@@ -316,29 +330,26 @@ class Mind:
             return None
         cfg = self.config["dream"]
         if session["context_tokens"] >= cfg["context_tokens"]:
-            return "上下文快满了"
+            return "the context is nearly full"
         since = self.state["last_dream"] or self.state.data.get("born_at") or session["started"]
         awake = time.time() - datetime.fromisoformat(since).timestamp()
         if awake >= cfg["max_awake_hours"] * 3600:
-            return "已经醒了很久"
-        quiet = time.time() - self.last_owner > 1200
-        if awake >= cfg["min_awake_hours"] * 3600 and store.in_window(cfg["window"], self.now()) and quiet:
-            return "夜深了，主人在睡觉"
+            return "awake for a long time"
+        alone = self.node.peer("console") is None
+        if awake >= cfg["min_awake_hours"] * 3600 and store.in_window(cfg["window"], self.now()) and alone:
+            return "it is night for the owner"
         return None
 
     async def dream(self, reason):
         self.dream_request = None
-        now, number = self.now(), self.state["dreams"] + 1
-        entry = f"creed/episodic/{now:%Y}/{now:%Y-%m-%d}-{number:04d}.md"
-        text = self.header() + "\n\n" + prompt.template("dream", reason=reason, entry=entry)
+        facts = self.facts(reason=reason)
+        text = prompt.render("turn", facts) + "\n" + prompt.render("dream", facts)
         turn = await self.run_agent(text, "dreaming")
         if not turn.ok:
             self.dream_retry_at = time.time() + 600
             return False
-        if not (self.home / entry).exists():
-            log.warning("the dream left no entry at %s", entry)
-        self.commit(f"dream: {now:%Y-%m-%d %H:%M}")
-        self.state.update(session=None, last_dream=self.now().isoformat(), dreams=number)
+        self.commit(f"dream: {self.now():%Y-%m-%d %H:%M}")
+        self.state.update(session=None, last_dream=self.now().isoformat(), dreams=self.state["dreams"] + 1)
         return True
 
     def commit(self, message):
@@ -359,7 +370,7 @@ class Mind:
         for path in sorted((self.runtime / "notices").glob("*.md")):
             notices.append(path.read_text().strip())
             path.unlink()
-        data = {"event": "内核启动了", "notices": notices}
+        data = {"event": "the kernel started", "notices": notices}
         self.inbox.put("kernel", "boot", {"type": "application/json", "data": data, "flush": True})
 
     async def live(self):
@@ -445,15 +456,15 @@ def check(home):
         raise ValueError("mind.name must be 1 to 64 characters of A-Z a-z 0-9 _ -")
     if config["agent"]["substrate"] not in agents.SUBSTRATES:
         raise ValueError(f"unknown agent substrate {config['agent']['substrate']!r}")
-    for name in ("identity", "birth", "dream", "morning", "firstwake"):
-        prompt.template(name)
+    for name in ("system", "turn", "signal", "birth", "dream"):
+        if not (prompt.PROMPTS / f"{name}.md").exists():
+            raise FileNotFoundError(f"kernel/prompts/{name}.md")
     for name, cfg in config["modules"].items():
         if cfg.get("enabled"):
             int(cfg["port"])
             if not cfg.get("command"):
                 path = home / "modules" / name / "node.py"
                 compile(path.read_text(), str(path), "exec")
-    prompt.identity(home, True)
 
 
 def main():

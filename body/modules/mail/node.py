@@ -2,7 +2,7 @@
 """The mail module: a Patchbay node for one mailbox, over IMAP and SMTP.
 
     out mail    application/json   a message that arrived: {"sender", "from", "to", "subject", "date",
-                                   "message_id", "in_reply_to", "body", "attachments"}
+                                   "message_id", "in_reply_to", "headers", "body", "attachments"}
     in  send    application/json   a message to send: {"to", "subject", "body", "in_reply_to"?}
     out error   application/json   a message that could not be sent: {"error", "request"}
 
@@ -31,6 +31,8 @@ from patchbay import Node, Port, jsonsig
 
 log = logging.getLogger("mail")
 BODY_LIMIT = 20000
+# headers that say how far a message can be trusted and whether a machine sent it; passed on as they are
+HEADERS = ("Authentication-Results", "Reply-To", "Cc", "Auto-Submitted", "Precedence", "List-Id")
 
 
 def plain_body(message):
@@ -42,7 +44,7 @@ def plain_body(message):
         text = re.sub(r"(?is)<(script|style).*?</\1>", "", text)
         text = re.sub(r"(?s)<[^>]+>", "", text)
     text = text.strip()
-    return text if len(text) <= BODY_LIMIT else text[:BODY_LIMIT] + f"\n…（截断，全文 {len(text)} 字符）"
+    return text if len(text) <= BODY_LIMIT else text[:BODY_LIMIT] + f"\n… (cut; the whole body has {len(text)} characters)"
 
 
 class Mail:
@@ -113,6 +115,7 @@ class Mail:
             "date": str(message.get("Date", "")),
             "message_id": str(message.get("Message-ID", "")).strip(),
             "in_reply_to": str(message.get("In-Reply-To", "")).strip(),
+            "headers": {name: " ".join(str(message[name]).split()) for name in HEADERS if message.get(name)},
             "body": plain_body(message),
             "attachments": [part.get_filename() or "(unnamed)" for part in message.iter_attachments()],
         }

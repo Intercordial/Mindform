@@ -20,14 +20,14 @@
 
 | 路径 | 进 git | 内容 |
 |---|---|---|
-| `creed/identity/` | 是 | 身份层。`seed.md` 是初始描述；其余由 Mindform 写。 |
+| `creed/identity/` | 是 | 身份层。建立时只有 `seed.md`（初始描述）；之后由 Mindform 写和整理。 |
 | `creed/semantic/` | 是 | 语义记忆。 |
 | `creed/procedural/` | 是 | 程序记忆。 |
-| `creed/episodic/YYYY/YYYY-MM-DD-NNNN.md` | 是 | 情景记忆，每个 session 一页。`NNNN` 是梦的序号；`0000` 是出生。 |
+| `creed/episodic/` | 是 | 情景记忆，每个 session 一页。 |
 | `.claude/skills/` | 是 | skills。 |
 | `CLAUDE.md` | 是 | 手册：本体如何运转。Claude Code 自动加载。 |
 | `mindform.toml` | 是 | 设置。 |
-| `kernel/` | 是 | 内核。`kernel/prompts/` 是内核对 Agent 说的话。 |
+| `kernel/` | 是 | 内核。`kernel/prompts/` 是内核对 Agent 说的话的模板。 |
 | `modules/<名字>/node.py` | 是 | 模块。 |
 | `lib/patchbay.py` | 是 | Patchbay v1 的实现，内核与模块共用。 |
 | `bin/pb` | 是 | Agent 操作内核的命令。 |
@@ -100,17 +100,40 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 2. 内核空闲且 `inbox/` 不空时，把其中全部信号作为一个回合交给 Agent。
 3. 回合成功后删除这些信号。回合失败时信号保留，内核在 `agent.retry_seconds` 后重试，间隔每次加倍，至多 600 秒。
 
-回合的提示词：
+回合的提示词由模板拼成：`turn`，然后每个信号一份 `signal`。
 
-- 第一行：`[日期 时间 星期 · 距上次醒着 … · 距上次做梦 … · 上下文 当前/上限 · 控制台有人|没有人]`。
-- session 的第一个回合：一段醒来的说明、时间线的最后一页、语义记忆和程序记忆的文件清单。
-- 每个信号：`── 节点/输出 [· 来自主人|来自他人] · 时间`，然后是数据。
-  JSON 按原样排版，文本按原样，其他类型存到 `workspace/received/` 并给出路径。
-
-来源标记：节点是 `console`，或数据是 JSON 对象且其 `sender` 在 `owner.addresses` 里，标“来自主人”；
-有 `sender` 但不在其中，标“来自他人”。
+内核只了解 `creed/identity/`：信条文档的其他部分怎样组织、怎样找回，由 Agent 自己决定。
+内核不把任何记忆内容放进提示词。
 
 内核启动时向自己发一个信号 `kernel/boot`，带上 `notices/` 里的内容。
+
+## 模板与环境事实
+
+内核对 Agent 说的每一句话都来自 `kernel/prompts/` 里的模板。模板里的 `{a.b}` 被替换为同名的环境事实；
+没有这个事实时保持原样。列表以 `, ` 连接。
+
+| 模板 | 用在 |
+|---|---|
+| `system` | 每个 session 的系统提示词开头，其后是身份层。它说明 Mindform 是什么、主人是谁，并写明它可以修改自己的内核、模板、模块和设置。 |
+| `turn` | 每个回合的第一行。 |
+| `signal` | 每个信号。另有 `{node}`、`{output}`、`{type}`、`{time}`、`{data}`。 |
+| `birth` | 出生回合，接在 `turn` 之后。 |
+| `dream` | 做梦回合，接在 `turn` 之后。另有 `{reason}`。 |
+
+环境事实：
+
+| 事实 | 内容 |
+|---|---|
+| `mindform.toml` 的每一项 | 以 `节.键` 命名，例如 `{mind.name}`、`{owner.addresses}`。 |
+| `now` | 当前时间，按 `owner.timezone`：`2026-11-24 19:00 Tue`。 |
+| `session.turn` | 这是当前 session 的第几个回合。 |
+| `since.turn`、`since.dream`、`since.birth` | 上个回合、上次做梦、出生在多久以前：`45s ago`、`12m ago`、`5h12m ago`、`3d4h ago`、`never`。 |
+| `dreams` | 做过几场梦。 |
+| `context.used`、`context.limit` | session 的上下文大小和 `dream.context_tokens`，以千 token 计：`30k`。 |
+| `nodes` | 此刻连着的节点的 ID。 |
+
+信号的数据：JSON 按原样排版，文本按原样，其他类型存到 `workspace/received/` 并给出路径。
+内核不标记信号来自谁、是否可信。
 
 Agent 的调用：
 
@@ -127,15 +150,15 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions
 ## Session 与身份层
 
 - 同一时间只有一个 session。它的第一个回合用 `--session-id`，之后的回合用 `--resume`。
-- 新 session 建立时，内核把 `creed/identity/*.md` 按文件名顺序拼成快照，在这个 session 的每个回合追加到系统提示词。
-  出生之后，`seed.md` 不再计入（除非它是唯一的文件）。快照至多 60000 字符。
+- 新 session 建立时，内核把模板 `system` 和 `creed/identity/*.md`（按文件名顺序）拼成快照，
+  在这个 session 的每个回合追加到系统提示词。
 - session 只在出生和做梦之后更换。内核重启、容器重启不更换 session。
 - 一个 session 的第一个回合失败时，丢弃它的 ID，下次用新的 ID。
 
 ## 出生
 
-本体尚未出生时，内核先运行出生回合，此时不处理任何信号：身份层是 `seed.md`，
-提示词要求 Agent 写出 `creed/identity/core.md`、`voice.md`、`creed/semantic/owner.md` 和时间线的第 0 页并提交。
+本体尚未出生时，内核先运行出生回合，此时不处理任何信号：身份层只有 `seed.md`，
+提示词要求 Agent 写出自己的身份层、把已知的事实记进语义记忆、把出生记进时间线并提交。
 回合成功后内核提交剩余改动（`birth: <名字>`），标记已出生，更换 session。
 
 ## 做梦
@@ -146,7 +169,7 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions
 - session 的上下文达到 `dream.context_tokens`；
 - 距上次做梦（没做过则距出生）达到 `dream.max_awake_hours`；
 - 距上次做梦达到 `dream.min_awake_hours`，当前时间在 `dream.window` 内（按 `owner.timezone`），
-  并且最近 20 分钟没有来自主人的信号。
+  并且控制台没有连着。
 
 做梦是当前 session 的最后一个回合。提示词要求 Agent：写时间线的一页（记录加一段散文式的梦）、
 归纳语义记忆、整理程序记忆和 skills、修订身份层、提交。期间到来的信号留在 `inbox/`，`say` 不发送。
@@ -173,7 +196,8 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
 | `zulip` | `message`（消息）、`error` | `send` |
 
-`mail` 的 `accept_from` 决定谁的来信会被交给 Mindform，`allow_to` 决定它能发给谁；`init` 把两者都设为主人的地址。
+`mail` 的 `accept_from` 决定谁的来信会被交给 Mindform，`allow_to` 决定它能发给谁；`init` 把两者都设为 `["*"]`。
+来信的信号带着 `headers`：收信服务器的验证结果（`Authentication-Results`）和表明自动邮件的头，原样给出。
 
 ## Agent 的命令
 
@@ -191,7 +215,7 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions
 
 | 命令 | 作用 |
 |---|---|
-| `mindform init DIR --name N --description FILE` | 建立本体：复制模板，写设置、初始描述和 token，`git init` 并提交。可选：`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file`、`--language`。缺少必需项且在终端时逐项询问。 |
+| `mindform init DIR --name N --description FILE` | 建立本体：复制模板，写设置、初始描述和 token，`git init` 并提交。可选：`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file`。缺少必需项且在终端时逐项询问。 |
 | `mindform auth` | 设置 Agent 底座的 OAuth token。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
@@ -206,12 +230,12 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions
 | `mindform doctor` | 检查 Docker、镜像、设置、token、密钥。 |
 
 除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体。
-`auth`、`secret set`、`config set` 会在 `notices/` 留一句话，Mindform 在下次内核启动时得知。
+`auth`、`secret set`、`config set`、`repair` 会在 `notices/` 留一句话，Mindform 在下次内核启动时得知。
 boot 工具不提供直接运行 Agent 底座的命令。
 
 ## 设置
 
-`mindform.toml` 的各节：`[mind]`（`name`、`language`）、`[owner]`（`name`、`timezone`、`addresses`）、
+`mindform.toml` 的各节：`[mind]`（`name`）、`[owner]`（`name`、`timezone`、`addresses`）、
 `[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）。
@@ -221,7 +245,9 @@ boot 工具不提供直接运行 Agent 底座的命令。
 
 - Patchbay 连接没有认证。节点只在容器内的 `127.0.0.1` 上监听；`patchbay.publish` 会把 Mindform 的节点暴露给宿主机上的任何进程。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
-- 邮件的发件人取自 `From` 头，未经验证。
+- 谁是主人只作为环境事实告诉 Agent（`owner.name`、`owner.addresses`）；一条消息是否来自主人由 Agent 判断，没有机制保证。
+  `mindform.toml` 在本体内，Agent 可以修改其中任何一项，包括 `[owner]` 和邮件的收发名单。
+- 邮件的发件人取自 `From` 头，模块不验证；自动邮件（退信、订阅、自动回复）与其他来信一样唤醒一个回合。
 - 邮件附件不下载；Zulip 的上传文件不下载。
 - 语义记忆的检索方式：Agent 自己读文件，没有索引或搜索。
 - 回合进行中到来的信号不打断回合，在下一个回合交付。

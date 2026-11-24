@@ -96,9 +96,10 @@ class Launcher:
         """Put back a version that passes the check: the last good one, else the factory one."""
         kept = self.runtime / "broken" / time.strftime("%Y%m%d-%H%M%S")
         self.copy(self.home, kept)
+        first_why = why
         for name, source, names in (
-            ("上一个能正常运转的版本", self.good, CODE),
-            ("出厂版本", FACTORY, CODE[:-1]),
+            ("the last version that worked", self.good, CODE),
+            ("the factory version", FACTORY, CODE[:-1]),
         ):
             if not source.exists():
                 continue
@@ -109,8 +110,8 @@ class Launcher:
                 notices = self.runtime / "notices"
                 notices.mkdir(exist_ok=True)
                 (notices / f"{kept.name}-rollback.md").write_text(
-                    f"你的代码或设置没能启动，启动器已经把 {', '.join(CODE)} 换回了{name}。\n"
-                    f"原因：{why}\n你改动过的版本保存在 {kept.relative_to(self.home)}/，可以对照着重新修改。\n"
+                    f"The kernel could not start, so the launcher rolled {', '.join(names)} back to {name}.\n"
+                    f"The reason: {first_why}\nThe version that could not start is kept in {kept.relative_to(self.home)}/.\n"
                 )
                 return True
             why = error
@@ -156,7 +157,7 @@ class Launcher:
             say(f"the kernel died with status {status}")
             early_deaths = 0 if became_healthy else early_deaths + 1
             if early_deaths >= 2:
-                if not self.roll_back(f"内核连续两次在完成任何一个回合之前退出（状态 {status}）"):
+                if not self.roll_back(f"the kernel died twice before it completed a turn (status {status})"):
                     return 1
                 early_deaths = 0
             time.sleep(2)

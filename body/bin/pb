@@ -47,7 +47,7 @@ def main():
     emit.add_argument("--type")
     emit.add_argument("--file")
     dream = sub.add_parser("dream")
-    dream.add_argument("reason", nargs="?", default="我想睡了")
+    dream.add_argument("reason", nargs="?", default="the mind asked")
     sub.add_parser("restart")
     args = parser.parse_args()
 

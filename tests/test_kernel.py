@@ -127,6 +127,7 @@ class Life(unittest.TestCase):
         config = store.load_config(self.home)
         self.assertEqual(config["mind"]["name"], "testa")
         self.assertEqual(config["owner"]["addresses"], ["owner@example.org"])
+        self.assertEqual((config["modules"]["mail"]["accept_from"], config["modules"]["mail"]["allow_to"]), (["*"], ["*"]))
         self.assertEqual(config["modules"]["time"]["port"], self.port + 1)
         self.assertIn("Testa", (self.home / "creed" / "identity" / "seed.md").read_text())
         self.assertIn("testa 的手册", (self.home / "CLAUDE.md").read_text())
@@ -160,11 +161,16 @@ class Life(unittest.TestCase):
         self.assertIn("--session-id", first["argv"])
         self.assertNotEqual(first["argv"][first["argv"].index("--session-id") + 1], birth["argv"][birth["argv"].index("--session-id") + 1])
         self.assertIn("我是测试里出生的", first["system"])
-        self.assertNotIn("你叫 Testa", first["system"])
+        self.assertIn("你叫 Testa", first["system"])  # every file of the identity layer is loaded; the seed is one
         self.assertIn("kernel/boot", first["prompt"])
-        self.assertIn("[醒来] 这是你出生后第一次醒来", first["prompt"])
-        self.assertIn("主人用 boot 工具改了设置：modules.time.heartbeat_minutes = 600", first["prompt"])
-        self.assertIn("-0000.md", birth["prompt"])
+        self.assertIn("session 的第 1 个回合", first["prompt"])
+        self.assertIn("上次做梦 never", first["prompt"])
+        self.assertIn("The owner changed a setting with the boot tool: modules.time.heartbeat_minutes = 600", first["prompt"])
+        # the session is told who the mind and its owner are; nothing of the memory is put into the prompt
+        self.assertIn("你的名字是 testa。你的主人是 测试员，时区 Europe/Berlin；主人的地址：owner@example.org。", first["system"])
+        self.assertIn("都是你的一部分，你可以阅读和修改", first["system"])  # the mind is told it may change itself
+        self.assertIn("## creed/identity/core.md", first["system"])
+        self.assertNotIn("creed/semantic", first["prompt"])
         state = self.state()
         self.assertTrue(state["born"])
         self.assertEqual(state["session"]["turns"], 1)
@@ -175,12 +181,12 @@ class Life(unittest.TestCase):
         self.assertIn("testa: 你好，测试员", out)
         self.say("第二句")
         third, fourth = self.calls()[2:4]
-        self.assertIn("console/text · 来自主人", third["prompt"])
-        self.assertIn("控制台有人", third["prompt"])
+        self.assertIn("── console/text · ", third["prompt"])
+        self.assertIn("连着的节点：console, time]", third["prompt"])
+        self.assertIn("session 的第 2 个回合", third["prompt"])
         sid = self.state()["session"]["id"]
         for call in (third, fourth):
             self.assertEqual(call["argv"][call["argv"].index("--resume") + 1], sid)
-        self.assertNotIn("[醒来]", third["prompt"])
         self.assertEqual(self.state()["session"]["turns"], 3)
 
     def test_console_conversation(self):
@@ -215,14 +221,14 @@ class Life(unittest.TestCase):
         self.assertIn("看看茶", alarm)
         bad = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "emit", "time", "nope", "{}"], env=self.env, capture_output=True, text=True)
         self.assertEqual(bad.returncode, 1)
-        self.assertIn("没有输入端口", bad.stderr)
+        self.assertIn("has no input", bad.stderr)
 
     def test_heartbeat_wakes(self):
         self.set("modules.time.heartbeat_minutes", 0.03)
         self.born()
         self.idle_after(3)
         self.assertIn("time/tick", self.calls()[2]["prompt"])
-        self.assertIn("控制台没有人", self.calls()[2]["prompt"])
+        self.assertIn("连着的节点：time]", self.calls()[2]["prompt"])
 
     def test_dream_ends_the_session(self):
         self.born()
@@ -236,8 +242,7 @@ class Life(unittest.TestCase):
         state = self.state()
         self.assertIsNone(state["session"])
         self.assertIsNotNone(state["last_dream"])
-        entries = [p for p in (self.home / "creed" / "episodic").rglob("*-0001.md")]
-        self.assertEqual(len(entries), 1)
+        self.assertTrue((self.home / "creed" / "episodic" / "page-0001.md").exists())
         self.assertTrue(self.git_log()[0].startswith("dream: "))
         self.assertEqual(subprocess.run(["git", "-C", str(self.home), "status", "--porcelain"], capture_output=True, text=True).stdout, "")
         # nothing was said aloud in the dream, and the next turn is a new session that is told of the last page
@@ -245,14 +250,15 @@ class Life(unittest.TestCase):
         self.assertNotIn("梦话", out)
         after = self.calls()[4]
         self.assertIn("--session-id", after["argv"])
-        self.assertIn("[醒来] 你刚从第 1 场梦里醒来", after["prompt"])
-        self.assertIn("梦见了测试", after["prompt"])
+        self.assertIn("session 的第 1 个回合", after["prompt"])
+        self.assertNotIn("梦见了测试", after["prompt"])  # the mind reads its timeline itself
+        self.assertNotIn("暗号是蓝莓", after["prompt"])
 
     def test_dream_when_the_context_is_full(self):
         self.set("dream.context_tokens", 50)
         self.born()
         self.until(lambda: self.state()["dreams"] == 1, what="the dream")
-        self.assertIn("上下文快满了", self.calls()[2]["prompt"])
+        self.assertIn("[做梦] 缘由：the context is nearly full", self.calls()[2]["prompt"])
 
     def test_a_failed_turn_keeps_its_signals(self):
         self.born()
@@ -277,8 +283,8 @@ class Life(unittest.TestCase):
         self.idle_after(3)
         prompt = self.calls()[2]["prompt"]
         self.assertIn("离线时到的信", prompt)
-        self.assertIn("mail/mail · 来自主人", prompt)
-        self.assertIn("mail/mail · 来自他人", prompt)
+        self.assertIn("陌生人", prompt)
+        self.assertEqual(prompt.count("── mail/mail · "), 2)
         self.assertIn("kernel/boot", prompt)
 
     def test_only_one_instance(self):
@@ -291,13 +297,15 @@ class Life(unittest.TestCase):
 
     def test_restart_on_request_reloads_the_code(self):
         self.born()
-        main = self.home / "kernel" / "prompts" / "morning.md"
+        code = self.home / "kernel" / "prompt.py"
+        code.write_text(code.read_text().replace('return "never"', 'return "not once"'))
         self.say("RUN: pb restart")
         self.idle_after(4)
+        self.assertIn("上次做梦 never", self.calls()[2]["prompt"])  # the running kernel kept its code until the restart
+        self.assertIn("上次做梦 not once", self.calls()[3]["prompt"])
         self.assertIn("kernel/boot", self.calls()[3]["prompt"])
         self.assertIn("--resume", self.calls()[3]["argv"])  # a restart does not end the session
         self.assertIsNone(self.launcher.poll())
-        self.assertTrue(main.exists())
 
     def test_broken_code_is_rolled_back(self):
         self.born()
@@ -306,7 +314,7 @@ class Life(unittest.TestCase):
         self.say("RUN: pb restart")
         self.idle_after(4)
         prompt = self.calls()[3]["prompt"]
-        self.assertIn("上一个能正常运转的版本", prompt)
+        self.assertIn("back to the last version that worked", prompt)
         self.assertIn(".mindform/broken/", prompt)
         self.assertNotIn("def broken(", (self.home / "kernel" / "main.py").read_text())
         kept = list((self.home / ".mindform" / "broken").glob("*/kernel/main.py"))
@@ -318,7 +326,7 @@ class Life(unittest.TestCase):
         main.write_text(main.read_text().replace("    async def run(self):\n", "    async def run(self):\n        raise RuntimeError('boom')\n", 1))
         self.say("RUN: pb restart")
         self.idle_after(4)
-        self.assertIn("连续两次", self.calls()[3]["prompt"])
+        self.assertIn("died twice before it completed a turn", self.calls()[3]["prompt"])
         self.assertNotIn("boom", main.read_text())
 
     def test_broken_settings_are_rolled_back(self):
@@ -327,13 +335,13 @@ class Life(unittest.TestCase):
             out.write("\n[dream\n")
         self.say("RUN: pb restart")
         self.idle_after(4)
-        self.assertIn("换回了", self.calls()[3]["prompt"])
+        self.assertIn("rolled kernel, lib, modules, bin, mindform.toml back", self.calls()[3]["prompt"])
         store.load_config(self.home)
 
     def test_factory_code_when_nothing_good_is_known(self):
         (self.home / "kernel" / "store.py").write_text("import nothing_here\n")
         self.born()
-        self.assertIn("出厂版本", self.calls()[1]["prompt"])
+        self.assertIn("rolled kernel, lib, modules, bin back to the factory version", self.calls()[1]["prompt"])
 
 
 class Pieces(unittest.TestCase):
@@ -350,6 +358,19 @@ class Pieces(unittest.TestCase):
         inbox.ack(inbox.pending())
         self.assertEqual(inbox.pending(), [])
         shutil.rmtree(tmp)
+
+    def test_templates_take_facts_and_leave_the_rest(self):
+        import prompt
+
+        facts = {"owner": {"name": "测试员", "addresses": ["a@b.c", "d@e.f"]}, "now": "2026-01-01 03:00 Thu", "session": {"turn": 2},
+                 "since": {"turn": prompt.span(125), "dream": prompt.span(None)}, "context": {"used": "3k", "limit": "120k"}, "nodes": ["time"]}  # fmt: skip
+        self.assertEqual(
+            prompt.render("turn", facts),
+            "[2026-01-01 03:00 Thu · session 的第 2 个回合 · 上个回合 2m ago · 上次做梦 never · 上下文 3k/120k · 连着的节点：time]\n",
+        )
+        self.assertIn("主人的地址：a@b.c, d@e.f。", prompt.render("system", facts))
+        self.assertIn("{mind.name}", prompt.render("system", facts))  # no such fact: the field stays
+        self.assertEqual([prompt.span(s) for s in (5, 3700, 90000)], ["5s ago", "1h1m ago", "1d1h ago"])
 
     def test_window(self):
         from datetime import datetime

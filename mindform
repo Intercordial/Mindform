@@ -47,12 +47,11 @@ SETTINGS = """\
 
 [mind]
 name = {name}                 # the Patchbay node ID and the container name
-language = {language}
 
 [owner]
 name = {owner}
 timezone = {timezone}
-addresses = {addresses}             # the owner's addresses; signals whose "sender" is one of them are the owner's
+addresses = {addresses}             # where the owner writes from and can be reached
 
 [agent]
 substrate = "claude-code"
@@ -87,8 +86,8 @@ imap_host = ""
 smtp_host = ""
 smtp_port = 587
 poll_seconds = 30
-accept_from = {addresses}           # whose mail reaches the mind: an address, "@domain", or "*"
-allow_to = {addresses}              # where the mind may send mail
+accept_from = ["*"]            # whose mail reaches the mind: an address, "@domain", or "*"
+allow_to = ["*"]               # where the mind may send mail
 secrets = ["MAIL_PASSWORD"]
 
 [modules.zulip]
@@ -245,7 +244,6 @@ def cmd_init(args):
     (home / "mindform.toml").write_text(
         SETTINGS.format(
             name=toml_value(name),
-            language=toml_value(args.language),
             owner=toml_value(owner),
             timezone=toml_value(timezone),
             addresses=toml_value(args.owner_address or []),
@@ -288,7 +286,7 @@ def cmd_auth(args):
     if not token.strip():
         die("the token is empty")
     body.set_secret("CLAUDE_CODE_OAUTH_TOKEN", token)
-    body.notice("主人用 boot 工具更换了 Agent 底座的 OAuth token。")
+    body.notice("The owner replaced the OAuth token of the agent substrate with the boot tool.")
     print("The token is stored in .mindform/secrets.env. It takes effect at the next turn after a restart.")
 
 
@@ -307,7 +305,7 @@ def cmd_secret(args):
     else:
         value = sys.stdin.read()
     body.set_secret(args.name, value)
-    body.notice(f"主人用 boot 工具设置了密钥 {args.name}。")
+    body.notice(f"The owner set the secret {args.name} with the boot tool.")
     print(f"{args.name} is stored. It takes effect when the kernel restarts.")
 
 
@@ -356,7 +354,7 @@ def cmd_config(args):
     except tomllib.TOMLDecodeError as exc:
         path.write_text(old)
         die(f"that would break mindform.toml ({exc}); nothing changed")
-    body.notice(f"主人用 boot 工具改了设置：{args.key} = {toml_value(value)}")
+    body.notice(f"The owner changed a setting with the boot tool: {args.key} = {toml_value(value)}")
     print(f"{args.key} = {toml_value(value)}. It takes effect when the kernel restarts.")
 
 
@@ -449,7 +447,7 @@ def cmd_say(args):
 
 def cmd_dream(args):
     body = find_body(args)
-    body.exec(*FACTORY_PB, "dream", "主人让你去睡", capture=True)
+    body.exec(*FACTORY_PB, "dream", "the owner asked", capture=True)
     print(f"{body.name} will fall asleep as soon as it is idle.")
 
 
@@ -484,6 +482,10 @@ def cmd_repair(args):
             shutil.move(str(body.home / name), str(kept / name))
         shutil.copytree(TEMPLATE / name, body.home / name, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.rmtree(body.runtime / "good", ignore_errors=True)
+    body.notice(
+        f"The owner put the factory code back into {', '.join(CODE)} with the boot tool (`mindform repair`). "
+        f"What was there is kept in {kept.relative_to(body.home)}/."
+    )
     print(f"The factory code is back in {', '.join(CODE)}. What was there is kept in {kept}.")
     if running:
         cmd_start(args)
@@ -522,7 +524,6 @@ def main():
     init.add_argument("--owner")
     init.add_argument("--owner-address", action="append", help="an address of the owner (repeatable)")
     init.add_argument("--timezone")
-    init.add_argument("--language", default="中文")
     init.add_argument("--model", default="")
     init.add_argument("--effort", default="")
     init.add_argument("--heartbeat", type=float, default=30, help="minutes between heartbeats")

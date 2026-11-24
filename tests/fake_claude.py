@@ -5,7 +5,7 @@ stream-json events, and keeps the rules of sessions: `--session-id` must be new,
 What it does is told by the prompt:
 
     [诞生]            writes creed/identity/core.md
-    [做梦]            writes the entry named in the prompt
+    [做梦]            writes a page of the timeline
     RUN: <command>    runs the shell command, and says its output
     SAY: <text>       says the text
     a file `.mindform/fail-once`   the turn fails, once
@@ -78,8 +78,8 @@ if "[诞生]" in prompt:
     (home / "creed" / "identity" / "core.md").write_text("# 我是谁\n\n我是测试里出生的。\n")
     say("我出生了。", context)
 elif "[做梦]" in prompt:
-    entry = home / re.search(r"`(creed/episodic/[^`]+)`", prompt).group(1)
-    entry.parent.mkdir(parents=True, exist_ok=True)
+    folder = home / "creed" / "episodic"
+    entry = folder / f"page-{len(list(folder.glob('page-*.md'))) + 1:04d}.md"
     entry.write_text(f"# 一页\n\n这个 session 有 {context} 个字符。\n\n梦见了测试。\n")
     say("（梦话）", context)
 else:
