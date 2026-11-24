@@ -1,28 +1,6 @@
-# runtime state and logs (never commit)
-runs/
-var/
-.env
-*.log
-
-# python
 __pycache__/
 *.pyc
-.venv/
 .pytest_cache/
-.ruff_cache/
-.mypy_cache/
-dist/
-build/
-*.egg-info/
-
-# character model files and other licensed assets are downloaded, not committed
-assets/models/
-*.vrm
-*.pmx
-*.vrma
-
-.DS_Store
-.playwright-mcp/
-
-# the Lean spec project's build
-spec/lean/.lake/
+# bodies of Mindform instances created here for testing; each is a git repository of its own
+/var/
+/PRIVATE/

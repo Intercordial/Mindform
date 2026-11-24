@@ -1,0 +1,243 @@
+# Mindform 设计
+
+版本 0.1（MVP）。本文说明 `MindformSpec.md` 在这个仓库里的具体实现。
+
+## 组成
+
+| 部分 | 位置 | 说明 |
+|---|---|---|
+| boot 工具 | `mindform` | 宿主机上的命令行工具。建立本体、写设置、启停容器、与 Mindform 对话。只用 Python 标准库和 Docker。 |
+| 启动器 | `system/launcher.py` | 容器的入口进程。持有单例锁，检查并启动内核，在内核无法启动时回滚。只用 Python 标准库。 |
+| 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
+| 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。 |
+| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:0.1.0`：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。 |
+
+启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
+
+## 本体
+
+一个 Mindform 是一个文件夹，也是一个 git 仓库。
+
+| 路径 | 进 git | 内容 |
+|---|---|---|
+| `creed/identity/` | 是 | 身份层。`seed.md` 是初始描述；其余由 Mindform 写。 |
+| `creed/semantic/` | 是 | 语义记忆。 |
+| `creed/procedural/` | 是 | 程序记忆。 |
+| `creed/episodic/YYYY/YYYY-MM-DD-NNNN.md` | 是 | 情景记忆，每个 session 一页。`NNNN` 是梦的序号；`0000` 是出生。 |
+| `.claude/skills/` | 是 | skills。 |
+| `CLAUDE.md` | 是 | 手册：本体如何运转。Claude Code 自动加载。 |
+| `mindform.toml` | 是 | 设置。 |
+| `kernel/` | 是 | 内核。`kernel/prompts/` 是内核对 Agent 说的话。 |
+| `modules/<名字>/node.py` | 是 | 模块。 |
+| `lib/patchbay.py` | 是 | Patchbay v1 的实现，内核与模块共用。 |
+| `bin/pb` | 是 | Agent 操作内核的命令。 |
+| `workspace/` | 否 | 工作区。 |
+| `.mindform/` | 否 | 运行时状态，见下。 |
+
+`.mindform/` 的内容：
+
+| 路径 | 内容 |
+|---|---|
+| `lock`、`pid` | 单例锁，和持锁启动器的 PID、主机名、启动时间。 |
+| `state.json` | 是否已出生、当前 session（ID、回合数、上下文大小）、上次做梦的时间、梦的次数、当前状态。 |
+| `inbox/` | 已收到、尚未交给 Agent 的信号，每个一个文件。 |
+| `session/<ID>.md` | 当前 session 的身份层快照。 |
+| `claude/` | Claude Code 的状态目录（`CLAUDE_CONFIG_DIR`）：会话记录等。 |
+| `home/` | 容器内的 `HOME`。 |
+| `secrets.env` | 密钥，每行 `NAME=value`，权限 0600。 |
+| `modules/<名字>/` | 各模块自己的数据。 |
+| `good/` | 上一个正常运转过的代码版本。 |
+| `broken/<时间>/` | 被回滚或修复替换下来的代码版本。 |
+| `notices/` | 启动器和 boot 工具留给 Mindform 的话，下次内核启动时交给它。 |
+| `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合的提示词、说出的话、结果）。 |
+| `kernel.sock` | 内核的控制接口。 |
+| `alive`、`healthy` | 内核每 10 秒更新 `alive`；完成一个回合后创建 `healthy`。 |
+
+## 进程
+
+```
+宿主机    mindform（boot 工具）
+            │ docker run / exec
+容器      启动器 ── 内核 ──┬── Agent（claude -p，每个回合一个进程）
+                          ├── 模块 time
+                          ├── 模块 mail
+                          └── 模块 zulip
+```
+
+- 容器名是 `mindform-<名字>`，以调用者的 uid 运行，重启策略 `unless-stopped`。
+- 内核是常驻进程，是 Mindform 的 Patchbay 节点，监听 `patchbay.listen`。
+- 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它。
+- 内核退出状态 0 表示停止，75 表示请求重启，其他表示崩溃。
+
+## 单例
+
+启动器对 `.mindform/lock` 加排他的 `flock`，直到退出。加不上锁就拒绝启动，并报告 `pid` 里记录的持有者。
+boot 工具在 `start` 前做同样的检查。Agent 的回合在内核里串行执行：同一时间至多一个 Agent 进程。
+
+## Patchbay 约定
+
+Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
+
+| 端口 | 方向 | 类型 | 内容 |
+|---|---|---|---|
+| `sense` | 输入 | `*/*` | Mindform 感知到的一切。 |
+| `say` | 输出 | `text/plain` | Mindform 说出的话：回合中 Agent 输出的每段文字。做梦时不发送。 |
+| `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since": <秒>}`。 |
+| 与对方每个输入同名 | 输出 | 与对方的输入相同 | 对方输入的镜像。Mindform 通过它向对方发信号。 |
+
+接线规则：
+
+- Mindform 在收到对方的 `hello` 后，为对方的每个输入加上同名、同类型的输出并重发 `hello`；
+  并把 `sense` 订阅到对方的每个输出。
+- 模块和控制台把自己的每个输入订阅到对方的同名输出（类型兼容时）。
+- 端口可以带 `x-doc`：一行用法说明。
+
+控制台节点的 ID 是 `console`，有输出 `text`（`text/plain`）和输入 `say`、`state`。
+
+## 回合
+
+1. 收到的信号写入 `inbox/`。带 `flush` 的信号先丢弃 `inbox/` 里同一节点、同一输出的信号。
+2. 内核空闲且 `inbox/` 不空时，把其中全部信号作为一个回合交给 Agent。
+3. 回合成功后删除这些信号。回合失败时信号保留，内核在 `agent.retry_seconds` 后重试，间隔每次加倍，至多 600 秒。
+
+回合的提示词：
+
+- 第一行：`[日期 时间 星期 · 距上次醒着 … · 距上次做梦 … · 上下文 当前/上限 · 控制台有人|没有人]`。
+- session 的第一个回合：一段醒来的说明、时间线的最后一页、语义记忆和程序记忆的文件清单。
+- 每个信号：`── 节点/输出 [· 来自主人|来自他人] · 时间`，然后是数据。
+  JSON 按原样排版，文本按原样，其他类型存到 `workspace/received/` 并给出路径。
+
+来源标记：节点是 `console`，或数据是 JSON 对象且其 `sender` 在 `owner.addresses` 里，标“来自主人”；
+有 `sender` 但不在其中，标“来自他人”。
+
+内核启动时向自己发一个信号 `kernel/boot`，带上 `notices/` 里的内容。
+
+Agent 的调用：
+
+```
+claude -p --output-format stream-json --verbose --dangerously-skip-permissions
+       --append-system-prompt-file .mindform/session/<ID>.md
+       [--model M] [--effort E] [--disallowed-tools ...]
+       --session-id <ID> | --resume <ID>
+```
+
+提示词从标准输入给出，工作目录是本体。环境变量：`CLAUDE_CONFIG_DIR=.mindform/claude`、
+`CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`、`MINDFORM_HOME`，`PATH` 前加 `bin/`。
+
+## Session 与身份层
+
+- 同一时间只有一个 session。它的第一个回合用 `--session-id`，之后的回合用 `--resume`。
+- 新 session 建立时，内核把 `creed/identity/*.md` 按文件名顺序拼成快照，在这个 session 的每个回合追加到系统提示词。
+  出生之后，`seed.md` 不再计入（除非它是唯一的文件）。快照至多 60000 字符。
+- session 只在出生和做梦之后更换。内核重启、容器重启不更换 session。
+- 一个 session 的第一个回合失败时，丢弃它的 ID，下次用新的 ID。
+
+## 出生
+
+本体尚未出生时，内核先运行出生回合，此时不处理任何信号：身份层是 `seed.md`，
+提示词要求 Agent 写出 `creed/identity/core.md`、`voice.md`、`creed/semantic/owner.md` 和时间线的第 0 页并提交。
+回合成功后内核提交剩余改动（`birth: <名字>`），标记已出生，更换 session。
+
+## 做梦
+
+内核在空闲时检查。当前 session 至少完成过一个回合，并且满足下列之一时做梦：
+
+- 有请求：Agent 运行了 `pb dream`，或主人运行了 `mindform dream`；
+- session 的上下文达到 `dream.context_tokens`；
+- 距上次做梦（没做过则距出生）达到 `dream.max_awake_hours`；
+- 距上次做梦达到 `dream.min_awake_hours`，当前时间在 `dream.window` 内（按 `owner.timezone`），
+  并且最近 20 分钟没有来自主人的信号。
+
+做梦是当前 session 的最后一个回合。提示词要求 Agent：写时间线的一页（记录加一段散文式的梦）、
+归纳语义记忆、整理程序记忆和 skills、修订身份层、提交。期间到来的信号留在 `inbox/`，`say` 不发送。
+回合成功后内核提交剩余改动（`dream: <日期 时间>`），记录做梦时间，更换 session。
+回合失败时 session 保留，600 秒后才再次因非请求的条件做梦。
+
+## 改变自己与回滚
+
+- Agent 修改 `kernel/`、`lib/`、`modules/`、`bin/`、`mindform.toml` 后运行 `pb restart`；内核在当前回合结束后以状态 75 退出，启动器重新启动它。
+- 启动器每次启动内核前运行 `kernel/main.py --check`：读取设置，导入内核，编译启用的模块。
+- 启动内核时，启动器把上述五项复制为候选版本；内核完成一个回合后，候选版本成为 `good/`。
+- 检查不通过，或内核连续两次在完成任何回合前崩溃时，启动器回滚：先试 `good/`，再试出厂副本（不含 `mindform.toml`）。
+  被替换的版本存入 `broken/<时间>/`，并在 `notices/` 留下说明。都不能通过检查时启动器以状态 1 退出。
+- `mindform repair` 把仓库里的 `body/` 代码放回本体，原有的存入 `broken/`。
+
+## 模块
+
+每个模块是一个独立进程和独立的 Patchbay 节点，以 `--port`、`--data`、`--config`（`[modules.<名字>]` 的 JSON）启动。
+`secrets` 里列出的密钥以环境变量传入。端口和数据格式见各模块的 README。
+
+| 模块 | 输出 | 输入 |
+|---|---|---|
+| `time` | `tick`（心跳）、`alarm`（到点的闹钟） | `set`（设置或取消闹钟） |
+| `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
+| `zulip` | `message`（消息）、`error` | `send` |
+
+`mail` 的 `accept_from` 决定谁的来信会被交给 Mindform，`allow_to` 决定它能发给谁；`init` 把两者都设为主人的地址。
+
+## Agent 的命令
+
+`bin/pb` 通过 `.mindform/kernel.sock` 与内核通信（每条连接一行 JSON 请求、一行 JSON 回复）：
+
+| 命令 | 作用 |
+|---|---|
+| `pb status` | 内核的状态。 |
+| `pb ports` | 已连接的节点、端口和用法。 |
+| `pb emit 节点 端口 [数据]` | 向某个节点的输入发一个信号。类型默认取端口的第一个具体类型。 |
+| `pb dream [缘由]` | 这个回合结束后做梦。 |
+| `pb restart` | 这个回合结束后重启内核。 |
+
+## boot 工具
+
+| 命令 | 作用 |
+|---|---|
+| `mindform init DIR --name N --description FILE` | 建立本体：复制模板，写设置、初始描述和 token，`git init` 并提交。可选：`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file`、`--language`。缺少必需项且在终端时逐项询问。 |
+| `mindform auth` | 设置 Agent 底座的 OAuth token。 |
+| `mindform secret set NAME` / `list` | 设置或列出密钥。 |
+| `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
+| `mindform build` | 构建镜像。 |
+| `mindform start` / `stop` / `restart` | 启停容器。 |
+| `mindform status` | 容器、锁、session、梦、模块、待处理信号。 |
+| `mindform chat` | 在容器里运行控制台。 |
+| `mindform say TEXT` | 说一句话，打印回答，直到 Mindform 再次空闲。 |
+| `mindform dream` | 让它去睡。 |
+| `mindform logs [-f] [--turns N]` | 内核日志，或最近的回合。 |
+| `mindform repair` | 放回出厂代码。 |
+| `mindform doctor` | 检查 Docker、镜像、设置、token、密钥。 |
+
+除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体。
+`auth`、`secret set`、`config set` 会在 `notices/` 留一句话，Mindform 在下次内核启动时得知。
+boot 工具不提供直接运行 Agent 底座的命令。
+
+## 设置
+
+`mindform.toml` 的各节：`[mind]`（`name`、`language`）、`[owner]`（`name`、`timezone`、`addresses`）、
+`[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
+`[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
+`[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）。
+改动在内核重启后生效。
+
+## 未指定与未实现
+
+- Patchbay 连接没有认证。节点只在容器内的 `127.0.0.1` 上监听；`patchbay.publish` 会把 Mindform 的节点暴露给宿主机上的任何进程。
+- 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
+- 邮件的发件人取自 `From` 头，未经验证。
+- 邮件附件不下载；Zulip 的上传文件不下载。
+- 语义记忆的检索方式：Agent 自己读文件，没有索引或搜索。
+- 回合进行中到来的信号不打断回合，在下一个回合交付。
+- 心跳从 `time` 模块启动时起算，重启后重新计时。
+- 升级：没有把仓库里新版本的内核合并进已有本体的办法；`repair` 是整体替换。
+- Agent 底座只有 Claude Code 一种；Claude Code 的自动压缩保持默认，作为上下文超限时的后备。
+- 多个 Mindform 之间的连接没有约定。
+
+## 测试
+
+```
+docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:0.1.0 \
+    -m unittest discover -s tests -p 'test_*.py'
+```
+
+- `tests/test_patchbay.py`：Patchbay 库对照规范。
+- `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent。
+- `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
+- `tests/live_mail.py`：邮件模块对真实邮箱的回环测试，需要 `MAIL_PASSWORD`。

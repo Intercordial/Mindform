@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""pb — the mind's hand on its own Patchbay node. It talks to the kernel over `.mindform/kernel.sock`.
+
+    pb status                              the kernel's state
+    pb ports                               the connected nodes and their ports
+    pb emit NODE PORT [DATA]               send a signal to an input of a node (DATA, --file or stdin)
+        --type TYPE                        the media type, when the port accepts several
+    pb dream [REASON]                      go to sleep after this turn
+    pb restart                             restart the kernel after this turn (code and settings are reloaded)
+"""
+
+import argparse
+import base64
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+
+HOME = Path(os.environ.get("MINDFORM_HOME") or Path(__file__).resolve().parent.parent)
+
+
+def ask(request):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.connect(str(HOME / ".mindform" / "kernel.sock"))
+    except OSError as exc:
+        sys.exit(f"pb: the kernel is not reachable ({exc})")
+    with sock, sock.makefile("rwb") as stream:
+        stream.write(json.dumps(request).encode() + b"\n")
+        stream.flush()
+        reply = json.loads(stream.readline())
+    if "error" in reply:
+        sys.exit(f"pb: {reply['error']}")
+    return reply
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="pb", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    sub.add_parser("ports")
+    emit = sub.add_parser("emit")
+    emit.add_argument("node")
+    emit.add_argument("port")
+    emit.add_argument("data", nargs="?")
+    emit.add_argument("--type")
+    emit.add_argument("--file")
+    dream = sub.add_parser("dream")
+    dream.add_argument("reason", nargs="?", default="我想睡了")
+    sub.add_parser("restart")
+    args = parser.parse_args()
+
+    if args.cmd == "status":
+        print(json.dumps(ask({"cmd": "status"}), ensure_ascii=False, indent=2))
+    elif args.cmd == "ports":
+        for node in ask({"cmd": "ports"})["nodes"]:
+            print(node["node"])
+            for port in node["outputs"]:
+                print(f"  out {port['id']:<10} {' '.join(port['types'])}" + (f"  — {port['doc']}" if port["doc"] else ""))
+            for port in node["inputs"]:
+                ready = "" if port["ready"] else "  (not subscribed yet)"
+                print(f"  in  {port['id']:<10} {' '.join(port['types'])}" + (f"  — {port['doc']}" if port["doc"] else "") + ready)
+    elif args.cmd == "emit":
+        request = {"cmd": "emit", "node": args.node, "port": args.port, "type": args.type}
+        if args.file:
+            raw = Path(args.file).read_bytes()
+        elif args.data is not None:
+            raw = args.data.encode()
+        else:
+            raw = sys.stdin.buffer.read()
+        major = (args.type or "").split("/")[0]
+        if args.type and major != "text" and "json" not in args.type:
+            request["data"] = base64.b64encode(raw).decode()
+        else:
+            request["data"] = raw.decode()
+        reply = ask(request)
+        print(f"sent to {args.node}/{args.port} as {reply['type']}")
+    elif args.cmd == "dream":
+        ask({"cmd": "dream", "reason": args.reason})
+        print("you will fall asleep when this turn ends")
+    elif args.cmd == "restart":
+        ask({"cmd": "restart"})
+        print("the kernel will restart when this turn ends")
+
+
+if __name__ == "__main__":
+    main()

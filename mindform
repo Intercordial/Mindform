@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""mindform — the boot tool of Mindform. It sets a Mindform up and keeps it running; it never changes with the
+Mindform, and it does not expose the agent underneath.
+
+    mindform init DIR --name NAME --description FILE [...]   create the body of a new Mindform in DIR
+    mindform auth [--token-file FILE]                        set the OAuth token of the agent substrate
+    mindform secret set NAME [--file FILE] | list            set a secret for a module
+    mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
+    mindform build                                           build the container image
+    mindform start | stop | restart                          run the Mindform in its container
+    mindform status                                          what it is doing
+    mindform chat                                            talk with it
+    mindform say TEXT                                        say one thing and print the answer
+    mindform dream                                           send it to sleep
+    mindform logs [-f] [--turns [N]]                         the kernel's log, or the last turns
+    mindform repair                                          put the factory code back into the body
+    mindform doctor                                          check that everything needed is in place
+
+Every command but `init` and `build` acts on the body in -C DIR, else $MINDFORM_HOME, else the current directory.
+The tool uses only the Python standard library and Docker.
+"""
+
+import argparse
+import fcntl
+import getpass
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+VERSION = "0.1.0"
+IMAGE = f"mindform:{VERSION}"
+REPO = Path(__file__).resolve().parent
+TEMPLATE = REPO / "body"
+CODE = ("kernel", "lib", "modules", "bin")
+ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
+
+SETTINGS = """\
+# The settings of this Mindform. The boot tool writes this file; the Mindform may change it too.
+# A change takes effect when the kernel restarts (`pb restart`, or `mindform restart`).
+
+[mind]
+name = {name}                 # the Patchbay node ID and the container name
+language = {language}
+
+[owner]
+name = {owner}
+timezone = {timezone}
+addresses = {addresses}             # the owner's addresses; signals whose "sender" is one of them are the owner's
+
+[agent]
+substrate = "claude-code"
+command = "claude"
+model = {model}                # an alias or a full model name; empty: the default of the account
+effort = {effort}              # low | medium | high | xhigh | max; empty: the default
+disallowed_tools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"]
+turn_timeout_minutes = 30
+
+[patchbay]
+listen = "127.0.0.1:8700"      # where the mind's node accepts connections, inside the container
+publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8700"; empty: not published
+peers = []                     # URLs of other nodes to connect to
+
+[dream]
+window = "02:00-07:00"         # when the owner sleeps, in the owner's timezone
+min_awake_hours = 8            # no dream in the window before this long awake
+max_awake_hours = 36           # a dream at any hour after this long awake
+context_tokens = 120000        # a dream at any hour when the session's context reaches this size
+
+[modules.time]
+enabled = true
+port = 8711
+heartbeat_minutes = {heartbeat}
+
+[modules.mail]
+enabled = false
+port = 8712
+address = ""
+name = {name}
+imap_host = ""
+smtp_host = ""
+smtp_port = 587
+poll_seconds = 30
+accept_from = {addresses}           # whose mail reaches the mind: an address, "@domain", or "*"
+allow_to = {addresses}              # where the mind may send mail
+secrets = ["MAIL_PASSWORD"]
+
+[modules.zulip]
+enabled = false
+port = 8713
+site = ""
+email = ""
+deliver = "direct+mentions"
+secrets = ["ZULIP_API_KEY"]
+"""
+
+
+def die(message):
+    sys.exit(f"mindform: {message}")
+
+
+def run(*argv, check=True, capture=False, **kw):
+    result = subprocess.run(argv, text=True, capture_output=capture, **kw)
+    if check and result.returncode != 0:
+        die(f"`{' '.join(argv[:3])} …` failed" + (f":\n{result.stderr.strip()}" if capture else ""))
+    return result
+
+
+def ask(prompt, default=None):
+    if not sys.stdin.isatty():
+        if default is None:
+            die(f"missing: {prompt}")
+        return default
+    answer = input(f"{prompt}" + (f" [{default}]" if default else "") + ": ").strip()
+    return answer or default or ask(prompt, default)
+
+
+# ------------------------------------------------------------------------------------------------- the body
+
+
+class Body:
+    def __init__(self, home):
+        self.home = Path(home).resolve()
+        self.runtime = self.home / ".mindform"
+        if not (self.home / "mindform.toml").exists():
+            die(f"{self.home} is not the body of a Mindform (no mindform.toml); use -C DIR")
+
+    @property
+    def config(self):
+        try:
+            with open(self.home / "mindform.toml", "rb") as handle:
+                return tomllib.load(handle)
+        except tomllib.TOMLDecodeError as exc:
+            die(f"mindform.toml does not parse: {exc}\nfix it by hand; `.mindform/good/mindform.toml` is the last one that worked")
+
+    @property
+    def name(self):
+        return self.config["mind"]["name"]
+
+    @property
+    def container(self):
+        return f"mindform-{self.name}"
+
+    # -- secrets
+
+    def secrets(self):
+        path, found = self.runtime / "secrets.env", {}
+        if path.exists():
+            for line in path.read_text().splitlines():
+                if "=" in line and not line.startswith("#"):
+                    key, value = line.split("=", 1)
+                    found[key.strip()] = value.strip()
+        return found
+
+    def notice(self, text):
+        """Leave word for the mind; its kernel tells it at the next start."""
+        folder = self.runtime / "notices"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}-boot.md").write_text(text + "\n")
+
+    def set_secret(self, name, value):
+        found = self.secrets()
+        found[name] = value.strip()
+        self.runtime.mkdir(exist_ok=True)
+        path = self.runtime / "secrets.env"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as out:
+            out.write("".join(f"{key}={val}\n" for key, val in found.items()))
+        os.chmod(path, 0o600)
+
+    # -- the container
+
+    def container_state(self):
+        result = run("docker", "inspect", "-f", "{{.State.Status}}", self.container, check=False, capture=True)
+        return result.stdout.strip() if result.returncode == 0 else "absent"
+
+    def locked(self):
+        """Is an instance alive? The launcher holds a lock on `.mindform/lock` for as long as it runs."""
+        path = self.runtime / "lock"
+        if not path.exists():
+            return False
+        with open(path, "a+") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
+
+    def exec(self, *argv, tty=False, check=True, capture=False):
+        if self.container_state() != "running":
+            die(f"{self.name} is not running; `mindform start` first")
+        flags = (["-it"] if sys.stdin.isatty() else ["-i"]) if tty else []
+        return run("docker", "exec", *flags, self.container, *argv, check=check, capture=capture)
+
+
+def find_body(args):
+    return Body(args.C or os.environ.get("MINDFORM_HOME") or os.getcwd())
+
+
+def trailing_comment(line):
+    """The comment at the end of a TOML line, with the spaces before it."""
+    quote = None
+    for index, char in enumerate(line):
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "#":
+            return " " * (len(line[:index]) - len(line[:index].rstrip())) + line[index:]
+    return ""
+
+
+def toml_value(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+# ------------------------------------------------------------------------------------------------- commands
+
+
+def cmd_init(args):
+    home = Path(args.dir).resolve()
+    if home.exists() and any(home.iterdir()):
+        die(f"{home} exists and is not empty")
+    name = args.name or ask("name of the Mindform (letters, digits, _ and -)")
+    if not ID.match(name):
+        die("the name must be 1 to 64 characters of A-Z a-z 0-9 _ -")
+    source = args.description or ask("file with the initial description (- for standard input)")
+    description = sys.stdin.read() if source == "-" else Path(source).read_text()
+    if not description.strip():
+        die("the initial description is empty")
+    owner = args.owner if args.owner is not None else ask("the owner's name", getpass.getuser())
+    timezone = args.timezone or ask("the owner's timezone", local_timezone())
+
+    shutil.copytree(TEMPLATE, home, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+    template = home / "CLAUDE.template.md"  # the manual; not named CLAUDE.md here, where agents work on Mindform itself
+    (home / "CLAUDE.md").write_text(template.read_text().replace("{{name}}", name))
+    template.unlink()
+    (home / "mindform.toml").write_text(
+        SETTINGS.format(
+            name=toml_value(name),
+            language=toml_value(args.language),
+            owner=toml_value(owner),
+            timezone=toml_value(timezone),
+            addresses=toml_value(args.owner_address or []),
+            model=toml_value(args.model),
+            effort=toml_value(args.effort),
+            heartbeat=args.heartbeat,
+        )
+    )
+    (home / "creed" / "identity" / "seed.md").write_text(description.strip() + "\n")
+    body = Body(home)
+    if args.oauth_token_file:
+        body.set_secret("CLAUDE_CODE_OAUTH_TOKEN", Path(args.oauth_token_file).read_text())
+    git = ["git", "-C", str(home)]
+    run(*git, "init", "-q", "-b", "main")
+    run(*git, "config", "user.name", name)
+    run(*git, "config", "user.email", f"{name}@mindform.invalid")
+    run(*git, "add", "-A")
+    run(*git, "commit", "-q", "-m", f"genesis: the body of {name}")
+    print(f"The body of {name} is in {home}.")
+    if not args.oauth_token_file:
+        print(f"Next: mindform -C {home} auth")
+    print(f"Start it: mindform -C {home} start")
+
+
+def local_timezone():
+    try:
+        return str(Path("/etc/localtime").resolve().relative_to("/usr/share/zoneinfo"))
+    except (OSError, ValueError):
+        return "UTC"
+
+
+def cmd_auth(args):
+    body = find_body(args)
+    if args.token_file:
+        token = Path(args.token_file).read_text()
+    elif sys.stdin.isatty():
+        token = getpass.getpass("OAuth token of the agent substrate (`claude setup-token` prints one): ")
+    else:
+        token = sys.stdin.read()
+    if not token.strip():
+        die("the token is empty")
+    body.set_secret("CLAUDE_CODE_OAUTH_TOKEN", token)
+    body.notice("主人用 boot 工具更换了 Agent 底座的 OAuth token。")
+    print("The token is stored in .mindform/secrets.env. It takes effect at the next turn after a restart.")
+
+
+def cmd_secret(args):
+    body = find_body(args)
+    if args.action == "list":
+        for name in body.secrets():
+            print(name)
+        return
+    if not args.name:
+        die("secret set NAME [--file FILE]")
+    if args.file:
+        value = Path(args.file).read_text()
+    elif sys.stdin.isatty():
+        value = getpass.getpass(f"{args.name}: ")
+    else:
+        value = sys.stdin.read()
+    body.set_secret(args.name, value)
+    body.notice(f"主人用 boot 工具设置了密钥 {args.name}。")
+    print(f"{args.name} is stored. It takes effect when the kernel restarts.")
+
+
+def cmd_config(args):
+    body = find_body(args)
+    path = body.home / "mindform.toml"
+    if args.action == "get":
+        value = body.config
+        for part in (args.key or "").split(".") if args.key else []:
+            if not isinstance(value, dict) or part not in value:
+                die(f"no setting {args.key}")
+            value = value[part]
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        return
+    if not args.key or args.value is None or "." not in args.key:
+        die("config set SECTION.KEY VALUE")
+    section, key = args.key.rsplit(".", 1)
+    try:
+        value = json.loads(args.value)
+    except ValueError:
+        value = args.value
+    lines, start, end = path.read_text().splitlines(), None, None
+    for index, line in enumerate(lines):
+        if line.strip() == f"[{section}]":
+            start = index
+        elif start is not None and end is None and line.startswith("["):
+            end = index
+    if start is None:
+        lines += ["", f"[{section}]"]
+        start = len(lines) - 1
+    end = len(lines) if end is None else end
+    assignment = f"{key} = {toml_value(value)}"
+    for index in range(start + 1, end):
+        if re.match(rf"\s*{re.escape(key)}\s*=", lines[index]):
+            lines[index] = assignment + trailing_comment(lines[index])
+            break
+    else:
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1
+        lines.insert(end, assignment)
+    old = path.read_text()
+    path.write_text("\n".join(lines) + "\n")
+    try:
+        with open(path, "rb") as handle:
+            tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        path.write_text(old)
+        die(f"that would break mindform.toml ({exc}); nothing changed")
+    body.notice(f"主人用 boot 工具改了设置：{args.key} = {toml_value(value)}")
+    print(f"{args.key} = {toml_value(value)}. It takes effect when the kernel restarts.")
+
+
+def cmd_build(args):
+    run("docker", "build", "-t", IMAGE, "-f", str(REPO / "system" / "Dockerfile"), str(REPO))
+
+
+def image_exists():
+    return run("docker", "image", "inspect", IMAGE, check=False, capture=True).returncode == 0
+
+
+def cmd_start(args):
+    body = find_body(args)
+    state = body.container_state()
+    if state == "running":
+        return print(f"{body.name} is already running.")
+    if body.locked():
+        die(f"another instance of {body.name} holds the lock of this body: {(body.runtime / 'pid').read_text()}")
+    if "CLAUDE_CODE_OAUTH_TOKEN" not in body.secrets():
+        die("no OAuth token for the agent substrate; run `mindform auth` first")
+    if not image_exists():
+        cmd_build(args)
+    if state != "absent":
+        run("docker", "rm", "-f", body.container, capture=True)
+    config = body.config
+    for folder in ("home", "claude", "logs"):
+        (body.runtime / folder).mkdir(parents=True, exist_ok=True)
+    argv = ["docker", "run", "-d", "--name", body.container, "--hostname", body.name, "--init"]
+    argv += ["--restart", "unless-stopped", "--user", f"{os.getuid()}:{os.getgid()}"]
+    argv += ["-v", f"{body.home}:/mind", "-e", "HOME=/mind/.mindform/home"]
+    argv += ["-e", f"TZ={config.get('owner', {}).get('timezone', 'UTC')}", "--label", f"mindform.home={body.home}"]
+    publish = config.get("patchbay", {}).get("publish")
+    if publish:
+        argv += ["-p", f"{publish}:{config['patchbay']['listen'].rpartition(':')[2]}"]
+    run(*argv, IMAGE, capture=True)
+    print(f"{body.name} is starting. `mindform status` shows what it is doing; `mindform chat` talks with it.")
+
+
+def cmd_stop(args):
+    body = find_body(args)
+    if body.container_state() == "absent":
+        return print(f"{body.name} is not running.")
+    run("docker", "stop", "-t", "30", body.container, capture=True)
+    run("docker", "rm", body.container, capture=True)
+    print(f"{body.name} has stopped.")
+
+
+def cmd_restart(args):
+    cmd_stop(args)
+    cmd_start(args)
+
+
+def cmd_status(args):
+    body = find_body(args)
+    container = body.container_state()
+    print(f"{body.name}  ({body.home})")
+    print(f"  container  {container}")
+    print(f"  lock       {'held' if body.locked() else 'free'}")
+    state_path = body.runtime / "state.json"
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    if container == "running":
+        live = body.exec(*FACTORY_PB, "status", check=False, capture=True)
+        if live.returncode == 0:
+            state = json.loads(live.stdout)
+        else:
+            print(f"  kernel     not answering ({live.stderr.strip()})")
+    if not state:
+        return
+    session = state.get("session") or {}
+    print(f"  status     {state.get('status')}" + ("" if state.get("born") else " · not born yet"))
+    print(f"  session    {session.get('turns', 0)} turns, context {session.get('context_tokens', 0)} tokens" if session else "  session    none (a new one starts at the next turn)")
+    print(f"  dreams     {state.get('dreams', 0)}, last {state.get('last_dream') or 'never'}")
+    print(f"  last turn  {state.get('last_turn') or 'never'}")
+    if "modules" in state:
+        print("  modules    " + (", ".join(f"{n} {'up' if up else 'DOWN'}" for n, up in state["modules"].items()) or "none"))
+        print("  nodes      " + (", ".join(state["peers"]) or "none"))
+        print(f"  pending    {state['pending']} signals")
+
+
+def cmd_chat(args):
+    body = find_body(args)
+    sys.exit(body.exec("python3", "/opt/mindform/console.py", tty=True, check=False).returncode)
+
+
+def cmd_say(args):
+    body = find_body(args)
+    argv = ["python3", "/opt/mindform/console.py", "--once", " ".join(args.text), "--timeout", str(args.timeout)]
+    sys.exit(body.exec(*argv, check=False).returncode)
+
+
+def cmd_dream(args):
+    body = find_body(args)
+    body.exec(*FACTORY_PB, "dream", "主人让你去睡", capture=True)
+    print(f"{body.name} will fall asleep as soon as it is idle.")
+
+
+def cmd_logs(args):
+    body = find_body(args)
+    if args.turns is not None:
+        path = body.runtime / "logs" / "turns.jsonl"
+        lines = path.read_text().splitlines()[-args.turns :] if path.exists() else []
+        for line in lines:
+            turn = json.loads(line)
+            print(f"━━ {turn['time']} {turn['kind']} {'ok' if turn['ok'] else 'FAILED: ' + turn['error']} ({turn['seconds']}s, context {turn['context_tokens']})")
+            print(turn["prompt"].rstrip())
+            for words in turn["said"]:
+                print(f"\n» {words.rstrip()}")
+            print()
+        return
+    path = body.runtime / "logs" / "kernel.log"
+    if not path.exists():
+        die("no log yet")
+    os.execvp("tail", ["tail", "-n", "100", *(["-f"] if args.follow else []), str(path)])
+
+
+def cmd_repair(args):
+    body = find_body(args)
+    running = body.container_state() == "running"
+    if running:
+        cmd_stop(args)
+    kept = body.runtime / "broken" / time.strftime("%Y%m%d-%H%M%S")
+    kept.mkdir(parents=True, exist_ok=True)
+    for name in CODE:
+        if (body.home / name).exists():
+            shutil.move(str(body.home / name), str(kept / name))
+        shutil.copytree(TEMPLATE / name, body.home / name, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.rmtree(body.runtime / "good", ignore_errors=True)
+    print(f"The factory code is back in {', '.join(CODE)}. What was there is kept in {kept}.")
+    if running:
+        cmd_start(args)
+
+
+def cmd_doctor(args):
+    body = find_body(args)
+    checks = [
+        ("docker is available", run("docker", "version", check=False, capture=True).returncode == 0),
+        (f"the image {IMAGE} is built", image_exists()),
+        ("mindform.toml parses", bool(body.config)),
+        ("the OAuth token is set", "CLAUDE_CODE_OAUTH_TOKEN" in body.secrets()),
+        ("the body is a git repository", (body.home / ".git").exists()),
+        ("the kernel is in place", (body.home / "kernel" / "main.py").exists()),
+        ("the identity layer is not empty", any((body.home / "creed" / "identity").glob("*.md"))),
+    ]
+    for name, cfg in body.config.get("modules", {}).items():
+        if cfg.get("enabled"):
+            missing = [s for s in cfg.get("secrets", []) if s not in body.secrets()]
+            checks.append((f"module {name} has its secrets", not missing))
+    for label, ok in checks:
+        print(f"  {'ok  ' if ok else 'FAIL'}  {label}")
+    sys.exit(0 if all(ok for _, ok in checks) else 1)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="mindform", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument("-C", metavar="DIR", help="the body to act on")
+    parser.add_argument("--version", action="version", version=VERSION)
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+
+    init = sub.add_parser("init")
+    init.add_argument("dir")
+    init.add_argument("--name")
+    init.add_argument("--description", help="file with the initial description (- for standard input)")
+    init.add_argument("--owner")
+    init.add_argument("--owner-address", action="append", help="an address of the owner (repeatable)")
+    init.add_argument("--timezone")
+    init.add_argument("--language", default="中文")
+    init.add_argument("--model", default="")
+    init.add_argument("--effort", default="")
+    init.add_argument("--heartbeat", type=float, default=30, help="minutes between heartbeats")
+    init.add_argument("--oauth-token-file")
+    auth = sub.add_parser("auth")
+    auth.add_argument("--token-file")
+    secret = sub.add_parser("secret")
+    secret.add_argument("action", choices=["set", "list"])
+    secret.add_argument("name", nargs="?")
+    secret.add_argument("--file")
+    config = sub.add_parser("config")
+    config.add_argument("action", choices=["get", "set"])
+    config.add_argument("key", nargs="?")
+    config.add_argument("value", nargs="?")
+    for name in ("build", "start", "stop", "restart", "status", "chat", "dream", "doctor"):
+        sub.add_parser(name)
+    say = sub.add_parser("say")
+    say.add_argument("text", nargs="+")
+    say.add_argument("--timeout", type=float, default=1800)
+    logs = sub.add_parser("logs")
+    logs.add_argument("-f", "--follow", action="store_true")
+    logs.add_argument("--turns", type=int, nargs="?", const=5, help="show the last N turns")
+    sub.add_parser("repair")
+
+    args = parser.parse_args()
+    globals()[f"cmd_{args.cmd}"](args)
+
+
+if __name__ == "__main__":
+    main()

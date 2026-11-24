@@ -1,0 +1,9 @@
+# 运行时状态（锁、session、Agent 底座的状态、密钥、日志）
+.mindform/
+# 工作区不计入生命日志
+workspace/*
+!workspace/.gitkeep
+__pycache__/
+*.pyc
+*.tmp
+.DS_Store

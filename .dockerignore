@@ -1,0 +1,8 @@
+*
+!system/launcher.py
+!system/console.py
+!body/kernel
+!body/lib
+!body/modules
+!body/bin
+**/__pycache__

@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""The mail module: a Patchbay node for one mailbox, over IMAP and SMTP.
+
+    out mail    application/json   a message that arrived: {"sender", "from", "to", "subject", "date",
+                                   "message_id", "in_reply_to", "body", "attachments"}
+    in  send    application/json   a message to send: {"to", "subject", "body", "in_reply_to"?}
+    out error   application/json   a message that could not be sent: {"error", "request"}
+
+Only mail that arrives after the first start is delivered. The password comes from the environment variable
+MAIL_PASSWORD. `accept_from` lists whose mail is delivered, `allow_to` where mail is sent: each entry is an
+address, "@domain", or "*". Mail from anyone else stays unread in the mailbox.
+"""
+
+import argparse
+import asyncio
+import email
+import email.policy
+import email.utils
+import imaplib
+import json
+import logging
+import os
+import re
+import smtplib
+import time
+from collections import deque
+from email.message import EmailMessage
+from pathlib import Path
+
+from patchbay import Node, Port, jsonsig
+
+log = logging.getLogger("mail")
+BODY_LIMIT = 20000
+
+
+def plain_body(message):
+    part = message.get_body(preferencelist=("plain", "html"))
+    if part is None:
+        return ""
+    text = part.get_content()
+    if part.get_content_type() == "text/html":
+        text = re.sub(r"(?is)<(script|style).*?</\1>", "", text)
+        text = re.sub(r"(?s)<[^>]+>", "", text)
+    text = text.strip()
+    return text if len(text) <= BODY_LIMIT else text[:BODY_LIMIT] + f"\n…（截断，全文 {len(text)} 字符）"
+
+
+class Mail:
+    def __init__(self, port, data, config):
+        self.port, self.config = port, config
+        self.address = config["address"]
+        self.user = config.get("user", self.address)
+        self.password = os.environ.get("MAIL_PASSWORD", "")
+        self.state_path = Path(data) / "state.json"
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        self.pending = deque()  # (uid, payload) fetched and not yet handed over
+        self.fetched = 0
+        self.node = Node(
+            config.get("id", "mail"),
+            inputs=[Port("send", ["application/json"], doc='{"to": "a@b" | [...], "subject", "body", "in_reply_to"?}')],
+            outputs=[
+                Port("mail", ["application/json"], doc=f"mail that arrived for {self.address}"),
+                Port("error", ["application/json"], doc="mail that could not be sent"),
+            ],
+        )
+        self.node.on_hello = lambda conn: conn.patch_same_name()
+        self.node.on_signal = lambda conn, input_id, signal, meta: asyncio.create_task(self.send(signal.data))
+
+    # -- receiving
+
+    def fetch(self):
+        """The messages that arrived since the last one seen, as [(uid, payload)]. Runs in a thread."""
+        box = imaplib.IMAP4_SSL(self.config["imap_host"], int(self.config.get("imap_port", 993)), timeout=30)
+        try:
+            box.login(self.user, self.password)
+            box.select("INBOX")
+            validity = int(box.response("UIDVALIDITY")[1][0])
+            uid_next = int(box.status("INBOX", "(UIDNEXT)")[1][0].split()[-1].rstrip(b")"))
+            if self.state.get("uidvalidity") != validity:
+                self.state = {"uidvalidity": validity, "last_uid": uid_next - 1}
+                self.save()
+                return []
+            last = max(self.state["last_uid"], self.fetched)
+            if uid_next - 1 <= last:
+                return []
+            found = box.uid("search", None, f"UID {last + 1}:*")[1][0].split()
+            messages = []
+            for uid in sorted(int(u) for u in found if int(u) > last):
+                raw = box.uid("fetch", str(uid), "(BODY.PEEK[])")[1][0][1]
+                payload = self.payload(email.message_from_bytes(raw, policy=email.policy.default))
+                if payload is not None:
+                    box.uid("store", str(uid), "+FLAGS", "(\\Seen)")
+                messages.append((uid, payload))
+            return messages
+        finally:
+            try:
+                box.logout()
+            except Exception:
+                pass
+
+    def payload(self, message):
+        sender = email.utils.parseaddr(str(message.get("From", "")))[1].lower()
+        if sender == self.address.lower() and message.get("X-Mindform-Node") == self.node.id:
+            return None  # our own mail, come back to us
+        if not self.listed("accept_from", sender):
+            log.info("left unread: mail from %s", sender)
+            return None
+        return {
+            "sender": sender,
+            "from": str(message.get("From", "")),
+            "to": str(message.get("To", "")),
+            "subject": str(message.get("Subject", "")),
+            "date": str(message.get("Date", "")),
+            "message_id": str(message.get("Message-ID", "")).strip(),
+            "in_reply_to": str(message.get("In-Reply-To", "")).strip(),
+            "body": plain_body(message),
+            "attachments": [part.get_filename() or "(unnamed)" for part in message.iter_attachments()],
+        }
+
+    def save(self):
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state))
+        os.replace(tmp, self.state_path)
+
+    async def poll(self):
+        while True:
+            try:
+                for uid, payload in await asyncio.to_thread(self.fetch):
+                    self.pending.append((uid, payload))
+                    self.fetched = uid
+            except Exception as exc:
+                log.warning("checking the mailbox failed: %s", exc)
+            await asyncio.sleep(float(self.config.get("poll_seconds", 30)))
+
+    async def deliver(self):
+        """Hand over what arrived as soon as somebody subscribes to `mail`. A message counts as seen only then."""
+        while True:
+            while self.pending:
+                uid, payload = self.pending[0]
+                if payload is not None and not self.node.send("mail", jsonsig(payload, time=time.time())):
+                    break
+                self.pending.popleft()
+                self.state["last_uid"] = uid
+                self.save()
+            await asyncio.sleep(1)
+
+    # -- sending
+
+    def listed(self, setting, address):
+        address = address.lower()
+        for rule in self.config.get(setting, []):
+            rule = rule.lower()
+            if rule == "*" or rule == address or (rule.startswith("@") and address.endswith(rule)):
+                return True
+        return False
+
+    def smtp(self, message, recipients):
+        with smtplib.SMTP(self.config["smtp_host"], int(self.config.get("smtp_port", 587)), timeout=30) as server:
+            server.starttls()
+            server.login(self.user, self.password)
+            server.send_message(message, to_addrs=recipients)
+
+    async def send(self, request):
+        try:
+            if not isinstance(request, dict):
+                raise ValueError("a request is a JSON object")
+            to = request.get("to")
+            recipients = [to] if isinstance(to, str) else list(to or [])
+            if not recipients or not all(isinstance(r, str) and "@" in r for r in recipients):
+                raise ValueError('"to" is an address or a list of addresses')
+            refused = [r for r in recipients if not self.listed("allow_to", r)]
+            if refused:
+                raise PermissionError(f"not in allow_to: {', '.join(refused)}")
+            message = EmailMessage()
+            message["From"] = email.utils.formataddr((self.config.get("name", ""), self.address))
+            message["To"] = ", ".join(recipients)
+            message["Subject"] = str(request.get("subject", ""))
+            message["Date"] = email.utils.formatdate(localtime=True)
+            message["Message-ID"] = email.utils.make_msgid(domain=self.address.split("@")[-1])
+            message["X-Mindform-Node"] = self.node.id
+            if request.get("in_reply_to"):
+                message["In-Reply-To"] = message["References"] = str(request["in_reply_to"])
+            message.set_content(str(request.get("body", "")))
+            await asyncio.to_thread(self.smtp, message, recipients)
+            log.info("sent to %s: %s", recipients, message["Subject"])
+        except Exception as exc:
+            log.warning("sending failed: %s", exc)
+            self.node.send("error", jsonsig({"error": f"{type(exc).__name__}: {exc}", "request": request}))
+
+    async def run(self):
+        await self.node.listen("127.0.0.1", self.port)
+        await asyncio.gather(self.poll(), self.deliver())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--data", required=True)
+    parser.add_argument("--config", default="{}")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    asyncio.run(Mail(args.port, args.data, json.loads(args.config)).run())

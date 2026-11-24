@@ -1,0 +1,365 @@
+"""The boot tool, the launcher and the kernel, with a stand-in for the agent (tests/fake_claude.py).
+
+Each test creates a body with `mindform init`, runs the launcher on it as the container would, and talks to the
+mind through the console and the control socket.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(REPO / "body" / "kernel"), str(REPO / "body" / "lib")]
+
+import store  # noqa: E402
+
+PORT = 18700
+
+
+class Life(unittest.TestCase):
+    def setUp(self):
+        global PORT
+        PORT += 10
+        self.port = PORT
+        self.tmp = Path(tempfile.mkdtemp(prefix="mindform-test-"))
+        self.home = self.tmp / "body"
+        self.env = dict(os.environ, MINDFORM_FACTORY=str(REPO / "body"), HOME=str(self.tmp), MINDFORM_HOME=str(self.home))
+        (self.tmp / "seed.md").write_text("你叫 Testa。你的主人是测试员。\n")
+        (self.tmp / "token").write_text("test-token\n")
+        self.boot(
+            "init", str(self.home), "--name", "testa", "--description", str(self.tmp / "seed.md"), "--owner", "测试员",
+            "--owner-address", "owner@example.org", "--timezone", "Europe/Berlin", "--oauth-token-file", str(self.tmp / "token"),
+        )  # fmt: skip
+        self.set("agent.command", str(REPO / "tests" / "fake_claude.py"))
+        self.set("agent.retry_seconds", 1)
+        self.set("patchbay.listen", f"127.0.0.1:{self.port}")
+        self.set("modules.time.port", self.port + 1)
+        self.set("modules.time.heartbeat_minutes", 600)
+        self.launcher = None
+
+    def tearDown(self):
+        self.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # -- helpers
+
+    def boot(self, *argv, check=True):
+        result = subprocess.run([sys.executable, str(REPO / "mindform"), *argv], env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def set(self, key, value):
+        self.boot("-C", str(self.home), "config", "set", key, json.dumps(value))
+
+    def start(self):
+        self.launcher = subprocess.Popen(
+            [sys.executable, str(REPO / "system" / "launcher.py"), str(self.home)],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )  # fmt: skip
+        return self.launcher
+
+    def stop(self):
+        if self.launcher and self.launcher.poll() is None:
+            self.launcher.send_signal(signal.SIGTERM)
+            try:
+                self.launcher.wait(15)
+            except subprocess.TimeoutExpired:
+                self.launcher.kill()
+        if self.launcher and self.launcher.stdout:
+            self.launcher.stdout.close()
+
+    def state(self):
+        path = self.home / ".mindform" / "state.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def calls(self):
+        path = self.home / ".mindform" / "fake-calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def until(self, condition, seconds=30, what="condition"):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                if condition():
+                    return
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            time.sleep(0.1)
+        log = self.home / ".mindform" / "logs" / "kernel.log"
+        self.fail(f"timed out waiting for {what}\n" + (log.read_text()[-3000:] if log.exists() else ""))
+
+    def idle_after(self, turns):
+        """Wait until the kernel has run `turns` agent calls in all and is idle again."""
+        self.until(lambda: len(self.calls()) >= turns and self.state()["status"] == "idle" and not self.pb("status")["busy"], what=f"{turns} turns")
+
+    def pb(self, *argv):
+        result = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), *argv], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout) if argv[0] == "status" else result.stdout
+
+    def say(self, text):
+        result = subprocess.run(
+            [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}", "--once", text, "--timeout", "30"],
+            env=self.env, capture_output=True, text=True,
+        )  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def git_log(self):
+        return subprocess.run(["git", "-C", str(self.home), "log", "--format=%s"], capture_output=True, text=True).stdout.splitlines()
+
+    def born(self):
+        """Start, and wait for the birth turn and the first waking turn (the boot signal)."""
+        self.start()
+        self.idle_after(2)
+
+    # -- tests
+
+    def test_init_makes_a_body(self):
+        config = store.load_config(self.home)
+        self.assertEqual(config["mind"]["name"], "testa")
+        self.assertEqual(config["owner"]["addresses"], ["owner@example.org"])
+        self.assertEqual(config["modules"]["time"]["port"], self.port + 1)
+        self.assertIn("Testa", (self.home / "creed" / "identity" / "seed.md").read_text())
+        self.assertIn("testa 的手册", (self.home / "CLAUDE.md").read_text())
+        self.assertEqual(self.git_log(), ["genesis: the body of testa"])
+        secrets = self.home / ".mindform" / "secrets.env"
+        self.assertEqual(secrets.stat().st_mode & 0o777, 0o600)
+        tracked = subprocess.run(["git", "-C", str(self.home), "ls-files"], capture_output=True, text=True).stdout
+        self.assertNotIn(".mindform", tracked)
+        self.assertEqual(self.boot("init", str(self.home), "--name", "x", "--description", str(self.tmp / "seed.md"), check=False).returncode, 1)
+
+    def test_config_set_keeps_the_file_valid(self):
+        self.set("dream.window", "01:00-06:00")
+        self.set("modules.mail.allow_to", ["@example.org"])
+        self.set("extra.flag", True)
+        config = store.load_config(self.home)
+        self.assertEqual(config["dream"]["window"], "01:00-06:00")
+        self.assertEqual(config["modules"]["mail"]["allow_to"], ["@example.org"])
+        self.assertIn("# when the owner sleeps", (self.home / "mindform.toml").read_text())
+        self.assertEqual(self.boot("-C", str(self.home), "config", "get", "dream.window").stdout.strip(), '"01:00-06:00"')
+
+    def test_birth_then_first_waking(self):
+        self.born()
+        birth, first = self.calls()[:2]
+        self.assertIn("[诞生]", birth["prompt"])
+        self.assertIn("你叫 Testa", birth["system"])  # before birth the identity layer is the seed
+        self.assertIn("--session-id", birth["argv"])
+        self.assertEqual(birth["token"], "test-token")
+        self.assertEqual(birth["config_dir"], str(self.home / ".mindform" / "claude"))
+        self.assertIn("birth: testa", self.git_log())
+        # the first waking is a new session, with the identity the mind wrote for itself
+        self.assertIn("--session-id", first["argv"])
+        self.assertNotEqual(first["argv"][first["argv"].index("--session-id") + 1], birth["argv"][birth["argv"].index("--session-id") + 1])
+        self.assertIn("我是测试里出生的", first["system"])
+        self.assertNotIn("你叫 Testa", first["system"])
+        self.assertIn("kernel/boot", first["prompt"])
+        self.assertIn("[醒来] 这是你出生后第一次醒来", first["prompt"])
+        self.assertIn("主人用 boot 工具改了设置：modules.time.heartbeat_minutes = 600", first["prompt"])
+        self.assertIn("-0000.md", birth["prompt"])
+        state = self.state()
+        self.assertTrue(state["born"])
+        self.assertEqual(state["session"]["turns"], 1)
+
+    def test_console_talk_and_one_session(self):
+        self.born()
+        out = self.say("SAY: 你好，测试员")
+        self.assertIn("testa: 你好，测试员", out)
+        self.say("第二句")
+        third, fourth = self.calls()[2:4]
+        self.assertIn("console/text · 来自主人", third["prompt"])
+        self.assertIn("控制台有人", third["prompt"])
+        sid = self.state()["session"]["id"]
+        for call in (third, fourth):
+            self.assertEqual(call["argv"][call["argv"].index("--resume") + 1], sid)
+        self.assertNotIn("[醒来]", third["prompt"])
+        self.assertEqual(self.state()["session"]["turns"], 3)
+
+    def test_console_conversation(self):
+        self.born()
+        console = subprocess.Popen(
+            [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}"],
+            env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )  # fmt: skip
+        console.stdin.write("SAY: 第一句的回答\n")
+        console.stdin.flush()
+        seen = ""
+        while "第一句的回答" not in seen:
+            line = console.stdout.readline()
+            self.assertTrue(line, f"the console closed early:\n{seen}")
+            seen += line
+        self.assertIn("你在和 testa 说话", seen)
+        self.assertIn("[testa 醒着]", seen)
+        console.stdin.close()
+        self.assertEqual(console.wait(10), 0)
+        console.stdout.close()
+
+    def test_ports_emit_and_alarm(self):
+        self.born()
+        ports = self.pb("ports")
+        self.assertIn("time", ports)
+        self.assertIn("in  set", ports)
+        self.assertNotIn("not subscribed", ports)
+        self.say('RUN: pb emit time set \'{"id": "tea", "in": 1, "note": "看看茶"}\'')
+        self.idle_after(4)
+        alarm = self.calls()[3]["prompt"]
+        self.assertIn("time/alarm", alarm)
+        self.assertIn("看看茶", alarm)
+        bad = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "emit", "time", "nope", "{}"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("没有输入端口", bad.stderr)
+
+    def test_heartbeat_wakes(self):
+        self.set("modules.time.heartbeat_minutes", 0.03)
+        self.born()
+        self.idle_after(3)
+        self.assertIn("time/tick", self.calls()[2]["prompt"])
+        self.assertIn("控制台没有人", self.calls()[2]["prompt"])
+
+    def test_dream_ends_the_session(self):
+        self.born()
+        self.say("SAY: 记住，暗号是蓝莓")
+        before = self.state()["session"]["id"]
+        self.pb("dream", "测试")
+        self.until(lambda: self.state()["dreams"] == 1, what="the dream")
+        dream = self.calls()[3]
+        self.assertIn("[做梦] 缘由：测试", dream["prompt"])
+        self.assertEqual(dream["argv"][dream["argv"].index("--resume") + 1], before)  # the dream is in the session
+        state = self.state()
+        self.assertIsNone(state["session"])
+        self.assertIsNotNone(state["last_dream"])
+        entries = [p for p in (self.home / "creed" / "episodic").rglob("*-0001.md")]
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(self.git_log()[0].startswith("dream: "))
+        self.assertEqual(subprocess.run(["git", "-C", str(self.home), "status", "--porcelain"], capture_output=True, text=True).stdout, "")
+        # nothing was said aloud in the dream, and the next turn is a new session that is told of the last page
+        out = self.say("醒了吗")
+        self.assertNotIn("梦话", out)
+        after = self.calls()[4]
+        self.assertIn("--session-id", after["argv"])
+        self.assertIn("[醒来] 你刚从第 1 场梦里醒来", after["prompt"])
+        self.assertIn("梦见了测试", after["prompt"])
+
+    def test_dream_when_the_context_is_full(self):
+        self.set("dream.context_tokens", 50)
+        self.born()
+        self.until(lambda: self.state()["dreams"] == 1, what="the dream")
+        self.assertIn("上下文快满了", self.calls()[2]["prompt"])
+
+    def test_a_failed_turn_keeps_its_signals(self):
+        self.born()
+        (self.home / ".mindform" / "fail-once").touch()
+        out = self.say("SAY: 这句不能丢")
+        self.idle_after(4)
+        failed, retried = self.calls()[2:4]
+        self.assertIn("这句不能丢", failed["prompt"])
+        self.assertIn("这句不能丢", retried["prompt"])
+        self.assertEqual(self.pb("status")["pending"], 0)
+        turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
+        self.assertEqual([turn["ok"] for turn in turns], [True, True, False, True])
+        self.assertIn("overloaded", turns[2]["error"])
+
+    def test_signals_wait_while_the_kernel_is_down(self):
+        self.born()
+        self.stop()
+        inbox = store.Inbox(self.home / ".mindform")
+        inbox.put("mail", "mail", {"type": "application/json", "data": {"sender": "owner@example.org", "subject": "离线时到的信"}})
+        inbox.put("mail", "mail", {"type": "application/json", "data": {"sender": "stranger@example.net", "subject": "陌生人"}})
+        self.start()
+        self.idle_after(3)
+        prompt = self.calls()[2]["prompt"]
+        self.assertIn("离线时到的信", prompt)
+        self.assertIn("mail/mail · 来自主人", prompt)
+        self.assertIn("mail/mail · 来自他人", prompt)
+        self.assertIn("kernel/boot", prompt)
+
+    def test_only_one_instance(self):
+        self.born()
+        second = subprocess.run([sys.executable, str(REPO / "system" / "launcher.py"), str(self.home)], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("already running", second.stderr)
+        self.assertEqual(json.loads((self.home / ".mindform" / "pid").read_text())["pid"], self.launcher.pid)
+        self.assertEqual(self.boot("-C", str(self.home), "start", check=False).returncode, 1)  # the boot tool sees the lock too
+
+    def test_restart_on_request_reloads_the_code(self):
+        self.born()
+        main = self.home / "kernel" / "prompts" / "morning.md"
+        self.say("RUN: pb restart")
+        self.idle_after(4)
+        self.assertIn("kernel/boot", self.calls()[3]["prompt"])
+        self.assertIn("--resume", self.calls()[3]["argv"])  # a restart does not end the session
+        self.assertIsNone(self.launcher.poll())
+        self.assertTrue(main.exists())
+
+    def test_broken_code_is_rolled_back(self):
+        self.born()
+        self.until((self.home / ".mindform" / "good" / "kernel" / "main.py").exists, what="the good version")
+        (self.home / "kernel" / "main.py").write_text("def broken(:\n")
+        self.say("RUN: pb restart")
+        self.idle_after(4)
+        prompt = self.calls()[3]["prompt"]
+        self.assertIn("上一个能正常运转的版本", prompt)
+        self.assertIn(".mindform/broken/", prompt)
+        self.assertNotIn("def broken(", (self.home / "kernel" / "main.py").read_text())
+        kept = list((self.home / ".mindform" / "broken").glob("*/kernel/main.py"))
+        self.assertEqual(kept[0].read_text(), "def broken(:\n")
+
+    def test_code_that_dies_at_start_is_rolled_back(self):
+        self.born()
+        main = self.home / "kernel" / "main.py"
+        main.write_text(main.read_text().replace("    async def run(self):\n", "    async def run(self):\n        raise RuntimeError('boom')\n", 1))
+        self.say("RUN: pb restart")
+        self.idle_after(4)
+        self.assertIn("连续两次", self.calls()[3]["prompt"])
+        self.assertNotIn("boom", main.read_text())
+
+    def test_broken_settings_are_rolled_back(self):
+        self.born()
+        with open(self.home / "mindform.toml", "a") as out:
+            out.write("\n[dream\n")
+        self.say("RUN: pb restart")
+        self.idle_after(4)
+        self.assertIn("换回了", self.calls()[3]["prompt"])
+        store.load_config(self.home)
+
+    def test_factory_code_when_nothing_good_is_known(self):
+        (self.home / "kernel" / "store.py").write_text("import nothing_here\n")
+        self.born()
+        self.assertIn("出厂版本", self.calls()[1]["prompt"])
+
+
+class Pieces(unittest.TestCase):
+    def test_inbox_flush(self):
+        tmp = Path(tempfile.mkdtemp())
+        inbox = store.Inbox(tmp)
+        for index in range(3):
+            inbox.put("time", "tick", {"type": "application/json", "data": index, "flush": True})
+        inbox.put("mail", "mail", {"type": "text/plain", "data": "kept"})
+        inbox.put("time", "alarm", {"type": "application/json", "data": "kept too"})
+        inbox.put("time", "tick", {"type": "application/json", "data": 3, "flush": True})
+        items = [item for _, item in inbox.pending()]
+        self.assertEqual([(i["node"], i["output"], i["data"]) for i in items], [("mail", "mail", "kept"), ("time", "alarm", "kept too"), ("time", "tick", 3)])
+        inbox.ack(inbox.pending())
+        self.assertEqual(inbox.pending(), [])
+        shutil.rmtree(tmp)
+
+    def test_window(self):
+        from datetime import datetime
+
+        self.assertTrue(store.in_window("02:00-07:00", datetime(2026, 1, 1, 3, 0)))
+        self.assertFalse(store.in_window("02:00-07:00", datetime(2026, 1, 1, 7, 0)))
+        self.assertTrue(store.in_window("23:00-06:30", datetime(2026, 1, 1, 23, 30)))
+        self.assertTrue(store.in_window("23:00-06:30", datetime(2026, 1, 1, 6, 29)))
+        self.assertFalse(store.in_window("23:00-06:30", datetime(2026, 1, 1, 12, 0)))
+
+
+if __name__ == "__main__":
+    unittest.main()
