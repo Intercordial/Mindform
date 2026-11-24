@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """The kernel of a Mindform. The launcher starts it; it runs until it is told to stop.
 
-It is a Patchbay node. It starts the modules, connects to them, and keeps what they send in the inbox. One at a
-time, it gives the pending signals to the agent as a turn of the one session. A dream ends the session: the agent
-writes the session into its memory, the kernel commits, and the next turn starts a new session.
+It is a Patchbay node. It starts the modules, connects to them, and keeps what they send in the inbox. It writes
+the pending signals to the agent of the one session as early as the agent can read them: at once when the agent is
+idle, and otherwise after the tool call in progress or at the end of its answer. A signal with `flush` (a state,
+of which only the latest counts) waits until the agent is idle. A dream ends the session: the agent writes the
+session into its memory, the kernel commits, and the next signal starts a new session.
 
 The kernel is part of the body, and the mind may read and change it, as it may change the modules, the settings
 and the templates in `prompts/` (the template `system` tells it so in every session). `pb restart` loads a change.
@@ -57,13 +59,19 @@ class Mind:
             inputs=[Port("sense", ["*/*"], doc="everything the mind perceives")],
             outputs=[
                 Port("say", ["text/plain"], doc="what the mind says aloud"),
-                Port("state", ["application/json"], retain=True, doc='{"status": idle|awake|dreaming|birth}'),
+                Port("state", ["application/json"], retain=True, doc='{"status": idle|awake|dreaming|birth, "heard", "pending"}'),
             ],
         )
         self.node.on_hello, self.node.on_signal = self.on_hello, self.on_signal
         self.wake = asyncio.Event()
         self.exit_code = None
-        self.busy = False
+        self.sent = {}  # tag -> a message written to the agent and not settled: {"paths", "text", "read"}
+        self.special = None  # "birth" or "dream" while that turn runs; nothing else is written then
+        self.ended = []  # (kind, ok) of the turns that have ended and that `step` has not followed up
+        self.turn = None  # what the turn in progress has read and said
+        self.failures, self.retry_at = 0, 0.0
+        self.heard = 0
+        self.last_event = time.time()
         self.restart_requested = False
         self.dream_request = None
         self.dream_retry_at = 0.0
@@ -82,11 +90,14 @@ class Mind:
 
     def on_signal(self, conn, input_id, signal, meta):
         self.inbox.put(conn.peer_id, meta["output"], signal.wire())
+        self.heard += 1
         self.wake.set()
 
     def set_status(self, status):
+        """Publish what the mind is doing, with how many signals it has heard and how many still wait."""
         self.state.update(status=status)
-        self.node.send("state", patchbay.jsonsig({"status": status, "since": time.time()}))
+        state = {"status": status, "since": time.time(), "heard": self.heard, "pending": len(self.inbox.pending())}
+        self.node.send("state", patchbay.jsonsig(state))
 
     # -------------------------------------------------------------------------------------------- modules
 
@@ -210,6 +221,10 @@ class Mind:
 
     # ----------------------------------------------------------------------------------------------- turns
 
+    @property
+    def busy(self):
+        return bool(self.sent)
+
     def now(self):
         return datetime.now(self.zone)
 
@@ -252,69 +267,137 @@ class Mind:
             **more,
         }
 
-    async def run_agent(self, text, status):
-        """One turn of the agent in the session. What it says goes out on `say`, except in a dream."""
-        session, system = self.session()
-        self.busy = True
-        self.set_status(status)
-        started = time.time()
-        speak = None if status == "dreaming" else lambda words: self.node.send("say", patchbay.text(words))
-        try:
-            turn = await self.agent.run(text, session["id"], session["turns"] > 0, system, speak)
-        except Exception as exc:
-            log.exception("the agent could not run")
-            turn = agents.Turn(error=f"{type(exc).__name__}: {exc}")
-        finally:
-            self.busy = False
-        if self.exit_code is not None:
-            turn.ok, turn.error = False, turn.error or "interrupted"
-        if turn.ok:
+    async def write(self, text, paths=(), kind="awake"):
+        """Give the agent a message. It reads it at once when it is idle; when it is at work, after the tool call
+        in progress or at the end of its answer."""
+        if not self.agent.alive:
+            session, system = self.session()
+            await self.agent.start(session["id"], session["turns"] > 0, system, self.on_agent)
+        if not self.sent:
+            self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+            self.last_event = time.time()
+            self.set_status({"dream": "dreaming", "birth": "birth"}.get(kind, "awake"))
+        self.sent[self.agent.send(text)] = {"paths": list(paths), "text": text, "read": False}
+
+    def on_agent(self, event, data):
+        """What the agent's process reports."""
+        self.last_event = time.time()
+        if event == "read":
+            if data in self.sent:
+                self.sent[data]["read"] = True
+                self.turn["prompts"].append(self.sent[data]["text"])
+        elif event == "text":
+            if self.turn is not None:
+                self.turn["said"].append(data)
+            if self.special != "dream":
+                self.node.send("say", patchbay.text(data))
+        elif event == "context":
+            if self.turn is not None:
+                self.turn["context"] = data
+        elif event == "rate_limit":
+            self.state.update(rate_limit=data)
+        elif event == "result":
+            self.settle(data["ok"], data["error"], data["cost_usd"])
+        elif event == "exit" and self.sent and not data["expected"]:
+            self.settle(False, data["error"] or f"the agent exited with status {data['code']}", 0.0)
+        self.wake.set()
+
+    def settle(self, ok, error="", cost=0.0):
+        """A turn has ended. If it succeeded, the messages it read are done with. If it failed, everything written
+        is pending again, and `step` starts the process afresh."""
+        turn, session, kind = self.turn, self.state["session"], self.special or "awake"
+        if ok:
+            for tag in [tag for tag, message in self.sent.items() if message["read"]]:
+                self.inbox.ack([(path, None) for path in self.sent.pop(tag)["paths"]])
             session = {**session, "turns": session["turns"] + 1}
-            session["context_tokens"] = turn.context_tokens or session["context_tokens"]
+            session["context_tokens"] = turn["context"] or session["context_tokens"]
             self.state.update(session=session, last_turn=self.now().isoformat())
             (self.runtime / "healthy").touch()
-        elif session["turns"] == 0:
-            self.state.update(session=None)  # a session that never completed a turn cannot be resumed
-        if turn.rate_limit:
-            self.state.update(rate_limit=turn.rate_limit)
+        else:
+            self.sent.clear()
+            if session and session["turns"] == 0:
+                self.state.update(session=None)  # a session that never completed a turn cannot be resumed
         record = {
             "time": self.now().isoformat(timespec="seconds"),
-            "kind": status,
-            "ok": turn.ok,
-            "seconds": round(time.time() - started, 1),
-            "context_tokens": turn.context_tokens,
-            "cost_usd": turn.cost_usd,
-            "error": turn.error,
-            "prompt": text,
-            "said": turn.text,
+            "kind": kind,
+            "ok": ok,
+            "seconds": round(time.time() - turn["started"], 1),
+            "context_tokens": turn["context"],
+            "cost_usd": cost,
+            "error": error,
+            "prompts": turn["prompts"],
+            "said": turn["said"],
         }
         with open(self.runtime / "logs" / "turns.jsonl", "a") as out:
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
-        log.info("%s turn: %s in %.0fs, context %d", status, "ok" if turn.ok else turn.error, record["seconds"], turn.context_tokens)
-        self.set_status("idle")
-        return turn
+        log.info("%s turn: %s in %.0fs, context %d", kind, "ok" if ok else error, record["seconds"], turn["context"])
+        self.ended.append((kind, ok))
+        if self.sent:  # written during the agent's last answer: it goes straight on with it
+            self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+        else:
+            self.turn = None
+            self.set_status("idle")
 
-    async def wake_turn(self, batch):
-        facts = self.facts()
-        parts = [prompt.render("turn", facts)]
-        for _, item in batch:
-            when = datetime.fromtimestamp(item.get("time") or item["received"], self.zone)
-            parts.append(prompt.signal(self.home, item, facts, when))
-        turn = await self.run_agent("\n".join(parts), "awake")
-        if turn.ok:
-            self.inbox.ack(batch)
-        return turn.ok
+    async def begin(self, kind, **facts):
+        """Start the turn of a birth or of a dream. Until it ends, nothing else is written to the agent."""
+        facts = self.facts(**facts)
+        self.special = kind
+        await self.write(prompt.render("turn", facts) + "\n" + prompt.render(kind, facts), kind=kind)
 
-    async def birth(self):
-        """The first turn of a life: the agent reads its seed and writes its own identity layer."""
-        facts = self.facts()
-        text = prompt.render("turn", facts) + "\n" + prompt.render("birth", facts)
-        turn = await self.run_agent(text, "birth")
-        if not turn.ok:
-            return False
-        self.commit(f"birth: {self.config['mind']['name']}")
-        self.state.update(born=True, born_at=self.now().isoformat(), session=None)
-        return True
+    async def follow_up(self, kind, ok):
+        """What a turn that has ended asks of the kernel."""
+        if ok:
+            self.failures = 0
+        else:
+            self.failures += 1
+            delay = min(self.config["agent"]["retry_seconds"] * 2 ** (self.failures - 1), 600)
+            log.warning("a turn failed (%d in a row); trying again in %ds", self.failures, delay)
+            self.retry_at = time.time() + delay
+            asyncio.get_running_loop().call_later(delay, self.wake.set)
+            await self.agent.stop()
+        if kind != self.special:
+            return
+        self.special = None
+        if not ok:
+            if kind == "dream":
+                self.dream_retry_at = time.time() + 600
+            return
+        await self.agent.stop()  # the session is over
+        if kind == "birth":
+            self.commit(f"birth: {self.config['mind']['name']}")
+            self.state.update(born=True, born_at=self.now().isoformat(), session=None)
+        else:
+            self.commit(f"dream: {self.now():%Y-%m-%d %H:%M}")
+            self.state.update(session=None, last_dream=self.now().isoformat(), dreams=self.state["dreams"] + 1)
+
+    async def step(self):
+        """Do what can be done now. Runs whenever something has changed."""
+        while self.ended:
+            await self.follow_up(*self.ended.pop(0))
+        if self.special or time.time() < self.retry_at or self.exit_code is not None:
+            return
+        if not self.busy:
+            if self.restart_requested:
+                self.exit_code = RESTART
+                return
+            if not self.state["born"]:
+                return await self.begin("birth")
+            if reason := self.dream_due():
+                self.dream_request = None
+                return await self.begin("dream", reason=reason)
+        written = {path for message in self.sent.values() for path in message["paths"]}
+        batch = [
+            (path, item)
+            for path, item in self.inbox.pending()
+            if path not in written and not (self.busy and item.get("flush"))  # a state waits until the agent is idle
+        ]
+        if batch:
+            facts = self.facts()
+            parts = [prompt.render("turn", facts)]
+            for _, item in batch:
+                when = datetime.fromtimestamp(item.get("time") or item["received"], self.zone)
+                parts.append(prompt.signal(self.home, item, facts, when))
+            await self.write("\n".join(parts), [path for path, _ in batch])
 
     # ---------------------------------------------------------------------------------------------- dreams
 
@@ -322,7 +405,7 @@ class Mind:
         """The reason to dream now, or None."""
         session = self.state["session"]
         if not session or not session["turns"]:
-            self.dream_request = None
+            self.dream_request = None  # nothing has happened that a dream could be about
             return None
         if self.dream_request:
             return self.dream_request
@@ -339,18 +422,6 @@ class Mind:
         if awake >= cfg["min_awake_hours"] * 3600 and store.in_window(cfg["window"], self.now()) and alone:
             return "it is night for the owner"
         return None
-
-    async def dream(self, reason):
-        self.dream_request = None
-        facts = self.facts(reason=reason)
-        text = prompt.render("turn", facts) + "\n" + prompt.render("dream", facts)
-        turn = await self.run_agent(text, "dreaming")
-        if not turn.ok:
-            self.dream_retry_at = time.time() + 600
-            return False
-        self.commit(f"dream: {self.now():%Y-%m-%d %H:%M}")
-        self.state.update(session=None, last_dream=self.now().isoformat(), dreams=self.state["dreams"] + 1)
-        return True
 
     def commit(self, message):
         """Commit whatever the agent left uncommitted. The git history is the log of the life."""
@@ -374,46 +445,37 @@ class Mind:
         self.inbox.put("kernel", "boot", {"type": "application/json", "data": data, "flush": True})
 
     async def live(self):
-        failures = 0
+        self.wake.set()
         while self.exit_code is None:
+            await self.wake.wait()
             self.wake.clear()
-            if not self.state["born"]:
-                ok = await self.birth()
-            elif reason := self.dream_due():
-                ok = await self.dream(reason)
-            elif batch := self.inbox.pending():
-                ok = await self.wake_turn(batch)
-            else:
-                await self.wake.wait()
-                continue
-            if self.restart_requested and self.exit_code is None:
-                self.exit_code = RESTART
-            if ok:
-                failures = 0
-            elif self.exit_code is None:
-                failures += 1
-                delay = min(self.config["agent"]["retry_seconds"] * 2 ** (failures - 1), 600)
-                log.warning("turn failed (%d in a row); trying again in %ds", failures, delay)
-                try:
-                    await asyncio.wait_for(self.stopped.wait(), delay)
-                except asyncio.TimeoutError:
-                    pass
+            try:
+                await self.step()
+            except (OSError, RuntimeError) as exc:  # the agent's process could not be started or written to
+                log.error("the agent is not reachable: %s", exc)
+                if self.sent or self.special:
+                    self.turn = self.turn or {"started": time.time(), "prompts": [], "said": [], "context": 0}
+                    self.settle(False, f"{type(exc).__name__}: {exc}")
+                else:
+                    self.ended.append(("awake", False))
+                self.wake.set()
 
     async def pulse(self):
+        """Show that the kernel is alive, and give up on an agent that has been silent for too long."""
         while True:
             (self.runtime / "alive").touch()
+            if self.sent and time.time() - self.last_event > self.config["agent"]["turn_timeout_minutes"] * 60:
+                self.settle(False, "the agent was silent for too long")
+                self.wake.set()
             await asyncio.sleep(10)
 
     def stop(self):
         self.exit_code = 0 if self.exit_code is None else self.exit_code
-        self.agent.stop()
-        self.stopped.set()
         self.wake.set()
 
     async def run(self):
         for name in ("logs", "notices", "modules"):
             (self.runtime / name).mkdir(parents=True, exist_ok=True)
-        self.stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, self.stop)
@@ -436,6 +498,7 @@ class Mind:
         try:
             await self.live()
         finally:
+            await self.agent.stop()
             for task in self.tasks:
                 task.cancel()
             for proc in self.processes.values():

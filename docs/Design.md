@@ -49,7 +49,7 @@
 | `good/` | 上一个正常运转过的代码版本。 |
 | `broken/<时间>/` | 被回滚或修复替换下来的代码版本。 |
 | `notices/` | 启动器和 boot 工具留给 Mindform 的话，下次内核启动时交给它。 |
-| `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合的提示词、说出的话、结果）。 |
+| `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合读到的消息、说出的话、结果）。 |
 | `kernel.sock` | 内核的控制接口。 |
 | `alive`、`healthy` | 内核每 10 秒更新 `alive`；完成一个回合后创建 `healthy`。 |
 
@@ -58,7 +58,7 @@
 ```
 宿主机    mindform（boot 工具）
             │ docker run / exec
-容器      启动器 ── 内核 ──┬── Agent（claude -p，每个回合一个进程）
+容器      启动器 ── 内核 ──┬── Agent（claude -p，流式输入，每个 session 一个进程）
                           ├── 模块 time
                           ├── 模块 mail
                           └── 模块 zulip
@@ -72,7 +72,7 @@
 ## 单例
 
 启动器对 `.mindform/lock` 加排他的 `flock`，直到退出。加不上锁就拒绝启动，并报告 `pid` 里记录的持有者。
-boot 工具在 `start` 前做同样的检查。Agent 的回合在内核里串行执行：同一时间至多一个 Agent 进程。
+boot 工具在 `start` 前做同样的检查。同一时间至多一个 Agent 进程。
 
 ## Patchbay 约定
 
@@ -82,7 +82,7 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 |---|---|---|---|
 | `sense` | 输入 | `*/*` | Mindform 感知到的一切。 |
 | `say` | 输出 | `text/plain` | Mindform 说出的话：回合中 Agent 输出的每段文字。做梦时不发送。 |
-| `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since": <秒>}`。 |
+| `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since": <秒>, "heard": <内核本次运行收到的信号数>, "pending": <尚未处理完的信号数>}`。 |
 | 与对方每个输入同名 | 输出 | 与对方的输入相同 | 对方输入的镜像。Mindform 通过它向对方发信号。 |
 
 接线规则：
@@ -96,11 +96,23 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 
 ## 回合
 
-1. 收到的信号写入 `inbox/`。带 `flush` 的信号先丢弃 `inbox/` 里同一节点、同一输出的信号。
-2. 内核空闲且 `inbox/` 不空时，把其中全部信号作为一个回合交给 Agent。
-3. 回合成功后删除这些信号。回合失败时信号保留，内核在 `agent.retry_seconds` 后重试，间隔每次加倍，至多 600 秒。
+Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent 读到一条消息的时机：
 
-回合的提示词由模板拼成：`turn`，然后每个信号一份 `signal`。
+- 空闲时：立即，开始一个回合；
+- 正在执行工具时：当前这次工具调用返回之后，在同一个回合内；
+- 正在生成回答时：这段回答结束之后，作为下一个回合。
+
+内核不打断 Agent。信号的处理：
+
+1. 收到的信号写入 `inbox/`。带 `flush` 的信号先丢弃 `inbox/` 里同一节点、同一输出的信号。
+2. 内核把 `inbox/` 里尚未写出的信号立即写给 Agent，同一时刻的信号合成一条消息。
+   Agent 不空闲时，带 `flush` 的信号不写出，等到 Agent 空闲。
+3. Agent 读到一条消息时回显它的标记。回合成功结束后，这个回合读到的消息所含的信号从 `inbox/` 删除。
+4. 回合失败（Agent 报错、进程退出，或 `agent.turn_timeout_minutes` 内没有任何输出）时，已写出而未删除的信号全部恢复为未写出，
+   内核结束 Agent 进程，在 `agent.retry_seconds` 后重新启动并重写，间隔每次加倍，至多 600 秒。
+   因此一个信号至少被交付一次，可能多于一次。
+
+一条消息由模板拼成：`turn`，然后每个信号一份 `signal`。
 
 内核只了解 `creed/identity/`：信条文档的其他部分怎样组织、怎样找回，由 Agent 自己决定。
 内核不把任何记忆内容放进提示词。
@@ -115,7 +127,7 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 | 模板 | 用在 |
 |---|---|
 | `system` | 每个 session 的系统提示词开头，其后是身份层。它说明 Mindform 是什么、主人是谁，并写明它可以修改自己的内核、模板、模块和设置。 |
-| `turn` | 每个回合的第一行。 |
+| `turn` | 写给 Agent 的每条消息的第一行。 |
 | `signal` | 每个信号。另有 `{node}`、`{output}`、`{type}`、`{time}`、`{data}`。 |
 | `birth` | 出生回合，接在 `turn` 之后。 |
 | `dream` | 做梦回合，接在 `turn` 之后。另有 `{reason}`。 |
@@ -138,20 +150,22 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 Agent 的调用：
 
 ```
-claude -p --output-format stream-json --verbose --dangerously-skip-permissions
+claude -p --input-format stream-json --output-format stream-json --verbose
+       --replay-user-messages --dangerously-skip-permissions
        --append-system-prompt-file .mindform/session/<ID>.md
        [--model M] [--effort E] [--disallowed-tools ...]
        --session-id <ID> | --resume <ID>
 ```
 
-提示词从标准输入给出，工作目录是本体。环境变量：`CLAUDE_CONFIG_DIR=.mindform/claude`、
+每条消息是标准输入上的一行 JSON，带一个标记；工作目录是本体。进程在第一条消息要写出时启动。环境变量：`CLAUDE_CONFIG_DIR=.mindform/claude`、
 `CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`、`MINDFORM_HOME`，`PATH` 前加 `bin/`。
 
 ## Session 与身份层
 
-- 同一时间只有一个 session。它的第一个回合用 `--session-id`，之后的回合用 `--resume`。
+- 同一时间只有一个 session，对应一个 Agent 进程。新 session 的进程以 `--session-id` 启动；
+  进程因内核重启或失败而重新启动时用 `--resume`。
 - 新 session 建立时，内核把模板 `system` 和 `creed/identity/*.md`（按文件名顺序）拼成快照，
-  在这个 session 的每个回合追加到系统提示词。
+  这个 session 的进程每次启动都以它追加到系统提示词。
 - session 只在出生和做梦之后更换。内核重启、容器重启不更换 session。
 - 一个 session 的第一个回合失败时，丢弃它的 ID，下次用新的 ID。
 
@@ -159,11 +173,11 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions
 
 本体尚未出生时，内核先运行出生回合，此时不处理任何信号：身份层只有 `seed.md`，
 提示词要求 Agent 写出自己的身份层、把已知的事实记进语义记忆、把出生记进时间线并提交。
-回合成功后内核提交剩余改动（`birth: <名字>`），标记已出生，更换 session。
+回合成功后内核结束 Agent 进程，提交剩余改动（`birth: <名字>`），标记已出生，更换 session。
 
 ## 做梦
 
-内核在空闲时检查。当前 session 至少完成过一个回合，并且满足下列之一时做梦：
+内核在 Agent 空闲时检查。当前 session 至少完成过一个回合，并且满足下列之一时做梦：
 
 - 有请求：Agent 运行了 `pb dream`，或主人运行了 `mindform dream`；
 - session 的上下文达到 `dream.context_tokens`；
@@ -172,13 +186,13 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions
   并且控制台没有连着。
 
 做梦是当前 session 的最后一个回合。提示词要求 Agent：写时间线的一页（记录加一段散文式的梦）、
-归纳语义记忆、整理程序记忆和 skills、修订身份层、提交。期间到来的信号留在 `inbox/`，`say` 不发送。
-回合成功后内核提交剩余改动（`dream: <日期 时间>`），记录做梦时间，更换 session。
+归纳语义记忆、整理程序记忆和 skills、修订身份层、提交。期间到来的信号留在 `inbox/`，不写给 Agent；`say` 不发送。
+回合成功后内核结束 Agent 进程，提交剩余改动（`dream: <日期 时间>`），记录做梦时间，更换 session。
 回合失败时 session 保留，600 秒后才再次因非请求的条件做梦。
 
 ## 改变自己与回滚
 
-- Agent 修改 `kernel/`、`lib/`、`modules/`、`bin/`、`mindform.toml` 后运行 `pb restart`；内核在当前回合结束后以状态 75 退出，启动器重新启动它。
+- Agent 修改 `kernel/`、`lib/`、`modules/`、`bin/`、`mindform.toml` 后运行 `pb restart`；内核在 Agent 空闲后以状态 75 退出，启动器重新启动它。
 - 启动器每次启动内核前运行 `kernel/main.py --check`：读取设置，导入内核，编译启用的模块。
 - 启动内核时，启动器把上述五项复制为候选版本；内核完成一个回合后，候选版本成为 `good/`。
 - 检查不通过，或内核连续两次在完成任何回合前崩溃时，启动器回滚：先试 `good/`，再试出厂副本（不含 `mindform.toml`）。
@@ -250,7 +264,7 @@ boot 工具不提供直接运行 Agent 底座的命令。
 - 邮件的发件人取自 `From` 头，模块不验证；自动邮件（退信、订阅、自动回复）与其他来信一样唤醒一个回合。
 - 邮件附件不下载；Zulip 的上传文件不下载。
 - 语义记忆的检索方式：Agent 自己读文件，没有索引或搜索。
-- 回合进行中到来的信号不打断回合，在下一个回合交付。
+- 没有打断：Agent 正在生成的回答不会被中断，期间到来的信号等这段回答结束。
 - 心跳从 `time` 模块启动时起算，重启后重新计时。
 - 升级：没有把仓库里新版本的内核合并进已有本体的办法；`repair` 是整体替换。
 - Agent 底座只有 Claude Code 一种；Claude Code 的自动压缩保持默认，作为上下文超限时的后备。

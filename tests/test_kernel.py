@@ -97,7 +97,7 @@ class Life(unittest.TestCase):
         self.fail(f"timed out waiting for {what}\n" + (log.read_text()[-3000:] if log.exists() else ""))
 
     def idle_after(self, turns):
-        """Wait until the kernel has run `turns` agent calls in all and is idle again."""
+        """Wait until the agent has read `turns` messages in all and the kernel is idle again."""
         self.until(lambda: len(self.calls()) >= turns and self.state()["status"] == "idle" and not self.pb("status")["busy"], what=f"{turns} turns")
 
     def pb(self, *argv):
@@ -185,8 +185,10 @@ class Life(unittest.TestCase):
         self.assertIn("连着的节点：console, time]", third["prompt"])
         self.assertIn("session 的第 2 个回合", third["prompt"])
         sid = self.state()["session"]["id"]
-        for call in (third, fourth):
-            self.assertEqual(call["argv"][call["argv"].index("--resume") + 1], sid)
+        first = self.calls()[1]
+        for call in (third, fourth):  # one session, and one process for it
+            self.assertEqual(call["argv"][call["argv"].index("--session-id") + 1], sid)
+            self.assertEqual(call["pid"], first["pid"])
         self.assertEqual(self.state()["session"]["turns"], 3)
 
     def test_console_conversation(self):
@@ -238,7 +240,8 @@ class Life(unittest.TestCase):
         self.until(lambda: self.state()["dreams"] == 1, what="the dream")
         dream = self.calls()[3]
         self.assertIn("[做梦] 缘由：测试", dream["prompt"])
-        self.assertEqual(dream["argv"][dream["argv"].index("--resume") + 1], before)  # the dream is in the session
+        self.assertEqual(dream["argv"][dream["argv"].index("--session-id") + 1], before)  # the dream is in the session
+        self.assertEqual(dream["pid"], self.calls()[2]["pid"])
         state = self.state()
         self.assertIsNone(state["session"])
         self.assertIsNotNone(state["last_dream"])
@@ -253,6 +256,60 @@ class Life(unittest.TestCase):
         self.assertIn("session 的第 1 个回合", after["prompt"])
         self.assertNotIn("梦见了测试", after["prompt"])  # the mind reads its timeline itself
         self.assertNotIn("暗号是蓝莓", after["prompt"])
+
+    def say_without_waiting(self, text):
+        return subprocess.Popen(
+            [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}", "--once", text, "--timeout", "30"],
+            env=self.env, stdout=subprocess.PIPE, text=True,
+        )  # fmt: skip
+
+    def test_a_signal_is_read_after_the_tool_call_in_progress(self):
+        self.born()
+        first = self.say_without_waiting("WAIT: 2\nSAY: 原来的事做完了")
+        self.until(lambda: len(self.calls()) == 3, what="the first message")
+        out = self.say("SAY: 插进来的话")  # arrives during the tool call
+        slow, steered = self.calls()[2:4]
+        self.assertTrue(steered["injected"])
+        self.assertEqual((steered["turn"], steered["pid"]), (slow["turn"], slow["pid"]))  # the same turn of the same process
+        self.assertIn("── console/text · ", steered["prompt"])
+        self.assertIn("插进来的话", out)
+        self.assertEqual(first.wait(10), 0)
+        self.assertLess(first.stdout.read().index("插进来的话"), 10**9)
+        first.stdout.close()
+        turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
+        self.assertEqual(len(turns), 3)  # birth, boot, and one turn that read both messages
+        self.assertEqual(len(turns[2]["prompts"]), 2)
+        self.assertEqual(turns[2]["said"], ["插进来的话", "原来的事做完了"])
+        self.assertEqual(self.pb("status")["pending"], 0)
+
+    def test_a_signal_during_an_answer_is_read_when_the_answer_ends(self):
+        self.born()
+        first = self.say_without_waiting("WRITE: 2\nSAY: 长回答写完了")
+        self.until(lambda: len(self.calls()) == 3, what="the first message")
+        self.say("SAY: 等到写完才看到")
+        long, after = self.calls()[2:4]
+        self.assertFalse(after["injected"])
+        self.assertEqual((after["turn"], after["pid"]), (long["turn"] + 1, long["pid"]))  # the next turn, without a new process
+        self.assertEqual(first.wait(10), 0)
+        first.stdout.close()
+        turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
+        self.assertEqual([turn["said"] for turn in turns[2:]], [["长回答写完了"], ["等到写完才看到"]])
+
+    def test_a_state_waits_until_the_agent_is_idle(self):
+        self.set("modules.time.heartbeat_minutes", 0.02)  # a heartbeat every 1.2 seconds; heartbeats carry `flush`
+        self.start()
+        self.until(lambda: any("time/tick" in call["prompt"] for call in self.calls()), what="a heartbeat")
+        busy = self.say_without_waiting("WAIT: 4\nSAY: 忙完了")
+        self.until(lambda: any("WAIT: 4" in call["prompt"] for call in self.calls()), what="the slow turn")
+        slow = next(call for call in self.calls() if "WAIT: 4" in call["prompt"])
+        self.assertEqual(busy.wait(15), 0)
+        busy.stdout.close()
+        self.until(lambda: "time/tick" in self.calls()[-1]["prompt"] and self.calls()[-1]["turn"] > slow["turn"], what="the next heartbeat")
+        during = [call for call in self.calls() if call["turn"] == slow["turn"]]
+        self.assertEqual(len(during), 1)  # no heartbeat was read during the slow turn
+        after = next(call for call in self.calls() if call["turn"] == slow["turn"] + 1)
+        self.assertFalse(after["injected"])
+        self.assertEqual(after["prompt"].count("── time/tick"), 1)  # of the heartbeats that came meanwhile, only the latest
 
     def test_dream_when_the_context_is_full(self):
         self.set("dream.context_tokens", 50)
@@ -305,6 +362,7 @@ class Life(unittest.TestCase):
         self.assertIn("上次做梦 not once", self.calls()[3]["prompt"])
         self.assertIn("kernel/boot", self.calls()[3]["prompt"])
         self.assertIn("--resume", self.calls()[3]["argv"])  # a restart does not end the session
+        self.assertNotEqual(self.calls()[3]["pid"], self.calls()[2]["pid"])
         self.assertIsNone(self.launcher.poll())
 
     def test_broken_code_is_rolled_back(self):

@@ -459,7 +459,8 @@ def cmd_logs(args):
         for line in lines:
             turn = json.loads(line)
             print(f"━━ {turn['time']} {turn['kind']} {'ok' if turn['ok'] else 'FAILED: ' + turn['error']} ({turn['seconds']}s, context {turn['context_tokens']})")
-            print(turn["prompt"].rstrip())
+            for index, text in enumerate(turn.get("prompts") or [turn.get("prompt", "")]):
+                print(("" if index == 0 else "\n… read during the turn:\n") + text.rstrip())
             for words in turn["said"]:
                 print(f"\n» {words.rstrip()}")
             print()

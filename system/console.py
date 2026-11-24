@@ -38,7 +38,8 @@ class Console:
         self.node.on_close = lambda conn: self.gone.set()
         self.ready, self.done, self.gone = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self.status, self.name = None, "mind"
-        self.awaiting = None  # with --once: the statuses still to be seen before the answer is complete
+        self.heard = None  # how many signals the mind had heard, by its last state
+        self.sent_after = None  # with --once: that count when the line was sent
 
     def on_hello(self, conn):
         self.name = conn.peer_id
@@ -51,12 +52,10 @@ class Console:
             status = signal.data.get("status")
             if status != self.status and not self.once:
                 print(f"{DIM}[{self.name} {STATUS.get(status, status)}]{RESET}", flush=True)
-            self.status = status
-            if self.awaiting:
-                if (status == "idle") == (self.awaiting[0] == "idle"):
-                    self.awaiting.pop(0)
-                if not self.awaiting:
-                    self.done.set()
+            self.status, self.heard = status, signal.data.get("heard", 0)
+            # with --once: the mind has heard the line, nothing waits, and it is idle again
+            if self.sent_after is not None and status == "idle" and self.heard > self.sent_after and not signal.data.get("pending"):
+                self.done.set()
 
     async def connected(self, conn_wait=15):
         """Wait until the mind has subscribed to what we type."""
@@ -72,8 +71,11 @@ class Console:
             print(f"console: no Mindform answers at {url}", file=sys.stderr)
             return 1
         if self.once is not None:
-            # the line is answered in the next turn that starts: if the mind is busy now, that turn ends first
-            self.awaiting = ["busy", "idle"] if self.status == "idle" else ["idle", "busy", "idle"]
+            for _ in range(100):  # the mind's state is retained: it arrives right after the subscription
+                if self.heard is not None:
+                    break
+                await asyncio.sleep(0.05)
+            self.sent_after = self.heard or 0
             self.node.send("text", text(self.once))
             try:
                 await asyncio.wait_for(self.done.wait(), timeout)
