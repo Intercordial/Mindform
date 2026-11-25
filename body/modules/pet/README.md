@@ -19,12 +19,24 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | Port | Direction | Type | Content |
 |---|---|---|---|
 | `state` | input | `application/json` | The Mindform's state (its output of the same name). |
-| `say` | input | `text/plain` | What the Mindform says (its output of the same name). |
+| `say` | input | `text/plain` | What the Mindform says (its output of the same name). Shown in a speech bubble; text longer than `say_limit` is cut. |
 | `express` | input | `text/plain` | The name of an expression of the skin: the pet shows it for a few seconds. `none` ends the one showing. The port's `x-doc` lists the names the skin has. |
 | `text` | output | `text/plain` | What the owner typed to the pet. |
 | `touch` | output | `application/json` | The owner touched the pet: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. |
 | `faces` | output, `retain` | `application/json` | The faces connected now: `{"count": 1, "faces": ["pet-face"]}`, the node ID of each. Sent when a face has come or gone and the faces have then stayed the same for `settle_seconds`: a face that reconnects at once has not gone. Nothing is sent before the first face connects. A face that is connected shows the pet; it does not say that the owner is looking. |
 | `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read). |
+
+### Speaking through the pet
+
+The bubble is what someone sitting at the owner's desktop sees of the Mindform, so what reaches `say` should be
+speech, not a work log:
+
+- in the Mindform's own voice and in the owner's language;
+- short: a sentence or two — a greeting, a short report ("done", "a letter came from …"), a reminder;
+- no working notes, reasoning, file paths or long lists: details go where they can be read at leisure (mail, chat),
+  and the bubble may point there.
+
+The Mindform decides what it sends to `say`; the module only enforces the length.
 
 ## Toward a face
 
@@ -120,4 +132,5 @@ the check is reported on `error`, and the faces keep the skin they had.
 `publish` (the host address the boot tool publishes `face_listen` on, e.g. `127.0.0.1:8716`; empty: not published),
 `skin` (the skin folder, relative to the body; default `modules/pet/skin`), `poll_seconds` (how often the module
 looks at the skin folder; default 3), `settle_seconds` (how long the faces must stay the same before the Mindform is
-told of a change; default 2), `secrets = ["PET_KEY"]`.
+told of a change; default 2), `say_limit` (the longest text the bubble shows, in characters; longer text is cut
+with "…"; 0: no limit; default 280), `secrets = ["PET_KEY"]`.

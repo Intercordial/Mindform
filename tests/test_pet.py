@@ -273,15 +273,16 @@ class Pet(PetCase):
         one, two = await self.face(), await self.face()
         self.peer.send("say", text("你好"))
         self.peer.send("say", text("  "))
+        self.peer.send("say", text("长" * 300))  # longer than say_limit (280): cut
         for name in ("happy", "angry", " shy\n", "", "none"):
             self.peer.send("express", text(name))
         self.peer.send("state", jsonsig({"status": 5}))  # not a state
         self.peer.send("state", jsonsig("idle"))
-        await self.until(lambda: all(self.seen(face, "say") and len(self.seen(face, "express")) == 3 for face in (one, two)))
+        await self.until(lambda: all(len(self.seen(face, "say")) == 2 and len(self.seen(face, "express")) == 3 for face in (one, two)))
         await self.until(lambda: len(self.of("error")) == 2)
         await asyncio.sleep(0.2)
         for face in (one, two):
-            self.assertEqual(self.seen(face, "say"), ["你好"])
+            self.assertEqual(self.seen(face, "say"), ["你好", "长" * 279 + "…"])
             self.assertEqual(self.seen(face, "express"), ["happy", "shy", "none"])  # an expression the skin lacks reaches no face
             self.assertEqual(len(self.seen(face, "state")), 1)
         angry, empty = self.of("error")

@@ -192,7 +192,10 @@ class Pet:
             config.get("id", "pet"),
             inputs=[
                 Port("state", ["application/json"], doc="the mind's state (its output of the same name)"),
-                Port("say", ["text/plain"], doc="what the mind says (its output of the same name)"),
+                Port("say", ["text/plain"], doc="what the mind says (its output of the same name): shown in a speech "
+                     "bubble on the owner's desktop, for whoever is there to read. Speak, in your own voice, in the "
+                     "owner's language; a sentence or two, a short report or reminder. Not your working notes; "
+                     "details go by mail or chat. Longer text is cut"),
                 Port("express", ["text/plain"], doc=express_doc(None)),
             ],
             outputs=[
@@ -239,6 +242,9 @@ class Pet:
                 self.faces.send("state", jsonsig({**data, "name": self.name}, time=signal.time, flush=True))
         elif input_id == "say":
             if isinstance(data, str) and data.strip():
+                data, limit = data.strip(), int(self.config.get("say_limit", 280))
+                if limit and len(data) > limit:
+                    data = data[: limit - 1].rstrip() + "…"
                 self.faces.send("say", text(data, time=signal.time))
         elif input_id == "express":
             name = data.strip() if isinstance(data, str) else None
