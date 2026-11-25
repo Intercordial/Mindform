@@ -335,21 +335,24 @@ test('pressing outside the head and moving drags the window', async () => {
   assert.equal((await shown()).name, 'idle', 'no petting');
 });
 
-test('the menu, the record of what was said, the settings', async () => {
+test('the menu, the conversation record, the settings', async () => {
   const body = await at(16, 24);
   await page.mouse.click(body.x, body.y, { button: 'right' });
   const menu = page.locator('#menu');
   await menu.waitFor({ state: 'visible' });
   assert.match(await menu.locator('.head').innerText(), /Aki.*空闲/);
-  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '最近说的话', '重新连接'], 'no "quit" in a browser');
+  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '对话记录', '重新连接'], 'no "quit" in a browser');
   await shot('06-menu');
 
-  await menu.getByText('最近说的话').click();
+  await menu.getByText('对话记录').click();
   const history = page.locator('#history');
   await history.waitFor({ state: 'visible' });
   const rows = await history.locator('li p').allInnerTexts();
   assert.ok(rows.includes('你好呀！') && rows.includes('你好，Aki') && rows.includes('嗯。'), 'what was said and what was typed');
-  assert.equal(await history.locator('li *:not(p):not(time)').count(), 0);
+  const who = (said) => history.locator('li', { has: page.locator('p', { hasText: new RegExp(`^${said}$`) }) }).first().locator('div b').innerText();
+  assert.equal(await who('你好呀！'), 'Aki', "the Mindform's name");
+  assert.equal(await who('你好，Aki'), '我');
+  assert.equal(await history.locator('li p *').count(), 0, 'what was said is text, not markup');
   await shot('07-history');
   await history.locator('[data-do=close]').click();
 
@@ -364,6 +367,66 @@ test('the menu, the record of what was said, the settings', async () => {
   await shot('08-settings');
   await settings.locator('[data-do=cancel]').click();
   assert.equal(await settings.isHidden(), true);
+});
+
+test('the record: kept across a restart, the newest 200, follows new words, cleared only on a second click', async () => {
+  const [ctx, pg] = await open(address());
+  await settled(pg);
+  const history = pg.locator('#history');
+  const openRecord = async () => {
+    const body = await at(16, 24, pg);
+    await pg.mouse.click(body.x, body.y, { button: 'right' });
+    await pg.locator('#menu').getByText('对话记录').click();
+    await history.waitFor({ state: 'visible' });
+  };
+  // a fresh app (its own storage): nothing yet, and nothing to clear
+  await openRecord();
+  assert.equal(await history.locator('.empty').isVisible(), true);
+  assert.equal(await history.locator('[data-do=clear]').isVisible(), false);
+  await history.locator('[data-do=close]').click();
+
+  // a long past (with an entry from before names were kept, and broken ones), then a restart
+  await pg.evaluate(() => {
+    const items = Array.from({ length: 230 }, (_, i) => ({ who: i % 2 ? 'me' : 'pet', text: `第${i}句`, time: Date.now() - (230 - i) * 60000, ...(i % 2 || i === 228 ? {} : { name: 'Aki' }) }));
+    localStorage.setItem('pet.history', JSON.stringify([{ who: 'pet' }, { who: 'pet', text: '没有时间' }, ...items]));
+  });
+  await pg.reload();
+  await pg.waitForFunction(() => window.pet?.ready);
+  await settled(pg);
+  await openRecord();
+  let rows = await history.locator('li p').allInnerTexts();
+  assert.equal(rows.length, 200, 'the newest 200');
+  assert.deepEqual([rows[0], rows.at(-1)], ['第30句', '第229句']);
+  const last = history.locator('li').nth(198);
+  assert.equal(await last.locator('div b').innerText(), 'Aki', "an entry without a name: the Mindform's name now");
+  assert.match(await last.locator('time').innerText(), /\d{1,2}:\d{2}/);
+  const list = history.locator('ol');
+  assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - 2), 'opens at the newest');
+  await shot('07b-record', pg);
+
+  // new words while it is open: added at the end, kept to 200
+  pet.say('新的一句');
+  await until(() => [...document.querySelectorAll('#history li p')].at(-1)?.textContent === '新的一句', null, pg);
+  rows = await history.locator('li p').allInnerTexts();
+  assert.equal(rows.length, 200);
+  assert.ok(await list.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 2), 'still at the newest');
+  assert.equal(JSON.parse(await pg.evaluate(() => localStorage.getItem('pet.history'))).at(-1).name, 'Aki');
+
+  // clearing: the first click asks, and the question goes away by itself
+  const clear = history.locator('[data-do=clear]');
+  await clear.click();
+  assert.equal(await clear.innerText(), '确定清空？');
+  assert.equal(await history.locator('li').count(), 200, 'nothing cleared yet');
+  await sleep(3300);
+  assert.equal(await clear.innerText(), '清空');
+  await clear.click();
+  await clear.click();
+  assert.equal(await history.locator('li').count(), 0);
+  assert.equal(await history.locator('.empty').isVisible(), true);
+  assert.equal(await clear.isVisible(), false, 'nothing to clear');
+  assert.equal(await pg.evaluate(() => localStorage.getItem('pet.history')), null);
+  await history.locator('[data-do=close]').click();
+  await ctx.close();
 });
 
 test('a new skin replaces the old one live; what it leaves out falls back', async () => {

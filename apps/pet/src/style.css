@@ -348,10 +348,20 @@ input {
   padding: 5px 0;
   border-top: 1px solid var(--wash);
 }
-#history li time {
-  display: block;
+#history li div {
   color: var(--soft);
   font-size: 11px;
+}
+#history li div b {
+  color: var(--accent);
+  font-weight: 600;
+}
+#history li.me div b {
+  color: var(--soft);
+}
+#history header button.confirm {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 #history li p {
   margin: 0;

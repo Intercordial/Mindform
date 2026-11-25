@@ -81,7 +81,7 @@ const link = new Link({
       refresh();
     } else if (input === 'say') {
       if (!data.trim()) return;
-      history.add('pet', data);
+      history.add('pet', data, state?.name);
       if (historyPanel.isOpen) historyPanel.refresh();
       bubble.say(data);
       if (player.reaction?.name !== 'petted') player.react('talk', Math.min(3, 0.8 + data.length * 0.04)); // petting goes on
@@ -189,7 +189,7 @@ const settingsPanel = setupSettings($('settings'), {
     if (moved || !link.online) connect();
   },
 });
-const historyPanel = setupHistory($('history'), history);
+const historyPanel = setupHistory($('history'), history, { name: () => (link.online && state?.name) || 'Mindform' });
 
 const panelOpen = () => settingsPanel.isOpen || historyPanel.isOpen;
 function closePanels() {

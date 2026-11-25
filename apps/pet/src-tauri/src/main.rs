@@ -64,7 +64,7 @@ fn main() {
                 app,
                 &[
                     &MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?,
-                    &MenuItem::with_id(app, "history", "最近说的话", true, None::<&str>)?,
+                    &MenuItem::with_id(app, "history", "对话记录", true, None::<&str>)?,
                     &MenuItem::with_id(app, "reconnect", "重新连接", true, None::<&str>)?,
                     &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?,

@@ -75,23 +75,28 @@ export class Bubble {
 
 // ------------------------------------------------------------------------------------------------ the record
 
+// What the Mindform said and what the owner typed, with the time, kept in this app's local storage (it survives
+// a restart; it is not shared with other faces). The newest HISTORY_MAX entries are kept.
+
 const HISTORY_KEY = 'pet.history';
-const HISTORY_MAX = 50;
+const HISTORY_MAX = 200;
 
 export class History {
   constructor() {
     this.items = [];
     try {
       const stored = JSON.parse(localStorage.getItem(HISTORY_KEY));
-      if (Array.isArray(stored)) this.items = stored.filter((item) => item && typeof item.text === 'string');
+      if (Array.isArray(stored)) this.items = stored.filter((item) => item && typeof item.text === 'string' && Number.isFinite(item.time)).slice(-HISTORY_MAX);
     } catch {
       /* none */
     }
   }
 
-  /** who: 'pet' (the Mindform said it) or 'me' (the owner typed it). */
-  add(who, text) {
-    this.items.push({ who, text: text.slice(0, 8000), time: Date.now() });
+  /** who: 'pet' (the Mindform said it) or 'me' (the owner typed it); name: the Mindform's, for 'pet'. */
+  add(who, text, name) {
+    const item = { who, text: text.slice(0, 8000), time: Date.now() };
+    if (who === 'pet' && name) item.name = String(name).slice(0, 64);
+    this.items.push(item);
     this.items = this.items.slice(-HISTORY_MAX);
     try {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(this.items));

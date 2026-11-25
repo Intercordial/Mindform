@@ -13,9 +13,9 @@ src/          the pet: index.html, style.css and ES modules
   patchbay.js   the Patchbay node: one connection, kept alive, re-made with backoff
   skin.js       reads the `skin` signal; keeps the last skin (IndexedDB)
   sprite.js     draws: state, expression, reaction; frames, timing, sharp pixels
-  bubble.js     the speech bubble; the record of what was said
+  bubble.js     the speech bubble; the conversation record (what was said and typed, kept in local storage)
   gesture.js    click, petting, dragging, the menu button
-  ui.js         the line to type in, the menu, the settings, the record
+  ui.js         the line to type in, the menu, the settings, the record's panel
   settings.js   address, key, scale (local storage; the query string in a browser)
   host.js       the only file that knows about Tauri; does nothing harmful in a browser
 src-tauri/    the app: one window, a menu-bar item, three small commands (src/main.rs)
@@ -64,7 +64,7 @@ three failures with an address that has never worked, the settings open and say 
 | Click the pet | a line to type in; Enter sends it, Escape puts it away |
 | Press on the head and rub | petting; one `touch` goes out when you stop |
 | Press elsewhere on the pet and move | moves the pet; the place is remembered |
-| Right-click the pet, or the menu-bar item | settings, what was said recently, reconnect, quit |
+| Right-click the pet, or the menu-bar item | settings, the conversation record (对话记录), reconnect, quit |
 | Pointer on the bubble | it stays; × closes it; long speech scrolls |
 
 ## In a browser, against the fake module
@@ -85,7 +85,7 @@ terminal. The dashed outline is where the app's window would end.
 
 | Command | What it does |
 |---|---|
-| `npm test` | The page in headless Chrome against the fake module: 20 tests of everything the pet does, and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
+| `npm test` | The page in headless Chrome against the fake module: 21 tests of everything the pet does, and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
 | `npm run test:webkit` | The same in WebKit, the engine of the app's webview, in Playwright's container. |
 | `npm run test:real` | The page against the real module `body/modules/pet/node.py` with the real skin (needs `uv`). |
 | `npm run check` | `cargo check` in a container, for Linux and for `aarch64-apple-darwin`: the second type-checks the macOS-only code without a Mac. It also validates `tauri.conf.json` and the capability file. |
@@ -115,6 +115,11 @@ icon, black on transparent).
   sleep, or when the network returns, it checks at once.
 - **The skin** is kept by its hash, so the pet appears at once on launch and stays while offline. Before any skin
   has arrived a grey placeholder is drawn. A skin that cannot be read changes nothing.
+- **The conversation record** (对话记录 in the menu): what the Mindform said in the bubble and what the owner typed
+  to it, each with the time and who said it (the Mindform's name, or 我), the newest at the bottom; new words are
+  added while it is open. The newest 200 are kept in the webview's local storage, next to the settings, and survive a
+  restart. 清空 empties it after a second click. The record is this app's own: it holds only what arrived while the
+  app was running (the module keeps no history), and another face, or `npm run app`, has its own.
 - **What the Mindform says is text**, never markup: it only becomes text nodes. The app's Content-Security-Policy
   (in `tauri.conf.json`; the dev server sends the same one) allows scripts from the app only.
 - While the Mindform is offline (no connection, or the module says so), what you type stays in the line with a

@@ -153,9 +153,18 @@ export function setupSettings(root, { settings, host, onSave, describe }) {
 
 // -------------------------------------------------------------------------------------------------- the record
 
-export function setupHistory(root, history) {
+/** `name()` gives the Mindform's name, for what it said before names were kept. */
+export function setupHistory(root, history, { name = () => 'Mindform' } = {}) {
   const list = root.querySelector('ol');
+  const clear = root.querySelector('[data-do=clear]');
   const clock = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  let confirming = null; // the timer while 清空 waits for a second click
+  const unconfirm = () => {
+    clearTimeout(confirming);
+    confirming = null;
+    clear.textContent = '清空';
+    clear.classList.remove('confirm');
+  };
   const api = {
     get isOpen() {
       return !root.hidden;
@@ -166,26 +175,44 @@ export function setupHistory(root, history) {
       list.scrollTop = list.scrollHeight;
     },
     close() {
+      unconfirm();
       show(root, false);
     },
     refresh() {
+      const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 8;
       list.replaceChildren(
         ...history.items.map((item) => {
+          const me = item.who === 'me';
           const row = document.createElement('li');
-          row.className = item.who === 'me' ? 'me' : 'pet';
+          row.className = me ? 'me' : 'pet';
+          const head = document.createElement('div');
+          const who = document.createElement('b');
+          who.textContent = me ? '我' : item.name || name();
           const time = document.createElement('time');
-          time.textContent = `${clock.format(item.time)}${item.who === 'me' ? ' · 我' : ''}`;
+          time.dateTime = new Date(item.time).toISOString();
+          time.textContent = clock.format(item.time);
+          head.append(who, ' · ', time);
           const text = document.createElement('p');
           text.textContent = item.text; // text only: what the Mindform says is not trusted as markup
-          row.append(time, text);
+          row.append(head, text);
           return row;
         }),
       );
       show(root.querySelector('.empty'), history.items.length === 0);
+      show(clear, history.items.length > 0);
+      if (atEnd) list.scrollTop = list.scrollHeight; // reading the newest: stay with it; reading back: stay there
     },
   };
   root.querySelector('[data-do=close]').addEventListener('click', () => api.close());
-  root.querySelector('[data-do=clear]').addEventListener('click', () => {
+  // Clearing takes a second click within a few seconds: the record cannot be brought back.
+  clear.addEventListener('click', () => {
+    if (!confirming) {
+      clear.textContent = '确定清空？';
+      clear.classList.add('confirm');
+      confirming = setTimeout(unconfirm, 3000);
+      return;
+    }
+    unconfirm();
     history.clear();
     api.refresh();
   });
