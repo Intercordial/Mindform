@@ -182,9 +182,24 @@ class Wizard(unittest.TestCase):
         for secret in secrets.values():
             self.assertNotIn(secret, self.transcript)
             self.assertNotIn(secret, (self.home / "mindform.toml").read_text())
-        self.assertIn("the pet keeps the default skin, a slime", self.transcript)  # the generator cannot read the picture
-        self.assertEqual(json.loads((self.home / "modules" / "pet" / "skin" / "skin.json").read_text())["name"], "Slime")
+        self.assertIn("it keeps the default look, a slime", self.transcript)  # the generator cannot read the picture
+        self.assertEqual(json.loads((self.home / "look" / "skin.json").read_text())["name"], "Slime")
+        self.assertIn("look/skin.json", tracked)  # the look is the Mindform's: in its git
+        self.assertTrue((self.home / "modules" / "pet" / "node.py").exists())  # the pet, from MindKit
+        self.assertFalse((self.home / "modules" / "pet" / "skin").exists())
+        self.assertEqual((config["modules"]["pet"]["embodiment"], config["modules"]["pet"]["skin"]), (True, "look"))
         self.assertIn("ws://THIS-MACHINE:8716/", self.transcript)
+
+    def test_without_the_pet(self):
+        self.assertEqual(self.init("--answers", str(self.tmp / "answers.toml"), "--kit", ""), 0, self.transcript)
+        self.check()
+        self.assertNotIn("pet", self.config()["modules"])
+        self.assertFalse((self.home / "modules" / "pet").exists())
+        self.assertNotIn("PET_KEY", self.secrets())  # the pet's questions are not asked
+        self.assertTrue((self.home / "look" / "skin.json").exists())  # the look is the Mindform's, body or not
+        shutil.rmtree(self.home)
+        self.assertIn("MindKit has no body 'robot'", self.init("--answers", str(self.tmp / "answers.toml"), "--kit", "pet,robot"))
+        self.assertFalse(self.home.exists())
 
     def test_flags_override_the_answers(self):
         self.assertEqual(self.init("--answers", str(self.tmp / "answers.toml"), "--name", "midori", "--timezone", "Europe/Berlin", "--no-test"), 0)
@@ -269,20 +284,21 @@ class Wizard(unittest.TestCase):
 
 
 class Skin(unittest.TestCase):
-    """The hook to the skin generator: `modules/pet/skin-src/generate.py --description TEXT [--image FILE] --out DIR`."""
+    """The hook to the skin generator: `modules/pet/skin-src/generate.py --description TEXT [--image FILE] --out DIR`,
+    whose skin becomes the Mindform's look, `look/`."""
 
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="mindform-skin-"))
-        (self.home / "modules" / "pet" / "skin").mkdir(parents=True)
-        (self.home / "modules" / "pet" / "skin" / "skin.json").write_text('{"name": "default"}')
+        (self.home / "look").mkdir(parents=True)
+        (self.home / "look" / "skin.json").write_text('{"name": "default"}')
         self.generator = self.home / "modules" / "pet" / "skin-src" / "generate.py"
-        self.generator.parent.mkdir()
+        self.generator.parent.mkdir(parents=True)
 
     def tearDown(self):
         shutil.rmtree(self.home, ignore_errors=True)
 
     def skin(self):
-        return json.loads((self.home / "modules" / "pet" / "skin" / "skin.json").read_text())
+        return json.loads((self.home / "look" / "skin.json").read_text())
 
     def test_without_a_generator_the_default_stays(self):
         self.generator.parent.rmdir()

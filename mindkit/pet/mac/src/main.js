@@ -1,4 +1,4 @@
-// The Mindform desktop pet: a face of the pet module (body/modules/pet/README.md in the Mindform repository).
+// The Mindform desktop pet: a face of the pet module (mindkit/pet/module/README.md in the Mindform repository).
 // It receives `state`, `say`, `express`, `skin` and `letters`, and sends `text`, `touch` and `read`.
 
 import { Link } from './patchbay.js';

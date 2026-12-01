@@ -28,8 +28,14 @@ from patchbay import Node, Port, jsonsig  # noqa: E402
 PORT = 19700
 
 
+def module_path(name):
+    """The folder of a module: in the body template, or the module of a body of MindKit (mindkit/<name>/module/)."""
+    folder = REPO / "body" / "modules" / name
+    return folder if folder.is_dir() else REPO / "mindkit" / name / "module"
+
+
 def load(name):
-    spec = importlib.util.spec_from_file_location(f"{name}_node", REPO / "body" / "modules" / name / "node.py")
+    spec = importlib.util.spec_from_file_location(f"{name}_node", module_path(name) / "node.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -66,7 +72,7 @@ class ModuleCase(unittest.IsolatedAsyncioTestCase):
     async def start_module(self):
         env = dict(os.environ, PYTHONPATH=str(LIB), **self.secrets)
         self.proc = subprocess.Popen(
-            [sys.executable, str(REPO / "body" / "modules" / self.module / "node.py"), "--port", str(self.port), "--data", self.data, "--config", json.dumps(self.config)],
+            [sys.executable, str(module_path(self.module) / "node.py"), "--port", str(self.port), "--data", self.data, "--config", json.dumps(self.config)],
             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )  # fmt: skip
         self.peer = Node("tester", inputs=[Port("sense", ["*/*"])])

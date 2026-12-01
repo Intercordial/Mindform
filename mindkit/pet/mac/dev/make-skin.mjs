@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Writes the test skins: dev/skin (every state, two expressions, the reactions) and dev/skin-alt (only `idle`,
 // another size, no touch or bubble: everything a face must fall back on). They follow the skin format of
-// body/modules/pet/README.md. Each animation has its own body colour (COLORS), so a test can tell from one pixel
+// mindkit/pet/module/README.md. Each animation has its own body colour (COLORS), so a test can tell from one pixel
 // which animation is on the canvas.
 
 import fs from 'node:fs';

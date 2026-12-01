@@ -1,7 +1,7 @@
 // The skin: reading the `skin` signal of the pet module into something that can be drawn, and keeping the last
 // one so the pet appears at once on the next launch and while there is no connection.
 //
-// The format is in body/modules/pet/README.md of the Mindform repository. A skin that cannot be read throws; the
+// The format is in mindkit/pet/module/README.md of the Mindform repository. A skin that cannot be read throws; the
 // caller keeps the one it has.
 
 import { keep, kept } from './store.js';

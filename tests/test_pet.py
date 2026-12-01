@@ -202,10 +202,10 @@ class PetCase(ModuleCase):
     async def start_module(self):
         if not hasattr(self, "home"):
             self.home = Path(tempfile.mkdtemp(prefix="mindform-pet-"))
-            self.folder = self.home / "modules" / "pet" / "skin"
+            self.folder = self.home / "look"
             write_skin(self.folder)
         self.face_port = self.port + 1000
-        self.config = {"face_listen": f"127.0.0.1:{self.face_port}", "skin": "modules/pet/skin", "poll_seconds": 0.1, "settle_seconds": 0.2}
+        self.config = {"face_listen": f"127.0.0.1:{self.face_port}", "skin": "look", "poll_seconds": 0.1, "settle_seconds": 0.2}
         self.secrets = {"PET_KEY": self.key, "MINDFORM_HOME": str(self.home)}
         await super().start_module()
 
@@ -406,11 +406,11 @@ class Pet(PetCase):
         write_skin(self.folder, spec)
         await self.until(lambda: len(self.of("error")) == 1)
         error = self.of("error")[0]
-        self.assertEqual(error["request"], {"skin": "modules/pet/skin"})
+        self.assertEqual(error["request"], {"skin": "look"})
         self.assertRegex(error["error"], r'the pet keeps the skin it had.*"states" must have "idle"')
         (self.home / "secret.png").write_bytes(png(4, 3))
         spec = manifest()
-        spec["states"]["awake"]["file"] = "../../../secret.png"  # out of the folder
+        spec["states"]["awake"]["file"] = "../secret.png"  # out of the folder
         write_skin(self.folder, spec)
         await self.until(lambda: len(self.of("error")) == 2)
         self.assertIn("not inside the skin folder", self.of("error")[1]["error"])

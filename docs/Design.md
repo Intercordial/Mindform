@@ -9,10 +9,11 @@
 | boot 工具 | `mindform` | 宿主机上的命令行工具。建立本体、写设置、启停容器、与 Mindform 对话。只用 Python 标准库和 Docker。 |
 | 启动器 | `system/launcher.py` | 容器的入口进程。持有单例锁，检查并启动内核，在内核无法启动时回滚。只用 Python 标准库。 |
 | 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
-| 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。 |
-| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>`（版本见仓库的 `VERSION`）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。入口是 `system/entry.sh`。 |
+| 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架、出厂的形象 `look/`，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。不带身体。 |
+| MindKit | `mindkit/` | Mindform 的身体的集合（见 `mindkit/README.md`、`docs/Embodiment.md`）。每个身体是本体一侧的模块 `mindkit/<名字>/module/`（`mindform kit add` 装进本体的 `modules/<名字>/`）和设备一侧的前端。现在只有桌宠 `pet`。 |
+| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>`（版本见仓库的 `VERSION`）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`，和身体的模块 `/opt/mindform/mindkit/<名字>/module`）。入口是 `system/entry.sh`。 |
 | 中继 | `system/relay/` | 自建的 Nostr 中继（`relay.py`）和它的部署（Docker Compose，Caddy 做 TLS）。Gate 的测试也用它。不在镜像里，部署在主人和 Mindform 都连得上的地方。 |
-| 桌宠 | `apps/pet/` | macOS 上的桌面应用（Tauri 2），是 `pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸。不在镜像里，在主人的电脑上构建和运行。 |
+| 桌宠 | `mindkit/pet/mac/` | macOS 上的桌面应用（Tauri 2），桌宠这个身体在设备一侧的前端，`pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸。不在镜像里，在主人的电脑上构建和运行。 |
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
 
@@ -30,7 +31,8 @@
 | `CLAUDE.md` | 是 | 手册：本体如何运转。Claude Code 自动加载。 |
 | `mindform.toml` | 是 | 设置。 |
 | `kernel/` | 是 | 内核。`kernel/prompts/` 是内核对 Agent 说的话的模板。 |
-| `modules/<名字>/node.py` | 是 | 模块。 |
+| `modules/<名字>/node.py` | 是 | 模块。身体（MindKit 里的，如 `modules/pet/`）也在这里，设置里带 `embodiment = true`。 |
+| `look/` | 是 | 形象：`skin.json` 和它列出的图片。属于 Mindform，不属于某个身体；身体从这里读它。不是代码：升级、`repair`、回滚都不动它。 |
 | `lib/patchbay.py` | 是 | Patchbay v1 的实现，内核与模块共用。 |
 | `bin/pb` | 是 | Agent 操作内核的命令。 |
 | `templates/duties/` | 是 | 职责的梯子的样板（见“职责的梯子”）。 |
@@ -239,16 +241,20 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - 启动器每次启动内核前运行 `kernel/main.py --check`：读取设置，导入内核，编译启用的模块的脚本；
   启用的模块端口不能重复，也不能等于 `patchbay.listen` 的端口。
 - 启动内核时，启动器把上述五项复制为候选版本；内核完成一个回合后，候选版本成为 `good/`。
-- 检查不通过，或内核连续两次在完成任何回合前崩溃时，启动器回滚：先试 `good/`，再试出厂副本（不含 `mindform.toml`）。
+- 检查不通过，或内核连续两次在完成任何回合前崩溃时，启动器回滚：先试 `good/`，再试出厂副本（不含 `mindform.toml`；
+  本体装着的身体的模块从镜像的 `/opt/mindform/mindkit/<名字>/module` 放回，没装的不带进来）。`look/` 不是代码，回滚不碰。
   被替换的版本存入 `broken/<时间>/`，并在 `notices/` 留下说明。都不能通过检查时启动器以状态 1 退出。
-- `mindform repair` 把仓库里的 `body/` 代码放回本体，原有的存入 `broken/`；本体自己的皮肤（`OWN`）放回原处。
+- `mindform repair` 把仓库里的 `body/` 代码（和本体装着的身体的模块，来自 `mindkit/`）放回本体，原有的存入 `broken/`；
+  `look/` 不动。MindKit 之前的本体，`repair` 和 `upgrade` 一样先把它带进 MindKit 的布局（见“升级”）。
 
 ## 升级
 
 `mindform upgrade` 把仓库里新的 `body/` 代码合并进本体，保留本体自己的改动。它只动 `kernel/`、`lib/`、`modules/`、`bin/`；
 `creed/`、`workspace/`、`CLAUDE.md`、`mindform.toml` 和 `.mindform/` 的运行时状态不动。
-代码里属于 Mindform 自己的文件夹（`mindform` 的 `OWN`，现在只有皮肤 `modules/pet/skin/`）也不动：它们像身份层一样是它自己的，
-不合并、不报告，基准里有什么都一样；所以出厂的皮肤换了（比如默认成了史莱姆），已有的本体照旧是原来的样子。
+属于 Mindform 自己的文件夹（`mindform` 的 `OWN`，现在只有形象 `look/`）也不动：它们像身份层一样是它自己的，
+不合并、不报告，基准里有什么都一样；所以出厂的形象换了（比如默认成了史莱姆），已有的本体照旧是原来的样子。
+本体装着的身体（有 `modules/<名字>/`、MindKit 里有 `<名字>` 的）的代码来自 `mindkit/<名字>/module/`：仓库的一方和
+基准都是 `body/` 加上这些模块拼成的，本体没装的身体不带进来。
 
 - 基准：本体记着它的代码来自仓库的哪个版本（`.mindform/base/` 和 `base.json`）。没有记录的本体（早于这个命令）要用
   `--base 提交` 指明；不指明时拒绝，并给出代码最接近的提交。
@@ -267,6 +273,11 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - 生效：内核在运行时，boot 工具让它 `pb reload`（代码变了的模块重启），并随 `kernel/reload` 告诉 Mindform 改了什么；
   没有内核在运行时留在 `notices/`。`kernel/`、`lib/` 变了时只告诉 Mindform 需要 `pb restart`；`--restart` 时由 boot 工具
   请内核在当前回合结束后重启。改动留在工作区，由下一场梦提交。
+- MindKit 之前的本体（Aki）：本体装着的身体的设置里没有 `embodiment` 时加上 `embodiment = true`；有 `modules/pet/skin/`
+  而没有 `look/` 时把它原样挪到 `look/`；`[modules.pet] skin` 是原来的默认值 `modules/pet/skin` 时改成 `look`。
+  这几步在合并结果通过检查之后、换上代码之前做（拼合并结果时不带 `modules/pet/skin/`），写进报告，并告诉 Mindform；
+  做过就不再做。`modules/pet/skin/` 在迁移之前也不算代码：不合并、不报告，`repair` 放回原处。没有基准的旧本体，
+  `--base` 指的提交可以早于 MindKit：那时的 `body/modules/pet/` 就是 pet 的代码。
 - `--dry-run` 只列出每个文件会怎样，不写任何东西。
 - 以 root 运行而本体不属于 root 时拒绝：换上的文件要属于 Mindform 运行的用户。
 
@@ -355,7 +366,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   第一次打开时模块记下时间，并在 `read` 上告诉 Mindform `{"id", "title", "time"}`，每封信只说一次，Mindform 的节点不在时等它连上再说。
 - 给 Mindform：`faces`（保留，带 `flush`）是此刻连着的 face：`{"count", "faces": [节点 ID]}`。face 连上或断开，
   并且这个集合保持 `settle_seconds` 秒（默认 2）不变后发出：立刻重连的 face 不算离开。第一个 face 连上之前不发。
-- 皮肤是本体里的一个文件夹（`skin`，默认 `modules/pet/skin/`）：`skin.json` 和它列出的 PNG。模块读取并检查它
+- 皮肤是 Mindform 的形象，本体里的一个文件夹（`skin`，默认 `look/`）：`skin.json` 和它列出的 PNG。模块读取并检查它
   （格式、`idle` 状态、每个文件在文件夹内、是 PNG、尺寸与帧数相符、整体不超过 8 MiB），整份作为保留信号 `skin` 发给 face，
   带内容的 `hash`。模块每 `poll_seconds` 秒查看文件夹；文件变了并稳定一个间隔后重新读取，内容变了就重发，
   并更新 `express` 的 `x-doc`：它列出皮肤里的表情，Mindform 在 `pb ports` 里看到。
@@ -422,7 +433,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 
 | 命令 | 作用 |
 |---|---|
-| `mindform init DIR` | 向导，建立本体（见“向导”）。`--answers FILE` 和 `--name`、`--description`、`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file` 给出答案；`--no-test` 不测连接。 |
+| `mindform init DIR` | 向导，建立本体（见“向导”）。`--answers FILE` 和 `--name`、`--description`、`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file` 给出答案；`--no-test` 不测连接；`--kit NAMES` 装哪些身体（默认 `pet`，`""` 不装）。 |
 | `mindform auth` | 设置 Agent 底座的 OAuth token。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
@@ -436,6 +447,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform logs [-f] [--turns N]` | 内核日志，或最近的回合。 |
 | `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体（见“升级”）。 |
 | `mindform repair` | 放回出厂代码。 |
+| `mindform kit list` / `add NAME [--off]` / `remove NAME` | MindKit 的身体：有哪些、本体装了哪些；装上（`modules/<名字>/` 和带 `embodiment = true` 的 `[modules.<名字>]`，并启用，`--off` 不启用）；拿走（模块和设置收进 `.mindform/removed/`，`look/` 不动）。见 `mindkit/README.md`。 |
 | `mindform doctor` | 检查 Docker、镜像、设置、token、密钥。 |
 | `mindform identity init\|show\|delegate\|revoke\|rotate` | Mindform 的 Nostr 密钥和主人的证书（见“身份与 Gate”）。 |
 
@@ -443,7 +455,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 `secret set`、`config set` 之后，若有内核在运行（锁被持有），boot 工具让它重新加载（`{"cmd": "reload"}`，
 在容器里经 `docker exec` 发到 `kernel.sock`），并把这句话随信号 `kernel/reload` 交给 Mindform。
 没有内核在运行、重新加载失败，或改动的一节（或密钥）在 `needs_restart` 里时，也在 `notices/` 留一句话。
-`auth`、`repair` 只在 `notices/` 留一句话；`upgrade` 见“升级”。`notices/` 里的话，Mindform 在下次内核启动时得知。
+`kit add`、`kit remove` 也一样。`auth`、`repair` 只在 `notices/` 留一句话；`upgrade` 见“升级”。`notices/` 里的话，Mindform 在下次内核启动时得知。
 boot 工具不提供直接运行 Agent 底座的命令。
 
 ### 向导
@@ -472,13 +484,15 @@ Ctrl-C 什么都不留下。
 遥测向 `/v1/logs` 送一批空的记录。失败时在终端里可以重填、照样保留或跳过；不在终端时报错退出，什么都不写。
 三个测试是 `mindform` 里的 `probe_zulip`、`probe_mail`、`probe_telemetry`，测试里替换它们。
 
+向导默认给新本体装上桌宠（`kit add pet`，问它的设置之前）；`--kit` 不含 `pet` 时不问桌宠。
+
 **形象钩子**：给了样子（描述或图）且本体里有 `modules/pet/skin-src/generate.py` 时，向导运行
 
     python3 modules/pet/skin-src/generate.py --description 文字 [--image 图] --out 空目录
 
 （工作目录是本体，环境里有 `CLAUDE_CODE_OAUTH_TOKEN`，限时一小时）。它以 0 退出并在目录里写下 `skin.json`
-（及其图片，格式见 `modules/pet/README.md`）时，这个目录替换 `modules/pet/skin/`；否则保留出厂的皮肤：一只史莱姆
-（`skin-src/slime.py`，`skin-src/make.py` 画出）。Aki 的样子（`skin-src/chibi.py`）不再是出厂皮肤，用 `make.py --character slime` 画。
+（及其图片，格式见 `modules/pet/README.md`）时，这个目录替换 `look/`；否则保留出厂的形象：一只史莱姆
+（`skin-src/slime.py`，`skin-src/make.py` 画出，在仓库的 `body/look/`）。Aki 的样子（`skin-src/chibi.py`）不再是出厂皮肤，用 `make.py --character slime` 画。
 
 ## 职责的梯子
 
@@ -494,7 +508,8 @@ Ctrl-C 什么都不留下。
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`、`embodiment`，以及模块自己的设置）、
 `[embodiment]`（`start`：没有记录时所在的身体）、
 `[telemetry]`（`enabled`、`endpoint`、`token_env`、`claude_code`，见“遥测”）。
-`[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
+身体的 `[modules.<名字>]` 带 `embodiment = true`，由 `kit add` 从模块的 `defaults.toml` 写入。
+`[modules.pet]` 另有 `face_listen`、`publish`、`skin`（默认 `look`）、`poll_seconds`、`settle_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
 `[modules.gate]` 另有 `relays`、`digest_hours`、`stranger_hours`、`stranger_days`、`publish_timeout`；`init` 写入时它是停用的。
 `[modules.*]`、`[dream]`、`[owner]`、`[embodiment]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
 
@@ -543,8 +558,8 @@ Ctrl-C 什么都不留下。
   持有密钥的 face 都能向 Mindform 发 `text`，Mindform 无从区分一条 `text` 来自哪个 face。
 - `faces` 说的是 face 连着，不是主人在场：内核判断主人是否在场时不看它。
 - Mindform 的节点没有连着 `pet` 模块时，face 发来的 `text` 和 `touch` 丢弃，不补发。
-- 皮肤在 `modules/` 里：启动器回滚到出厂副本时把它连同模块的代码一起换成出厂的史莱姆，原有的留在 `broken/`
-  （回滚到 `good/` 换回的是它自己先前的皮肤；`mindform repair` 和 `upgrade` 不动本体的皮肤）。
+- 还没升级到 MindKit 布局的本体，形象仍在 `modules/pet/skin/`：启动器回滚到出厂副本时把它连同模块的代码一起换掉，
+  原有的留在 `broken/`。`upgrade` 把形象挪到 `look/` 以后，回滚不再碰它。
 - 身体模块自己崩溃、被内核重新启动后，内核不把它带回记着的位置（只在内核启动、`pb go`、`pb reload` 之后的一分钟里带）；
   它报告的 `here` 成为所在的位置。`pb reload` 换了身体时不发 `kernel/embodied`，只写在回复（和 `kernel/reload`）里。
 - 身体的 `call`（有人在一个不在的位置上叫 Mindform）照常作为信号交给 Mindform；内核不因它换位置。
@@ -587,9 +602,12 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VE
 - `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent，用 `tests/fake_body.py` 代替身体模块
   （同时只运行一个身体、换身体与回退、换位置、`body`、信、重启后的所在之处、重新加载）。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
-- `tests/test_pet.py`：`pet` 模块：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
+- `tests/test_pet.py`：`pet` 模块（`mindkit/pet/module/`）：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
 - `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级；
-  升级和 `repair` 都不动本体的皮肤。
+  升级和 `repair` 都不动本体的形象；pet 的代码从 `mindkit/` 升级，没装 pet 的本体不会得到它。
+- `tests/test_mindkit.py`：`mindform kit`；MindKit 之前的本体（`modules/pet/skin/` 里是 Aki 的样子）升级以后，样子原样在
+  `look/`、pet 从 `look/` 把它发给 face、`embodiment = true`，再升级什么都不做；没有基准、基准早于 MindKit 的旧本体；
+  启动器回滚到出厂副本时放回 pet、不碰 `look/`。
 - `tests/test_init.py`：向导：答案文件、命令行、终端里的问答；测连接（替换掉的和对着假服务器的）；形象钩子。
 - `tests/test_gate.py`：BIP-340 和 NIP-44 的官方向量（`tests/fixtures/`）、NIP-19、礼物包装、证书（过期、吊销、
   别的主人、伪造）、`mindform identity`、中继的规则，以及两个 gate 进程经过中继：回执、去重、分级、证书、换钥、

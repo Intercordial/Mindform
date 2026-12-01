@@ -39,7 +39,9 @@ export MINDFORM_HOME=~/mindforms/aki     # 或者每次 -C DIR
 ./mindform stop
 ```
 
-邮件、Zulip、桌宠等模块的设置见 `body/modules/*/README.md`；macOS 上的桌宠见 `apps/pet/README.md`。
+邮件、Zulip 等模块的设置见 `body/modules/*/README.md`。Mindform 的身体在 `mindkit/`（见 `mindkit/README.md`）：
+现在是桌宠，向导默认给新本体装上（模块见 `mindkit/pet/module/README.md`，macOS 上的 App 见 `mindkit/pet/mac/README.md`）；
+`./mindform kit list | add NAME | remove NAME` 装上或拿走一个身体。
 
 ## 升级
 
@@ -51,8 +53,10 @@ git pull
 ```
 
 本体的代码会被 Mindform 自己改。`upgrade` 只合并 `kernel/`、`lib/`、`modules/`、`bin/`，冲突时本体的版本不动，
-带标记的合并结果放在 `.mindform/upgrade/` 由它自己取舍；它的记忆、手册和设置不动。这个命令出现之前建立的本体
-要先指明它来自哪个提交：`./mindform upgrade --base <提交>`（不指明时它会给出最接近的提交）。细节见 `docs/Design.md` 的“升级”。
+带标记的合并结果放在 `.mindform/upgrade/` 由它自己取舍；它的记忆、手册、设置和样子（`look/`）不动。
+本体装着的身体（如桌宠）从 `mindkit/` 升级；MindKit 之前建立的本体，升级时把样子从 `modules/pet/skin/` 原样挪到 `look/`。
+这个命令出现之前建立的本体要先指明它来自哪个提交：`./mindform upgrade --base <提交>`（不指明时它会给出最接近的提交）。
+细节见 `docs/Design.md` 的“升级”。
 
 ## 测试
 
@@ -78,5 +82,7 @@ git clone <repository URL> Mindform && cd Mindform
 To upgrade after `git pull`: `./mindform -C DIR upgrade --dry-run`, then `./mindform -C DIR upgrade`. It merges the
 repository's new kernel, lib, bin and modules into the body three ways, keeps the body's own changes, never writes
 conflict markers into live code (they go to `.mindform/upgrade/`), checks the merged code before switching, and tells
-the Mindform what changed. A body made before `upgrade` existed needs `--base <commit>` once. Rebuild the image
+the Mindform what changed. A body made before `upgrade` existed needs `--base <commit>` once. The bodies a Mindform
+can be in (the desktop pet, for now) are in `mindkit/`; `init` installs the pet, `./mindform kit` adds or removes one,
+and `upgrade` updates them from there. The Mindform's look is its own folder `look/`, which upgrades never touch. Rebuild the image
 (`./mindform build`, then `restart --recreate`) when `system/` or the Dockerfile changed.

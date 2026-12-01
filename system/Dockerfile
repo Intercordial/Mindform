@@ -1,5 +1,6 @@
 # The Mindform habitat: one container holds the body (bind-mounted at /mind) and its modules.
-# /opt/mindform is the stable part: the launcher, the console and a factory copy of the body's code.
+# /opt/mindform is the stable part: the launcher, the console and a factory copy of the body's code (factory/, and
+# mindkit/ for the bodies of MindKit).
 #
 # Pinned: the base image (Node 22.23.5 on Debian 12 "bookworm", by digest), Claude Code, and the Python the kernel
 # needs (3.11 with websockets 10.4, both from bookworm). The other Debian tools take bookworm's current security
@@ -24,6 +25,9 @@ COPY body/kernel /opt/mindform/factory/kernel
 COPY body/lib /opt/mindform/factory/lib
 COPY body/modules /opt/mindform/factory/modules
 COPY body/bin /opt/mindform/factory/bin
+# the side in the body of each body of MindKit (mindkit/<name>/module/; .dockerignore leaves out the front ends): the
+# launcher puts back from here the modules of those a body has, when it rolls back to the factory version
+COPY mindkit /opt/mindform/mindkit
 
 ARG MINDFORM_VERSION=dev
 LABEL org.opencontainers.image.title="mindform" org.opencontainers.image.version="${MINDFORM_VERSION}"
