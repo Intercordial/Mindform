@@ -1,0 +1,8 @@
+{
+  "url": "wss://relay.example.org",
+  "members": [
+    "npub1...the owner",
+    "npub1...each Mindform"
+  ],
+  "kinds": [0, 1059, 10050, 30570, 1570, 1571, 22242]
+}
