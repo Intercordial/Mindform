@@ -5,11 +5,17 @@
     pb ports                               the connected nodes and their ports
     pb emit NODE PORT [DATA]               send a signal to an input of a node (DATA, --file or stdin)
         --type TYPE                        the media type, when the port accepts several
+                                           NODE `body` is the body you are in; `pb emit body letter` gives the
+                                           kernel a letter, which it keeps and hands to whichever body you are in
+    pb go                                  where you are, and where you can go
+    pb go BODY[@PLACE] | @PLACE            go to another body (the old one is stopped, the new one started; you
+                                           are brought back when it does not come up), or to a place in yours
     pb dream [REASON]                      go to sleep after this turn
-    pb modules                             each module: up | starting | failing | stopped, pid, uptime, restarts
+    pb modules                             each module: up | starting | failing | stopped | dormant (a body you
+                                           are not in), pid, uptime, restarts
     pb reload                              apply mindform.toml, secrets.env and the code of the modules now:
-                                           start, stop and restart the modules that changed, take [dream] and
-                                           [owner]; nothing is applied when the launcher's check fails. It says
+                                           start, stop and restart the modules that changed, take [dream],
+                                           [owner] and [embodiment]; nothing is applied when the launcher's check fails. It says
                                            what still needs `pb restart` (kernel/, lib/, [agent], [patchbay] ...)
     pb restart                             restart the kernel after this turn (code and settings are reloaded)
     pb restart MODULE                      restart one module now, with the code on disk and the settings in force
@@ -59,6 +65,8 @@ def main():
     dream = sub.add_parser("dream")
     dream.add_argument("reason", nargs="?", default="the mind asked")
     sub.add_parser("modules")
+    go = sub.add_parser("go")
+    go.add_argument("where", nargs="?")
     sub.add_parser("reload")
     restart = sub.add_parser("restart")
     restart.add_argument("module", nargs="?")
@@ -88,14 +96,31 @@ def main():
         else:
             request["data"] = raw.decode()
         reply = ask(request)
-        print(f"sent to {args.node}/{args.port} as {reply['type']}")
+        if "id" in reply and args.port == "letter":
+            given = f"given to {reply['body']}" if reply.get("body") else "kept until you are in a body that takes letters"
+            print(f"the letter {reply['id']} is kept; {given}")
+        else:
+            print(f"sent to {args.node}/{args.port} as {reply['type']}")
     elif args.cmd == "dream":
         ask({"cmd": "dream", "reason": args.reason})
         print("you will fall asleep when this turn ends")
     elif args.cmd == "modules":
         for mod in ask({"cmd": "modules"})["modules"]:
             up = f"pid {mod['pid']}, up {span(mod['uptime'])}" if mod["pid"] else ""
-            print(f"{mod['name']:<16} {mod['state']:<9} {up:<26} restarts {mod['restarts']}")
+            body = ("  body, you are in it" if mod.get("here") else "  body") if mod.get("body") else ""
+            print(f"{mod['name']:<16} {mod['state']:<9} {up:<26} restarts {mod['restarts']}{body}")
+    elif args.cmd == "go" and args.where:
+        reply = ask({"cmd": "go", "to": args.where, "by": "mind"})
+        print(f"you are in {reply['here'] or 'no body'}" + ("" if reply.get("moved") else " already"))
+    elif args.cmd == "go":
+        reply = ask({"cmd": "go"})
+        print(f"you are in {reply['here']}" if reply["here"] else "you are in no body")
+        for body in reply["bodies"]:
+            places = ""
+            if body.get("places") is not None:
+                names = [p.get("place") for p in body["places"] if isinstance(p, dict)]
+                places = f"; places: {', '.join(map(str, names)) or 'none'}" + (f", at {body['at']}" if body.get("at") else ", at none")
+            print(f"  {body['body']:<14} {body['state']}{'  (here)' if body['here'] else ''}{places}")
     elif args.cmd == "reload":
         print(json.dumps(ask({"cmd": "reload"}), ensure_ascii=False, indent=2))
     elif args.cmd == "restart" and args.module:

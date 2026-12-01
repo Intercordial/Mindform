@@ -25,6 +25,9 @@ DEFAULTS = {
     "patchbay": {"listen": "127.0.0.1:8700", "peers": []},
     "dream": {"window": "02:00-07:00", "min_awake_hours": 8, "max_awake_hours": 36, "context_tokens": 0},
     "modules": {},
+    # the bodies: a module with `embodiment = true` is one; only the one the mind is in runs. `start` is the body it is
+    # in when nothing is recorded (else the first body by name)
+    "embodiment": {"start": ""},
     # everything going in and out, sent to the owner's OpenTelemetry endpoint; the token is the secret `token_env`
     "telemetry": {"enabled": False, "endpoint": "", "token_env": "TELEMETRY_TOKEN", "claude_code": True},
 }
@@ -43,6 +46,10 @@ def load_config(home):
     for name, module in config["modules"].items():
         if not isinstance(module, dict):
             raise ValueError(f"[modules.{name}] must be a table")
+        if not isinstance(module.get("embodiment", False), bool):
+            raise ValueError(f"modules.{name}.embodiment must be true or false")
+    if not isinstance(config["embodiment"]["start"], str):
+        raise ValueError("embodiment.start must be the name of a module")
     parse_window(config["dream"]["window"])
     ZoneInfo(config["owner"]["timezone"])
     host, _, port = config["patchbay"]["listen"].rpartition(":")
@@ -56,6 +63,11 @@ def load_config(home):
         if not str(telemetry["token_env"]).isidentifier():
             raise ValueError("telemetry.token_env must be the name of a secret")
     return config
+
+
+def bodies(config):
+    """The bodies: the enabled modules with `embodiment = true`, by name."""
+    return sorted(name for name, cfg in config["modules"].items() if cfg.get("enabled") and cfg.get("embodiment") is True)
 
 
 def load_secrets(home):
@@ -88,7 +100,7 @@ class State:
 
     def __init__(self, runtime):
         self.path = Path(runtime) / "state.json"
-        self.data = {"born": False, "session": None, "last_dream": None, "dreams": 0, "last_turn": None, "status": "idle"}
+        self.data = {"born": False, "session": None, "last_dream": None, "dreams": 0, "last_turn": None, "status": "idle", "where": None}
         if self.path.exists():
             try:
                 self.data.update(json.loads(self.path.read_text()))
