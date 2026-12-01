@@ -7,7 +7,8 @@ What it does with a message is told by the message, line by line:
 
     [诞生]              writes creed/identity/core.md
     [做梦]              writes a page of the timeline
-    RUN: <command>      a tool call: runs the shell command, and says its output
+    RUN: <command>      a tool call: runs the shell command (reported as a Bash tool_use and its tool_result), and
+                        says its output
     WAIT: <seconds>     a slow tool call
     WRITE: <seconds>    a long answer: nothing is read until the turn ends
     SAY: <text>         says the text
@@ -93,7 +94,8 @@ def take(message, injected):
     with open(session, "a") as out:
         out.write(prompt + "\n")
     record = {"argv": argv, "prompt": prompt, "system": system, "pid": os.getpid(), "turn": turn, "injected": injected,
-              "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"), "config_dir": os.environ.get("CLAUDE_CONFIG_DIR")}  # fmt: skip
+              "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"), "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+              "telemetry": {k: v for k, v in os.environ.items() if k.startswith(("OTEL_", "CLAUDE_CODE_ENABLE_TELEMETRY", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "CLAUDE_CODE_OTEL_"))}}  # fmt: skip
     with open(runtime / "fake-calls.jsonl", "a") as out:
         out.write(json.dumps(record, ensure_ascii=False) + "\n")
     return prompt
@@ -119,9 +121,14 @@ def read(message, injected):
         elif step == "WRITE":
             time.sleep(float(argument))
         else:
-            if step == "RUN":
+            if step == "RUN":  # as Claude Code shows a tool call: the call, its result, then what the agent says
+                call = f"toolu_{os.getpid()}_{time.time_ns()}"
+                emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": "Bash", "input": {"command": argument}}]}, "parent_tool_use_id": None})
                 result = subprocess.run(argument, shell=True, cwd=home, capture_output=True, text=True)
-                say((result.stdout + result.stderr).strip() or "(no output)")
+                output = (result.stdout + result.stderr).strip() or "(no output)"
+                block = {"type": "tool_result", "tool_use_id": call, "content": output, "is_error": result.returncode != 0}
+                emit({"type": "user", "message": {"role": "user", "content": [block]}, "parent_tool_use_id": None})
+                say(output)
             else:
                 time.sleep(float(argument))
             while not arrived.empty():  # the tool call has returned: what arrived meanwhile is read now
