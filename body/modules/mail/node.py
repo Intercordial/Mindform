@@ -31,6 +31,7 @@ from collections import deque
 from email.message import EmailMessage
 from pathlib import Path
 
+import otlp
 from patchbay import Node, Port, jsonsig
 
 log = logging.getLogger("mail")
@@ -318,4 +319,5 @@ if __name__ == "__main__":
     parser.add_argument("--config", default="{}")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    otlp.attach("mail")  # its logs go to the owner's telemetry too, when the kernel has it on
     asyncio.run(Mail(args.port, args.data, json.loads(args.config)).run())

@@ -26,6 +26,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
+import otlp
 from patchbay import Node, Port, jsonsig
 
 log = logging.getLogger("zulip")
@@ -196,4 +197,5 @@ if __name__ == "__main__":
     parser.add_argument("--config", default="{}")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    otlp.attach("zulip")  # its logs go to the owner's telemetry too, when the kernel has it on
     asyncio.run(Zulip(args.port, args.data, json.loads(args.config)).run())

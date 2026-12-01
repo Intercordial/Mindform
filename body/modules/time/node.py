@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import otlp
 from patchbay import Node, Port, jsonsig
 
 REPEATS = {"hourly": timedelta(hours=1), "daily": timedelta(days=1), "weekly": timedelta(weeks=1)}
@@ -184,4 +185,5 @@ if __name__ == "__main__":
     parser.add_argument("--data", required=True)
     parser.add_argument("--config", default="{}")
     args = parser.parse_args()
+    otlp.attach("time")  # its logs go to the owner's telemetry too, when the kernel has it on
     asyncio.run(Clock(args.port, args.data, json.loads(args.config)).run())

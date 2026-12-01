@@ -20,6 +20,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import otlp
 from patchbay import Node, Port, jsonsig
 
 SPANS = {"last_hour": 3600, "last_24h": 86400, "last_7d": 7 * 86400}
@@ -187,4 +188,5 @@ if __name__ == "__main__":
     parser.add_argument("--data", required=True)
     parser.add_argument("--config", default="{}")
     args = parser.parse_args()
+    otlp.attach("resource")  # its logs go to the owner's telemetry too, when the kernel has it on
     asyncio.run(Resource(args.port, args.data, json.loads(args.config)).run())

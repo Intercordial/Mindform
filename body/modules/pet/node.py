@@ -40,6 +40,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
+import otlp
 from patchbay import Node, Port, jsonsig, text
 
 log = logging.getLogger("pet")
@@ -396,4 +397,5 @@ if __name__ == "__main__":
     parser.add_argument("--config", default="{}")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    otlp.attach("pet")  # its logs go to the owner's telemetry too, when the kernel has it on
     asyncio.run(Pet(args.port, args.data, json.loads(args.config)).run())
