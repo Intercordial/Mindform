@@ -51,6 +51,14 @@ def plain_body(message):
     return text if len(text) <= BODY_LIMIT else text[:BODY_LIMIT] + f"\n… (cut; the whole body has {len(text)} characters)"
 
 
+
+def quoted(folder):
+    """A mailbox name as an IMAP argument: quoted, unless the server already gave it quoted."""
+    folder = folder.strip()
+    if len(folder) > 1 and folder.startswith('"') and folder.endswith('"'):
+        return folder
+    return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
 class Mail:
     def __init__(self, port, data, config):
         self.port, self.config = port, config
@@ -215,6 +223,7 @@ class Mail:
                     raise RuntimeError(f"no {action} folder found; set [folders] in the settings")
             else:
                 raise ValueError(f"unknown action {action!r}")
+            folder = quoted(folder)  # imaplib sends arguments as they are: "Deleted Items" must go quoted
             if not box.uid("search", None, f"UID {uid}")[1][0].split():
                 raise LookupError(f"no message with uid {uid} in INBOX")
             if "MOVE" in capabilities:
