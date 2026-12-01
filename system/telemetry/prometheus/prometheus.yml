@@ -1,0 +1,18 @@
+# Prometheus for Mindform telemetry: Claude Code's counters (cost, tokens, sessions, lines of code), received from
+# the collector over OTLP (--web.enable-otlp-receiver). Nothing is scraped. Prometheus has no tenants: every series
+# carries the label `tenant`, and the collector forwards only the first mind's (MIND_TENANT in .env).
+
+global:
+  evaluation_interval: 1m
+
+otlp:
+  # keep service.name / service.namespace / service.instance.id as labels, so a query can pick a mind
+  promote_resource_attributes:
+    - service.namespace
+    - service.instance.id
+  keep_identifying_resource_attributes: true
+
+storage:
+  tsdb:
+    # Claude Code's exporter may deliver late; accept samples up to a day old
+    out_of_order_time_window: 1d

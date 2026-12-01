@@ -1,0 +1,98 @@
+#!/bin/bash
+#
+# Install the host nginx side of Mindform telemetry: the two public vhosts and the token map. An example for a host
+# that already runs nginx with Let's Encrypt certificates; read it before running it elsewhere.
+#
+#   sudo ./install telemetry.example.org grafana.example.org
+#
+# It reads .env next to it: every MIND_TOKEN_<tenant>=<token> becomes an accepted token for that tenant, and
+# COLLECTOR_TOKEN is what nginx presents to the collector. The secrets go to /etc/nginx/mindform-telemetry/
+# (root, 600); the vhosts themselves hold none. Run it again after adding, removing or rotating a token.
+# It tests the configuration before reloading nginx, and reloads nothing if the test fails.
+set -euo pipefail
+
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+[ $# = 2 ] || { echo "usage: $0 TELEMETRY_HOST GRAFANA_HOST" >&2; exit 2; }
+TELEMETRY_HOST=$1
+GRAFANA_HOST=$2
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV="$HERE/.env"
+SECRETS=/etc/nginx/mindform-telemetry
+AVAILABLE=/etc/nginx/sites-available
+ENABLED=/etc/nginx/sites-enabled
+EDGE=/etc/nginx/snippets/edge-https.conf  # on hosts where :443 belongs to a stream edge (example-host)
+
+die() { echo "install: $*" >&2; exit 1; }
+[ -f "$ENV" ] || die "$ENV is missing (copy .env.example)"
+for host in "$TELEMETRY_HOST" "$GRAFANA_HOST"; do
+    [[ $host =~ ^[A-Za-z0-9.-]+$ ]] || die "not a host name: $host"
+    [ -f "/etc/letsencrypt/live/$host/fullchain.pem" ] || die "no certificate for $host; get one first, e.g.
+    certbot certonly --webroot -w /var/www/acme -d $host"
+done
+
+value() { sed -n "s/^$1=//p" "$ENV" | tail -n 1; }
+token_ok() { [[ $1 =~ ^[A-Za-z0-9._~+/=-]{32,}$ ]]; }
+
+# --- the secrets
+COLLECTOR_TOKEN=$(value COLLECTOR_TOKEN)
+token_ok "$COLLECTOR_TOKEN" || die "COLLECTOR_TOKEN in .env is missing or too short"
+MAP=$(sed -n 's/^MIND_TOKEN_\([a-z0-9-]*\)=\(.*\)$/\1 \2/p' "$ENV" | while read -r tenant token; do
+    [ -n "$token" ] || continue
+    token_ok "$token" || { echo "install: the token of $tenant is too short or has odd characters" >&2; exit 1; }
+    printf '"Bearer %s" %s;\n' "$token" "$tenant"
+done)
+[ -n "$MAP" ] || die "no MIND_TOKEN_<tenant>=<token> in .env"
+
+umask 077
+mkdir -p "$SECRETS"
+chmod 700 "$SECRETS"
+printf '# written by %s/install from .env; one line per mind\n%s\n' "$HERE" "$MAP" > "$SECRETS/tokens.map"
+printf 'proxy_set_header Authorization "Bearer %s";\n' "$COLLECTOR_TOKEN" > "$SECRETS/collector-auth.conf"
+printf 'grpc_set_header Authorization "Bearer %s";\n' "$COLLECTOR_TOKEN" > "$SECRETS/collector-auth-grpc.conf"
+chmod 600 "$SECRETS"/*
+
+# A map keyed on whole Authorization values needs a bucket larger than the default 64 bytes. nginx fixes the
+# size at the first map anywhere in its configuration, so it must be set in conf.d, which is read before sites.
+if ! grep -rqs '^\s*map_hash_bucket_size' /etc/nginx/nginx.conf /etc/nginx/conf.d; then
+    echo 'map_hash_bucket_size 128;  # Mindform telemetry: the token map' > /etc/nginx/conf.d/00-map-hash-bucket-size.conf
+    chmod 644 /etc/nginx/conf.d/00-map-hash-bucket-size.conf
+fi
+
+# --- the vhosts
+if [ -f "$EDGE" ]; then
+    LISTEN="    include $EDGE;"
+else
+    LISTEN=$'    listen 443 ssl http2;\n    listen [::]:443 ssl http2;'
+fi
+umask 022
+# what was there before, to put back if the new configuration does not pass the test
+BACKUP=$(mktemp -d)
+trap 'rm -rf "$BACKUP"' EXIT
+for host in "$TELEMETRY_HOST" "$GRAFANA_HOST"; do
+    [ -f "$AVAILABLE/$host.conf" ] && cp -p "$AVAILABLE/$host.conf" "$BACKUP/"
+    [ -e "$ENABLED/$host.conf" ] && touch "$BACKUP/$host.enabled"
+done
+restore() {
+    for host in "$TELEMETRY_HOST" "$GRAFANA_HOST"; do
+        if [ -f "$BACKUP/$host.conf" ]; then cp -p "$BACKUP/$host.conf" "$AVAILABLE/"; else rm -f "$AVAILABLE/$host.conf"; fi
+        [ -f "$BACKUP/$host.enabled" ] || rm -f "$ENABLED/$host.conf"
+    done
+}
+render() {  # template host
+    awk -v host="$2" -v listen="$LISTEN" '
+        $0 == "__LISTEN__" { print listen; next }
+        { gsub(/__HOST__/, host); print }' "$HERE/nginx/$1"
+}
+render telemetry.conf "$TELEMETRY_HOST" > "$AVAILABLE/$TELEMETRY_HOST.conf"
+render grafana.conf "$GRAFANA_HOST" > "$AVAILABLE/$GRAFANA_HOST.conf"
+ln -sfn "$AVAILABLE/$TELEMETRY_HOST.conf" "$ENABLED/$TELEMETRY_HOST.conf"
+ln -sfn "$AVAILABLE/$GRAFANA_HOST.conf" "$ENABLED/$GRAFANA_HOST.conf"
+
+# `set -e` does not stop at a failing `nginx -t && …`, so test explicitly.
+if ! nginx -t; then
+    restore
+    die "nginx's configuration test failed; the previous vhosts are back and nginx was not reloaded"
+fi
+systemctl reload nginx
+echo "installed: https://$TELEMETRY_HOST (ingest), https://$GRAFANA_HOST (Grafana)"

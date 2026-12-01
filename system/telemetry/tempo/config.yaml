@@ -1,0 +1,46 @@
+# Tempo for Mindform telemetry: Claude Code's traces (tool calls and their output).
+# Multi-tenant (X-Scope-OrgID, set by the collector). Traces are kept 90 days: the permanent record of every tool
+# result is the kernel's `mindform.tool_result` in Loki.
+
+multitenancy_enabled: true
+
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9095
+  grpc_server_max_recv_msg_size: 134217728  # 128 MiB
+  grpc_server_max_send_msg_size: 134217728
+  log_level: info
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+          max_recv_msg_size_mib: 128
+
+ingester:
+  max_block_duration: 30m
+
+compactor:
+  compaction:
+    block_retention: 2160h  # 90 days
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/traces
+    wal:
+      path: /var/tempo/wal
+
+overrides:
+  defaults:
+    ingestion:
+      rate_limit_bytes: 33554432   # 32 MiB/s
+      burst_size_bytes: 67108864
+    global:
+      max_bytes_per_trace: 104857600  # 100 MiB: tool output can be large
+
+usage_report:
+  reporting_enabled: false

@@ -1,0 +1,103 @@
+# Loki for Mindform telemetry: the archive of record of a mind's whole life.
+#
+# Multi-tenant (one tenant per mind, from X-Scope-OrgID, which only the collector sets). Nothing expires.
+# Old timestamps are accepted, so a mind's life before its telemetry was on can be backfilled.
+# Lines and structured metadata are allowed to be long: the content is long Chinese text.
+
+auth_enabled: true
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9095
+  log_level: info
+  http_server_read_timeout: 5m
+  http_server_write_timeout: 5m
+  grpc_server_max_recv_msg_size: 134217728  # 128 MiB
+  grpc_server_max_send_msg_size: 134217728
+
+common:
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: "2020-01-01"
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+ingester_client:
+  grpc_client_config:
+    max_recv_msg_size: 134217728
+    max_send_msg_size: 134217728
+
+ingester:
+  # How far behind a stream's newest entry an out-of-order write may be is max_chunk_age/2. A backfill reaches
+  # weeks back; give it a month either side.
+  max_chunk_age: 1440h
+  chunk_idle_period: 30m
+  wal:
+    enabled: true
+    dir: /loki/wal
+
+querier:
+  # With chunks that may stay in the ingester for long (max_chunk_age above), every query must ask the ingester,
+  # or a fresh backfill is invisible until it is flushed.
+  query_ingesters_within: 0
+
+frontend:
+  max_outstanding_per_tenant: 4096
+
+query_range:
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 256
+
+limits_config:
+  # --- writing
+  reject_old_samples: false
+  creation_grace_period: 1h
+  ingestion_rate_mb: 32
+  ingestion_burst_size_mb: 64
+  per_stream_rate_limit: 32MB
+  per_stream_rate_limit_burst: 64MB
+  max_line_size: 4MB
+  max_line_size_truncate: false
+  allow_structured_metadata: true
+  max_structured_metadata_size: 4MB
+  max_structured_metadata_entries_count: 1024
+  max_label_value_length: 4096
+  # --- keeping: forever. The compactor is on only for the delete API; with retention_period 0 it expires nothing.
+  retention_period: 0s
+  deletion_mode: filter-and-delete
+  # --- reading: a whole life in one query
+  max_query_length: 0
+  max_query_lookback: 0
+  max_query_series: 10000
+  max_entries_limit_per_query: 50000
+  max_streams_per_user: 0
+  max_global_streams_per_user: 0
+  volume_enabled: true
+
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  delete_request_store: filesystem
+  # how long a delete request can still be cancelled before it is carried out
+  delete_request_cancel_period: 10m
+
+analytics:
+  reporting_enabled: false

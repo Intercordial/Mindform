@@ -1,0 +1,100 @@
+# The collector of Mindform telemetry.
+#
+# Who may write, and as which tenant, is decided in front of it: host nginx maps each mind's bearer token to its
+# tenant, sets `X-Scope-OrgID` to that tenant (whatever the sender put there), and replaces `Authorization` with
+# COLLECTOR_TOKEN, a secret only nginx and this collector know. So the collector accepts nothing that did not come
+# through nginx, and the tenant it forwards is the one nginx derived from the token.
+#
+# Nothing is batched or queued here: each request is exported to the backend before the receiver answers, so the
+# sender's 2xx means the backend took the records, and an error reaches the sender, which keeps the records and
+# retries (the Mindform exporter spools them). Loki drops exact duplicates, so a retry is harmless.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  bearertokenauth/ingest:
+    scheme: Bearer
+    token: ${env:COLLECTOR_TOKEN}
+  # forwards the tenant nginx set on the request to Loki and Tempo
+  headers_setter/tenant:
+    headers:
+      - action: upsert
+        key: X-Scope-OrgID
+        from_context: X-Scope-OrgID
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        include_metadata: true
+        max_request_body_size: 67108864  # 64 MiB, as nginx's client_max_body_size
+        auth:
+          authenticator: bearertokenauth/ingest
+      grpc:
+        endpoint: 0.0.0.0:4317
+        include_metadata: true
+        max_recv_msg_size_mib: 64
+        auth:
+          authenticator: bearertokenauth/ingest
+
+processors:
+  # Prometheus has no tenants: each data point carries its tenant as a label, and only METRICS_TENANT's are kept.
+  attributes/tenant:
+    actions:
+      - action: upsert
+        key: tenant
+        from_context: metadata.X-Scope-OrgID
+  filter/tenant:
+    error_mode: ignore
+    metrics:
+      datapoint:
+        - attributes["tenant"] != "${env:METRICS_TENANT}"
+  # Claude Code sends delta counters; Prometheus stores cumulative ones.
+  delta_to_cumulative: {}
+
+exporters:
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
+    auth:
+      authenticator: headers_setter/tenant
+    sending_queue:
+      enabled: false
+    retry_on_failure:
+      enabled: false
+    timeout: 60s
+
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    auth:
+      authenticator: headers_setter/tenant
+    sending_queue:
+      enabled: false
+    retry_on_failure:
+      enabled: false
+
+  otlp_http/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+    sending_queue:
+      enabled: false
+    retry_on_failure:
+      enabled: false
+
+service:
+  extensions: [health_check, bearertokenauth/ingest, headers_setter/tenant]
+  telemetry:
+    logs:
+      level: info
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlp_http/loki]
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_grpc/tempo]
+    metrics:
+      receivers: [otlp]
+      processors: [attributes/tenant, filter/tenant, delta_to_cumulative]
+      exporters: [otlp_http/prometheus]
