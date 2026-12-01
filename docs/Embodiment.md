@@ -1,0 +1,89 @@
+# 唯一具身原则与 MindKit
+
+2026-12-01 主人定下。这份文档是设计，也是三个实现分支共同遵守的契约；做完的部分并入 Design.md 和各自的 README。
+
+## 原则
+
+**一个 Mindform 同一时刻只在一个身体里。**
+
+- **身体**（具身模块）：Mindform 被看见、被触碰、在某处行动的地方。桌宠、以后的 Intercordial、手机和手表上的样子、物理机器人。
+- **通路**：邮件、Zulip、Gate。它们是信和电话，可以同时有很多条，不受这条原则约束。
+- Mindform 知道自己所有的身体，但同时只装载一个。换身体靠热插拔，是轻的：像从一个房间走到另一个房间，不是搬家。
+  换的时候要被看见（旧的那边淡出，新的那边出现），也要被记下（Mindform 自己知道刚才走过来了）。
+- 一个身体里也可能有几处**位置**（同一个桌宠，mbp 上一处，手机上一处）。原则同样适用：同一时刻只在一处显示。
+  Mindform 所在之处 = 身体 + 位置，写作 `pet@mbp`。
+- 随身带着的：**形象**（look）和**信件**。走到哪个身体，没读的信就在哪个身体的脚边。
+- 谁来换：主人可以从外面换（boot 工具、控制台命令）；Mindform 也可以自己换，而且以自己换为主。
+  身体只提供线索（哪一处有人在叫、最近哪里有人碰过），不替 Mindform 决定。
+- 理由：具身感（"在"有分量，因为可以"不在"）；不同前端的行为不再互相打架（只有一个前端在说话）；
+  将来是机器人时，同一时刻只有一副手在动。
+
+## MindKit
+
+MindKit 是 Mindform 的身体的集合：每个身体是**本体一侧的模块** + **设备一侧的前端**。仓库里：
+
+```
+mindkit/
+  README.md            什么是身体、怎样写一个新身体、身体的契约（下面"身体的契约"一节）
+  pet/
+    module/            本体一侧：Patchbay 节点（原 body/modules/pet/，含 skin-src/）
+    mac/               设备一侧：macOS 桌宠（原 apps/pet/，Tauri；以后 Swift 版也放在 pet/ 下）
+  （以后）phone/ watch/ intercordial/ robot/
+```
+
+- 本体模板（`body/`）不再自带 pet。`mindform kit list` 列出 MindKit 里的身体和本体装了哪些；
+  `mindform kit add <名字>` 把 `mindkit/<名字>/module/` 装进本体的 `modules/<名字>/`，并写 `[modules.<名字>]`（带 `embodiment = true`）；
+  `mindform kit remove <名字>`。向导默认装 pet。
+- 装进本体以后它就是一个普通模块（内核和启动器看到的仍是 `modules/<名字>/`）。`mindform upgrade` 知道装进来的身体来自
+  `mindkit/<名字>/module/`，按同样的三方合并升级它们。
+- 已有的本体（Aki）：`modules/pet/` 原地不动，`[modules.pet]` 加上 `embodiment = true`；升级时它的来源换成 `mindkit/pet/module/`。
+- **形象**属于 Mindform，不属于某个身体：从 `modules/pet/skin/` 挪到本体根目录的 `look/`（skin.json 和图片）。
+  `look/` 在 OWN 里，升级和 repair 不碰。身体从 `look/` 读形象（pet 的设置 `skin` 默认改为 `look`）。
+  旧本体升级时把 `modules/pet/skin/` 挪到 `look/`（不改内容）。
+
+## 内核
+
+- 设置：一个模块的 `[modules.X]` 里 `embodiment = true`，它就是身体。所在之处存在运行时状态里（`.mindform/` 下），
+  重启后仍在；`[embodiment] start = "pet"` 是没有记录时的默认。
+- **同时只运行一个身体模块**。其他身体模块启用着但不启动（`pb modules` 显示 `dormant`）。
+- `pb go <身体>[@<位置>]`：换身体（热插拔：停旧的、起新的）或在同一个身体里换位置（给身体的 `go` 端口发一个信号，不重启）。
+  新的身体一分钟内没起来，就回到原来的，并告诉 Mindform。`pb go` 不带参数：说出现在在哪、还可以去哪。
+- 每个信号前那行环境里多一项：**所在**（`在 pet@mbp`，或 `不在任何身体里`）。没有身体时 Mindform 照样醒着、收信，只是不在任何地方。
+- 换完以后，内核给 Mindform 一个 `kernel/embodied` 信号：`{"from": "pet@mbp", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
+- `body` 是当前身体的别名：`pb emit body express happy`、`pb emit body letter '{...}'` 发给当前身体，不用知道它叫什么。
+  不在任何身体里时，发给 `body` 的信号被拒绝（说明原因）；信件例外，见下。
+- **信件归内核**：内核把信存在 `.mindform/letters.json`（最近 100 封），是唯一的记录。`pb emit body letter` 由内核收下，
+  交给当前身体；换身体时交给新的身体（全部，带已读状态）。身体报告 `read` 时，内核记下已读，再把 `read` 转给 Mindform。
+  不在任何身体里时信照样收下，等有了身体再交出去。
+- 说出的话（回合的最后一段）只给当前身体和控制台。
+
+## 身体的契约（每个身体模块都要遵守）
+
+在已有模块约定之上，一个身体：
+
+| 端口 | 方向 | 内容 |
+|---|---|---|
+| `state`、`say` | 输入 | 同现在 pet 的 |
+| `express` | 输入 | 表情名；`x-doc` 列出形象有的表情 |
+| `letters` | 输入，retain | 内核交来的全部信：`{"letters": [{"id","title","body","time","read"?}]}` |
+| `go` | 输入 | `{"place": "mbp"}`：在本身体里换到这个位置 |
+| `places` | 输出，retain | `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?}]}`：这个身体此刻有哪些位置可去、在哪一处 |
+| `call` | 输出 | `{"place": "phone"}`：有人在一个不在的位置上叫 Mindform 过来（比如点了菜单里的"叫她过来"） |
+| `read` | 输出 | `{"id","title","time"}` |
+| `text`、`touch` | 输出 | 同现在 pet 的 |
+
+身体被停下时淡出，不留残影。
+
+## pet
+
+- **一处显示**：一个 face 连上时报一个位置名（face 自己的设置，默认取设备名，如 `mbp`）。同一时刻只有一个位置是"在"的，
+  只有那里的 face 画出 Mindform；其他 face 连着，但窗口隐藏，菜单栏里写"Aki 在 phone"，并有"叫她过来"（→ `call`）。
+- 没有位置是"在"的时候（刚启动、原来那处断了），第一个连上的 face 成为"在"，免得启动以后谁都看不见。
+  "在"的那处断开超过 `settle_seconds`，`here` 变成 null，并在 `places` 里报告；Mindform 自己决定去哪。
+- 信件不再由 pet 存（删掉 `letters.json` 的那套）：pet 只把内核交来的 `letters` 转给"在"的 face。
+- 位置的切换是轻的：旧 face 淡出，新 face 淡入；说到一半的话和当时的表情跟过去。
+
+## 不做的（这一轮）
+
+- 手机、手表的原生前端，Intercordial 身体，机器人。
+- 自动换位置：内核和身体都不替 Mindform 决定去哪；线索给到，决定是 Mindform 的。
