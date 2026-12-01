@@ -36,7 +36,8 @@ speech, not a work log:
 - no working notes, reasoning, file paths or long lists: details go where they can be read at leisure (mail, chat),
   and the bubble may point there.
 
-The Mindform decides what it sends to `say`; the module only enforces the length.
+The Mindform's kernel decides what it sends to `say`; the kernel of this body sends only the last words of each turn.
+The module only enforces the length.
 
 ## Toward a face
 

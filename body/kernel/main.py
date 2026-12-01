@@ -262,7 +262,7 @@ class Mind:
             "dreams": self.state["dreams"],
             "context": {
                 "used": f"{session.get('context_tokens', 0) // 1000}k",
-                "limit": f"{self.config['dream']['context_tokens'] // 1000}k",
+                "limit": f"{limit // 1000}k" if (limit := self.config["dream"].get("context_tokens")) else "不设限",
             },
             "nodes": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
             **more,
@@ -290,8 +290,7 @@ class Mind:
         elif event == "text":
             if self.turn is not None:
                 self.turn["said"].append(data)
-            if self.special != "dream":
-                self.node.send("say", patchbay.text(data))
+            self.last_said = data  # only the last words of a turn are said aloud; see `result`
         elif event == "context":
             if self.turn is not None:
                 self.turn["context"] = data
@@ -299,6 +298,9 @@ class Mind:
             self.state.update(rate_limit=data)
             self.node.send("agent", patchbay.jsonsig({"event": "limits", "limits": data}, time=time.time()))
         elif event == "result":
+            said, self.last_said = getattr(self, "last_said", None), None
+            if said and data["ok"] and self.special != "dream":
+                self.node.send("say", patchbay.text(said))
             self.settle(data["ok"], data["error"], data)
         elif event == "exit" and self.sent and not data["expected"]:
             self.settle(False, data["error"] or f"the agent exited with status {data['code']}")
@@ -423,7 +425,7 @@ class Mind:
         if time.time() < self.dream_retry_at:
             return None
         cfg = self.config["dream"]
-        if session["context_tokens"] >= cfg["context_tokens"]:
+        if cfg.get("context_tokens") and session["context_tokens"] >= cfg["context_tokens"]:
             return "the context is nearly full"
         # awake since the session began: time spent without a session (the kernel was down, nothing arrived) is not
         # time awake

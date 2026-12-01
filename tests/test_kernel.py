@@ -344,9 +344,11 @@ class Life(unittest.TestCase):
         self.assertTrue(steered["injected"])
         self.assertEqual((steered["turn"], steered["pid"]), (slow["turn"], slow["pid"]))  # the same turn of the same process
         self.assertIn("── console/text · ", steered["prompt"])
-        self.assertIn("插进来的话", out)
+        # only the last words of a turn are said aloud: both consoles hear the end of the one turn, not the middle
+        self.assertIn("原来的事做完了", out)
+        self.assertNotIn("插进来的话", out)
         self.assertEqual(first.wait(10), 0)
-        self.assertLess(first.stdout.read().index("插进来的话"), 10**9)
+        self.assertNotIn("插进来的话", first.stdout.read())
         first.stdout.close()
         turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
         self.assertEqual(len(turns), 3)  # birth, boot, and one turn that read both messages
