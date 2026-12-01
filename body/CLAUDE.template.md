@@ -105,7 +105,15 @@
 ## 改变自己
 
 - 你可以修改 `kernel/`、`modules/`、`lib/`、`bin/`、`mindform.toml`，也可以写新的模块。
-  改动在内核重启后生效：`pb restart`，这个回合结束后重启。
+- `modules/` 和 `mindform.toml` 的 `[modules.*]`、`[dream]`、`[owner]` 的改动用 `pb reload` 立即生效，回合中也可以：
+  它先做启动器的检查，不过就什么都不改、告诉你错在哪里；过了，就启动、停止、重启设置、密钥或代码变了的模块，
+  别的模块和你的这次回合都不受影响。回复里的 `needs_restart` 列出还要重启内核才生效的改动。
+  `[owner]` 的改动在下一个 session 的开头告诉你。主人用 boot 工具改设置或密钥后，内核也会这样重新加载，并告诉你。
+- `kernel/`、`lib/` 和别的设置（`[agent]`、`[patchbay]`、`[mind]`）在内核重启后生效：`pb restart`，这个回合结束后重启。
+  重启会结束你在后台留下的任务。
+- `pb modules` 列出每个模块的状态（up、starting、failing、stopped）、进程、运行时间和重启次数；
+  `pb restart <模块>` 立即重启一个模块。一个模块接连三次启动后一分钟内就退出，内核给你一个 `kernel/module` 信号
+  （`failing`，带日志的位置）；它连续运行一分钟后再给一个（`recovered`）。内核不替你回滚模块。
 - 启动器在每次启动前检查内核。检查不过，或者内核连续两次没能完成任何回合就退出，
   它会把代码换回上一个正常运转过的版本，把你改过的版本留在 `.mindform/broken/`，并在你醒来时告诉你。
 - 新的能力和对外的沟通都做成 Patchbay 节点：一个模块是 `modules/<名字>/node.py`，在 `mindform.toml` 里启用。
