@@ -6,6 +6,7 @@ import email.policy
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,10 @@ import threading
 import time
 import unittest
 import urllib.parse
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "body" / "lib"
@@ -32,6 +35,16 @@ def load(name):
     return module
 
 
+def settings(config=None, secrets=None):
+    """Settings and secrets for one test, on top of those of its class."""
+
+    def mark(test):
+        test.config, test.secrets = config or {}, secrets or {}
+        return test
+
+    return mark
+
+
 class ModuleCase(unittest.IsolatedAsyncioTestCase):
     """Starts one module, and a node that mirrors its inputs and collects its outputs, as the mind does."""
 
@@ -45,6 +58,9 @@ class ModuleCase(unittest.IsolatedAsyncioTestCase):
         self.port = PORT
         self.data = tempfile.mkdtemp(prefix="mindform-module-")
         self.got = []
+        test = getattr(self, self._testMethodName)
+        self.config = {**self.config, **getattr(test, "config", {})}
+        self.secrets = {**self.secrets, **getattr(test, "secrets", {})}
         await self.start_module()
 
     async def start_module(self):
@@ -139,6 +155,123 @@ class Time(ModuleCase):
         await asyncio.sleep(0.3)
         self.assertEqual(self.of("alarm"), [])
         self.assertIsNone(self.proc.poll())
+
+    def pace_file(self):
+        path = Path(self.data) / "pace.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    async def settled_ticks(self):
+        """The number of heartbeats, once one that was on its way has arrived."""
+        await asyncio.sleep(0.4)
+        return len(self.of("tick"))
+
+    @settings(config={"heartbeat_minutes": 60})
+    async def test_pace_sets_the_heartbeat_and_reset_returns_to_the_settings(self):
+        await asyncio.sleep(0.4)
+        self.assertEqual(self.of("tick"), [])  # an hour of the settings
+        self.peer.send("pace", jsonsig({"minutes": 0.005}))  # counts from the start: a heartbeat is long due
+        await self.until(lambda: len(self.of("tick")) >= 3)
+        self.assertEqual(self.pace_file(), {"minutes": 0.005})
+        self.peer.send("pace", jsonsig({"reset": True}))
+        await self.until(lambda: self.pace_file() == {})
+        ticks = await self.settled_ticks()
+        await asyncio.sleep(0.8)
+        self.assertEqual(len(self.of("tick")), ticks)  # back to an hour
+
+    @settings(config={"heartbeat_minutes": 60})
+    async def test_pace_survives_a_restart(self):
+        now = datetime.now()
+        pace = {"minutes": 0.005, "quiet": {"window": self.window(now + timedelta(hours=3), now + timedelta(hours=4)), "minutes": 120}}
+        self.peer.send("pace", jsonsig(pace))
+        await self.until(lambda: self.pace_file() is not None)
+        self.assertEqual(self.pace_file(), pace)
+        await self.stop_module()
+        self.got.clear()
+        await self.start_module()
+        await self.until(lambda: len(self.of("tick")) >= 2)  # not the hour of the settings
+
+    async def test_malformed_pace_is_ignored(self):
+        for bad in (
+            {"minutes": 0},
+            {"minutes": -5},
+            {"minutes": "soon"},
+            {},
+            "faster",
+            {"minutes": 60, "quiet": "at night"},
+            {"minutes": 60, "quiet": {"window": "night", "minutes": 120}},
+            {"minutes": 60, "quiet": {"window": "23:00-07:00"}},
+            {"minutes": 60, "quiet": {"window": "23:00-07:00", "minutes": 0}},
+        ):
+            self.peer.send("pace", jsonsig(bad))
+        await asyncio.sleep(0.3)
+        self.assertIsNone(self.pace_file())
+        before = len(self.of("tick"))
+        await self.until(lambda: len(self.of("tick")) >= before + 2)  # still the pace of the settings
+        self.assertIsNone(self.proc.poll())
+
+    @staticmethod
+    def window(start, end):
+        return f"{start:%H:%M}-{end:%H:%M}"
+
+    @settings(config={"heartbeat_minutes": 60})
+    async def test_the_quiet_window_paces_the_heartbeat_inside_it(self):
+        now = datetime.now()
+        around_now = self.window(now - timedelta(minutes=5), now + timedelta(minutes=5))
+        self.peer.send("pace", jsonsig({"minutes": 60, "quiet": {"window": around_now, "minutes": 0.005}}))
+        await self.until(lambda: len(self.of("tick")) >= 2)
+
+    @settings(config={"heartbeat_minutes": 60})
+    async def test_outside_the_quiet_window_the_heartbeat_keeps_its_pace(self):
+        now = datetime.now()
+        later = self.window(now + timedelta(hours=3), now + timedelta(hours=4))
+        self.peer.send("pace", jsonsig({"minutes": 60, "quiet": {"window": later, "minutes": 0.005}}))
+        await self.until(lambda: self.pace_file() is not None)
+        await asyncio.sleep(0.8)
+        self.assertEqual(self.of("tick"), [])
+        self.peer.send("pace", jsonsig({"minutes": 0.005, "quiet": {"window": later, "minutes": 60}}))
+        await self.until(lambda: len(self.of("tick")) >= 2)
+
+
+class TimePeriod(unittest.TestCase):
+    """The period between heartbeats at a given moment, from the settings and the pace."""
+
+    def setUp(self):
+        self.clock = load("time").Clock(0, tempfile.mkdtemp(), {"heartbeat_minutes": 30})
+
+    def at(self, hhmm):
+        hour, minute = map(int, hhmm.split(":"))
+        return self.clock.period(datetime(2026, 12, 1, hour, minute))
+
+    def test_without_a_pace_the_settings_hold(self):
+        self.assertEqual(self.at("12:00"), 30 * 60)
+        self.clock.on_pace({"minutes": 45})
+        self.assertEqual(self.at("12:00"), 45 * 60)
+        self.clock.on_pace({"reset": True})
+        self.assertEqual(self.at("12:00"), 30 * 60)
+
+    def test_a_window_across_midnight(self):
+        self.clock.on_pace({"minutes": 45, "quiet": {"window": "23:00-07:00", "minutes": 180}})
+        for inside in ("23:00", "23:59", "00:00", "03:00", "06:59"):
+            self.assertEqual(self.at(inside), 180 * 60, inside)
+        for outside in ("07:00", "12:00", "22:59"):
+            self.assertEqual(self.at(outside), 45 * 60, outside)
+
+    def test_a_window_within_a_day(self):
+        self.clock.on_pace({"minutes": 45, "quiet": {"window": "9:30-13:00", "minutes": 90}})
+        for inside in ("09:30", "12:59"):
+            self.assertEqual(self.at(inside), 90 * 60, inside)
+        for outside in ("09:29", "13:00", "00:00"):
+            self.assertEqual(self.at(outside), 45 * 60, outside)
+
+    def test_a_malformed_pace_leaves_the_last_one(self):
+        self.clock.on_pace({"minutes": 45})
+        self.clock.on_pace({"minutes": 10, "quiet": {"window": "23-7", "minutes": 180}})
+        self.assertEqual(self.clock.pace, {"minutes": 45})
+        for bad in ({"minutes": "nan"}, {"minutes": "inf"}, {"minutes": 10, "quiet": {"window": "23:00-07:00", "minutes": "nan"}},
+                    {"minutes": 10, "quiet": {"window": "99:00-07:00", "minutes": 180}},
+                    {"minutes": 10, "quiet": {"window": "23:60-07:00", "minutes": 180}}):
+            self.clock.on_pace(bad)  # a NaN would never fall due, and the heartbeat would spin
+            self.assertEqual(self.clock.pace, {"minutes": 45}, bad)
 
 
 def turn(cost=1.0, output=100, ago=0):
@@ -252,9 +385,18 @@ class Resource(ModuleCase):
 class FakeZulip(BaseHTTPRequestHandler):
     """Enough of the Zulip API: users/me, register, events (long-poll), messages, flags and presence.
 
-    Like a server that hides addresses, it shows the account bot@example.org as user7@zulip.example."""
+    Like a server that hides addresses, it shows the account bot@example.org as user7@zulip.example.
+    Its API key is "secret"; `auths` holds the Authorization header of every request."""
 
-    events, sent, registered, forget_queue, read, presence = [], [], 0, False, [], []
+    events, sent, registered, forget_queue, read, presence, auths = [], [], 0, False, [], [], []
+    KEY = "Basic Ym90QGV4YW1wbGUub3JnOnNlY3JldA=="  # bot@example.org:secret
+
+    def authorized(self):
+        type(self).auths.append(self.headers["Authorization"])
+        if self.headers["Authorization"] == self.KEY:
+            return True
+        self.reply({"result": "error", "msg": "Invalid API key"}, 401)
+        return False
 
     def log_message(self, *args):
         pass
@@ -277,8 +419,8 @@ class FakeZulip(BaseHTTPRequestHandler):
 
     def do_POST(self):
         cls, params = type(self), self.params()
-        if self.headers["Authorization"] != "Basic Ym90QGV4YW1wbGUub3JnOnNlY3JldA==":  # bot@example.org:secret
-            return self.reply({"result": "error", "msg": "Invalid API key"}, 401)
+        if not self.authorized():
+            return
         if self.path.endswith("/register"):
             cls.registered += 1
             return self.reply({"result": "success", "queue_id": f"q{cls.registered}", "last_event_id": -1})
@@ -296,6 +438,8 @@ class FakeZulip(BaseHTTPRequestHandler):
 
     def do_GET(self):
         cls, params = type(self), self.params()
+        if not self.authorized():
+            return
         if "/users/me" in self.path:
             return self.reply({"result": "success", "user_id": 7, "email": "user7@zulip.example", "delivery_email": "bot@example.org"})
         if cls.forget_queue:
@@ -327,7 +471,7 @@ class Zulip(ModuleCase):
 
     async def asyncSetUp(self):
         FakeZulip.events, FakeZulip.sent, FakeZulip.registered, FakeZulip.forget_queue = [], [], 0, False
-        FakeZulip.read, FakeZulip.presence = [], []
+        FakeZulip.read, FakeZulip.presence, FakeZulip.auths = [], [], []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeZulip)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.config = {"site": f"http://127.0.0.1:{self.server.server_port}/", "email": "bot@example.org"}
@@ -361,6 +505,28 @@ class Zulip(ModuleCase):
         ]
         await self.until(lambda: sorted(i for _, _, ids in FakeZulip.read for i in ids) == [1000, 1002])
         self.assertTrue(all((op, flag) == ("add", "read") for op, flag, _ in FakeZulip.read))
+
+    @settings(config={"mark_read": False, "presence": False})
+    async def test_a_persons_account_is_left_unread_and_absent(self):
+        FakeZulip.events += [message(0, "ann@example.org", "你好"), message(1, "ann@example.org", "还有一句")]
+        await self.until(lambda: len(self.of("message")) == 2)
+        await asyncio.sleep(1.2)  # the node looks for what to mark as read every half second
+        self.assertEqual(FakeZulip.read, [])
+        self.assertEqual(FakeZulip.presence, [])
+        self.assertEqual(FakeZulip.registered, 1)
+
+    @settings(config={"key_env": "ZULIP_WORK_API_KEY"}, secrets={"ZULIP_WORK_API_KEY": "secret", "ZULIP_API_KEY": "wrong"})
+    async def test_the_key_comes_from_the_variable_key_env_names(self):
+        FakeZulip.events.append(message(0, "ann@example.org", "换了个账号"))
+        await self.until(lambda: self.of("message"))
+        self.assertEqual(set(FakeZulip.auths), {FakeZulip.KEY})
+
+    @settings(config={"key_env": "ZULIP_WORK_API_KEY"}, secrets={"ZULIP_WORK_API_KEY": ""})
+    async def test_without_its_key_the_account_is_refused(self):
+        await self.until(lambda: FakeZulip.auths)
+        await asyncio.sleep(0.3)
+        self.assertEqual(set(FakeZulip.auths), {"Basic Ym90QGV4YW1wbGUub3JnOg=="})  # bot@example.org: and no key
+        self.assertEqual(FakeZulip.registered, 0)
 
     async def test_registers_again_when_the_queue_is_forgotten(self):
         await self.until(lambda: FakeZulip.registered == 1)
@@ -443,6 +609,312 @@ class MailPieces(unittest.TestCase):
         payload = self.parse("From: a@b.c\nSubject: s\n\n" + "x" * 30000)
         self.assertLess(len(payload["body"]), 20100)
         self.assertIn("the whole body has 30000 characters", payload["body"])
+
+    def test_accept_to(self):
+        self.mail.config["accept_to"] = ["aki@example.org", "Lily@Example.org"]
+        mail = "From: a@b.c\n{}Subject: s\n\nbody\n"
+        for headers in (
+            "To: Aki <REM@example.org>\n",
+            "To: someone@example.org\nCc: x@y.z, lily@example.org\n",
+            "To: list@example.org\nDelivered-To: aki@example.org\n",
+            "To: undisclosed-recipients:;\nX-Original-To: lily@example.org\n",
+        ):
+            self.assertIsNotNone(self.parse(mail.format(headers)), headers)
+        for headers in ("To: other@example.org\nCc: aki@example.org.evil\n", "", "To: \"aki@example.org\" <other@example.org>\n"):
+            self.assertIsNone(self.parse(mail.format(headers)), headers)
+
+
+class FakeSMTP:
+    """Enough of smtplib.SMTP for the mail module; `connections` holds what each connection did."""
+
+    connections = []
+
+    def __init__(self, host, port, timeout=None):
+        self.did = [("connect", host, port)]
+        type(self).connections.append(self.did)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.did.append(("quit",))
+
+    def starttls(self):
+        self.did.append(("starttls",))
+
+    def login(self, user, password):
+        self.did.append(("login", user, password))
+
+    def send_message(self, message, to_addrs):
+        self.did.append(("send", message, to_addrs))
+
+
+class FakeMailbox:
+    """Enough of an IMAP server, as imaplib.IMAP4_SSL shows it, for the mail module: INBOX and its folders.
+
+    `inbox` maps a UID to [raw message, set of flags]; `folders` holds the moved UIDs by folder name; `calls` holds
+    the commands each connection sent, `connections` how many there were."""
+
+    def __init__(self, capabilities=("IMAP4REV1", "MOVE"), folders=()):
+        self.capabilities = capabilities
+        self.listing = [f'({flags}) "/" {name}'.encode() for flags, name in folders]
+        self.folders = {name.strip('"'): [] for _, name in folders}
+        self.inbox, self.uidvalidity, self.uidnext = {}, 7, 1
+        self.calls, self.connections = [], 0
+
+    def add(self, raw, flags=()):
+        self.inbox[self.uidnext] = [raw.encode(), set(flags)]
+        self.uidnext += 1
+        return self.uidnext - 1
+
+    def __call__(self, host, port, timeout=None):
+        self.connections += 1
+        self.calls.append(("connect", host, port))
+        return self
+
+    def login(self, user, password):
+        self.calls.append(("login", user, password))
+        return "OK", [b"logged in"]
+
+    def capability(self):
+        return "OK", [" ".join(self.capabilities).encode()]
+
+    def select(self, mailbox, readonly=False):
+        self.calls.append(("select", mailbox, readonly))
+        return "OK", [str(len(self.inbox)).encode()]
+
+    def response(self, code):
+        return code, [str(self.uidvalidity).encode()]
+
+    def status(self, mailbox, names):
+        return "OK", [f"{mailbox} (UIDNEXT {self.uidnext})".encode()]
+
+    def list(self):
+        return "OK", self.listing
+
+    def logout(self):
+        self.calls.append(("logout",))
+
+    def uid(self, command, *args):
+        self.calls.append((command, *args))
+        if command == "search":
+            first, rest = re.fullmatch(r"UID (\d+)(:\*)?", args[1]).groups()
+            found = [u for u in self.inbox if u >= int(first)] if rest else [u for u in self.inbox if u == int(first)]
+            if rest and not found and self.inbox:
+                found = [max(self.inbox)]  # n:* names the last message even when it is below n
+            return "OK", [" ".join(map(str, sorted(found))).encode()]
+        uid = int(args[0])
+        if command == "fetch":
+            return "OK", [(f"1 (UID {uid} BODY[] {{{len(self.inbox[uid][0])}}}".encode(), self.inbox[uid][0]), b")"]
+        if command == "store":
+            change = set(args[2].strip("()").split())
+            if uid in self.inbox:
+                self.inbox[uid][1] = self.inbox[uid][1] | change if args[1] == "+FLAGS" else self.inbox[uid][1] - change
+            return "OK", [b"stored"]
+        if command in ("move", "copy"):
+            folder = args[1].strip('"')
+            if folder not in self.folders or uid not in self.inbox:
+                return "NO", [b"no such mailbox"]
+            self.folders[folder].append(uid)
+            if command == "move":
+                del self.inbox[uid]
+            return "OK", [b"done"]
+        if command == "expunge":
+            if "\\Deleted" in self.inbox.get(uid, [b"", set()])[1]:
+                del self.inbox[uid]
+            return "OK", [b"expunged"]
+        raise AssertionError(f"unexpected command {command}")
+
+
+class MailWithServers(unittest.IsolatedAsyncioTestCase):
+    """The mail module's sending, acting and fetching, against an SMTP and an IMAP server faked inside the test."""
+
+    base = {"address": "agent@example.org", "imap_host": "imap.example.org", "smtp_host": "smtp.example.org",
+            "accept_from": ["*"], "allow_to": ["owner@example.org", "@team.example"]}  # fmt: skip
+
+    async def asyncSetUp(self):
+        self.module = load("mail")
+        self.box = FakeMailbox(folders=[("\\HasNoChildren", "INBOX")])
+        FakeSMTP.connections = []
+        for patch in (mock.patch.object(self.module.imaplib, "IMAP4_SSL", lambda *a, **k: self.box(*a, **k)),
+                      mock.patch.object(self.module.smtplib, "SMTP", FakeSMTP),
+                      mock.patch.object(self.module.log, "disabled", True)):  # its warnings are the errors checked here  # fmt: skip
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.out = []
+
+    def make(self, env=None, **config):
+        with mock.patch.dict(os.environ, env or {}):
+            mail = self.module.Mail(0, tempfile.mkdtemp(), {**self.base, **config})
+        mail.node.send = lambda output, signal: self.out.append((output, signal.data)) or 1
+        return mail
+
+    def of(self, output):
+        return [data for name, data in self.out if name == output]
+
+    async def test_send_with_cc(self):
+        mail = self.make(env={"MAIL_WORK_PASSWORD": "pw"}, password_env="MAIL_WORK_PASSWORD", user="agent-login",
+                         smtp_user="agent-smtp", name="Agent")  # fmt: skip
+        await mail.send({"to": "owner@example.org", "cc": ["a@team.example", "b@team.example"], "subject": "主题",
+                         "body": "正文", "in_reply_to": "<prev@example.org>"})  # fmt: skip
+        await mail.send({"to": ["owner@example.org"], "cc": "c@team.example", "subject": "s", "body": "b"})
+        self.assertEqual(self.of("error"), [])
+        first, second = FakeSMTP.connections
+        self.assertEqual([step[0] for step in first], ["connect", "starttls", "login", "send", "quit"])
+        self.assertEqual(first[0], ("connect", "smtp.example.org", 587))
+        self.assertEqual(first[2], ("login", "agent-smtp", "pw"))
+        _, message, recipients = first[3]
+        self.assertEqual(recipients, ["owner@example.org", "a@team.example", "b@team.example"])
+        self.assertEqual(message["To"], "owner@example.org")
+        self.assertEqual(message["Cc"], "a@team.example, b@team.example")
+        self.assertEqual(message["From"], "Agent <agent@example.org>")
+        self.assertEqual((message["Subject"], message.get_content().strip()), ("主题", "正文"))
+        self.assertEqual((message["In-Reply-To"], message["References"]), ("<prev@example.org>", "<prev@example.org>"))
+        self.assertEqual(message["X-Mindform-Node"], "mail")
+        _, message, recipients = second[3]
+        self.assertEqual((recipients, message["Cc"]), (["owner@example.org", "c@team.example"], "c@team.example"))
+
+    async def test_without_smtp_user_the_mailbox_user_logs_in(self):
+        await self.make(env={"MAIL_PASSWORD": "pw"}, user="agent-login").send({"to": "owner@example.org", "body": "b"})
+        await self.make(env={"MAIL_PASSWORD": "pw"}).send({"to": "owner@example.org", "body": "b"})
+        self.assertEqual([c[2] for c in FakeSMTP.connections], [("login", "agent-login", "pw"), ("login", "agent@example.org", "pw")])
+        self.assertIsNone(FakeSMTP.connections[0][3][1]["Cc"])  # no cc, no header
+
+    async def test_every_recipient_must_be_allowed_and_an_address(self):
+        mail = self.make()
+        for bad, kind in (
+            ({"to": "owner@example.org", "cc": "stranger@example.net"}, "PermissionError"),
+            ({"to": "owner@example.org", "cc": ["a@team.example", "nobody"]}, "ValueError"),
+            ({"to": "owner@example.org", "cc": [3]}, "ValueError"),
+            ({"cc": "a@team.example"}, "ValueError"),
+        ):
+            await mail.send(bad)
+            self.assertTrue(self.of("error")[-1]["error"].startswith(kind), (bad, self.of("error")[-1]))
+            self.assertEqual(self.of("error")[-1]["request"], bad)
+        self.assertEqual(len(self.of("error")), 4)
+        self.assertEqual(FakeSMTP.connections, [])
+        self.assertIn("stranger@example.net", self.of("error")[0]["error"])
+
+    async def test_readonly_refuses_send_and_act(self):
+        mail = self.make(readonly=True)
+        uid = self.box.add("From: a@b.c\nSubject: s\n\nbody\n")
+        await mail.send({"to": "owner@example.org", "body": "b"})
+        await mail.act({"uid": uid, "action": "seen"})
+        self.assertEqual([e["error"].split(":")[0] for e in self.of("error")], ["PermissionError", "PermissionError"])
+        self.assertEqual((FakeSMTP.connections, self.box.connections, self.of("done")), ([], 0, []))
+
+    async def test_act_requests_are_checked(self):
+        mail = self.make()
+        uid = self.box.add("From: a@b.c\nSubject: s\n\nbody\n")
+        for bad in ("trash it", {"uid": uid}, {"action": "trash"}, {"uid": "five", "action": "seen"}):
+            await mail.act(bad)
+        self.assertEqual(self.box.connections, 0)  # refused before the mailbox is opened
+        await mail.act({"uid": uid, "action": "delete"})
+        await mail.act({"uid": uid, "action": "move"})
+        await mail.act({"uid": uid + 1, "action": "trash"})
+        errors = [e["error"] for e in self.of("error")]
+        self.assertEqual(len(errors), 7)
+        self.assertIn("unknown action 'delete'", errors[4])
+        self.assertIn("folder", errors[5])
+        self.assertTrue(errors[6].startswith("RuntimeError: no trash folder"), errors[6])
+        self.assertEqual(self.of("done"), [])
+        self.assertEqual(list(self.box.inbox), [uid])
+        self.assertFalse([c for c in self.box.calls if c[0] in ("store", "move", "copy", "expunge")])
+
+    async def test_flags(self):
+        mail = self.make()
+        uid = self.box.add("From: a@b.c\nSubject: s\n\nbody\n", flags={"\\Seen"})
+        for action in ("flag", "unseen"):
+            await mail.act({"uid": str(uid), "action": action})
+        self.assertEqual(self.box.inbox[uid][1], {"\\Flagged"})
+        for action in ("unflag", "seen"):
+            await mail.act({"uid": uid, "action": action})
+        self.assertEqual(self.box.inbox[uid][1], {"\\Seen"})
+        self.assertEqual(self.of("done"), [{"uid": uid, "action": a} for a in ("flag", "unseen", "unflag", "seen")])
+        self.assertEqual(self.of("error"), [])
+        self.assertIn(("select", "INBOX", False), self.box.calls)
+
+    async def test_moves_to_the_special_folders(self):
+        self.box = FakeMailbox(folders=[
+            ("\\HasNoChildren", "INBOX"),
+            ("\\HasNoChildren", "Trash"),  # named like one, but the server says another is the trash
+            ("\\HasNoChildren \\Trash", '"Deleted Items"'),
+            ("\\HasNoChildren", "Spam"),
+            ("\\HasNoChildren \\Archive", "Old"),
+            ("\\HasNoChildren", "Projects"),
+        ])  # fmt: skip
+        mail = self.make()
+        uids = [self.box.add(f"From: a@b.c\nSubject: {n}\n\nbody\n") for n in range(4)]
+        for uid, action in zip(uids, ("trash", "junk", "archive")):
+            await mail.act({"uid": uid, "action": action})
+        await mail.act({"uid": uids[3], "action": "move", "folder": "Projects"})
+        self.assertEqual(self.of("error"), [])
+        self.assertEqual(self.of("done"), [
+            {"uid": uids[0], "action": "trash", "folder": "Deleted Items"},
+            {"uid": uids[1], "action": "junk", "folder": "Spam"},
+            {"uid": uids[2], "action": "archive", "folder": "Old"},
+            {"uid": uids[3], "action": "move", "folder": "Projects"},
+        ])  # fmt: skip
+        self.assertEqual(self.box.inbox, {})
+        self.assertEqual({k: v for k, v in self.box.folders.items() if v}, {"Deleted Items": [uids[0]], "Spam": [uids[1]], "Old": [uids[2]], "Projects": [uids[3]]})
+        moved = [c[2] for c in self.box.calls if c[0] == "move"]
+        self.assertTrue(all(name.startswith('"') and name.endswith('"') for name in moved), moved)  # imaplib does not quote
+        self.assertFalse([c for c in self.box.calls if c[0] in ("copy", "expunge")])
+
+    async def test_folders_in_the_settings_come_first(self):
+        self.box = FakeMailbox(folders=[("\\HasNoChildren", "INBOX"), ("\\HasNoChildren", "Junk"), ("\\HasNoChildren", "Quarantine")])
+        mail = self.make(folders={"junk": "Quarantine"})
+        uid = self.box.add("From: a@b.c\nSubject: s\n\nbody\n")
+        await mail.act({"uid": uid, "action": "junk"})
+        await mail.act({"uid": uid, "action": "junk"})  # gone already
+        self.assertEqual(self.of("done"), [{"uid": uid, "action": "junk", "folder": "Quarantine"}])
+        self.assertEqual(self.box.folders, {"INBOX": [], "Junk": [], "Quarantine": [uid]})
+        self.assertTrue(self.of("error")[0]["error"].startswith(f"LookupError: no message with uid {uid}"))
+
+    async def test_without_move_only_that_message_is_copied_and_expunged(self):
+        self.box = FakeMailbox(capabilities=("IMAP4REV1", "UIDPLUS"), folders=[("\\HasNoChildren", "INBOX"), ("\\Trash", "Trash")])
+        mail = self.make()
+        doomed = self.box.add("From: a@b.c\nSubject: s\n\nbody\n", flags={"\\Deleted"})  # marked by someone else
+        uid = self.box.add("From: a@b.c\nSubject: s\n\nbody\n")
+        await mail.act({"uid": uid, "action": "trash"})
+        self.assertEqual(self.of("done"), [{"uid": uid, "action": "trash", "folder": "Trash"}])
+        self.assertEqual(list(self.box.inbox), [doomed])
+        self.assertEqual(self.box.folders["Trash"], [uid])
+        acted = [c for c in self.box.calls if c[0] in ("copy", "store", "expunge", "move")]
+        self.assertEqual(acted, [("copy", str(uid), '"Trash"'), ("store", str(uid), "+FLAGS", "(\\Deleted)"), ("expunge", str(uid))])
+
+    async def test_without_move_or_uidplus_nothing_moves(self):
+        self.box = FakeMailbox(capabilities=("IMAP4REV1",), folders=[("\\HasNoChildren", "INBOX"), ("\\Trash", "Trash")])
+        mail = self.make()
+        uid = self.box.add("From: a@b.c\nSubject: s\n\nbody\n")
+        await mail.act({"uid": uid, "action": "trash"})
+        self.assertIn("neither MOVE nor UIDPLUS", self.of("error")[0]["error"])
+        self.assertEqual((list(self.box.inbox), self.of("done")), ([uid], []))
+
+    def fetch_twice(self, mail):
+        """The first fetch only notes where the mailbox stands; the second brings what came since."""
+        self.assertEqual(mail.fetch(), [])
+        self.assertEqual(mail.state, {"uidvalidity": 7, "last_uid": 0})
+        self.box.add("From: owner@example.org\nSubject: one\n\nbody\n")
+        self.box.add("From: stranger@example.net\nSubject: two\n\nbody\n")
+        return mail.fetch()
+
+    async def test_fetch_marks_delivered_mail_as_seen(self):
+        mail = self.make(env={"MAIL_WORK_PASSWORD": "pw"}, password_env="MAIL_WORK_PASSWORD", accept_from=["owner@example.org"])
+        fetched = self.fetch_twice(mail)
+        self.assertEqual([(uid, payload and payload["subject"]) for uid, payload in fetched], [(1, "one"), (2, None)])
+        self.assertEqual(fetched[0][1]["uid"], 1)
+        self.assertEqual((self.box.inbox[1][1], self.box.inbox[2][1]), ({"\\Seen"}, set()))  # a stranger's mail stays unread
+        self.assertIn(("select", "INBOX", False), self.box.calls)
+        self.assertIn(("login", "agent@example.org", "pw"), self.box.calls)
+
+    async def test_with_mark_seen_false_the_mailbox_is_only_examined(self):
+        mail = self.make(mark_seen=False)
+        fetched = self.fetch_twice(mail)
+        self.assertEqual([payload["subject"] for _, payload in fetched], ["one", "two"])
+        self.assertEqual((self.box.inbox[1][1], self.box.inbox[2][1]), (set(), set()))
+        self.assertEqual({c for c in self.box.calls if c[0] == "select"}, {("select", "INBOX", True)})
+        self.assertFalse([c for c in self.box.calls if c[0] == "store"])
 
 
 if __name__ == "__main__":
