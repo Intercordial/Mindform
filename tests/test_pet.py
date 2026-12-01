@@ -186,6 +186,25 @@ class Skin(unittest.TestCase):
         self.assertEqual(asyncio.run(state()), {"status": "offline", "name": ""})
 
 
+    def test_the_page_is_served_from_its_folder_and_nothing_else(self):
+        web = self.home / "web"
+        (web / "sub").mkdir(parents=True)
+        (web / "index.html").write_text("<!doctype html>")
+        (web / "main.js").write_text("export {};")
+        (web / "sub" / "a.css").write_text("p {}")
+        (web / "notes.txt").write_text("not a type of the page")
+        (web / ".hidden.js").write_text("hidden")
+        (self.home / "secret.js").write_text("outside")
+        (web / "link.js").symlink_to(self.home / "secret.js")
+        status, headers, body = self.pet.page("/?key=abc&place=phone", web)
+        self.assertEqual((status, body, dict(headers)["Content-Type"]), (200, b"<!doctype html>", "text/html; charset=utf-8"))
+        self.assertIn("default-src 'self'", dict(headers)["Content-Security-Policy"])
+        self.assertEqual(self.pet.page("/main.js", web)[2], b"export {};")
+        self.assertEqual(self.pet.page("/sub/a.css", web)[0], 200)
+        for path in ("/notes.txt", "/.hidden.js", "/../secret.js", "/sub/../../secret.js", "/%2e%2e/secret.js", "/link.js", "/nothing.js", "/sub", "/a%00.js"):
+            self.assertEqual(self.pet.page(path, web)[0], 404, path)
+        self.assertTrue((self.pet.WEB / "index.html").is_file())  # the module carries the page of a face
+
     def test_letters_from_the_kernel_are_checked(self):
         good = {"id": "a", "title": "信", "body": "正文", "time": 1.5, "read": None, "extra": "dropped"}
         bad = [{**good, "id": "b c"}, {**good, "title": 5}, {**good, "time": "now"}, {**good, "read": "yes"}, {**good, "body": None}, "letter", None]
@@ -255,6 +274,8 @@ class PetCase(ModuleCase):
         self.peer.send("state", jsonsig({"status": status, "since": 1.5, "heard": 0, "pending": 0, **more}))
 
 class Pet(PetCase):
+    pet = load("pet")  # for where its page is
+
     async def refused(self, url):
         with self.assertRaises(websockets.exceptions.InvalidHandshake) as caught:
             async with websockets.connect(url, subprotocols=["patchbay.v1"]):
@@ -271,6 +292,27 @@ class Pet(PetCase):
                 hello = json.loads(await ws.recv())
                 self.assertEqual((hello["op"], hello["id"]), ("hello", "pet"))
         self.assertIsNone(self.proc.poll())
+
+    async def test_the_page_of_a_face_is_served_on_the_same_address(self):
+        import urllib.request
+
+        def get(path):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.face_port}{path}", timeout=5) as answer:
+                    return answer.status, answer.headers, answer.read()
+            except urllib.error.HTTPError as error:
+                return error.code, error.headers, error.read()
+
+        status, headers, body = await asyncio.to_thread(get, "/?place=phone")  # no key needed for the page itself
+        self.assertEqual(status, 200)
+        self.assertEqual(body, (self.pet.WEB / "index.html").read_bytes())
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertIn("connect-src 'self' ws: wss:", headers["Content-Security-Policy"])
+        self.assertEqual((await asyncio.to_thread(get, "/main.js"))[0], 200)
+        self.assertEqual((await asyncio.to_thread(get, "/../node.py"))[0], 404)
+        self.assertEqual((await asyncio.to_thread(get, "/node.py"))[0], 404)
+        face = await self.face(place="phone")  # a face connects as ever, with the key
+        self.assertEqual(face.seen("presence")[-1]["here"], "phone")
 
     async def test_each_side_has_only_its_own_ports(self):
         face = await self.face(place="mbp")

@@ -24,14 +24,14 @@ trap 'kill $server 2>/dev/null' EXIT
 
 page="http://127.0.0.1:$port/?url=ws%3A%2F%2F127.0.0.1%3A$pet_port%2F&key=smoke&log"
 docker run --rm --network host --user "$(id -u):$(id -g)" \
-  -v "$pet":/pet -w /pet/src-tauri \
-  -e HOME=/tmp -e CARGO_HOME=/pet/dev/.cache/cargo -e CARGO_TARGET_DIR=/pet/dev/.cache/target \
+  -v "$(cd "$pet/.." && pwd)":/kit -w /kit/mac/src-tauri \
+  -e HOME=/tmp -e CARGO_HOME=/kit/mac/dev/.cache/cargo -e CARGO_TARGET_DIR=/kit/mac/dev/.cache/target \
   -e TAURI_CONFIG="{\"build\":{\"devUrl\":\"$page\"}}" -e CONTROL="http://127.0.0.1:$port/control" \
   -e WEBKIT_DISABLE_COMPOSITING_MODE=1 -e WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 -e NO_AT_BRIDGE=1 \
   "$image" sh -c '
     cargo build 2>&1 | tail -1
     xvfb-run -a -s "-screen 0 1280x800x24" sh -c "
-      /pet/dev/.cache/target/debug/mindform-pet >/pet/dev/.cache/smoke/app.log 2>&1 &
+      /kit/mac/dev/.cache/target/debug/mindform-pet >/kit/mac/dev/.cache/smoke/app.log 2>&1 &
       app=\$!
       sleep 6
       echo \"--- windows\"
@@ -41,7 +41,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
       xdotool mousemove \$((X + 40)) \$((Y + 40)); sleep 2          # the empty room above the pet
       xdotool mousemove \$((X + WIDTH / 2)) \$((Y + HEIGHT - 50)); sleep 2   # the pet
       xdotool click 1; sleep 2                                      # a click: the line to type in
-      import -window root /pet/dev/shots/linux-app.png
+      import -window root /kit/mac/dev/shots/linux-app.png
       kill \$app
     "
   '

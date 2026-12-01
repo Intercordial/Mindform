@@ -129,6 +129,11 @@ mindkit/
   窗口放过所有点击（不隐藏窗口，免得 WebView 被挂起、连接断掉；从菜单栏项打开设置、对话记录时窗口照常接点击），
   菜单栏项第一行写“Aki 在 phone”，下面是“叫她过来”；浏览器里页面上写同样一行，带“叫她过来”和“设置…”。
   不在时也不能打开信（信在 Mindform 的脚边）。从别处来到这里时，表情可能比形象先到，face 等形象到了再做出它。
+- 手机（可选的那一项，做了）：face 的页面从 `mindkit/pet/mac/src/` 挪到 `mindkit/pet/module/web/`，成了模块的一部分，
+  所以 `kit add`、`upgrade`、`repair`、镜像都带着它，不用另加机制；Mac App 的 `frontendDist` 指向它，`dev/` 的容器改为挂载
+  `mindkit/pet`。模块在 `face_listen` 上对不是 WebSocket 握手的请求回答 `web/` 里的文件（不要密钥，页面里没有秘密）；
+  页面以 `http(s)://…/?key=…&place=phone` 打开时连回同一个主机。触屏上点按是点击、按住头部移动是抚摸；没有右键菜单，
+  设置只在 Mindform 不在这一处时从页面底部那一行进入。手机要连得到，主人得把 `face_listen` 发布出去，最好在 TLS 后面。
 
 ## 不做的（这一轮）
 

@@ -17,6 +17,7 @@ import { FakePet, loadSkin } from './fakepet.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..');
+const web = path.join(root, '..', 'module', 'web'); // the page: the pet module serves it too, to a phone's browser
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.json': 'application/json' };
 
 /** The page's Content-Security-Policy in the app, so that a browser holds the page to the same rules. */
@@ -25,7 +26,7 @@ export function appCsp() {
   return conf.app.security.csp;
 }
 
-/** Serve mindkit/pet/mac/src. `control(line)` handles POST /control; `log(line)` receives what a page sends with ?log. */
+/** Serve the page, mindkit/pet/module/web. `control(line)` handles POST /control; `log(line)` receives what a page sends with ?log. */
 export function serve({ port = 0, host = '127.0.0.1', control = null, log = null } = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -43,8 +44,8 @@ export function serve({ port = 0, host = '127.0.0.1', control = null, log = null
       return res.end(`${answer}\n`);
     }
     const name = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
-    const file = path.join(root, 'src', path.normalize(name));
-    if (!file.startsWith(path.join(root, 'src') + path.sep)) return res.writeHead(403).end();
+    const file = path.join(web, path.normalize(name));
+    if (!file.startsWith(web + path.sep)) return res.writeHead(403).end();
     fs.readFile(file, (error, data) => {
       if (error) return res.writeHead(404).end('not found');
       res.writeHead(200, {

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "org.intercordial.mindform.pet",
   "build": {
-    "frontendDist": "../src"
+    "frontendDist": "../../module/web"
   },
   "app": {
     "withGlobalTauri": true,

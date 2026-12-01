@@ -38,6 +38,10 @@ Only the faces at the place where the Mindform is are offered state, say, expres
 described to with the outputs that are its own (Patchbay lets a node describe itself per connection), and a face
 that is somewhere else has `presence` alone.
 
+On the same address the module serves the page of a face (`web/`, the page the Mac app shows) to a browser: any
+request that is not a WebSocket handshake is for a file of it. Opened as `http(s)://<address>/?key=…&place=phone`,
+it connects back to where it came from: a phone's browser is a face too.
+
 The key comes from the environment variable PET_KEY; without it the module does not listen for faces. The skin is
 a folder of the body, described in README.md; the module reads it again whenever its files change. The letters are
 the kernel's: the module keeps nothing of them on disk.
@@ -48,6 +52,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import http
 import json
 import logging
 import math
@@ -61,6 +66,7 @@ import urllib.parse
 from pathlib import Path, PurePosixPath
 
 import otlp
+import patchbay
 from patchbay import Node, Port, jsonsig, text
 
 log = logging.getLogger("pet")
@@ -73,6 +79,9 @@ FIRST_SETTLE = 2  # seconds: the first report of the places since the module sta
 HAND_OVER = 5  # seconds the faces of a new place have to subscribe again before what was showing is handed to them
 EARLY_READS = 100  # letters opened before the kernel's letters are known, kept until they are
 PNG = b"\x89PNG\r\n\x1a\n"
+WEB = Path(__file__).resolve().parent / "web"  # the page of a face, served to a browser on face_listen
+WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
+WEB_CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:"  # the app's, without Tauri's
 
 
 # ----------------------------------------------------------------------------------------------------- the skin
@@ -198,6 +207,25 @@ def express_doc(skin):
         return "the name of an expression of the skin; the skin has none"
     return f"the name of an expression of the skin, shown for a few seconds: {', '.join(listed)}; `none` ends the one showing"
 
+
+
+def page(path, folder=WEB):
+    """The answer to a request for a file of the page: (status, headers, body). Only files of the folder, of the
+    types a page has; nothing else, and nothing hidden."""
+    name = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+    parts = [part for part in PurePosixPath(name).parts if part != "/"] or ["index.html"]
+    if any(part.startswith(".") or "\\" in part or "\0" in part for part in parts):
+        return 404, [("Content-Type", "text/plain")], b"not found\n"
+    try:
+        root = Path(folder).resolve()
+        file = root.joinpath(*parts).resolve()
+        if not file.is_relative_to(root) or file.suffix not in WEB_TYPES or not file.is_file():
+            return 404, [("Content-Type", "text/plain")], b"not found\n"
+        body = file.read_bytes()
+    except (OSError, ValueError):
+        return 404, [("Content-Type", "text/plain")], b"not found\n"
+    headers = [("Content-Type", WEB_TYPES[file.suffix]), ("Content-Security-Policy", WEB_CSP), ("Cache-Control", "no-cache"), ("X-Content-Type-Options", "nosniff")]
+    return 200, headers, body
 
 
 def reading_time(said):
@@ -663,6 +691,40 @@ class Pet:
             self.tell_reads()
             await asyncio.sleep(interval)
 
+    async def gate(self, first, second):
+        """Before a handshake: a WebSocket handshake needs the key (else HTTP 401); any other request is for a file of
+        the page. websockets before 14 passes (path, headers), from 14 (connection, request)."""
+        legacy = isinstance(first, str)
+        path, headers = (first, second) if legacy else (second.path, second.headers)
+        if headers.get("Upgrade", "").lower() == "websocket":
+            if self.admit(path):
+                return None
+            status, answer, body = 401, [("Content-Type", "text/plain")], b"unauthorized\n"
+        else:
+            status, answer, body = page(path)
+        if legacy:
+            return http.HTTPStatus(status), answer, body
+        from websockets.datastructures import Headers
+        from websockets.http11 import Response
+
+        return Response(status, http.HTTPStatus(status).phrase, Headers(answer), body)
+
+    async def listen_faces(self, host, port):
+        """Listen for faces, and serve the page on the same address. This reaches into the node (patchbay's `listen`
+        knows only a handshake to admit or refuse); should that ever fail, faces are still listened for, without the
+        page."""
+        try:
+            import websockets
+
+            server = await websockets.serve(
+                self.faces._serve, host, port, subprotocols=[patchbay.SUBPROTOCOL], origins=None,
+                process_request=self.gate, max_size=patchbay.MAX_SIZE, ping_interval=10, ping_timeout=20,
+            )  # fmt: skip
+            self.faces._servers.append(server)
+        except (AttributeError, TypeError) as exc:
+            log.warning("the page is not served (%s); faces connect all the same", exc)
+            await self.faces.listen(host, port, origins=None, admit=self.admit)
+
     async def run(self):
         stopping = asyncio.Event()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
@@ -671,7 +733,7 @@ class Pet:
         await self.mind.listen("127.0.0.1", self.port)
         if self.key:
             host, _, port = self.config.get("face_listen", "0.0.0.0:8716").rpartition(":")
-            await self.faces.listen(host.strip("[]") or "0.0.0.0", int(port), origins=None, admit=self.admit)
+            await self.listen_faces(host.strip("[]") or "0.0.0.0", int(port))
             log.info("listening for faces on %s:%s", host, port)
         else:
             log.warning("the secret PET_KEY is not set: not listening for faces")

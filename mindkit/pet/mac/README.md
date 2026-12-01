@@ -8,11 +8,13 @@ Each face is at a *place* (this Mac, a phone…), and the Mindform is at one pla
 drawn; at any other place the window shows nothing of it, and the menu-bar item says where it is (“Aki 在 phone”)
 and offers 叫她过来.
 
-The app is a Tauri 2 shell (`src-tauri/`) around a plain web page (`src/`: no framework, no build step). The page
-is the whole pet and also runs in an ordinary browser, which is how it is developed and tested.
+The app is a Tauri 2 shell (`src-tauri/`) around a plain web page (no framework, no build step). The page is the
+whole pet and also runs in an ordinary browser, which is how it is developed and tested. It lives with the module,
+in `../module/web/` (`frontendDist` in `tauri.conf.json`): the module serves the same page to a phone's browser
+(see the module's README, "A phone's browser"), so it goes wherever the module is installed.
 
 ```
-src/          the pet: index.html, style.css and ES modules
+../module/web/  the pet: index.html, style.css and ES modules
   main.js       wires everything together
   patchbay.js   the Patchbay node: one connection, kept alive, re-made with backoff
   skin.js       reads the `skin` signal; keeps the last skin (IndexedDB)
@@ -24,8 +26,8 @@ src/          the pet: index.html, style.css and ES modules
   ui.js         the line to type in, the menu, the settings, the record's panel
   settings.js   address, key, place, scale (local storage; the query string in a browser)
   host.js       the only file that knows about Tauri; does nothing harmful in a browser
-src-tauri/    the app: one window, a menu-bar item, five small commands (src/main.rs)
-dev/          a fake pet module, a test skin, the tests, the Linux checks
+src-tauri/      the app: one window, a menu-bar item, five small commands (src/main.rs)
+dev/            a fake pet module, a test skin, the tests, the Linux checks (their containers mount mindkit/pet)
 ```
 
 ## On the Mac

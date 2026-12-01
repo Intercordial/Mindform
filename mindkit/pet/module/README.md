@@ -144,6 +144,26 @@ A face subscribes each of its inputs to the output of the same name, as modules 
 is `pet-face`. A face shows the state `offline` by itself while it has no connection to the module, unless the
 Mindform was last somewhere else: then it stays as it was, showing nothing of it.
 
+### A phone's browser
+
+The page of a face is part of this module: `web/` (index.html, style.css and ES modules; the Mac app in
+`mindkit/pet/mac/` shows the same page in its window). So it is installed with the module (`kit add`), upgraded
+with it (`mindform upgrade` merges `modules/pet/web/` like the rest of the module), and in the image.
+
+On `face_listen` the module answers a request that is not a WebSocket handshake with a file of `web/`: `/` is
+`index.html`; only files of the folder, of the types a page has (`.html`, `.js`, `.css`, `.png`, `.json`), none
+hidden; anything else is 404. They are sent with a Content-Security-Policy (scripts from the page only) and
+`Cache-Control: no-cache`. The page holds no secret, so it is served without the key; the handshake still needs
+it. Opened as
+
+    http(s)://<address of face_listen>/?key=<PET_KEY>&place=phone
+
+the page connects back to where it came from (`ws(s)://` the same host) as a face at the place `phone`. A tap is a
+click, pressing on the head and moving is petting; there is no right-click menu on a touch screen, so the settings
+are reached only while the Mindform is elsewhere (the line at the bottom of the page). The address and the key in
+the query are not stored by the page. To reach it from a phone, publish `face_listen` where the phone can reach it,
+best behind TLS (a reverse proxy on the host): the key is in the address.
+
 ## The skin
 
 A skin is a folder: `skin.json` and the image files it names. Each animation is one PNG, a horizontal strip of

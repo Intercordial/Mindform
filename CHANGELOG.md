@@ -33,6 +33,8 @@
   只有 Mindform 所在那一处的 face 画出它、能摸它、能对它打字；别处的 face 淡出，菜单栏项写“Aki 在 phone”，有“叫她过来”
   （`pet/call`）。没有一处“在”时最先连上的那处成为“在”。`go` 换一处，旧的淡出、新的淡入，还在气泡里的话和表情跟过去。
   `places`（保留）代替了 `faces`。信只从内核来（输入 `letters`），pet 不再存信、没有 `letter` 输入；打开一封信只报一次 `read`。
+- 手机的浏览器也是一处位置：face 的页面挪进模块（`mindkit/pet/module/web/`，Mac App 显示同一个页面），pet 在 `face_listen`
+  上把它发给浏览器；`http(s)://…/?key=…&place=phone` 打开就连回模块。
 
 Claude Code 2.1.331。
 

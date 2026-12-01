@@ -118,9 +118,11 @@ test('the page with the real module and the real skin', { skip: !have && 'no uv,
   const places = JSON.parse((await heard(/^places .*"here": "browser"/)).slice(7));
   assert.deepEqual(places.places.map((p) => p.place), ['browser']);
 
-  // a second page, at the phone: nothing drawn there; the kernel moves the Mindform; the first page fades
-  const phone = await (await browser.newContext({ viewport: { width: 420, height: 620 } })).newPage();
-  await phone.goto(`http://127.0.0.1:${server.address().port}/?url=${encodeURIComponent(`ws://127.0.0.1:${FACE_PORT}/`)}&key=${encodeURIComponent(KEY)}&place=phone`);
+  // a second page, at the phone, as a phone's browser has it: served by the module itself, it connects back to it.
+  // Nothing drawn there; the kernel moves the Mindform; the first page fades
+  const phone = await (await browser.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true })).newPage();
+  phone.on('pageerror', (error) => lines.push(`pageerror ${error}`));
+  await phone.goto(`http://127.0.0.1:${FACE_PORT}/?key=${encodeURIComponent(KEY)}&place=phone`);
   await phone.waitForFunction(() => window.pet?.debug().presence?.here === 'browser', null, { timeout: 8000 });
   assert.equal(await phone.evaluate(() => window.pet.debug().away), true);
   tell('say 我要去手机上');
@@ -129,6 +131,11 @@ test('the page with the real module and the real skin', { skip: !have && 'no uv,
   await phone.waitForFunction((name) => { const d = window.pet.debug(); return !d.away && d.skin.name === name && !document.getElementById('bubble').hidden; }, LOOK.name, { timeout: 8000 });
   assert.equal(await phone.locator('#bubble .lines').innerText(), '我要去手机上', 'what it said goes along');
   await until(() => window.pet.debug().away);
+  const tapped = await phone.locator('#pet').boundingBox(); // a tap on the body: the line to type in
+  await phone.tap('#pet', { position: { x: tapped.width / 2, y: tapped.height * 0.9 } });
+  await phone.locator('#ask input').fill('从手机');
+  await phone.locator('#ask input').press('Enter');
+  assert.equal(JSON.parse((await heard(/^text "从手机"/)).slice(5)), '从手机');
   await page.screenshot({ path: path.join(here, 'shots', 'real-4c-elsewhere.png') });
   await phone.screenshot({ path: path.join(here, 'shots', 'real-4d-at-the-phone.png') });
   tell('go browser');

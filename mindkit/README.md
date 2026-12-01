@@ -20,7 +20,7 @@ MindKit 是 Mindform 的身体的集合。设计和理由见 `docs/Embodiment.md
 mindkit/
   README.md          这份说明
   pet/               桌宠
-    module/          本体一侧：Patchbay 节点 pet（node.py、README.md、defaults.toml，画皮肤的 skin-src/）
+    module/          本体一侧：Patchbay 节点 pet（node.py、README.md、defaults.toml，画皮肤的 skin-src/，face 的页面 web/）
     mac/             设备一侧：macOS 桌宠（Tauri 2），见 mac/README.md
   （以后）phone/ watch/ intercordial/ robot/
 ```
@@ -85,7 +85,8 @@ MindKit 之前的本体（Aki）把形象放在 `modules/pet/skin/`。`mindform 
 - 身体只提供线索（哪一处有人在叫、最近哪里有人碰过），不替 Mindform 决定去哪。
 
 pet 是第一个身体，遵守上面的契约（见 `pet/module/README.md`）：它的位置是连着的 face 各自报的位置，face 在 `hello` 里用
-`"x-place"` 报出；只有 Mindform 所在那一处的 face 画出它，别处的 face 写着它在哪里，可以叫它过来。
+`"x-place"` 报出；只有 Mindform 所在那一处的 face 画出它，别处的 face 写着它在哪里，可以叫它过来。face 的页面在模块里（`pet/module/web/`），
+Mac App 显示它，模块也在 `face_listen` 上把它发给手机的浏览器，所以手机打开 `…/?key=…&place=phone` 就是一处位置。
 
 ## 写一个新身体
 

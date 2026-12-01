@@ -1,5 +1,6 @@
 // What the owner has set, kept in the webview's local storage (in the app: under ~/Library/WebKit/<identifier>).
-// In a browser, the query string overrides it for the one page load: ?url=ws://127.0.0.1:8716/&key=dev&scale=3&place=phone.
+// In a browser, the query string overrides it for the one page load: ?url=ws://127.0.0.1:8716/&key=dev&scale=3&place=phone;
+// without `url`, a page served by the pet module itself connects to where it came from (?key=…&place=phone).
 //
 // `place` is the name of the place where this face is (the owner's Mac, a phone): the module draws the Mindform at one
 // place at a time. Empty: the device's name (`defaultPlace`), or `browser` in a browser.
@@ -22,6 +23,9 @@ export function loadSettings() {
   const settings = { ...DEFAULTS, ...stored };
   const query = new URLSearchParams(location.search);
   if (query.has('url')) Object.assign(settings, splitAddress(query.get('url')));
+  // The page as the pet module serves it (to a phone's browser): with a key and no address, the module is where the
+  // page came from.
+  else if (query.has('key') && /^https?:$/.test(location.protocol)) settings.url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/`;
   if (query.has('key')) settings.key = query.get('key');
   if (query.has('scale')) settings.scale = Number(query.get('scale')) || 0;
   if (query.has('place')) settings.place = query.get('place').trim();
