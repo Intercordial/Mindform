@@ -7,8 +7,8 @@
     out error     application/json   a message that could not be sent: {"error", "request"}
 
 `deliver` chooses what arrives: "direct" (direct messages), "direct+mentions" (the default) or "all" (also every
-message of the channels the account is subscribed to). The API key comes from the environment variable
-ZULIP_API_KEY.
+message of the channels the account is subscribed to). The API key comes from the environment variable named by
+`key_env` (default ZULIP_API_KEY), so that several instances can watch several accounts.
 
 While it runs, the node reports the account as present, and it marks each message it hands over as read: the
 server then does not also send the message by email as one that was missed.
@@ -36,7 +36,7 @@ class Zulip:
         self.port, self.config = port, config
         self.site = config["site"].rstrip("/")
         self.email = config["email"]
-        token = base64.b64encode(f"{self.email}:{os.environ.get('ZULIP_API_KEY', '')}".encode()).decode()
+        token = base64.b64encode(f"{self.email}:{os.environ.get(config.get('key_env', 'ZULIP_API_KEY'), '')}".encode()).decode()
         self.auth = f"Basic {token}"
         self.deliver_what = config.get("deliver", "direct+mentions")
         self.pending = deque(maxlen=1000)
@@ -138,6 +138,8 @@ class Zulip:
         while True:
             while self.pending and self.node.send("message", jsonsig(self.pending[0], time=time.time())):
                 self.delivered.append(self.pending.popleft()["id"])
+            if self.delivered and not self.config.get("mark_read", True):
+                self.delivered = []  # someone else's account: leave its unread state alone
             if self.delivered and self.config.get("mark_read", True):
                 ids, self.delivered = self.delivered, []
                 try:
@@ -181,7 +183,10 @@ class Zulip:
 
     async def run(self):
         await self.node.listen("127.0.0.1", self.port)
-        await asyncio.gather(self.listen(), self.deliver(), self.present())
+        tasks = [self.listen(), self.deliver()]
+        if self.config.get("presence", True):  # off for a person's account: do not show them online around the clock
+            tasks.append(self.present())
+        await asyncio.gather(*tasks)
 
 
 if __name__ == "__main__":
