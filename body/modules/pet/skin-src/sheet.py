@@ -1,6 +1,6 @@
 """A contact sheet: every frame of every animation, enlarged and labelled, to look at the skin as a whole.
 
-    python3 skin-src/sheet.py OUT.png [--scale 6] [--bg 808080] [--only states,expressions,idle,...]
+    python3 skin-src/sheet.py OUT.png [--character slime|aki] [--scale 6] [--bg 808080] [--only states,happy,...]
 
 It draws from the source, not from the files in skin/, and needs only the standard library.
 """
@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
 import anims  # noqa: E402
+import make  # noqa: E402
 from pix import Canvas, rgb, scaled, write_png  # noqa: E402
 
 # A 3x5 font: capitals, digits and a few marks. Each glyph is five rows of three, '#' is ink.
@@ -74,7 +75,7 @@ def contact_sheet(animations, scale=6, bg="#808080"):
 def main(argv):
     if not argv or argv[0].startswith("-"):
         raise SystemExit(__doc__)
-    out, scale, bg, only = argv[0], 6, "#808080", None
+    out, scale, bg, only, character = argv[0], 6, "#808080", None, make.DEFAULT
     rest = argv[1:]
     while rest:
         flag, value, rest = rest[0], rest[1], rest[2:]
@@ -84,9 +85,12 @@ def main(argv):
             bg = value
         elif flag == "--only":
             only = set(value.split(","))
+        elif flag == "--character" and value in make.CHARACTERS:
+            character = value
         else:
             raise SystemExit(__doc__)
-    chosen = [a for a in anims.ALL if only is None or a.group in only or a.name in only]
+    animations = anims.build(make.CHARACTERS[character]["module"])
+    chosen = [a for a in animations if only is None or a.group in only or a.name in only]
     write_png(out, contact_sheet(chosen, scale, bg))
     print(out)
 

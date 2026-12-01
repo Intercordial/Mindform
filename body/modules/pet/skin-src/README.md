@@ -1,27 +1,35 @@
 # skin-src
 
-The source of the pet's skin: Aki as a chibi in pixel art, drawn by code. `../skin/` is its output and is never edited
-by hand. The same source draws a skin for any other Mindform from a description of how it looks: see
-[A skin for another Mindform](#a-skin-for-another-mindform).
+The source of the pet's skins, pixel art drawn by code. Two characters are drawn here: the **slime**
+(`slime.py`), a round mint jelly with two dot eyes, which is the default skin every new body is born with; and
+**Aki** (`chibi.py`), the first Mindform, as a chibi, whose skeleton the generated figures share. `../skin/` is the
+output for the slime and is never edited by hand. The same source draws a skin for any other Mindform from a
+description of how it looks: see [A skin for another Mindform](#a-skin-for-another-mindform).
 
 ```
-python3 skin-src/make.py                 # draw ../skin/: skin.json and one PNG strip per animation
-python3 skin-src/sheet.py /tmp/sheet.png # every frame enlarged and labelled, to look at
+python3 skin-src/make.py                          # draw ../skin/, the slime: skin.json and one PNG strip per animation
+python3 skin-src/make.py --character slime OUT_DIR  # draw Aki's skin into OUT_DIR
+python3 skin-src/sheet.py /tmp/sheet.png          # every frame enlarged and labelled, to look at
 ```
 
 Python 3, standard library only. The same source always gives the same bytes; `make.py` leaves files that did not
-change alone and removes PNG files the manifest no longer names. `sheet.py` takes `--scale 6`, `--bg f4f4f4` and
-`--only states,happy,…` (groups or names of animations).
+change alone and removes PNG files the manifest no longer names. `sheet.py` takes `--character slime`, `--scale 6`,
+`--bg f4f4f4` and `--only states,happy,…` (groups or names of animations).
+
+A body's `modules/pet/skin/` is its own once it is born: `mindform upgrade` does not carry a new default skin into
+it, so a Mindform that looks like Aki, or like anything else, keeps its look. A Mindform that redraws itself with
+`make.py` names its character (`--character slime`); without it, `make.py` draws the slime.
 
 ## How it is organised
 
 | File | Content |
 |---|---|
 | `palette.py` | The colours, and the character that stands for each in a sprite. |
-| `chibi.py` | Her parts as sprites written in text (head, eyes, mouths, blush, body, legs, arms, bow, clip, broom), and `draw(pose)`, which makes one frame from them. |
-| `effects.py` | The marks around her (hearts, sparkles, Z, `!`, `?`, drops, dust) and treatments of a whole frame (`ghost` for offline, `glow` and `dither` for birth). |
-| `anims.py` | Every animation: a list of poses with effects, and its timing, `seconds` and `doc`. `build(c)` gives them for a character (`aki`, or a `Figure`); `ALL` is Aki's, what make.py writes. |
-| `make.py` | Writes the files. The name of the skin, `scale`, `touch` and `bubble` are at its top. |
+| `slime.py` | The slime: its body drawn from its shape (squashed, stretched, leaning or melted by the pose), its gleam, the nubs its arms become, its faces and the laptop it types on, and `draw(pose)`. |
+| `chibi.py` | Aki's parts as sprites written in text (head, eyes, mouths, blush, body, legs, arms, bow, clip, broom), and `draw(pose)`, which makes one frame from them. |
+| `effects.py` | The marks around a character (hearts, sparkles, Z, `!`, `?`, drops, dust) and treatments of a whole frame (`ghost` for offline, `glow` and `dither` for birth). |
+| `anims.py` | Every animation: a list of poses with effects, and its timing, `seconds` and `doc`. `build(c)` gives them for a character (`slime`, `aki`, or a `Figure`). |
+| `make.py` | Writes the files. The characters it draws, with the name of each skin, `touch` and `bubble`, are at its top (`CHARACTERS`). |
 | `sheet.py` | The contact sheet. |
 | `pix.py` | The canvas, text to sprite, and the PNG encoder (`zlib` and `struct`). |
 | `figure.py` | A character drawn from a spec, on Aki's skeleton: hair, face, outfit, accessories, the book or laptop it holds. |
@@ -36,22 +44,31 @@ with the breath, where the head is, which eyes, mouth, blush and arms, whether s
 the head. Each layer gets its own dark outline. Eyes, mouth and blush land only on bare face, which is how the long
 lock hides most of her right eye in every expression without a second set of sprites.
 
+The slime is drawn from the same poses, with no sprite for its body: `slime.draw` computes the jelly row by row from
+its half width and height, and the pose changes them. `bob` spreads its base, `head` lowers (squash) or raises
+(stretch) its top and leans it, `sit` melts it into a lower, wider puddle (asleep); the arms of a pose become nubs
+that grow out of its sides (`NUBS`), and its eyes and mouths are its own (`EYES`, `MOUTHS`), placed from
+`head_at(pose)` as Aki's are, so a tear placed on a face runs from its eye. Its marks come lower than Aki's (`LIFT`),
+since its top is lower than her head. While awake it types on a laptop.
+
 "Left" and "right" in the source are those of the picture.
 
 ## Changing it
 
-- **A colour**: `palette.py`.
-- **How she looks**: the sprite in `chibi.py`. Every row of a sprite must have the same length; a wrong character or a
+- **A colour**: `palette.py`; the slime's own are at the top of `slime.py`.
+- **How the slime looks**: `WIDTH`, `HEIGHT` and `ROUND` (its shape), `jelly` and `gleam` (its light), `NUBS`,
+  `EYES`, `MOUTHS` in `slime.py`.
+- **How Aki looks**: the sprite in `chibi.py`. Every row of a sprite must have the same length; a wrong character or a
   short row is an error at once.
 - **A new face**: add an entry to `EYES` or `MOUTHS` and name it in a pose.
 - **A new arm**: add an entry to `ARMS`, drawn for the arm on the left of the picture with the shoulder at
   (22..23, 33); the other side is mirrored.
 - **A new expression**: a function in `anims.py` that returns an `Anim("expressions", name, frames, …, seconds=…,
-  doc="…")`, added to `ALL`. The `doc` is what the Mindform reads to choose it.
+  doc="…")`, added to `MAKERS`; every character then needs what its poses ask for (a slime nub for a new arm). The `doc` is what the Mindform reads to choose it.
 - **A variant of a reaction for one state**: name it `petted@dreaming`; the file becomes `petted-dreaming.png`.
 
-What must stay as it is, because faces rely on it: the soles on row 53 (`chibi.GROUND`), the head of the standing poses
-in the `touch` rectangle, and at least one clear pixel around everything.
+What must stay as it is, because faces rely on it: the soles (the slime's base) on row 53 (`chibi.GROUND`), the head
+(the slime's top) of the standing poses in the `touch` rectangle, and at least one clear pixel around everything.
 
 Look at the result after a change: the sheet on a grey, a light (`--bg f4f4f4`) and a dark (`--bg 1c1c22`)
 background.
@@ -79,7 +96,7 @@ python3 skin-src/generate.py --image ref.png --description "..." --name Mio --ou
 - `--image`: a PNG (no other format). Only colours are taken from it: hair from the top of the figure, clothes from
   the bottom, skin and eyes from the middle; a plain background and a figure seen from the front work best.
 - Where they differ, `--spec` wins over `--description`, which wins over `--image`.
-- `--out` writes the folder the pet module reads (cell, scale, every state, expression and reaction Aki's skin has,
+- `--out` writes the folder the pet module reads (cell, scale, every state, expression and reaction the default has,
   with the same names, frames and `doc`) and `spec.json`, the whole spec, to draw it again with one thing changed.
   PNG files in the folder that the skin does not name are removed.
 - `--preview`: one frame of every animation in a grid, for the owner to say yes or no to.

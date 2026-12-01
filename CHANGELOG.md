@@ -11,6 +11,11 @@
 - 打包：`VERSION`，`mindform --version`；镜像钉住 Node 基础镜像（22.23.5-bookworm-slim，按 digest）、Python 3.11 与
   websockets 10.4、Claude Code；顶层 `README.md` 的安装说明；这份改动记录。
 - 修复：在刚 clone 的仓库里 `mindform init` 失败（git 不保留空的 `creed/identity/`）。
+- 桌宠的默认皮肤是一只史莱姆（`skin-src/slime.py`）：圆润的薄荷色果冻、半透明的高光、两只点状眼睛，呼吸时压扁、拉伸，
+  和原来的皮肤有同样的状态、表情和反应。没有给样子、或生成器失败时，新本体就是它。Aki 的皮肤源 `chibi.py` 留着，
+  `skin-src/make.py --character slime` 画出它；`make.py` 不指明时画史莱姆。
+- 皮肤属于 Mindform 自己：`mindform upgrade` 不合并也不报告 `modules/pet/skin/`，`mindform repair` 保留本体的皮肤，
+  所以出厂皮肤换了，已有的本体（包括 Aki）不会因此换样子。
 
 Claude Code 2.1.331。
 

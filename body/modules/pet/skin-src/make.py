@@ -1,9 +1,10 @@
-"""Draw the skin: write skin.json and one PNG strip per animation into ../skin/.
+"""Draw a skin: write skin.json and one PNG strip per animation into a folder.
 
-    python3 skin-src/make.py [OUT_DIR]
+    python3 skin-src/make.py [--character slime|aki] [OUT_DIR]
 
-The same source always gives the same bytes. Files that did not change are left alone; PNG files the manifest no
-longer names are removed.
+The character is the slime (slime.py), the default skin, unless named; OUT_DIR is ../skin/ unless given. Aki's skin
+(chibi.py) is drawn only when asked for: `make.py --character slime OUT_DIR`. The same source always gives the same bytes.
+Files that did not change are left alone; PNG files the manifest no longer names are removed.
 """
 
 import json
@@ -16,12 +17,17 @@ sys.dont_write_bytecode = True
 
 import anims  # noqa: E402
 import chibi  # noqa: E402
+import slime  # noqa: E402
 from pix import png_bytes, strip  # noqa: E402
 
-NAME = "Aki"
 SCALE = 4
-TOUCH = [14, 8, 28, 25]      # her head when she stands: x, y, width, height
-BUBBLE = [28, 7]             # just above the top of her head
+# The characters make.py draws: the module that draws it, the name of its skin, where stroking counts as petting
+# (x, y, width, height: the head, or the top of the slime) and the point the speech bubble points at.
+CHARACTERS = {
+    "slime": {"module": slime, "name": "Slime", "touch": [13, 26, 30, 16], "bubble": [28, 25]},
+    "aki": {"module": aki, "name": "Aki", "touch": [14, 8, 28, 25], "bubble": [28, 7]},
+}
+DEFAULT = "slime"
 
 
 def entry(anim):
@@ -39,7 +45,7 @@ def entry(anim):
     return out
 
 
-def manifest_text(animations, name=NAME, cell=chibi.CELL, scale=SCALE, touch=TOUCH, bubble=BUBBLE):
+def manifest_text(animations, name, cell=chibi.CELL, scale=SCALE, touch=None, bubble=None):
     """skin.json, one animation per line."""
     def js(value):
         return json.dumps(value, ensure_ascii=False)
@@ -50,9 +56,11 @@ def manifest_text(animations, name=NAME, cell=chibi.CELL, scale=SCALE, touch=TOU
         f'  "name": {js(name)},',
         f'  "cell": {js(list(cell))},',
         f'  "scale": {scale},',
-        f'  "touch": {js(list(touch))},',
-        f'  "bubble": {js(list(bubble))},',
     ]
+    if touch is not None:
+        lines.append(f'  "touch": {js(list(touch))},')
+    if bubble is not None:
+        lines.append(f'  "bubble": {js(list(bubble))},')
     groups = ["states", "expressions", "reactions"]
     for g, group in enumerate(groups):
         members = [a for a in animations if a.group == group]
@@ -111,10 +119,25 @@ def write(out, animations, manifest):
     return changed
 
 
+def skin(character=DEFAULT):
+    """The animations and skin.json of a character of CHARACTERS."""
+    c = CHARACTERS[character]
+    animations = anims.build(c["module"])
+    return animations, manifest_text(animations, c["name"], c["module"].CELL, SCALE, c["touch"], c["bubble"])
+
+
 def main(argv):
-    out = argv[0] if argv else os.path.join(os.path.dirname(HERE), "skin")
-    changed = write(out, anims.ALL, manifest_text(anims.ALL))
-    print(f"{out}: {len(anims.ALL)} animations, {changed} files written")
+    character, rest = DEFAULT, list(argv)
+    if rest[:1] == ["--character"]:
+        if len(rest) < 2 or rest[1] not in CHARACTERS:
+            raise SystemExit(f"make.py: --character is one of {', '.join(CHARACTERS)}\n{__doc__}")
+        character, rest = rest[1], rest[2:]
+    if len(rest) > 1 or (rest and rest[0].startswith("-")):
+        raise SystemExit(__doc__)
+    out = rest[0] if rest else os.path.join(os.path.dirname(HERE), "skin")
+    animations, manifest = skin(character)
+    changed = write(out, animations, manifest)
+    print(f"{out}: {character}, {len(animations)} animations, {changed} files written")
 
 
 if __name__ == "__main__":

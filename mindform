@@ -54,6 +54,9 @@ VERSION = (REPO / "VERSION").read_text().strip()
 IMAGE = f"mindform:{VERSION}"
 TEMPLATE = REPO / "body"
 CODE = ("kernel", "lib", "modules", "bin")
+# Folders inside the code that belong to the Mindform, not to the repository: its look, like its identity. `upgrade`
+# neither merges nor reports them, and `repair` keeps the body's own; a new body starts with the repository's.
+OWN = ("modules/pet/skin",)
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SCOPES = "chat"
 FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
@@ -715,9 +718,9 @@ def make_skin(home, appearance, image, token):
     output replaces the default skin only when it succeeded and wrote a `skin.json`."""
     generator = home / "modules" / "pet" / "skin-src" / "generate.py"
     if not (appearance or image):
-        return "no appearance given: the pet keeps the default skin"
+        return "no appearance given: the pet keeps the default skin, a slime"
     if not generator.exists():
-        return "this body has no skin generator: the pet keeps the default skin"
+        return "this body has no skin generator: the pet keeps the default skin, a slime"
     print("Drawing its pet from the appearance…")
     out = Path(tempfile.mkdtemp(prefix="mindform-skin-"))
     argv = [sys.executable, str(generator), "--description", appearance, "--out", str(out)]
@@ -726,13 +729,13 @@ def make_skin(home, appearance, image, token):
     try:
         result = subprocess.run(argv, cwd=home, env=env, timeout=3600)
         if result.returncode != 0 or not (out / "skin.json").is_file():
-            return f"the skin generator failed (exit {result.returncode}): the pet keeps the default skin"
+            return f"the skin generator failed (exit {result.returncode}): the pet keeps the default skin, a slime"
         skin = home / "modules" / "pet" / "skin"
         shutil.rmtree(skin, ignore_errors=True)
         shutil.copytree(out, skin)
         return "the pet's skin was drawn from the appearance"
     except subprocess.TimeoutExpired:
-        return "the skin generator took over an hour: the pet keeps the default skin"
+        return "the skin generator took over an hour: the pet keeps the default skin, a slime"
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
@@ -1080,13 +1083,17 @@ def cmd_repair(args):
         if (body.home / name).exists():
             shutil.move(str(body.home / name), str(kept / name))
         shutil.copytree(TEMPLATE / name, body.home / name, ignore=shutil.ignore_patterns("__pycache__"))
+    for folder in OWN:  # the Mindform's own look stays
+        if (kept / folder).is_dir():
+            shutil.rmtree(body.home / folder, ignore_errors=True)
+            shutil.copytree(kept / folder, body.home / folder, symlinks=True)
     shutil.rmtree(body.runtime / "good", ignore_errors=True)
     record_base(body, TEMPLATE, repo_version())
     body.notice(
         f"The owner put the factory code back into {', '.join(CODE)} with the boot tool (`mindform repair`). "
-        f"What was there is kept in {kept.relative_to(body.home)}/."
+        f"What was there is kept in {kept.relative_to(body.home)}/; your own {', '.join(f'{folder}/' for folder in OWN)} stayed."
     )
-    print(f"The factory code is back in {', '.join(CODE)}. What was there is kept in {kept}.")
+    print(f"The factory code is back in {', '.join(CODE)} (its own {', '.join(f'{folder}/' for folder in OWN)} stayed). What was there is kept in {kept}.")
     if running:
         cmd_start(args)
 
@@ -1125,8 +1132,14 @@ def record_base(body, source, info):
     (body.runtime / "base.json").write_text(json.dumps({**info, "time": time.strftime("%FT%T%z")}, indent=2) + "\n")
 
 
+def is_own(path):
+    """Whether a path of the code ("modules/pet/skin/idle.png") is in one of the folders the Mindform owns (OWN)."""
+    return any(path == folder or path.startswith(folder + "/") for folder in OWN)
+
+
 def code_files(root):
-    """{"kernel/main.py": path, ...}: the files of the code under `root`, without what Python leaves behind."""
+    """{"kernel/main.py": path, ...}: the files of the code under `root`, without what Python leaves behind and
+    without the folders the Mindform owns (OWN)."""
     found = {}
     for tree in CODE:
         for folder, dirs, names in os.walk(Path(root) / tree):
@@ -1135,7 +1148,7 @@ def code_files(root):
                 if not name.endswith(".pyc"):
                     path = Path(folder) / name
                     found[path.relative_to(root).as_posix()] = path
-    return found
+    return {path: file for path, file in found.items() if not is_own(path)}
 
 
 def template_files(root):
@@ -1196,7 +1209,8 @@ def guess_base(body):
         theirs = {}
         for line in listing.splitlines():
             meta, _, path = line.partition("\t")
-            theirs[path.removeprefix("body/")] = meta.split()[2]
+            if not is_own(path.removeprefix("body/")):
+                theirs[path.removeprefix("body/")] = meta.split()[2]
         alike = sum(ours.get(path) == blob for path, blob in theirs.items())
         everything = len(set(ours) | set(theirs)) or 1
         if best is None or alike / everything > best[1] / best[2]:

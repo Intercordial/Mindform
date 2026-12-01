@@ -151,8 +151,8 @@ mindform -C ~/minds/aoi secret set MAIL_OWNER_PASSWORD      # 粘贴邮箱的应
 1. 在 Mac 上构建 App：见仓库的 `apps/pet/README.md`（要 Xcode 命令行工具、Rust、Node）。
 2. 第一次打开时填地址和 key：地址是向导最后打印的 `ws://…:8716/`，key 用这条命令看：
    `sed -n 's/^PET_KEY=//p' ~/minds/aoi/.mindform/secrets.env`
-3. 它的样子在本体的 `modules/pet/skin/` 里。向导会在有生成器时按你描述的样子画一套；没有时用出厂的样子。
-   它自己也可以改。
+3. 它的样子在本体的 `modules/pet/skin/` 里。向导会在有生成器时按你描述的样子画一套；没有描述、或画不出来时，
+   用出厂的样子：一只浅绿色的史莱姆。它自己也可以改；`mindform upgrade` 不会换掉它。
 
 ## 日常命令
 

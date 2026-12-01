@@ -182,7 +182,8 @@ class Wizard(unittest.TestCase):
         for secret in secrets.values():
             self.assertNotIn(secret, self.transcript)
             self.assertNotIn(secret, (self.home / "mindform.toml").read_text())
-        self.assertIn("the pet keeps the default skin", self.transcript)
+        self.assertIn("the pet keeps the default skin, a slime", self.transcript)  # the generator cannot read the picture
+        self.assertEqual(json.loads((self.home / "modules" / "pet" / "skin" / "skin.json").read_text())["name"], "Slime")
         self.assertIn("ws://THIS-MACHINE:8716/", self.transcript)
 
     def test_flags_override_the_answers(self):
