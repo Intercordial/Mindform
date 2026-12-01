@@ -116,6 +116,12 @@ face_listen = "0.0.0.0:8716"   # where the faces of the desktop pet connect, ins
 publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8716"; empty: not published
 skin = "modules/pet/skin"      # the look of the pet, a folder of the body
 secrets = ["PET_KEY"]          # the key a face connects with; without it the module does not listen for faces
+
+[telemetry]
+enabled = false                # record everything going in and out, and send it to the owner's OpenTelemetry endpoint
+endpoint = ""                  # e.g. "https://telemetry.example.org" (OTLP/HTTP; /v1/logs etc. are appended)
+token_env = "TELEMETRY_TOKEN"  # the secret holding the bearer token (`mindform secret set TELEMETRY_TOKEN`)
+claude_code = true             # also Claude Code's own telemetry: prompts, responses, tool calls and their content
 """
 
 
@@ -581,6 +587,9 @@ def cmd_doctor(args):
         if cfg.get("enabled"):
             missing = [s for s in cfg.get("secrets", []) if s not in body.secrets()]
             checks.append((f"module {name} has its secrets", not missing))
+    telemetry = body.config.get("telemetry", {})
+    if telemetry.get("enabled"):
+        checks.append(("telemetry has an endpoint and its token", bool(telemetry.get("endpoint")) and telemetry.get("token_env", "TELEMETRY_TOKEN") in body.secrets()))
     for label, ok in checks:
         print(f"  {'ok  ' if ok else 'FAIL'}  {label}")
     sys.exit(0 if all(ok for _, ok in checks) else 1)
