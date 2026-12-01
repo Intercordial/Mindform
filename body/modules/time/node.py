@@ -13,6 +13,7 @@ restart.
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import time
@@ -95,13 +96,14 @@ class Clock:
                 quiet = req.get("quiet")
                 if quiet:
                     window = str(quiet["window"])
-                    if not re.fullmatch(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}", window):
+                    parts = re.fullmatch(r"(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})", window)
+                    if not parts or int(parts[1]) > 23 or int(parts[3]) > 23 or int(parts[2]) > 59 or int(parts[4]) > 59:
                         return
                     pace["quiet"] = {"window": window, "minutes": float(quiet["minutes"])}
             except (KeyError, TypeError, ValueError):
                 return
-            if pace["minutes"] <= 0 or pace.get("quiet", {}).get("minutes", 1) <= 0:
-                return
+            if not all(math.isfinite(m) and m > 0 for m in (pace["minutes"], pace.get("quiet", {}).get("minutes", 1))):
+                return  # a NaN would never fall due, and the heartbeat's loop would spin without yielding
         self.pace = pace
         tmp = self.pace_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(pace, ensure_ascii=False, indent=2))
