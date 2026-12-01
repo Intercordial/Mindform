@@ -11,8 +11,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 DEFAULTS = {
-    "mind": {"name": "mind"},
-    "owner": {"name": "", "timezone": "UTC", "addresses": []},
+    "mind": {"name": "mind", "npub": ""},
+    "owner": {"name": "", "timezone": "UTC", "addresses": [], "npub": ""},
     "agent": {
         "substrate": "claude-code",
         "command": "claude",
