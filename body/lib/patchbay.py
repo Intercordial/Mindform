@@ -497,9 +497,9 @@ class Node:
         return server.sockets[0].getsockname()[1]
 
     def dial(self, url, retry=True):
-        """Connect to a node, and keep reconnecting when `retry`."""
+        """Connect to a node, and keep reconnecting when `retry`. Cancelling the task returned hangs up."""
         task = asyncio.create_task(self._dial(url, retry))
-        self._dials.append(task)
+        self._dials = [dial for dial in self._dials if not dial.done()] + [task]
         return task
 
     async def _dial(self, url, retry):

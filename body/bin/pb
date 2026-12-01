@@ -6,7 +6,13 @@
     pb emit NODE PORT [DATA]               send a signal to an input of a node (DATA, --file or stdin)
         --type TYPE                        the media type, when the port accepts several
     pb dream [REASON]                      go to sleep after this turn
+    pb modules                             each module: up | starting | failing | stopped, pid, uptime, restarts
+    pb reload                              apply mindform.toml, secrets.env and the code of the modules now:
+                                           start, stop and restart the modules that changed, take [dream] and
+                                           [owner]; nothing is applied when the launcher's check fails. It says
+                                           what still needs `pb restart` (kernel/, lib/, [agent], [patchbay] ...)
     pb restart                             restart the kernel after this turn (code and settings are reloaded)
+    pb restart MODULE                      restart one module now, with the code on disk and the settings in force
 """
 
 import argparse
@@ -35,6 +41,10 @@ def ask(request):
     return reply
 
 
+def span(seconds):
+    return f"{seconds // 3600}h{seconds % 3600 // 60}m" if seconds >= 3600 else f"{seconds // 60}m{seconds % 60}s"
+
+
 def main():
     parser = argparse.ArgumentParser(prog="pb", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -48,7 +58,10 @@ def main():
     emit.add_argument("--file")
     dream = sub.add_parser("dream")
     dream.add_argument("reason", nargs="?", default="the mind asked")
-    sub.add_parser("restart")
+    sub.add_parser("modules")
+    sub.add_parser("reload")
+    restart = sub.add_parser("restart")
+    restart.add_argument("module", nargs="?")
     args = parser.parse_args()
 
     if args.cmd == "status":
@@ -79,6 +92,15 @@ def main():
     elif args.cmd == "dream":
         ask({"cmd": "dream", "reason": args.reason})
         print("you will fall asleep when this turn ends")
+    elif args.cmd == "modules":
+        for mod in ask({"cmd": "modules"})["modules"]:
+            up = f"pid {mod['pid']}, up {span(mod['uptime'])}" if mod["pid"] else ""
+            print(f"{mod['name']:<16} {mod['state']:<9} {up:<26} restarts {mod['restarts']}")
+    elif args.cmd == "reload":
+        print(json.dumps(ask({"cmd": "reload"}), ensure_ascii=False, indent=2))
+    elif args.cmd == "restart" and args.module:
+        ask({"cmd": "restart", "module": args.module})
+        print(f"the module {args.module} has been restarted")
     elif args.cmd == "restart":
         ask({"cmd": "restart"})
         print("the kernel will restart when this turn ends")

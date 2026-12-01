@@ -106,6 +106,25 @@ class Life(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout) if argv[0] == "status" else result.stdout
 
+    def control(self, request):
+        """One request on the kernel's control socket, as `bin/pb` makes it; the reply."""
+        import socket
+
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.connect(str(self.home / ".mindform" / "kernel.sock"))
+            sock.sendall(json.dumps(request).encode() + b"\n")
+            return json.loads(sock.makefile().readline())
+
+    def modules(self):
+        return {row["name"]: row for row in self.control({"cmd": "modules"})["modules"]}
+
+    def edit(self, old, new):
+        """Change mindform.toml by hand, as the mind does; the boot tool would reload by itself."""
+        path = self.home / "mindform.toml"
+        text = path.read_text()
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1))
+
     def say(self, text):
         result = subprocess.run(
             [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}", "--once", text, "--timeout", "30"],
@@ -500,8 +519,204 @@ class Life(unittest.TestCase):
         self.born()
         self.assertIn("rolled kernel, lib, modules, bin back to the factory version", self.calls()[1]["prompt"])
 
+    # -- modules while the kernel runs
+
+    def test_reload_stops_and_starts_a_module(self):
+        self.born()
+        agent, session = self.calls()[-1]["pid"], self.state()["session"]["id"]
+        self.edit("[modules.time]\nenabled = true", "[modules.time]\nenabled = false")
+        self.say("RUN: pb reload\nRUN: pb ports\nSAY: 关了")
+        said = json.loads((self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()[-1])["said"]
+        reply = json.loads(said[0])
+        self.assertNotIn("time", said[1])
+        self.assertEqual((reply["stopped"], reply["started"], reply["unchanged"]), (["time"], [], ["resource"]))
+        self.assertEqual((reply["applied"], reply["needs_restart"]), ([], []))
+        self.assertEqual(self.modules()["time"]["state"], "stopped")
+        self.assertNotIn("time", self.control({"cmd": "status"})["peers"])
+        self.edit("[modules.time]\nenabled = false", "[modules.time]\nenabled = true")
+        self.say("RUN: pb reload\nRUN: pb emit time set '{\"id\": \"tea\", \"in\": 1, \"note\": \"看看茶\"}'")
+        self.until(lambda: any("time/alarm" in call["prompt"] for call in self.calls()), what="the alarm of the module started again")
+        self.assertEqual(self.modules()["time"]["state"], "up")
+        self.assertEqual({call["pid"] for call in self.calls()[1:]}, {agent})  # the agent's process was not touched
+        self.assertEqual(self.state()["session"]["id"], session)
+        self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)
+
+    def test_reload_restarts_only_what_changed(self):
+        self.born()
+        pids = lambda: {name: row["pid"] for name, row in self.modules().items() if row["pid"]}  # noqa: E731
+        before = pids()
+        self.assertEqual(sorted(before), ["resource", "time"])
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["restarted"], reply["unchanged"]), ([], ["resource", "time"]))
+        self.assertEqual(pids(), before)
+        # a setting of one module
+        self.edit("heartbeat_minutes = 600", 'heartbeat_minutes = 601\nsecrets = ["TIME_KEY"]')
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["restarted"], reply["unchanged"]), (["time"], ["resource"]))
+        after = pids()
+        self.assertNotEqual(after["time"], before["time"])
+        self.assertEqual(after["resource"], before["resource"])
+        self.assertEqual(self.modules()["time"]["restarts"], 1)
+        # the code of one module
+        with open(self.home / "modules" / "resource" / "node.py", "a") as out:
+            out.write("# changed\n")
+        self.assertEqual(self.control({"cmd": "reload"})["restarted"], ["resource"])
+        # a secret one module lists; one no module lists may be the agent's, and only a restart loads it
+        secrets = self.home / ".mindform" / "secrets.env"
+        secrets.write_text(secrets.read_text() + "TIME_KEY=abc\nCLAUDE_CODE_OAUTH_TOKEN=another\n")
+        before = pids()
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["restarted"], reply["needs_restart"]), (["time"], ["secret CLAUDE_CODE_OAUTH_TOKEN"]))
+        self.assertEqual(pids()["resource"], before["resource"])
+        # the kernel's own code and settings
+        with open(self.home / "kernel" / "prompt.py", "a") as out:
+            out.write("# changed\n")
+        self.edit('model = ""', 'model = "another"')
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual(reply["restarted"], [])
+        self.assertEqual(reply["needs_restart"], ["kernel/", "[agent]", "secret CLAUDE_CODE_OAUTH_TOKEN"])
+        self.assertEqual(len(self.calls()), 2)  # nothing woke the mind
+        self.assertIsNone(self.launcher.poll())
+
+    def test_a_reload_that_does_not_pass_the_check_applies_nothing(self):
+        self.born()
+        before = {name: row["pid"] for name, row in self.modules().items()}
+        toml = self.home / "mindform.toml"
+        good = toml.read_text()
+        for broken, error in (
+            (good + "\n[dream\n", "TOMLDecodeError"),
+            (good.replace("heartbeat_minutes = 600", "heartbeat_minutes = 601").replace(f"port = {self.port + 2}", f"port = {self.port + 1}"), "is also the port of"),
+            (good.replace(f"port = {self.port + 2}", f"port = {self.port}"), "is the port of patchbay.listen"),
+        ):  # fmt: skip
+            toml.write_text(broken)
+            self.assertIn(error, self.control({"cmd": "reload"})["error"])
+        toml.write_text(good.replace("heartbeat_minutes = 600", "heartbeat_minutes = 601"))
+        node = self.home / "modules" / "time" / "node.py"
+        node.write_text(node.read_text() + "\ndef broken(:\n")
+        result = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "reload"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SyntaxError", result.stderr)
+        self.assertEqual({name: row["pid"] for name, row in self.modules().items()}, before)
+        self.assertEqual({row["state"] for row in self.modules().values() if row["pid"]}, {"up"})
+        self.assertIn("in  set", self.pb("ports"))
+
+    def test_a_module_that_keeps_dying_is_reported_once(self):
+        self.born()
+        (self.home / "modules" / "crash").mkdir()
+        (self.home / "modules" / "crash" / "node.py").write_text("import sys\nsys.exit(3)\n")
+        with open(self.home / "mindform.toml", "a") as out:
+            out.write(f"\n[modules.crash]\nenabled = true\nport = {self.port + 5}\n")
+        self.assertEqual(self.control({"cmd": "reload"})["started"], ["crash"])
+        failing = lambda: [call for call in self.calls() if "kernel/module" in call["prompt"]]  # noqa: E731
+        self.until(lambda: failing(), what="the module reported failing")
+        self.assertEqual(self.modules()["crash"]["state"], "failing")
+        self.until(lambda: self.modules()["crash"]["restarts"] >= 3, what="one more death after the report")
+        self.until(lambda: not self.pb("status")["busy"], what="the end of the turns")
+        self.assertEqual(len(failing()), 1)
+        report = json.loads(failing()[0]["prompt"].split("── kernel/module · ")[1].split("\n", 1)[1])
+        self.assertEqual(report, {"module": "crash", "event": "failing", "status": 3, "log": ".mindform/logs/crash.log"})
+        self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)  # the kernel did not restart
+        self.assertEqual(self.modules()["time"]["state"], "up")
+        self.assertIsNone(self.launcher.poll())
+
+    def test_restart_one_module_within_a_turn(self):
+        self.born()
+        before = self.modules()["time"]["pid"]
+        self.say('RUN: pb restart time\nRUN: pb emit time set \'{"id": "tea", "in": 1, "note": "看看茶"}\'\nSAY: 重启了钟')
+        self.until(lambda: any("time/alarm" in call["prompt"] for call in self.calls()), what="the alarm of the restarted module")
+        turn = self.calls()[2]
+        self.assertNotEqual(self.modules()["time"]["pid"], before)
+        self.assertEqual(self.modules()["time"]["restarts"], 1)
+        self.assertRegex(self.pb("modules"), r"(?m)^time +up +pid \d+, up 0m\d+s +restarts 1$")
+        self.assertRegex(self.pb("modules"), r"(?m)^mail +stopped +restarts 0$")
+        self.assertEqual(self.calls()[-1]["pid"], turn["pid"])
+        turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
+        self.assertIn("the module time has been restarted", turns[2]["said"][0])
+        self.assertIn("sent to time/set", turns[2]["said"][1])
+        bad = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "restart", "nothing"], env=self.env, capture_output=True, text=True)
+        self.assertIn("no module 'nothing' is running", bad.stderr)
+
+    def test_reload_applies_the_dream_and_the_owner(self):
+        self.born()
+        self.edit('name = "测试员"', 'name = "新主人"')
+        self.edit('timezone = "Europe/Berlin"', 'timezone = "Asia/Tokyo"')
+        self.edit("context_tokens = 120000", "context_tokens = 50")
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["applied"], reply["needs_restart"], reply["restarted"]), (["dream", "owner"], [], []))
+        self.say("SAY: 上下文满了")  # the context is full before this is read: the mind dreams first
+        self.until(lambda: self.state()["dreams"] >= 1, what="the dream of the new [dream]")
+        self.assertIn("[做梦] 缘由：the context is nearly full", self.calls()[2]["prompt"])
+        self.assertIn("上下文满了", self.calls()[3]["prompt"])
+        self.assertIn("你的主人是 新主人，时区 Asia/Tokyo", self.calls()[3]["system"])  # the next session
+        self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)
+
 
 class Pieces(unittest.TestCase):
+    def test_the_plan_of_a_reload(self):
+        import main
+
+        running = {"time": {"config": "a"}, "mail": {"config": "b"}, "zulip": {"config": "c"}}
+        wanted = {"time": {"config": "a"}, "mail": {"config": "B"}, "pet": {"config": "d"}}
+        self.assertEqual(main.plan(running, wanted), {"start": ["pet"], "stop": ["zulip"], "restart": ["mail"], "unchanged": ["time"]})
+        self.assertEqual(main.plan({}, {}), {"start": [], "stop": [], "restart": [], "unchanged": []})
+        home = Path(tempfile.mkdtemp(prefix="mindform-plan-"))
+        (home / "modules" / "mail").mkdir(parents=True)
+        (home / "modules" / "mail" / "node.py").write_text("print()\n")
+        (home / "modules" / "mail" / "notes.md").write_text("not code\n")
+        cfg = {"enabled": True, "port": 1, "secrets": ["MAIL_PASSWORD"]}
+        twin = {**cfg, "command": ["python3", "modules/mail/node.py"]}  # a second mailbox on the same code
+        first = {"mail": main.fingerprint(home, "mail", cfg, {"MAIL_PASSWORD": "x"}), "mail-2": main.fingerprint(home, "mail-2", twin, {})}
+        self.assertEqual(first["mail"]["code"], first["mail-2"]["code"])
+        (home / "modules" / "mail" / "notes.md").write_text("still not code\n")
+        again = {"mail": main.fingerprint(home, "mail", cfg, {"MAIL_PASSWORD": "x", "OTHER": "y"}), "mail-2": main.fingerprint(home, "mail-2", twin, {})}
+        self.assertEqual(main.plan(first, again)["unchanged"], ["mail", "mail-2"])
+        (home / "modules" / "mail" / "node.py").write_text("print(1)\n")
+        again = {"mail": main.fingerprint(home, "mail", cfg, {"MAIL_PASSWORD": "z"}), "mail-2": main.fingerprint(home, "mail-2", twin, {})}
+        self.assertEqual(main.plan(first, again)["restart"], ["mail", "mail-2"])
+        self.assertNotEqual(again["mail"]["secrets"], first["mail"]["secrets"])
+        shutil.rmtree(home)
+
+    def test_a_failing_module_that_recovers(self):
+        import asyncio
+
+        import main
+
+        tmp = Path(tempfile.mkdtemp(prefix="mindform-recover-"))
+        (tmp / "seed.md").write_text("测试\n")
+        boot = [sys.executable, str(REPO / "mindform"), "init", str(tmp / "body"), "--name", "r", "--description", str(tmp / "seed.md"), "--owner", "o", "--timezone", "UTC"]
+        subprocess.run(boot, check=True, capture_output=True, env=dict(os.environ, HOME=str(tmp)), stdin=subprocess.DEVNULL)
+        home = tmp / "body"
+        (home / ".mindform" / "logs").mkdir(parents=True)
+        (home / "modules" / "flaky").mkdir()
+        (home / "modules" / "flaky" / "node.py").write_text(
+            "import sys, time\nfrom pathlib import Path\n"
+            "count = Path(sys.argv[sys.argv.index('--data') + 1]) / 'count'\n"
+            "n = int(count.read_text()) if count.exists() else 0\ncount.write_text(str(n + 1))\n"
+            "sys.exit(5) if n < 3 else time.sleep(60)\n"
+        )  # fmt: skip
+        early, main.EARLY = main.EARLY, 1  # a second up is up long enough
+
+        async def life():
+            mind = main.Mind(home)
+            mod = mind.start_module("flaky", {"enabled": True, "port": 18699}, {})
+            told = lambda: [item["data"]["event"] for _, item in mind.inbox.pending() if item["output"] == "module"]  # noqa: E731
+            for _ in range(300):
+                if told() == ["failing", "recovered"]:
+                    break
+                await asyncio.sleep(0.1)
+            self.assertEqual(told(), ["failing", "recovered"])
+            self.assertEqual(mind.module_states()[0]["restarts"], 3)
+            proc = mod.proc
+            await mind.stop_module(mod)
+            self.assertIsNotNone(proc.returncode)
+
+        try:
+            with self.assertLogs("kernel", "WARNING"):
+                asyncio.run(life())
+        finally:
+            main.EARLY = early
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_inbox_flush(self):
         tmp = Path(tempfile.mkdtemp())
         inbox = store.Inbox(tmp)
