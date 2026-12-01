@@ -2,12 +2,13 @@
 
 The source of the pet's skins, pixel art drawn by code. Two characters are drawn here: the **slime**
 (`slime.py`), a round mint jelly with two dot eyes, which is the default skin every new body is born with; and
-**Aki** (`chibi.py`), the first Mindform, as a chibi, whose skeleton the generated figures share. `../skin/` is the
-output for the slime and is never edited by hand. The same source draws a skin for any other Mindform from a
-description of how it looks: see [A skin for another Mindform](#a-skin-for-another-mindform).
+**Aki** (`chibi.py`), the first Mindform, as a chibi, whose skeleton the generated figures share. The look a body is
+born with, `body/look/` of the repository, is the output for the slime and is never edited by hand. The same source
+draws a skin for any other Mindform from a description of how it looks: see
+[A skin for another Mindform](#a-skin-for-another-mindform).
 
 ```
-python3 skin-src/make.py                          # draw ../skin/, the slime: skin.json and one PNG strip per animation
+python3 skin-src/make.py                          # draw the slime into body/look/ (in a body: into its look/)
 python3 skin-src/make.py --character slime OUT_DIR  # draw Aki's skin into OUT_DIR
 python3 skin-src/sheet.py /tmp/sheet.png          # every frame enlarged and labelled, to look at
 ```
@@ -16,7 +17,7 @@ Python 3, standard library only. The same source always gives the same bytes; `m
 change alone and removes PNG files the manifest no longer names. `sheet.py` takes `--character slime`, `--scale 6`,
 `--bg f4f4f4` and `--only states,happy,…` (groups or names of animations).
 
-A body's `modules/pet/skin/` is its own once it is born: `mindform upgrade` does not carry a new default skin into
+A body's `look/` is its own once it is born: `mindform upgrade` does not carry a new default skin into
 it, so a Mindform that looks like Aki, or like anything else, keeps its look. A Mindform that redraws itself with
 `make.py` names its character (`--character slime`); without it, `make.py` draws the slime.
 

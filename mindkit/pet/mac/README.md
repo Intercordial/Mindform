@@ -2,7 +2,7 @@
 
 A small transparent window on the macOS desktop that shows a Mindform: its state, what it says, the expressions it
 makes, the letters it leaves you. You can type to it and pet it. It is a *face* of the pet module; the contract between the two is
-`body/modules/pet/README.md`.
+`mindkit/pet/module/README.md`.
 
 The app is a Tauri 2 shell (`src-tauri/`) around a plain web page (`src/`: no framework, no build step). The page
 is the whole pet and also runs in an ordinary browser, which is how it is developed and tested.
@@ -30,7 +30,7 @@ Needed once: Xcode's command line tools (`xcode-select --install`), Rust 1.90 or
 from <https://rustup.rs>), Node 22 or newer.
 
 ```sh
-cd apps/pet
+cd mindkit/pet/mac
 npm install
 npm run app          # development: builds the Rust side and opens the pet (tauri dev)
 npm run build        # the app: src-tauri/target/release/bundle/macos/Mindform Pet.app
@@ -80,7 +80,7 @@ npm run dev
 
 Type commands at the terminal (or `curl -d 'say 你好' http://127.0.0.1:8715/control`): `state awake`,
 `say TEXT`, `long`, `letter TITLE`, `letters`, `express happy`, `skin dev/skin-alt`, `drop`, `down`, `up`, `freeze`,
-`thaw`, `log`; `help` lists them. `npm run dev -- --skin ../../body/modules/pet/skin` shows the real art.
+`thaw`, `log`; `help` lists them. `npm run dev -- --skin ../../../body/look` shows the real art.
 In the address: `&bg=%23223344` sets the backdrop, `&scale=3` the size, `&log` sends the page's warnings to the
 terminal. The dashed outline is where the app's window would end.
 
@@ -90,7 +90,7 @@ terminal. The dashed outline is where the app's window would end.
 |---|---|
 | `npm test` | The page in headless Chrome against the fake module: 23 tests of everything the pet does, and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
 | `npm run test:webkit` | The same in WebKit, the engine of the app's webview, in Playwright's container. |
-| `npm run test:real` | The page against the real module `body/modules/pet/node.py` with the real skin (needs `uv`). |
+| `npm run test:real` | The page against the real module `mindkit/pet/module/node.py` with the real skin (needs `uv`). |
 | `npm run check` | `cargo check` in a container, for Linux and for `aarch64-apple-darwin`: the second type-checks the macOS-only code without a Mac. It also validates `tauri.conf.json` and the capability file. |
 | `npm run smoke` | Builds the app for Linux, runs it without a screen against the fake module, moves the pointer over it and clicks it, and prints what the page reported. |
 

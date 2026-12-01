@@ -16,6 +16,15 @@
   `skin-src/make.py --character slime` 画出它；`make.py` 不指明时画史莱姆。
 - 皮肤属于 Mindform 自己：`mindform upgrade` 不合并也不报告 `modules/pet/skin/`，`mindform repair` 保留本体的皮肤，
   所以出厂皮肤换了，已有的本体（包括 Aki）不会因此换样子。
+- **MindKit**（`mindkit/`，见 `mindkit/README.md` 和 `docs/Embodiment.md`）：Mindform 的身体的集合，每个身体是本体一侧的
+  模块和设备一侧的前端。桌宠搬了进去：模块 `body/modules/pet/` → `mindkit/pet/module/`，macOS App `apps/pet/` →
+  `mindkit/pet/mac/`。本体模板不再自带桌宠；`mindform kit list | add NAME [--off] | remove NAME` 装上或拿走一个身体
+  （`modules/<名字>/` 和带 `embodiment = true` 的 `[modules.<名字>]`，来自模块的 `defaults.toml`），向导默认装 pet（`--kit`）。
+  `upgrade`、`repair` 和启动器回滚到出厂副本时，本体装着的身体从 `mindkit/` 来；镜像带上 `mindkit/*/module/`。
+- **形象**属于 Mindform，不属于桌宠：从 `modules/pet/skin/` 挪到本体根目录的 `look/`（出厂的在 `body/look/`），
+  pet 的 `skin` 默认是 `look`，`OWN` 是 `look/`；启动器的回滚也不再换掉它。已有的本体（Aki）升级时：`modules/pet/skin/`
+  原样挪到 `look/`，`[modules.pet] skin` 是旧默认值时改成 `look`，`[modules.pet]` 加上 `embodiment = true`；写进报告和通知，
+  只做一次。
 
 Claude Code 2.1.331。
 

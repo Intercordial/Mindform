@@ -4,9 +4,13 @@ The desktop pet module. It shows the Mindform on the owner's desktop: what state
 expression it makes, and the letters it leaves there; and it brings back what the owner types to the pet, how the
 owner pets it and which letters the owner has read.
 
+It is the side in the body of the desktop pet of MindKit, `mindkit/pet/` of the Mindform repository: a body the
+Mindform can be in (see `mindkit/README.md`). `mindform kit add pet` installs it.
+
 It has two sides. Toward the Mindform it is a module like the others. Toward the desktop it accepts *faces*: programs
-that draw the pet (the macOS app in `apps/pet/` of the Mindform repository). A face is a Patchbay node too. The look of
-the pet, its *skin*, is part of the body (`modules/pet/skin/`); the module sends it to every face, so a face draws
+that draw the pet (the macOS app in `mindkit/pet/mac/` of the Mindform repository). A face is a Patchbay node too.
+What the pet looks like, its *skin*, is the Mindform's look, a folder of the body (`look/`), not part of this
+module: the Mindform takes it into whichever body it is in. The module sends it to every face, so a face draws
 whichever Mindform it is connected to.
 
 ```
@@ -138,15 +142,17 @@ The signal on `skin`:
 `files` holds every image the manifest names, and nothing else. `hash` changes when the manifest or an image changes;
 a face may keep a skin by its hash. A skin larger than 8 MiB in this form is refused (`error`).
 
-The skin a body is born with is the default: a slime, a round mint jelly with two dot eyes, drawn by
+The look a body is born with (`look/`) is the default: a slime, a round mint jelly with two dot eyes, drawn by
 `skin-src/make.py` from `skin-src/slime.py`. The wizard of the boot tool replaces it with one drawn from the
-appearance the owner gave, when there is one. From then on the skin is the Mindform's own, like its identity:
-`mindform upgrade` never merges the repository's skin into a body, and `mindform repair` keeps the body's.
+appearance the owner gave, when there is one. From then on the look is the Mindform's own, like its identity:
+`mindform upgrade` never merges the repository's look into a body, and `mindform repair` and the launcher's
+roll-back leave it. (Before MindKit the look was in this module, `modules/pet/skin/`; `mindform upgrade` moves it
+to `look/` unchanged.)
 
 A skin for a new Mindform is drawn from a description of how it looks, by `skin-src/generate.py`:
 
 ```
-python3 modules/pet/skin-src/generate.py --spec spec.json --out modules/pet/skin --preview preview.png
+python3 modules/pet/skin-src/generate.py --spec spec.json --out look --preview preview.png
 python3 modules/pet/skin-src/generate.py --description "蓝色短发, maid outfit, メガネ" --print-spec
 ```
 
@@ -163,9 +169,10 @@ the check is reported on `error`, and the faces keep the skin they had.
 
 ## Settings
 
-`[modules.pet]`: `enabled`, `port`, `face_listen` (where faces connect, inside the container, e.g. `0.0.0.0:8716`),
-`publish` (the host address the boot tool publishes `face_listen` on, e.g. `127.0.0.1:8716`; empty: not published),
-`skin` (the skin folder, relative to the body; default `modules/pet/skin`), `poll_seconds` (how often the module
-looks at the skin folder; default 3), `settle_seconds` (how long the faces must stay the same before the Mindform is
-told of a change; default 2), `say_limit` (the longest text the bubble shows, in characters; longer text is cut
-with "…"; 0: no limit; default 280), `secrets = ["PET_KEY"]`.
+`[modules.pet]` (`kit add pet` writes it from `defaults.toml`): `enabled`, `embodiment = true` (it is a body of
+MindKit), `port`, `face_listen` (where faces connect, inside the container, e.g. `0.0.0.0:8716`), `publish` (the host
+address the boot tool publishes `face_listen` on, e.g. `127.0.0.1:8716`; empty: not published), `skin` (the skin
+folder, relative to the body; default `look`), `poll_seconds` (how often the module looks at the skin folder;
+default 3), `settle_seconds` (how long the faces must stay the same before the Mindform is told of a change;
+default 2), `say_limit` (the longest text the bubble shows, in characters; longer text is cut with "…"; 0: no limit;
+default 280), `secrets = ["PET_KEY"]`.
