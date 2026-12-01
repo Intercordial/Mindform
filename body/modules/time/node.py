@@ -4,14 +4,17 @@
     out tick    application/json   a heartbeat every `heartbeat_minutes`: {"heartbeat": n, "now": ISO time}
     out alarm   application/json   an alarm that is due: {"id", "note", "at", "now"}
     in  set     application/json   set or cancel an alarm (see README.md)
+    in  pace    application/json   set the heartbeat: {"minutes", "quiet"?: {"window", "minutes"}} | {"reset": true}
 
-Alarms are kept in `alarms.json` in the data directory, and survive a restart.
+Alarms are kept in `alarms.json`, the pace of the heartbeat in `pace.json`, in the data directory; both survive a
+restart.
 """
 
 import argparse
 import asyncio
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,6 +29,9 @@ class Clock:
         self.port, self.config = port, config
         self.path = Path(data) / "alarms.json"
         self.alarms = json.loads(self.path.read_text()) if self.path.exists() else {}
+        self.pace_path = Path(data) / "pace.json"
+        self.pace = json.loads(self.pace_path.read_text()) if self.pace_path.exists() else {}
+        self.paced = asyncio.Event()
         self.node = Node(
             config.get("id", "time"),
             inputs=[
@@ -33,7 +39,12 @@ class Clock:
                     "set",
                     ["application/json"],
                     doc='{"id": "tea", "in": 600, "note": "..."} | {"id", "at": ISO time, "repeat": hourly|daily|weekly} | {"id", "cancel": true}',
-                )
+                ),
+                Port(
+                    "pace",
+                    ["application/json"],
+                    doc='{"minutes": 30, "quiet"?: {"window": "23:00-07:00", "minutes": 180}} | {"reset": true}: the heartbeat',
+                ),
             ],
             outputs=[
                 Port("tick", ["application/json"], doc="heartbeat"),
@@ -51,6 +62,8 @@ class Clock:
         self.changed.set()
 
     def on_set(self, conn, input_id, signal, meta):
+        if input_id == "pace":
+            return self.on_pace(signal.data)
         req = signal.data
         if not isinstance(req, dict) or not isinstance(req.get("id"), str):
             return
@@ -69,6 +82,43 @@ class Clock:
             alarm["repeat"] = req["repeat"]
         self.alarms[req["id"]] = alarm
         self.save()
+
+    def on_pace(self, req):
+        """Set how often the heartbeat comes, with an optional quieter pace inside a daily window."""
+        if not isinstance(req, dict):
+            return
+        if req.get("reset"):
+            pace = {}
+        else:
+            try:
+                pace = {"minutes": float(req["minutes"])}
+                quiet = req.get("quiet")
+                if quiet:
+                    window = str(quiet["window"])
+                    if not re.fullmatch(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}", window):
+                        return
+                    pace["quiet"] = {"window": window, "minutes": float(quiet["minutes"])}
+            except (KeyError, TypeError, ValueError):
+                return
+            if pace["minutes"] <= 0 or pace.get("quiet", {}).get("minutes", 1) <= 0:
+                return
+        self.pace = pace
+        tmp = self.pace_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(pace, ensure_ascii=False, indent=2))
+        os.replace(tmp, self.pace_path)
+        self.paced.set()
+
+    def period(self, now):
+        """The time between heartbeats at this moment, in seconds."""
+        minutes = float(self.pace.get("minutes") or self.config.get("heartbeat_minutes", 30))
+        quiet = self.pace.get("quiet")
+        if quiet:
+            (sh, sm), (eh, em) = (map(int, part.split(":")) for part in quiet["window"].split("-"))
+            start, end, minute = sh * 60 + sm, eh * 60 + em, now.hour * 60 + now.minute
+            inside = start <= minute < end if start <= end else minute >= start or minute < end
+            if inside:
+                minutes = quiet["minutes"]
+        return minutes * 60
 
     async def ring(self):
         """Send each alarm when it is due. One that came due while the node was down rings at once."""
@@ -105,10 +155,18 @@ class Clock:
                 pass
 
     async def beat(self):
-        period = float(self.config.get("heartbeat_minutes", 30)) * 60
-        count = 0
+        """A heartbeat when the current pace says one is due since the last. A change of pace counts from the last."""
+        count, last = 0, time.time()
         while True:
-            await asyncio.sleep(period)
+            self.paced.clear()
+            due = last + self.period(datetime.now().astimezone())
+            if time.time() < due:
+                try:
+                    await asyncio.wait_for(self.paced.wait(), min(due - time.time(), 60))
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            last = time.time()
             count += 1
             now = datetime.now().astimezone().isoformat(timespec="seconds")
             self.node.send("tick", jsonsig({"heartbeat": count, "now": now}, time=time.time(), flush=True))

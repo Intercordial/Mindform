@@ -7,6 +7,7 @@ The time module. A Patchbay node.
 | `tick` | output | `application/json` | A heartbeat every `heartbeat_minutes`: `{"heartbeat": n, "now": "<ISO time>"}`. Sent with `flush`. |
 | `alarm` | output | `application/json` | An alarm that is due: `{"id", "note", "at", "now"}`. |
 | `set` | input | `application/json` | Sets or cancels an alarm. |
+| `pace` | input | `application/json` | Sets how often the heartbeat comes. |
 
 A `set` signal is one of:
 
@@ -18,4 +19,14 @@ A `set` signal is one of:
 Setting an alarm with an existing `id` replaces it. Alarms are kept in `alarms.json` in the data directory and
 survive a restart; an alarm that came due while nobody was subscribed rings as soon as somebody is.
 
-Settings (`[modules.time]`): `port`, `heartbeat_minutes`.
+A `pace` signal is one of:
+
+- `{"minutes": 45}`: a heartbeat every 45 minutes.
+- `{"minutes": 45, "quiet": {"window": "23:00-07:00", "minutes": 180}}`: every 45 minutes, but every 180 inside the
+  daily window (local time of the container).
+- `{"reset": true}`: back to `heartbeat_minutes` of the settings.
+
+The pace is kept in `pace.json` in the data directory and survives a restart; it overrides `heartbeat_minutes`.
+A new pace counts from the last heartbeat: a heartbeat comes as soon as the new period since the last has passed.
+
+Settings (`[modules.time]`): `port`, `heartbeat_minutes` (the pace until one is set).
