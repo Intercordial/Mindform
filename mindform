@@ -467,7 +467,7 @@ def cmd_config(args):
 
 
 def cmd_build(args):
-    run("docker", "build", "-t", IMAGE, "-f", str(REPO / "system" / "Dockerfile"), str(REPO))
+    run("docker", "build", "-t", IMAGE, "--build-arg", f"MINDFORM_VERSION={VERSION}", "-f", str(REPO / "system" / "Dockerfile"), str(REPO))
 
 
 def image_exists():

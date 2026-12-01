@@ -3,6 +3,7 @@
 !system/console.py
 !system/entry.sh
 !system/host
+!VERSION
 !body/kernel
 !body/lib
 !body/modules
