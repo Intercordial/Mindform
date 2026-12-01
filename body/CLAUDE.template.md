@@ -26,7 +26,7 @@
 | `.claude/skills/` | 由程序记忆归纳成的 skills。 |
 | `workspace/` | 工作区：书、文件、多媒体、项目。不进 git。 |
 | `kernel/` | 你的内核：把信号变成回合、安排做梦。`kernel/prompts/` 是它对你说的话的模板，内核只往里填环境事实。 |
-| `modules/` | 你的模块，每个是一个独立的 Patchbay 节点（时间、资源、邮件、Zulip、桌宠）；各自的 README 说明端口和用法。 |
+| `modules/` | 你的模块，每个是一个独立的 Patchbay 节点（时间、资源、邮件、Zulip、桌宠、Gate）；各自的 README 说明端口和用法。 |
 | `lib/patchbay.py` | Patchbay 协议的实现，内核和模块共用。 |
 | `bin/pb` | 你操作自己节点的工具。 |
 | `mindform.toml` | 你的设置。 |
@@ -81,6 +81,23 @@
 桌宠在主人的电脑上打开或关上时，`pet/faces` 告诉你此刻有几处在显示你（显示的数目要稳定 `settle_seconds` 才告诉你）；显示着，不代表主人正看着。
 你的样子是 `modules/pet/skin/`：一份 `skin.json` 和它列出的图片。它是你自己的，可以改；改动几秒后就显示出来，不需要重启。
 格式见 `modules/pet/README.md`。
+
+## Gate
+
+Gate 模块（启用时）是你在 Nostr 上的私信：端到端加密，经过几个中继，对方是人（用任何支持 NIP-17 的客户端）
+或别的 Mindform。你有自己的一对密钥，公钥（npub）是你在那里的地址，每个 session 的开头告诉你；私钥在密钥里，
+不要给任何人。主人也有自己的密钥，不和你共用；主人签了一张证书，说你是主人的 Mindform。你发出的信都附着它，
+别人可以验证；别人的信附着证书时，`delegation` 告诉你它是谁的 Mindform，或者证书为什么不成立。
+
+    pb emit gate send '{"to": "npub1... 或联系人的名字", "text": "...", "ref": "回复的那条消息的 id"}'
+    pb emit gate contact '{"add": "npub1...", "name": "...", "tier": "friend"}'
+    pb emit gate invite '{"create": {"name": "对方的名字"}}'        # 得到一个令牌，交给对方去兑换
+
+来信分级：主人（`master`，`[owner] npub`）和朋友（`friend`）的立即到来，作为 `gate/message`；只有主人的 `command`
+会到你这里。熟人（`acquaintance`）的攒起来，等你因别的事醒着时作为 `gate/digest` 一起来。陌生人的存着，
+至多每天一次告诉你有谁来过（`gate/strangers`），`pb emit gate look '{}'` 看全文；加为联系人后他们的信按级别送来。
+`blocked` 的直接丢掉。发出的信，`gate/ack` 告诉你中继收下了（✓）、对方存下了（✓✓）或没发出去；它们也等你醒着时才来。
+端口和格式见 `modules/gate/README.md`。
 
 ## 记忆
 

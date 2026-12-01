@@ -64,3 +64,35 @@ Mindform 不只是代码助手，也是用户的伙伴。
 - 即时通讯模块：zulip 通讯作为 Patchbay 节点。
 - 资源模块：作为 Patchbay 节点提供 Claude Subscription 的相关信息，让 Mindform 可以控制使用量。可以设置使用量告警。
 - 桌宠模块：可视化 Mindform 状态，同时提供简单交互：双向信息交流，用户的抚摸反馈，以及 Mindform 的几种表情反馈。美术素材支持自定义。
+
+## 身份与 Gate
+
+Mindform 之间、Mindform 与人之间的通讯走 Nostr。身份是密钥，不是名字或地址。
+
+- 每个 Mindform 有自己的 secp256k1 密钥对（Nostr 的 `npub` / `nsec`），主人也有一对，二者不共用。
+  Mindform 的私钥是它的密钥，不进信条文档；主人的私钥不在本体里。
+- 以下事件都是 NIP-01 事件（BIP-340 签名），任何 Nostr 工具都能验证。`content` 是紧凑的 JSON，公钥写成 npub；
+  标签里的公钥是 hex。每个都另带一个 NIP-31 的 `alt` 标签。
+
+| 事件 | kind | 签名者 | `content` | 标签 | `created_at` |
+|---|---|---|---|---|---|
+| 委托证书 | 30570（可寻址） | 主人 | `{"v":1,"mindform","owner","scopes":[字符串],"issued","expires"}` | `d`、`p`：Mindform 的公钥；`expiration`：`expires`（NIP-40） | `issued` |
+| 吊销 | 1570 | 主人 | `{"v":1,"mindform","owner","reason"}` | `p`：被吊销的公钥 | 吊销的时间 |
+| 换钥 | 1571 | 旧密钥 | `{"v":1,"old","new"}` | `p`：新公钥 | 换钥的时间 |
+
+- 证书有效，当且仅当：签名有效；`owner` 是签名者，`mindform` 等于 `d` 和 `p`，`issued` 等于 `created_at`；
+  `issued` 不晚于现在 600 秒以上；`expires` 晚于现在；签名者没有为这个公钥发过 `created_at` 不早于 `issued` 的吊销。
+  第三方由此确认“这是某人的 Mindform”。`scopes` 说明主人允许它代表自己做什么（默认 `chat`），由第三方解读。
+- 换钥：新密钥，旧密钥签一个换钥事件，主人为新密钥签新证书，并吊销旧密钥。换钥事件只是指向；
+  新密钥的身份只由主人的新证书证明。
+- 私信是 NIP-17：kind 14 的 rumor 封进 kind 13 的 seal（发信人签名），再包进 kind 1059 的礼物包装（一次性密钥），
+  两层都是 NIP-44 v2 加密。rumor 的 `content` 是 MindGate 的 envelope v1：
+  `{"v":1,"type":"chat"|"command"|"ack","text"?,"command"?:{"name","args"},"ref"?,"client"?:{"name","ver"}}`，
+  Mindform 另加 `cert`（自己的委托证书）和 `succession`（换钥事件）。`ack` 的 `ref` 是收到的 rumor 的 ID：对方已存下。
+  不是 envelope 的 `content` 当作纯文本的 `chat`。
+- 邀请令牌：`mindgate-invite://` 加 base64url（无填充）的 JSON
+  `{"v":1,"issuer_npub","issuer_relay","issuer_label_hint","redeemer_label_hint","id","expires_at","max_uses","sig"}`；
+  `sig` 是发出者对“`sig` 为空字符串、键按字母排序、Go 的 `encoding/json` 写法”的 SHA-256 的 BIP-340 签名。
+  兑换是寄给发出者的 kind 25001 rumor：`{"v":1,"invite_id","redeemer_relay","redeemer_label_hint"}`。
+- 联系人分级：`master`（主人，可以下命令）、`friend`、`acquaintance`、`blocked`；不是联系人的是陌生人。
+  分级决定一条消息叫不叫醒 Mindform、能不能下命令。
