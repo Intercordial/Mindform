@@ -61,8 +61,8 @@ def face_node(name="face"):
     """A face: a node with the ports README.md gives it. What it receives is in `node.got`, as (input, data)."""
     node = Node(
         name,
-        inputs=[Port("state", ["application/json"]), Port("say", ["text/plain"]), Port("express", ["text/plain"]), Port("skin", ["application/json"])],
-        outputs=[Port("text", ["text/plain"]), Port("touch", ["application/json"])],
+        inputs=[Port("state", ["application/json"]), Port("say", ["text/plain"]), Port("express", ["text/plain"]), Port("skin", ["application/json"]), Port("letters", ["application/json"])],
+        outputs=[Port("text", ["text/plain"]), Port("touch", ["application/json"]), Port("read", ["application/json"])],
     )
     node.got = []
     node.on_hello = lambda conn: conn.patch_same_name()
@@ -169,6 +169,30 @@ class Skin(unittest.TestCase):
         self.assertEqual(asyncio.run(state()), {"status": "offline", "name": ""})
 
 
+    def test_letters_json_is_read_with_care(self):
+        data = self.home / "data"
+        data.mkdir()
+
+        def letters():
+            async def make():
+                return self.pet.Pet(0, str(data), {}).letters
+
+            return asyncio.run(make())
+
+        self.assertEqual(letters(), [])  # no file yet
+        good = {"id": "a", "title": "信", "body": "正文", "time": 1.5, "read": None, "told": False}
+        bad = [{**good, "id": "b c"}, {**good, "title": ""}, {**good, "time": "now"}, {**good, "read": "yes"}, {**good, "told": None}, "letter", None]
+        for content, expected, said in (
+            (json.dumps([good, *bad]), [good], "7 malformed letters"),
+            ("{ not json", [], "cannot be read"),
+            (json.dumps({"letters": [good]}), [], "not a list of letters"),
+        ):
+            (data / "letters.json").write_text(content)
+            with self.assertLogs("pet", "WARNING") as logged:
+                self.assertEqual(letters(), expected)
+            self.assertIn(said, logged.output[0])
+
+
 class PetCase(ModuleCase):
     """The module with a skin of its own in a body of its own. `self.peer` stands for the Mindform's node."""
 
@@ -196,7 +220,7 @@ class PetCase(ModuleCase):
 
         def patched():
             conn = next(iter(node.conns), None)
-            return conn and sum(accepted for _, _, accepted in conn.subscribed.values()) == 4 and conn.subscribers("text") and conn.subscribers("touch")
+            return conn and sum(accepted for _, _, accepted in conn.subscribed.values()) == 5 and all(conn.subscribers(port) for port in ("text", "touch", "read"))
 
         await self.until(patched)
         return node
@@ -231,11 +255,11 @@ class Pet(PetCase):
         face = await self.face()
         toward_face = next(iter(face.conns))
         self.assertEqual(toward_face.peer_id, "pet")
-        self.assertEqual((sorted(toward_face.peer_inputs), sorted(toward_face.peer_outputs)), (["text", "touch"], ["express", "say", "skin", "state"]))
-        self.assertEqual({name for name, port in toward_face.peer_outputs.items() if port.retain}, {"skin", "state"})
+        self.assertEqual((sorted(toward_face.peer_inputs), sorted(toward_face.peer_outputs)), (["read", "text", "touch"], ["express", "letters", "say", "skin", "state"]))
+        self.assertEqual({name for name, port in toward_face.peer_outputs.items() if port.retain}, {"letters", "skin", "state"})
         toward_mind = next(iter(self.peer.conns))
         self.assertEqual(toward_mind.peer_id, "pet")
-        self.assertEqual((sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)), (["express", "say", "state"], ["error", "faces", "text", "touch"]))
+        self.assertEqual((sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)), (["express", "letter", "say", "state"], ["error", "faces", "read", "text", "touch"]))
         self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"faces"})
 
     async def test_a_face_receives_the_retained_skin_and_state(self):
@@ -421,6 +445,132 @@ class Pet(PetCase):
         await self.until(lambda: self.seen(face, "skin"))
         self.assertEqual(self.seen(face, "skin")[0]["manifest"], manifest())
         self.assertEqual(len(self.of("error")), 2)
+
+
+class Letters(PetCase):
+    pet = load("pet")  # for its limits
+
+    def kept(self):
+        path = Path(self.data) / "letters.json"
+        return json.loads(path.read_text()) if path.exists() else []
+
+    @staticmethod
+    def letters(face):
+        """The letters as the face has them now: the last `letters` signal."""
+        return face.seen("letters")[-1]["letters"] if face.seen("letters") else None
+
+    async def test_a_letter_is_kept_and_reaches_every_face(self):
+        one, two = await self.face(), await self.face()
+        await self.until(lambda: self.letters(one) == [] and self.letters(two) == [])  # retained, even with none
+        self.peer.send("letter", jsonsig({"title": "  今天的\n事 ", "body": "\n\n# 三件事\n\n- 备份\n- 提交\n- 电话\n\n"}))
+        self.peer.send("letter", jsonsig({"id": "notes-2", "title": "第二封", "body": "长" * 50000}))
+        await self.until(lambda: all(len(self.letters(face) or []) == 2 for face in (one, two)))
+        first, second = self.letters(one)
+        self.assertEqual(self.letters(two), [first, second])
+        self.assertRegex(first["id"], r"^\d{8}-\d{6}-[0-9a-f]{4}$")  # given by the module
+        self.assertEqual((first["title"], first["body"], first["read"]), ("今天的 事", "# 三件事\n\n- 备份\n- 提交\n- 电话", None))
+        self.assertEqual((second["id"], second["title"], second["body"]), ("notes-2", "第二封", "长" * 50000))
+        self.assertTrue(0 < first["time"] <= second["time"])
+        self.assertEqual(sorted(first), ["body", "id", "read", "time", "title"])
+        kept = self.kept()
+        self.assertEqual([letter["id"] for letter in kept], [first["id"], "notes-2"])
+        self.assertEqual([letter["told"] for letter in kept], [False, False])
+        self.assertEqual(self.of("error"), [])
+
+        self.peer.send("letter", jsonsig({"id": first["id"], "title": "今天的事（改）", "body": "更正"}))  # the same id: replaced
+        await self.until(lambda: self.letters(one)[-1]["title"] == "今天的事（改）")
+        self.assertEqual([(letter["id"], letter["body"]) for letter in self.letters(one)], [("notes-2", "长" * 50000), (first["id"], "更正")])
+
+    async def test_the_oldest_letters_go_first(self):
+        last = lambda: (self.kept() or [{}])[-1].get("id")  # noqa: E731
+        for n in range(self.pet.LETTERS_KEPT + 3):
+            self.peer.send("letter", jsonsig({"id": f"n{n}", "title": f"第 {n} 封", "body": "。"}))
+        await self.until(lambda: last() == f"n{self.pet.LETTERS_KEPT + 2}")
+        self.assertEqual([letter["id"] for letter in self.kept()], [f"n{n}" for n in range(3, self.pet.LETTERS_KEPT + 3)])
+        for n in range(20):  # 20 letters of 100,000 characters of 3 bytes are more than LETTERS_LIMIT (4 MiB)
+            self.peer.send("letter", jsonsig({"id": f"big{n}", "title": "大", "body": "长" * self.pet.BODY_LIMIT}))
+        await self.until(lambda: last() == "big19", seconds=20)
+        face = await self.face()
+        await self.until(lambda: self.letters(face))
+        self.assertEqual([letter["id"] for letter in self.letters(face)], [f"big{n}" for n in range(7, 20)])
+        self.assertLessEqual(len(json.dumps(face.seen("letters")[-1], ensure_ascii=False).encode()), self.pet.LETTERS_LIMIT)
+
+    async def test_letters_survive_a_restart_and_reach_a_face_that_connects_later(self):
+        self.peer.send("letter", jsonsig({"id": "before", "title": "没有人在", "body": "那时没有 face 连着。"}))
+        await self.until(lambda: self.kept())
+        await self.stop_module()
+        self.got.clear()
+        await self.start_module()
+        face = await self.face()
+        await self.until(lambda: self.letters(face))
+        (letter,) = self.letters(face)
+        self.assertEqual((letter["id"], letter["title"], letter["body"], letter["read"]), ("before", "没有人在", "那时没有 face 连着。", None))
+        self.assertEqual(len(face.seen("letters")), 1)
+
+    async def test_the_mindform_hears_once_that_a_letter_was_read(self):
+        one, two = await self.face(), await self.face()
+        self.peer.send("letter", jsonsig({"id": "l1", "title": "一封信", "body": "正文"}))
+        await self.until(lambda: self.letters(one) and self.letters(two))
+        one.send("read", jsonsig({"id": "nobody"}))  # not a letter that is kept
+        one.send("read", jsonsig({"id": "l1"}))
+        one.send("read", jsonsig({"id": "l1"}))
+        await self.until(lambda: self.of("read") and self.letters(two)[0]["read"])
+        two.send("read", jsonsig({"id": "l1"}))  # another face opens it too
+        await asyncio.sleep(0.4)
+        (read,) = self.of("read")
+        self.assertEqual(sorted(read), ["id", "time", "title"])
+        self.assertEqual((read["id"], read["title"]), ("l1", "一封信"))
+        self.assertEqual(read["time"], self.letters(one)[0]["read"])
+        self.assertEqual(self.letters(two)[0]["read"], read["time"])  # every face sees it read
+        self.assertEqual(self.kept()[0]["told"], True)
+        self.assertEqual(self.of("error"), [])
+
+    async def test_a_letter_read_while_the_mindform_is_away_is_told_when_it_returns(self):
+        face = await self.face()
+        self.peer.send("letter", jsonsig({"id": "away", "title": "出门前", "body": "回来再看。"}))
+        await self.until(lambda: self.letters(face))
+        await self.peer.close()
+        face.send("read", jsonsig({"id": "away"}))
+        await self.until(lambda: self.letters(face)[0]["read"])
+        self.assertEqual(self.kept()[0]["told"], False)
+        await self.stop_module()  # and the module restarts meanwhile
+        self.got.clear()
+        await self.start_module()
+        await self.until(lambda: self.of("read"))
+        self.assertEqual([(read["id"], read["title"]) for read in self.of("read")], [("away", "出门前")])
+        await self.until(lambda: self.kept()[0]["told"])
+        await asyncio.sleep(0.4)
+        self.assertEqual(len(self.of("read")), 1)
+
+    async def test_malformed_letters_are_not_kept(self):
+        face = await self.face()
+        await self.until(lambda: self.letters(face) == [])
+        bad = [
+            "just text", ["title", "body"], None, {"body": "no title"}, {"title": "no body"}, {"title": " ", "body": "x"},
+            {"title": "t", "body": " \n "}, {"title": 5, "body": "x"}, {"title": "t", "body": ["x"]}, {"title": "t" * 201, "body": "x"},
+            {"title": "t", "body": "x" * 100_001}, {"id": "", "title": "t", "body": "x"}, {"id": "a b", "title": "t", "body": "x"},
+            {"id": 7, "title": "t", "body": "x"}, {"id": "i" * 65, "title": "t", "body": "x"},
+        ]  # fmt: skip
+        for data in bad:
+            self.peer.send("letter", jsonsig(data))
+        self.peer.send("letter", text("a letter as text"))
+        self.peer.send("letter", jsonsig({"id": "good", "title": "最后一封", "body": "好的"}))
+        await self.until(lambda: self.letters(face))
+        await self.until(lambda: len(self.of("error")) == len(bad) + 1)
+        self.assertEqual([letter["id"] for letter in self.letters(face)], ["good"])
+        self.assertEqual([letter["id"] for letter in self.kept()], ["good"])
+        errors = self.of("error")
+        self.assertTrue(all(error["error"].startswith("the letter is not kept: ") for error in errors))
+        self.assertEqual(errors[3]["request"], {})
+        self.assertEqual(errors[12]["request"], {"id": "a b", "title": "t"})
+        self.assertEqual(errors[-1]["request"], {"type": "text/plain"})
+        self.assertIn("100001 characters", errors[10]["error"])
+        for data in ({"letter": "good"}, {"id": 5}, "good", None):  # a malformed `read` from a face
+            face.send("read", jsonsig(data))
+        face.send("read", text("good"))
+        await asyncio.sleep(0.4)
+        self.assertEqual((self.of("read"), self.letters(face)[0]["read"]), ([], None))
+        self.assertIsNone(self.proc.poll())
 
 
 class PetWithoutKey(PetCase):

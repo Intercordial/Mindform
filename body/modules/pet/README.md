@@ -1,7 +1,8 @@
 # pet
 
 The desktop pet module. It shows the Mindform on the owner's desktop: what state it is in, what it says and which
-expression it makes; and it brings back what the owner types to the pet and how the owner pets it.
+expression it makes, and the letters it leaves there; and it brings back what the owner types to the pet, how the
+owner pets it and which letters the owner has read.
 
 It has two sides. Toward the Mindform it is a module like the others. Toward the desktop it accepts *faces*: programs
 that draw the pet (the macOS app in `apps/pet/` of the Mindform repository). A face is a Patchbay node too. The look of
@@ -21,10 +22,12 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `state` | input | `application/json` | The Mindform's state (its output of the same name). |
 | `say` | input | `text/plain` | What the Mindform says (its output of the same name). Shown in a speech bubble; text longer than `say_limit` is cut. |
 | `express` | input | `text/plain` | The name of an expression of the skin: the pet shows it for a few seconds. `none` ends the one showing. The port's `x-doc` lists the names the skin has. |
+| `letter` | input | `application/json` | A letter to the owner, for what is longer than a bubble: `{"id", "title", "body"}`. `title` is a line of text (at most 200 characters), `body` plain text (at most 100,000 characters) in which a face may show Markdown's headings, lists, quotes, `**bold**` and `` `code` `` as such. `id` (1 to 64 of `A-Z a-z 0-9 . _ : -`) may be left out, and the module gives one; a letter with the `id` of a letter kept replaces it, unread again. See [Letters](#letters). |
 | `text` | output | `text/plain` | What the owner typed to the pet. |
 | `touch` | output | `application/json` | The owner touched the pet: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. |
+| `read` | output | `application/json` | The owner opened a letter for the first time: `{"id", "title", "time"}`, `time` when it was opened. Once for each letter, whichever face it was opened on; a letter opened while the Mindform's node was not connected is told when it connects. |
 | `faces` | output, `retain` | `application/json` | The faces connected now: `{"count": 1, "faces": ["pet-face"]}`, the node ID of each. Sent when a face has come or gone and the faces have then stayed the same for `settle_seconds`: a face that reconnects at once has not gone. Nothing is sent before the first face connects. A face that is connected shows the pet; it does not say that the owner is looking. |
-| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read). |
+| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a letter that is not one, with its `id` and `title` as the request). |
 
 ### Speaking through the pet
 
@@ -39,6 +42,17 @@ speech, not a work log:
 The Mindform's kernel decides what it sends to `say`; the kernel of this body sends only the last words of each turn.
 The module only enforces the length.
 
+### Letters
+
+What is longer than a sentence or two, and is for the owner to read at leisure, can be a letter. The face shows that a
+letter has come without interrupting (an envelope by the pet); the owner opens it when they like, and it stays there
+to be read again. The Mindform hears on `read` when a letter was first opened; that is all it hears: not whether it
+was read to the end.
+
+The module keeps the letters in `letters.json` in its data directory: they survive a restart, and a face that
+connects later receives them all. It keeps the newest 100, and no more than 4 MiB of them as a signal; the oldest go
+first. Letters are not deleted otherwise.
+
 ## Toward a face
 
 The node `pet` again, listening on `face_listen`. A face connects to `ws://<host>:<port>/?key=<PET_KEY>` with the
@@ -51,8 +65,10 @@ it. Without the secret `PET_KEY` the module does not listen for faces at all. An
 | `say` | output | `text/plain` | What the Mindform says. |
 | `express` | output | `text/plain` | The expression to show, or `none`. Only names the skin has are passed on. |
 | `skin` | output, `retain` | `application/json` | The skin, whole (see below). Sent again whenever the files change. |
+| `letters` | output, `retain` | `application/json` | The letters kept, whole, the oldest first: `{"letters": [{"id", "title", "body", "time", "read"}, …]}`. `time` is when the letter came, `read` when it was first opened, or `null`. Sent again whenever a letter comes, is replaced or is read; with no letters, `{"letters": []}`. |
 | `text` | input | `text/plain` | What the owner typed. Passed on to the Mindform. |
 | `touch` | input | `application/json` | A gesture, as above. Passed on to the Mindform. |
+| `read` | input | `application/json` | `{"id"}`: the owner opened a letter. The first time counts (for every face); the module tells the Mindform on `read`. An `id` the module does not keep is ignored. |
 
 A face subscribes each of its inputs to the output of the same name, as modules and the console do. The app's node ID
 is `pet-face`. A face shows the
