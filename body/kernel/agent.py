@@ -99,6 +99,7 @@ class ClaudeCode:
             except ValueError:
                 continue
             kind = event.get("type")
+            self.on_event("alive", None)  # any output, a helper's included, shows the agent is still working
             if kind == "user" and event.get("isReplay"):
                 self.on_event("read", event.get("uuid"))
             elif kind == "assistant" and not event.get("parent_tool_use_id"):
