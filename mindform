@@ -17,6 +17,7 @@ Mindform, and it does not expose the agent underneath.
     mindform say TEXT                                        say one thing and print the answer
     mindform dream                                           send it to sleep
     mindform logs [-f] [--turns [N]]                         the kernel's log, or the last turns
+    mindform upgrade [--dry-run] [--base COMMIT] [--restart] merge this repository's code into the body, keeping its changes
     mindform repair                                          put the factory code back into the body
     mindform doctor                                          check that everything needed is in place
 
@@ -37,9 +38,9 @@ import time
 import tomllib
 from pathlib import Path
 
-VERSION = "0.1.0"
-IMAGE = f"mindform:{VERSION}"
 REPO = Path(__file__).resolve().parent
+VERSION = (REPO / "VERSION").read_text().strip()
+IMAGE = f"mindform:{VERSION}"
 TEMPLATE = REPO / "body"
 CODE = ("kernel", "lib", "modules", "bin")
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -358,6 +359,7 @@ def cmd_init(args):
             heartbeat=args.heartbeat,
         )
     )
+    (home / "creed" / "identity").mkdir(parents=True, exist_ok=True)  # git keeps no empty folder
     (home / "creed" / "identity" / "seed.md").write_text(description.strip() + "\n")
     body = Body(home)
     if args.oauth_token_file:
@@ -368,6 +370,7 @@ def cmd_init(args):
     run(*git, "config", "user.email", f"{name}@mindform.invalid")
     run(*git, "add", "-A")
     run(*git, "commit", "-q", "-m", f"genesis: the body of {name}")
+    record_base(body, TEMPLATE, repo_version())
     print(f"The body of {name} is in {home}.")
     if not args.oauth_token_file:
         print(f"Next: mindform -C {home} auth")
@@ -464,7 +467,7 @@ def cmd_config(args):
 
 
 def cmd_build(args):
-    run("docker", "build", "-t", IMAGE, "-f", str(REPO / "system" / "Dockerfile"), str(REPO))
+    run("docker", "build", "-t", IMAGE, "--build-arg", f"MINDFORM_VERSION={VERSION}", "-f", str(REPO / "system" / "Dockerfile"), str(REPO))
 
 
 def image_exists():
@@ -545,6 +548,8 @@ def cmd_status(args):
     grants = [name for name, given in body.grants().items() if given] if container != "absent" else []
     print(f"  container  {container}" + (f" (the owner granted: {', '.join(grants)})" if grants else ""))
     print(f"  lock       {'held' if body.locked() else 'free'}")
+    base = body.runtime / "base.json"
+    print(f"  code       " + (f"from the repository at {describe(json.loads(base.read_text()))}" if base.exists() else "from an unrecorded version of the repository (see `mindform upgrade`)"))
     state_path = body.runtime / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     if container == "running":
@@ -615,6 +620,7 @@ def cmd_repair(args):
             shutil.move(str(body.home / name), str(kept / name))
         shutil.copytree(TEMPLATE / name, body.home / name, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.rmtree(body.runtime / "good", ignore_errors=True)
+    record_base(body, TEMPLATE, repo_version())
     body.notice(
         f"The owner put the factory code back into {', '.join(CODE)} with the boot tool (`mindform repair`). "
         f"What was there is kept in {kept.relative_to(body.home)}/."
@@ -622,6 +628,388 @@ def cmd_repair(args):
     print(f"The factory code is back in {', '.join(CODE)}. What was there is kept in {kept}.")
     if running:
         cmd_start(args)
+
+
+# ------------------------------------------------------------------------------------------------- versions and upgrades
+
+UNWANTED = shutil.ignore_patterns("__pycache__", "*.pyc")
+WRITES = ("merged", "taken", "added", "removed")
+
+
+def repo_version():
+    """This repository's version: VERSION, the commit when it is a git checkout, and whether body/ has changes
+    that are not committed."""
+    info = {"version": VERSION, "commit": None, "dirty": False}
+    if shutil.which("git"):
+        head = run("git", "-C", str(REPO), "rev-parse", "HEAD", check=False, capture=True)
+        if head.returncode == 0:
+            info["commit"] = head.stdout.strip()
+            status = run("git", "-C", str(REPO), "status", "--porcelain", "--", "body", check=False, capture=True)
+            info["dirty"] = bool(status.stdout.strip())
+    return info
+
+
+def describe(info):
+    commit = (info.get("commit") or "")[:7]
+    return f"{info.get('version', '?')}" + (f" ({commit}{', with changes not committed' if info.get('dirty') else ''})" if commit else "")
+
+
+def record_base(body, source, info):
+    """Remember the repository's body/ that the body's code now derives from; `mindform upgrade` merges from it."""
+    fresh, target = body.runtime / "base.new", body.runtime / "base"
+    shutil.rmtree(fresh, ignore_errors=True)
+    shutil.copytree(source, fresh, ignore=UNWANTED)
+    shutil.rmtree(target, ignore_errors=True)
+    fresh.rename(target)
+    (body.runtime / "base.json").write_text(json.dumps({**info, "time": time.strftime("%FT%T%z")}, indent=2) + "\n")
+
+
+def code_files(root):
+    """{"kernel/main.py": path, ...}: the files of the code under `root`, without what Python leaves behind."""
+    found = {}
+    for tree in CODE:
+        for folder, dirs, names in os.walk(Path(root) / tree):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            for name in names:
+                if not name.endswith(".pyc"):
+                    path = Path(folder) / name
+                    found[path.relative_to(root).as_posix()] = path
+    return found
+
+
+def template_files(root):
+    """The files of the repository's body/ outside the code: the manual's template and the skeleton of the creed."""
+    root = Path(root)
+    return {
+        path.relative_to(root).as_posix(): path
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.relative_to(root).parts[0] not in CODE and "__pycache__" not in path.parts
+    }
+
+
+def read(files, path):
+    return files[path].read_bytes() if path in files else None
+
+
+def is_text(data):
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return b"\0" not in data
+
+
+def git_blob(data):
+    import hashlib
+
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def base_at(commit, scratch):
+    """The repository's body/ at a commit, extracted into `scratch`: (folder, info)."""
+    import io
+    import tarfile
+
+    full = run("git", "-C", str(REPO), "rev-parse", "--verify", f"{commit}^{{commit}}", check=False, capture=True)
+    if full.returncode != 0:
+        die(f"{commit} is not a commit of {REPO}")
+    sha = full.stdout.strip()
+    archive = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", sha, "body"], capture_output=True, check=True)
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+        tar.extractall(scratch, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    version = run("git", "-C", str(REPO), "show", f"{sha}:VERSION", check=False, capture=True)
+    return Path(scratch) / "body", {"version": version.stdout.strip() if version.returncode == 0 else "0.1.0", "commit": sha, "dirty": False}
+
+
+def guess_base(body):
+    """The commit of this repository whose code is closest to the body's: (commit, files alike, files in all), or None."""
+    trees = [f"body/{tree}" for tree in CODE]
+    log = run("git", "-C", str(REPO), "log", "--format=%H", "-n", "300", "HEAD", "--", *trees, check=False, capture=True)
+    head = run("git", "-C", str(REPO), "rev-parse", "HEAD", check=False, capture=True)
+    if log.returncode != 0 or head.returncode != 0:
+        return None
+    ours = {path: git_blob(file.read_bytes()) for path, file in code_files(body.home).items()}
+    best = None
+    for commit in dict.fromkeys([head.stdout.strip(), *log.stdout.split()]):
+        listing = run("git", "-C", str(REPO), "ls-tree", "-r", commit, "--", *trees, check=False, capture=True).stdout
+        theirs = {}
+        for line in listing.splitlines():
+            meta, _, path = line.partition("\t")
+            theirs[path.removeprefix("body/")] = meta.split()[2]
+        alike = sum(ours.get(path) == blob for path, blob in theirs.items())
+        everything = len(set(ours) | set(theirs)) or 1
+        if best is None or alike / everything > best[1] / best[2]:
+            best = (commit, alike, everything)
+    return best
+
+
+def merge3(base, ours, theirs, labels):
+    """git merge-file on three versions of a text: (the merge, the number of conflicts)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="mindform-merge-") as scratch:
+        paths = []
+        for name, data in (("ours", ours), ("base", base or b""), ("theirs", theirs)):
+            paths.append(Path(scratch) / name)
+            paths[-1].write_bytes(data)
+        argv = ["git", "merge-file", "-p", "--diff3"] + [arg for label in labels for arg in ("-L", label)] + [str(p) for p in paths]
+        result = subprocess.run(argv, capture_output=True)
+    if not 0 <= result.returncode < 128:
+        die(f"git merge-file failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout, result.returncode
+
+
+def enabled_module_folders(config):
+    """The folders of the body whose code an enabled module runs."""
+    folders = set()
+    for name, cfg in config.get("modules", {}).items():
+        if isinstance(cfg, dict) and cfg.get("enabled"):
+            scripts = [str(arg) for arg in cfg.get("command") or [] if str(arg).endswith(".py")]
+            folders.add(Path(scripts[0]).parent.as_posix() if scripts else f"modules/{name}")
+    return folders
+
+
+def upgrade_plan(base, ours, theirs, enabled, labels):
+    """What happens to each file of the code, as a list of {"path", "action", "data", "mode", "why"}. `base`,
+    `ours` and `theirs` are {path: file}. The repository's change is taken where only it changed a file; a file
+    both changed is merged; where that leaves conflicts the body keeps its own and `data` is what goes beside it."""
+    plan = []
+    for path in sorted(set(base) | set(ours) | set(theirs)):
+        b, o, t = read(base, path), read(ours, path), read(theirs, path)
+        entry = {"path": path, "action": None, "data": None, "mode": None, "why": ""}
+        if o == t:
+            continue
+        if b == t:
+            entry["action"] = "kept"  # only the body changed it
+        elif b == o:
+            if t is None and any(path.startswith(folder + "/") for folder in enabled):
+                entry.update(action="kept", why="the repository removed it; your settings enable its module")
+            elif t is None:
+                entry["action"] = "removed"
+            else:
+                entry.update(action="added" if o is None else "taken", data=t, mode=theirs[path].stat().st_mode)
+        elif o is None:
+            entry.update(action="conflict", data=t, why="you removed it, the repository changed it; its version is beside")
+        elif t is None:
+            entry.update(action="conflict", why="the repository removed it, you changed it; yours stays")
+        elif all(is_text(data) for data in (b or b"", o, t)):
+            merged, conflicts = merge3(b, o, t, labels)
+            if conflicts:
+                entry.update(action="conflict", data=merged, why=f"both changed the same lines ({conflicts} conflict{'s' if conflicts > 1 else ''}); the merge with markers is beside")
+            else:
+                entry.update(action="merged", data=merged, mode=ours[path].stat().st_mode)
+        else:
+            entry.update(action="conflict", data=t, why="both changed this binary file; the repository's version is beside")
+        plan.append(entry)
+    return plan
+
+
+def missing_settings(config):
+    """Sections and keys of the settings `init` writes now that this body's mindform.toml does not have."""
+    fresh = tomllib.loads(SETTINGS.format(name='"x"', owner='"x"', timezone='"UTC"', addresses="[]", model='""', effort='""', heartbeat=30))
+    missing = []
+    for section, keys in fresh.items():
+        tables = keys.items() if section == "modules" else [(None, keys)]
+        for module, table in tables:
+            name = f"modules.{module}" if module else section
+            have = config.get("modules", {}).get(module) if module else config.get(section)
+            if not isinstance(have, dict):
+                missing.append(f"[{name}]")
+            else:
+                missing += [f"{name}.{key}" for key in table if key not in have]
+    return missing
+
+
+def template_changes(base, theirs, name):
+    """The repository's changes to the files of body/ outside the code: (paths, a unified diff)."""
+    import difflib
+
+    paths, diff = [], []
+    for path in sorted(set(base) | set(theirs)):
+        b, t = read(base, path), read(theirs, path)
+        if b == t:
+            continue
+        paths.append(path)
+        lines = [(data or b"").decode("utf-8", "replace").replace("{{name}}", name).splitlines(keepends=True) for data in (b, t)]
+        diff += difflib.unified_diff(*lines, f"base/{path}", f"repository/{path}")
+    return paths, "".join(diff)
+
+
+def check_code(body, folder):
+    """The launcher's check (`kernel/main.py --check`) on the code and settings in `folder`, a folder inside the
+    body, run where the kernel runs: in the container when it is up, else in a new one from the image, else here."""
+    inside = f"/mind/{folder.relative_to(body.home).as_posix()}"
+    if body.container_state() == "running":
+        result = body.exec("python3", f"{inside}/kernel/main.py", "--home", inside, "--check", check=False, capture=True)
+    elif shutil.which("docker") and image_exists():
+        argv = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{body.home}:/mind", "--entrypoint", "python3"]
+        result = run(*argv, IMAGE, f"{inside}/kernel/main.py", "--home", inside, "--check", check=False, capture=True)
+    else:
+        result = run(sys.executable, str(folder / "kernel" / "main.py"), "--home", str(folder), "--check", check=False, capture=True)
+    return result.returncode == 0, (result.stderr or result.stdout).strip()[-1500:]
+
+
+def cmd_upgrade(args):
+    """Merge the repository's body/ code into the body, keeping the body's own changes (see docs/Design.md)."""
+    import tempfile
+
+    body = find_body(args)
+    if os.geteuid() == 0 and body.home.stat().st_uid != 0:
+        uid = body.home.stat().st_uid
+        die(f"run it as the owner of the body (uid {uid}), so that the mind can still change its code: `sudo -u '#{uid}' {REPO / 'mindform'} …`")
+    scratch = Path(tempfile.mkdtemp(prefix="mindform-upgrade-"))
+    try:
+        upgrade(body, args, scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def upgrade(body, args, scratch):
+    if args.base:
+        base_root, old = base_at(args.base, scratch)
+    elif (body.runtime / "base.json").exists() and (body.runtime / "base").is_dir():
+        base_root, old = body.runtime / "base", json.loads((body.runtime / "base.json").read_text())
+    else:
+        guess = guess_base(body)
+        hint = f"\nThe closest commit of {REPO} is {guess[0][:7]} ({guess[1]} of {guess[2]} files alike): `mindform upgrade --base {guess[0][:7]}`." if guess else ""
+        die(f"this body does not record which version of the repository its code came from (it is older than `upgrade`); "
+            f"name it with --base COMMIT.{hint}")  # fmt: skip
+    new = repo_version()
+    base, ours, theirs = code_files(base_root), code_files(body.home), code_files(TEMPLATE)
+    seen = {path: file.read_bytes() for path, file in ours.items()}
+    labels = ["yours", f"base {describe(old)}", f"repository {describe(new)}"]
+    plan = upgrade_plan(base, ours, theirs, enabled_module_folders(body.config), labels)
+    manual, manual_diff = template_changes(template_files(base_root), template_files(TEMPLATE), body.name)
+    settings = missing_settings(body.config)
+    changed = sorted({entry["path"].split("/")[0] for entry in plan if entry["action"] in WRITES})
+    told = [entry for entry in plan if entry["action"] != "kept" or entry["why"]]  # what the mind hears of
+    where = body.runtime / "upgrade" / time.strftime("%Y%m%d-%H%M%S")
+    while where.exists():
+        where = where.with_name(where.name + "+")
+    shown = where.relative_to(body.home).as_posix()
+
+    lines = [f"Upgrade of {body.name}: {describe(old)} → {describe(new)}"]
+    for entry in plan:
+        action = "CONFLICT" if entry["action"] == "conflict" else entry["action"]
+        beside = f" → {shown}/{entry['path']}" if entry["action"] == "conflict" and entry["data"] is not None else ""
+        lines.append(f"  {action:<9} {entry['path']}{beside}" + (f"  ({entry['why']})" if entry["why"] else ""))
+    lines.append(f"  {len(set(ours) | set(theirs)) - len(plan)} files are the same in the body and the repository.")
+    if manual:
+        lines.append(f"  The repository's template changed outside the code (the body's own files are not touched): {', '.join(manual)}")
+    if settings:
+        lines.append(f"  Settings the repository's template has and mindform.toml does not (not added): {', '.join(settings)}")
+    print("\n".join(lines))
+    if args.dry_run:
+        return print("Nothing was changed (--dry-run).")
+    if not told and not manual:
+        record_base(body, TEMPLATE, new)
+        return print("Nothing to take in; the version the body's code derives from is recorded.")
+
+    where.mkdir(parents=True)
+    stage = where / "stage"
+    for entry in plan:
+        if entry["action"] == "conflict" and entry["data"] is not None:
+            (where / entry["path"]).parent.mkdir(parents=True, exist_ok=True)
+            (where / entry["path"]).write_bytes(entry["data"])
+    if manual:
+        (where / "template.diff").write_text(manual_diff)
+        for path in manual:
+            if (TEMPLATE / path).exists():
+                (where / "template" / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(TEMPLATE / path, where / "template" / path)
+    if changed:
+        stage.mkdir()
+        for tree in CODE:
+            if (body.home / tree).exists():
+                shutil.copytree(body.home / tree, stage / tree, symlinks=True, ignore=UNWANTED)
+        shutil.copy2(body.home / "mindform.toml", stage / "mindform.toml")
+        for entry in plan:
+            target = stage / entry["path"]
+            if entry["action"] == "removed":
+                target.unlink()
+                folder = target.parent
+                while folder != stage and not any(folder.iterdir()):
+                    folder.rmdir()
+                    folder = folder.parent
+            elif entry["action"] in WRITES:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(entry["data"])
+                os.chmod(target, entry["mode"] & 0o777)
+        ok, error = check_code(body, stage)
+        if not ok:
+            (where / "report.md").write_text("\n".join(lines) + f"\n\nThe merged code does not pass the launcher's check; nothing was changed.\n\n{error}\n")
+            die(f"the merged code does not pass the launcher's check, so nothing was changed:\n{error}\nThe merged code is in {stage}/.")
+        now = code_files(body.home)
+        if now.keys() != seen.keys() or any(file.read_bytes() != seen[path] for path, file in now.items()):
+            shutil.rmtree(where)
+            die("the body's code changed while it was being merged; nothing was changed. Run `mindform upgrade` again.")
+        (where / "before").mkdir()
+        for tree in changed:
+            if (body.home / tree).exists():
+                (body.home / tree).rename(where / "before" / tree)
+            (stage / tree).rename(body.home / tree)
+        shutil.rmtree(stage)
+    record_base(body, TEMPLATE, new)
+    hot = [f"{tree}/" for tree in ("kernel", "lib") if tree in changed]
+    running = body.locked()
+    notice = upgrade_notice(told, manual, settings, hot, running, running and args.restart, old, new, shown, bool(changed))
+    (where / "report.md").write_text("\n".join(lines) + "\n\nWhat the mind is told:\n\n" + notice + "\n")
+    reply = ask_kernel(body, {"cmd": "reload", "notice": notice}) if running else None
+    if reply is None or "error" in reply:
+        body.notice(notice)
+        print("The mind is told when its kernel starts." if reply is None else f"The running kernel could not reload ({reply['error'].strip()}); the mind is told when its kernel starts.")
+    else:
+        done = [f"{key} {', '.join(reply[key])}" for key in ("started", "stopped", "restarted") if reply.get(key)]
+        print("The running kernel reloaded" + (f": {'; '.join(done)}." if done else ".") + " The mind is told now.")
+        if hot and args.restart:
+            ask_kernel(body, {"cmd": "restart", "reason": "the owner upgraded the code"})
+            print("The kernel restarts when the current turn ends.")
+        elif hot:
+            print(f"{' and '.join(hot)} take effect when the kernel restarts (`mindform upgrade --restart` next time, `mindform restart`, or the mind's `pb restart`).")
+    print(f"The report is in {where}/" + (", with the code as it was before in before/." if changed else "."))
+
+
+def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, shown, changed):
+    """What the mind is told of an upgrade."""
+    told = [f"The owner upgraded your code from the Mindform repository with the boot tool (`mindform upgrade`): {describe(old)} → {describe(new)}."]
+    groups = {
+        "merged": "Merged with your own changes",
+        "taken": "Taken from the repository (you had not changed them)",
+        "added": "New from the repository",
+        "removed": "Removed, as in the repository (you had not changed them)",
+        "kept": "Kept, though the repository removed them, because your settings enable their module",
+    }
+    for action, title in groups.items():
+        paths = [entry["path"] for entry in plan if entry["action"] == action]
+        if paths:
+            told.append(f"{title}: {', '.join(paths)}.")
+    conflicts = [entry for entry in plan if entry["action"] == "conflict"]
+    if conflicts:
+        told.append(
+            f"Conflicts. Your own version stays in place in each of these; beside it in {shown}/ is the merge with "
+            "conflict markers (yours, the base, the repository's) or the repository's version. Take in what you want by "
+            "editing your own file. What you leave stands: later upgrades do not ask about these changes again."
+        )
+        told += [f"- {entry['path']}: {entry['why']}" for entry in conflicts]
+    if manual:
+        told.append(
+            f"The repository's template of a body changed outside the code ({', '.join(manual)}). Your CLAUDE.md and "
+            f"creed/ are your own and were not touched: the changes are in {shown}/template.diff, the new versions in "
+            f"{shown}/template/. Take into your manual what is true for you."
+        )
+    if settings:
+        told.append(
+            f"Your mindform.toml was not touched. Settings the repository's template has and yours does not: {', '.join(settings)}. "
+            "The kernel's defaults apply where it has them; a new module stays off until its section is there."
+        )
+    if hot and running:
+        told.append(f"{' and '.join(hot)} changed: " + ("your kernel restarts after this turn to load them." if restarting else "they take effect when your kernel restarts (`pb restart`, when it suits you)."))
+    if changed:
+        told.append(
+            ("The modules whose code changed were restarted (`pb reload`). " if running else "Your kernel and modules start with the new code. ")
+            + f"The code as it was before is in {shown}/before/. The change is in your working tree, not committed: your next dream commits it."
+        )
+    return "\n".join(told)
 
 
 def cmd_doctor(args):
@@ -647,10 +1035,15 @@ def cmd_doctor(args):
     sys.exit(0 if all(ok for _, ok in checks) else 1)
 
 
+class ShowVersion(argparse.Action):
+    def __call__(self, parser, *_):
+        parser.exit(message=f"mindform {describe(repo_version())}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="mindform", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("-C", metavar="DIR", help="the body to act on")
-    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("--version", action=ShowVersion, nargs=0, help="the version of this tool and its repository")
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     init = sub.add_parser("init")
@@ -687,6 +1080,10 @@ def main():
     logs = sub.add_parser("logs")
     logs.add_argument("-f", "--follow", action="store_true")
     logs.add_argument("--turns", type=int, nargs="?", const=5, help="show the last N turns")
+    upgrade = sub.add_parser("upgrade")
+    upgrade.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
+    upgrade.add_argument("--base", metavar="COMMIT", help="the commit of this repository the body's code came from (for a body that does not record it)")
+    upgrade.add_argument("--restart", action="store_true", help="restart a running kernel when kernel/ or lib/ changed")
     sub.add_parser("repair")
 
     args = parser.parse_args()

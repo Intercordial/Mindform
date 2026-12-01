@@ -1,0 +1,37 @@
+# 改动
+
+版本号在 `VERSION`；`./mindform --version` 同时给出提交。镜像 `mindform:<版本>` 里的 Claude Code 版本写在每一版下面。
+
+## 未发布
+
+- `mindform upgrade [--dry-run] [--base 提交] [--restart]`：把仓库里新的内核、`lib/`、`bin/`、模块三方合并进已有本体，
+  保留本体自己的改动；冲突不写进正在运行的代码，放在 `.mindform/upgrade/`；合并结果先过启动器的检查；
+  模块热重载，内核在 Mindform 同意或 `--restart` 时重启；手册模板和设置的变化只报告。本体记着它的代码来自哪个版本
+  （`.mindform/base/`），`init`、`repair` 写入。
+- 打包：`VERSION`，`mindform --version`；镜像钉住 Node 基础镜像（22.23.5-bookworm-slim，按 digest）、Python 3.11 与
+  websockets 10.4、Claude Code；顶层 `README.md` 的安装说明；这份改动记录。
+- 修复：在刚 clone 的仓库里 `mindform init` 失败（git 不保留空的 `creed/identity/`）。
+
+Claude Code 2.1.331。
+
+## 0.1.0 — 2026-12-01
+
+从 2026-11-24 的 MVP（`342695f`）开始。更早的提交属于之前的设计（M0–M12），那些代码在 MVP 时移除了。
+
+- **本体与内核**（2026-11-24）：一个文件夹、一个 git 仓库就是一个 Mindform；内核把 Claude Code 当作常驻进程，
+  信号尽早送达（空闲时立即，工具调用之后，回答结束之后），带 `flush` 的状态等到空闲；出生、做梦、session 与身份层快照；
+  提示词是只填环境事实的模板，内核不往提示词里放记忆；启动器的单例锁、检查与回滚（`good/`、出厂副本）。
+- **模块**是 Patchbay 节点：`time`（心跳和闹钟，之后加了 `pace`：Mindform 自己定心跳的疏密和安静时段）、
+  `resource`（订阅限额与自身消耗的账，告警）、`mail`（开放收信，之后加了抄送、对已投递邮件的操作、多个和只读的邮箱）、
+  `zulip`（之后加了 `key_env`、`mark_read`、`presence`）、`pet`（桌宠：状态、气泡、表情、皮肤；`say_limit`；信件）。
+- **boot 工具**：`init`、`auth`、`secret`、`config`、`build`、`start`/`stop`/`restart`、`status`、`chat`、`say`、`dream`、
+  `logs`、`repair`、`doctor`；主人可以授予容器内的 root 和宿主机的 root，容器保留到重建。
+- **只说最后的话**（2026-12-01）：一个回合只有最后一段话被说出来；`context_tokens` 默认 0；情感状态由梦维护。
+- **热插拔**：`pb reload`、`pb restart 模块`、`pb modules`；模块连续崩溃时告诉 Mindform，不自动回滚；
+  `config set`、`secret set` 让运行中的 Mindform 立即重新加载。
+- **桌宠**（`apps/pet/`，macOS，Tauri 2）：Aki 的像素皮肤和画它的源码；对话记录；信封、信的列表和阅读面板。
+- **遥测**：内核和模块的一切往来以 OTLP/HTTP 送到主人的端点（只用标准库，带预写的积压，送出前抹掉密钥）；
+  Claude Code 自己的 OpenTelemetry；transcript 长期保留；`tools/backfill.py` 补录开启之前的历史。
+- **文档**：`MindformSpec.md`、`Design.md`、手册模板，以及 `Roadmap.md`（第 0–4 阶段）。
+
+Claude Code 2.1.331。

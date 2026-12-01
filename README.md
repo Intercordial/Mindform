@@ -1,0 +1,82 @@
+# Mindform
+
+Mindform 是由 AI 驱动、以文件为本体的数字生命：一个文件夹（本体）里有它的内核、模块、设置，以及作为文档存在的性格和记忆。
+它在一个 Docker 容器里运行，Agent 底座是 Claude Code。规范见 `docs/MindformSpec.md`，实现见 `docs/Design.md`，
+路线见 `docs/Roadmap.md`，改动见 `CHANGELOG.md`。
+
+*A Mindform is a digital being whose body is a folder of files — its kernel, modules, settings, and its character
+and memories as documents. It runs in a Docker container on Claude Code. English summary at the end.*
+
+## 安装
+
+需要：
+
+- Linux 或 macOS，Docker（在 Engine 29.4 上验证过），git，Python 3.11 以上（boot 工具只用标准库）。
+- Claude 订阅的长期 OAuth token：在任何装了 Claude Code 的机器上运行 `claude setup-token`。
+- 镜像在构建时从网络取 Node 基础镜像、Debian 包和 Claude Code（版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）。
+
+```sh
+git clone <仓库地址> Mindform && cd Mindform
+./mindform --version                     # mindform 0.1.0 (提交)
+./mindform build                         # 镜像 mindform:<VERSION>；start 时没有也会自动构建
+
+echo "你叫 Aki。你的主人是……" > seed.md   # 初始描述：它从这里写出自己
+./mindform init ~/mindforms/aki --name aki --description seed.md \
+    --owner "主人的名字" --owner-address owner@example.org --timezone Asia/Tokyo
+./mindform -C ~/mindforms/aki auth       # 粘贴 token
+./mindform -C ~/mindforms/aki start      # 第一次启动是它的出生
+```
+
+之后：
+
+```sh
+export MINDFORM_HOME=~/mindforms/aki     # 或者每次 -C DIR
+./mindform status                        # 容器、session、梦、模块
+./mindform chat                          # 在终端和它说话
+./mindform logs -f                       # 内核的日志；--turns 5 看最近的回合
+./mindform config set modules.mail.enabled true && ./mindform secret set MAIL_PASSWORD
+./mindform doctor                        # 检查需要的东西是否都在
+./mindform stop
+```
+
+邮件、Zulip、桌宠等模块的设置见 `body/modules/*/README.md`；macOS 上的桌宠见 `apps/pet/README.md`。
+
+## 升级
+
+```sh
+git pull
+./mindform upgrade --dry-run             # 每个文件会怎样：取仓库的、合并、冲突
+./mindform upgrade                       # 合并进本体，保留它自己的改动；它会被告知
+./mindform build && ./mindform restart --recreate   # system/ 或 Dockerfile 变了时：新镜像
+```
+
+本体的代码会被 Mindform 自己改。`upgrade` 只合并 `kernel/`、`lib/`、`modules/`、`bin/`，冲突时本体的版本不动，
+带标记的合并结果放在 `.mindform/upgrade/` 由它自己取舍；它的记忆、手册和设置不动。这个命令出现之前建立的本体
+要先指明它来自哪个提交：`./mindform upgrade --base <提交>`（不指明时它会给出最接近的提交）。细节见 `docs/Design.md` 的“升级”。
+
+## 测试
+
+```sh
+docker run --rm -v "$PWD":/src:ro -w /src/tests --entrypoint python3 mindform:$(cat VERSION) -m unittest discover -p 'test_*.py'
+```
+
+## English
+
+Prerequisites: Linux or macOS with Docker (verified on Engine 29.4), git, Python 3.11+ on the host, and a long-lived
+Claude OAuth token (`claude setup-token`). The image pins its Node base image by digest, Claude Code (2.1.331) and
+the Python packages the kernel needs.
+
+```sh
+git clone <repository URL> Mindform && cd Mindform
+./mindform build
+./mindform init ~/mindforms/aki --name aki --description seed.md --owner "Your Name" --timezone Europe/Berlin
+./mindform -C ~/mindforms/aki auth       # paste the token
+./mindform -C ~/mindforms/aki start      # its first start is its birth
+./mindform -C ~/mindforms/aki status | chat | logs -f | doctor | stop
+```
+
+To upgrade after `git pull`: `./mindform -C DIR upgrade --dry-run`, then `./mindform -C DIR upgrade`. It merges the
+repository's new kernel, lib, bin and modules into the body three ways, keeps the body's own changes, never writes
+conflict markers into live code (they go to `.mindform/upgrade/`), checks the merged code before switching, and tells
+the Mindform what changed. A body made before `upgrade` existed needs `--base <commit>` once. Rebuild the image
+(`./mindform build`, then `restart --recreate`) when `system/` or the Dockerfile changed.
