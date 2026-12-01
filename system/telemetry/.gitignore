@@ -1,0 +1,3 @@
+# the deployment's own: secrets and state
+/.env
+/data/

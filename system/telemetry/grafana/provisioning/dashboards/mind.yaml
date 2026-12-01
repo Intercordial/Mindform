@@ -1,0 +1,12 @@
+# The dashboards of the first mind, in org 1. They use the datasources of datasources/mind.yaml by uid.
+apiVersion: 1
+
+providers:
+  - name: mindform
+    orgId: 1
+    folder: Mindform
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana-dashboards
