@@ -39,7 +39,7 @@ def entry(anim):
     return out
 
 
-def manifest_text():
+def manifest_text(animations, name=NAME, cell=chibi.CELL, scale=SCALE, touch=TOUCH, bubble=BUBBLE):
     """skin.json, one animation per line."""
     def js(value):
         return json.dumps(value, ensure_ascii=False)
@@ -47,15 +47,15 @@ def manifest_text():
     lines = [
         '{',
         '  "format": 1,',
-        f'  "name": {js(NAME)},',
-        f'  "cell": {js(list(chibi.CELL))},',
-        f'  "scale": {SCALE},',
-        f'  "touch": {js(TOUCH)},',
-        f'  "bubble": {js(BUBBLE)},',
+        f'  "name": {js(name)},',
+        f'  "cell": {js(list(cell))},',
+        f'  "scale": {scale},',
+        f'  "touch": {js(list(touch))},',
+        f'  "bubble": {js(list(bubble))},',
     ]
     groups = ["states", "expressions", "reactions"]
     for g, group in enumerate(groups):
-        members = [a for a in anims.ALL if a.group == group]
+        members = [a for a in animations if a.group == group]
         width = max(len(js(a.name)) for a in members) + 1
         lines.append(f'  {js(group)}: {{')
         for i, anim in enumerate(members):
@@ -92,23 +92,28 @@ def put(path, data):
     return True
 
 
-def main(argv):
-    out = argv[0] if argv else os.path.join(os.path.dirname(HERE), "skin")
+def write(out, animations, manifest):
+    """Write a skin folder: one PNG strip per animation and skin.json. Returns how many files changed."""
     os.makedirs(out, exist_ok=True)
     names = set()
     changed = 0
-    for anim in anims.ALL:
+    for anim in animations:
         if anim.file in names:
             raise ValueError(f"two animations share the file {anim.file}")
         names.add(anim.file)
         check(anim)
         changed += put(os.path.join(out, anim.file), png_bytes(strip(anim.frames)))
-    text = manifest_text()
-    json.loads(text)
-    changed += put(os.path.join(out, "skin.json"), text.encode("utf-8"))
+    json.loads(manifest)
+    changed += put(os.path.join(out, "skin.json"), manifest.encode("utf-8"))
     for name in sorted(os.listdir(out)):
         if name.endswith(".png") and name not in names:
             os.remove(os.path.join(out, name))
+    return changed
+
+
+def main(argv):
+    out = argv[0] if argv else os.path.join(os.path.dirname(HERE), "skin")
+    changed = write(out, anims.ALL, manifest_text(anims.ALL))
     print(f"{out}: {len(anims.ALL)} animations, {changed} files written")
 
 

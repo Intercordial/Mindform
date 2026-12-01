@@ -192,3 +192,18 @@ def dither(a, b):
         for x in range(a.w):
             out.px[y][x] = (a if (x + y) % 2 == 0 else b).px[y][x]
     return out
+
+
+# Bits that rise from a laptop.
+BIT_ONE = S("""
+    .b
+    bb
+    .b
+    .b
+""")
+BIT_ZERO = S("""
+    bbb
+    b.b
+    b.b
+    bbb
+""")
