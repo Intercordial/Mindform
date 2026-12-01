@@ -275,14 +275,28 @@ class Mind:
             session, system = self.session()
             await self.agent.start(session["id"], session["turns"] > 0, system, self.on_agent)
         if not self.sent:
-            self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+            if self.turn is None:  # not a turn the agent began by itself
+                self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
             self.last_event = time.time()
             self.set_status({"dream": "dreaming", "birth": "birth"}.get(kind, "awake"))
         self.sent[self.agent.send(text)] = {"paths": list(paths), "text": text, "read": False}
 
     def on_agent(self, event, data):
-        """What the agent's process reports."""
+        """What the agent's process reports. It catches everything: an exception here would end the reading of the
+        agent's output, and the kernel would hear nothing more of it."""
+        try:
+            self.handle(event, data)
+        except Exception:
+            log.exception("the kernel could not handle the agent's %s", event)
+        self.wake.set()
+
+    def handle(self, event, data):
         self.last_event = time.time()
+        if self.turn is None and event in ("text", "context", "result"):
+            # a turn nobody wrote for: the agent went on by itself, e.g. when a helper it left in the background
+            # finished. It is a turn like any other; its last words are said aloud.
+            self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+            self.set_status("awake")
         if event == "read":
             if data in self.sent:
                 self.sent[data]["read"] = True
@@ -304,7 +318,6 @@ class Mind:
             self.settle(data["ok"], data["error"], data)
         elif event == "exit" and self.sent and not data["expected"]:
             self.settle(False, data["error"] or f"the agent exited with status {data['code']}")
-        self.wake.set()
 
     def settle(self, ok, error="", report=None):
         """A turn has ended. If it succeeded, the messages it read are done with. If it failed, everything written

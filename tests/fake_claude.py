@@ -11,6 +11,8 @@ What it does with a message is told by the message, line by line:
     WAIT: <seconds>     a slow tool call
     WRITE: <seconds>    a long answer: nothing is read until the turn ends
     SAY: <text>         says the text
+    HELPER: <seconds> <text>   leaves a helper in the background; when it is done and the agent is idle, the agent
+                        begins a turn by itself, nobody having written, and says the text
     a file `.mindform/fail-once`   the turn fails, once
     a file `.mindform/fake-limits.json`   what it reports of the subscription's limits, whenever that changes
 
@@ -107,9 +109,12 @@ def read(message, injected):
         folder = home / "creed" / "episodic"
         (folder / f"page-{len(list(folder.glob('page-*.md'))) + 1:04d}.md").write_text("# 一页\n\n梦见了测试。\n")
         return say("（梦话）")
-    steps = re.findall(r"^(RUN|WAIT|WRITE|SAY): (.+)$", prompt, re.M)
+    steps = re.findall(r"^(RUN|WAIT|WRITE|SAY|HELPER): (.+)$", prompt, re.M)
     for step, argument in steps:
-        if step == "SAY":
+        if step == "HELPER":
+            seconds, _, words = argument.partition(" ")
+            threading.Timer(float(seconds), arrived.put, [{"helper": words}]).start()
+        elif step == "SAY":
             say(argument)
         elif step == "WRITE":
             time.sleep(float(argument))
@@ -134,6 +139,10 @@ while True:
     if message is None:
         sys.exit(0)
     turn += 1
+    if "helper" in message:  # as Claude Code does with a background task's notification
+        say(message["helper"])
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": "", "total_cost_usd": round(0.01 * turn, 2)})
+        continue
     if (runtime / "fail-once").exists():
         (runtime / "fail-once").unlink()
         take(message, False)

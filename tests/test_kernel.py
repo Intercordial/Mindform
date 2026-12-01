@@ -356,6 +356,18 @@ class Life(unittest.TestCase):
         self.assertEqual(turns[2]["said"], ["插进来的话", "原来的事做完了"])
         self.assertEqual(self.pb("status")["pending"], 0)
 
+    def test_a_turn_the_agent_begins_by_itself(self):
+        self.born()
+        self.say("HELPER: 1 帮手回来了\nSAY: 派了一个帮手")
+        turns = self.home / ".mindform" / "logs" / "turns.jsonl"
+        records = lambda: [json.loads(line) for line in turns.read_text().splitlines()]  # noqa: E731
+        self.until(lambda: len(records()) == 4, what="the turn the helper began")  # birth, boot, the message, the helper
+        last = records()[-1]
+        self.assertEqual((last["ok"], last["prompts"], last["said"]), (True, [], ["帮手回来了"]))
+        out = self.say("SAY: 还听得见")  # the kernel still hears the agent
+        self.assertIn("还听得见", out)
+        self.assertEqual(self.pb("status")["pending"], 0)
+
     def test_a_signal_during_an_answer_is_read_when_the_answer_ends(self):
         self.born()
         first = self.say_without_waiting("WRITE: 2\nSAY: 长回答写完了")
