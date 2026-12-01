@@ -11,6 +11,11 @@ The kernel is part of the body, and the mind may read and change it, as it may c
 and the templates in `prompts/` (the template `system` tells it so in every session). `pb restart` loads a change.
 The launcher, which the mind cannot change, rolls back a kernel that cannot start.
 
+With `[telemetry]` on, the kernel records every exchange with the world and sends it to the owner's OpenTelemetry
+endpoint (`lib/otlp.py`): each signal it receives, each message it writes to the agent, what the agent says and every
+tool it calls with what the tool returns, the words said aloud, each `pb emit` with its data and result, the turns,
+dreams, commits, its status, failures and its own log. The modules send their logs the same way.
+
     main.py --check     verify that the kernel can start (settings, imports, modules), and exit
     exit status 0       stopped;  75  restart me (the launcher does)
 """
@@ -35,6 +40,7 @@ KERNEL = Path(__file__).resolve().parent
 sys.path[:0] = [str(KERNEL), str(KERNEL.parent / "lib")]
 
 import agent as agents  # noqa: E402
+import otlp  # noqa: E402
 import patchbay  # noqa: E402
 import prompt  # noqa: E402
 import store  # noqa: E402
@@ -53,7 +59,13 @@ class Mind:
         self.state = store.State(self.runtime)
         self.inbox = store.Inbox(self.runtime)
         self.zone = ZoneInfo(self.config["owner"]["timezone"])
-        self.agent = agents.SUBSTRATES[self.config["agent"]["substrate"]](self.config["agent"], home, self.secrets)
+        name, telemetry = self.config["mind"]["name"], self.config["telemetry"]
+        self.telemetry = None
+        if telemetry["enabled"]:
+            self.telemetry = otlp.open_exporter(home, name, "kernel", telemetry["endpoint"], telemetry["token_env"])
+        self.tools = {}  # the ID of a tool call -> the tool's name, for its result
+        substrate = agents.SUBSTRATES[self.config["agent"]["substrate"]]
+        self.agent = substrate(self.config["agent"], home, self.secrets, telemetry, name)
         self.node = Node(
             self.config["mind"]["name"],
             inputs=[Port("sense", ["*/*"], doc="everything the mind perceives")],
@@ -79,6 +91,37 @@ class Mind:
         self.processes = {}
         self.tasks = []
 
+    # ----------------------------------------------------------------------------------------- telemetry
+
+    def record(self, event, body="", attrs=None, severity="INFO"):
+        """Send one event to the owner's telemetry, with the session and the number of its turn in progress."""
+        if self.telemetry is None:
+            return
+        session = self.state["session"] or {}
+        context = {"session.id": session.get("id"), "turn.number": session["turns"] + 1 if session else None}
+        self.telemetry.log(f"mindform.{event}", body, {**context, **(attrs or {})}, severity=severity)
+
+    def record_block(self, data):
+        """A piece of the agent's conversation: what it said, a tool it called, what the tool returned."""
+        block, parent = data["block"], data.get("parent")
+        kind = block.get("type")
+        if kind == "text":
+            self.record("text", block.get("text", ""), {"agent.role": data["role"], "agent.parent": parent})
+        elif kind == "tool_use":
+            if len(self.tools) > 1000:
+                self.tools.pop(next(iter(self.tools)))
+            self.tools[block.get("id")] = block.get("name")
+            attrs = {"tool.name": block.get("name"), "tool.use_id": block.get("id"), "agent.parent": parent}
+            self.record("tool_use", block.get("input"), attrs)
+        elif kind == "tool_result":
+            content = block.get("content")
+            if isinstance(content, list):  # text, images and references, each as it is
+                parts = [c.get("text", "") if c.get("type") == "text" else json.dumps(c, ensure_ascii=False) for c in content]
+                content = "\n".join(parts)
+            attrs = {"tool.name": self.tools.get(block.get("tool_use_id")), "tool.use_id": block.get("tool_use_id")}
+            attrs.update({"tool.is_error": bool(block.get("is_error")), "agent.parent": parent})
+            self.record("tool_result", self.agent.persisted(content or ""), attrs, "ERROR" if block.get("is_error") else "INFO")
+
     # ------------------------------------------------------------------------------------------ Patchbay
 
     def on_hello(self, conn):
@@ -90,15 +133,22 @@ class Mind:
         conn.patch_all("sense")
 
     def on_signal(self, conn, input_id, signal, meta):
-        self.inbox.put(conn.peer_id, meta["output"], signal.wire())
+        wire = signal.wire()
+        self.inbox.put(conn.peer_id, meta["output"], wire)
+        self.record_signal(conn.peer_id, meta["output"], wire)
         self.heard += 1
         self.wake.set()
+
+    def record_signal(self, node, output, wire):
+        attrs = {"signal.node": node, "signal.output": output, "signal.type": wire.get("type"), "signal.time": wire.get("time")}
+        self.record("signal", wire.get("data"), {**attrs, "signal.flush": bool(wire.get("flush"))})
 
     def set_status(self, status):
         """Publish what the mind is doing, with how many signals it has heard and how many still wait."""
         self.state.update(status=status)
         state = {"status": status, "since": time.time(), "heard": self.heard, "pending": len(self.inbox.pending())}
         self.node.send("state", patchbay.jsonsig(state))
+        self.record("status", status, {"status": status, "status.heard": self.heard, "status.pending": state["pending"]})
 
     # -------------------------------------------------------------------------------------------- modules
 
@@ -108,6 +158,10 @@ class Mind:
         data = self.runtime / "modules" / name
         data.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, MINDFORM_HOME=str(self.home), PYTHONPATH=str(self.home / "lib"))
+        telemetry = self.config["telemetry"]
+        if telemetry["enabled"]:  # the module reads the token from the secrets itself
+            given = {"endpoint": telemetry["endpoint"], "token_env": telemetry["token_env"], "mind": self.node.id, "component": name}
+            env["MINDFORM_TELEMETRY"] = json.dumps(given)
         for secret in cfg.get("secrets", []):
             env[secret] = self.secrets.get(secret, "")
         argv = [*command, "--port", str(cfg["port"]), "--data", str(data), "--config", json.dumps(cfg)]
@@ -121,6 +175,7 @@ class Mind:
             if self.exit_code is not None:
                 return
             log.warning("module %s exited with status %s", name, status)
+            self.record("module_exit", f"module {name} exited with status {status}", {"module": name, "module.status": status}, "WARN")
             delay = 1 if time.time() - started > 60 else min(delay * 2, 60)
             await asyncio.sleep(delay)
 
@@ -176,7 +231,13 @@ class Mind:
                 ]
             }
         if cmd == "emit":
-            return self.emit(req)
+            reply = self.emit(req)
+            attrs = {"emit.node": req.get("node"), "emit.port": req.get("port"), "emit.type": reply.get("type") or req.get("type")}
+            attrs.update({"emit.ok": bool(reply.get("ok")), "emit.error": reply.get("error")})
+            self.record("emit", req.get("data", ""), attrs, "INFO" if reply.get("ok") else "WARN")
+            return reply
+        if cmd in ("dream", "restart"):
+            self.record("command", req.get("reason") or "", {"command": cmd})
         if cmd == "dream":
             self.dream_request = req.get("reason") or "requested"
             self.wake.set()
@@ -279,7 +340,9 @@ class Mind:
                 self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
             self.last_event = time.time()
             self.set_status({"dream": "dreaming", "birth": "birth"}.get(kind, "awake"))
-        self.sent[self.agent.send(text)] = {"paths": list(paths), "text": text, "read": False}
+        tag = self.agent.send(text)
+        self.sent[tag] = {"paths": list(paths), "text": text, "read": False}
+        self.record("prompt", text, {"prompt.kind": kind, "prompt.tag": tag, "prompt.signals": len(paths)})
 
     def on_agent(self, event, data):
         """What the agent's process reports. It catches everything: an exception here would end the reading of the
@@ -297,7 +360,9 @@ class Mind:
             # finished. It is a turn like any other; its last words are said aloud.
             self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
             self.set_status("awake")
-        if event == "read":
+        if event == "block":
+            self.record_block(data)
+        elif event == "read":
             if data in self.sent:
                 self.sent[data]["read"] = True
                 self.turn["prompts"].append(self.sent[data]["text"])
@@ -310,19 +375,25 @@ class Mind:
                 self.turn["context"] = data
         elif event == "rate_limit":
             self.state.update(rate_limit=data)
+            self.record("limits", data)
             self.node.send("agent", patchbay.jsonsig({"event": "limits", "limits": data}, time=time.time()))
         elif event == "result":
             said, self.last_said = getattr(self, "last_said", None), None
             if said and data["ok"] and self.special != "dream":
                 self.node.send("say", patchbay.text(said))
+                self.record("said", said)
             self.settle(data["ok"], data["error"], data)
-        elif event == "exit" and self.sent and not data["expected"]:
-            self.settle(False, data["error"] or f"the agent exited with status {data['code']}")
+        elif event == "exit":
+            attrs = {"agent.exit_code": data["code"], "agent.expected": data["expected"]}
+            self.record("agent_exit", data["error"], attrs, "INFO" if data["expected"] else "ERROR")
+            if self.sent and not data["expected"]:
+                self.settle(False, data["error"] or f"the agent exited with status {data['code']}")
 
     def settle(self, ok, error="", report=None):
         """A turn has ended. If it succeeded, the messages it read are done with. If it failed, everything written
         is pending again, and `step` starts the process afresh."""
         turn, session, kind = self.turn, self.state["session"], self.special or "awake"
+        number = session["turns"] + 1 if session else None
         report = report or {}
         total, before = report.get("total_cost_usd") or 0.0, (session or {}).get("cost_usd", 0.0)
         cost = round(total - before if total >= before else total, 6)  # the agent reports the cost of the session so far
@@ -353,6 +424,15 @@ class Mind:
             "said": turn["said"],
         }
         told = {k: record[k] for k in ("kind", "ok", "seconds", "context_tokens", "cost_usd", "tokens")}
+        attrs = {f"turn.{k}": v for k, v in told.items() if k != "tokens"}
+        attrs.update({f"turn.tokens.{k}": v for k, v in record["tokens"].items()})
+        attrs.update({"turn.number": number, "turn.error": error or None, "turn.models": report.get("models") or None})
+        attrs.update({"turn.prompts": len(turn["prompts"]), "turn.said": len(turn["said"])})
+        if session:
+            attrs["session.id"] = session["id"]
+        self.record("turn", "\n\n".join(turn["said"]), attrs, "INFO" if ok else "ERROR")
+        if not ok:
+            self.record("failure", error, {"failure.kind": "turn", "turn.number": number}, "ERROR")
         self.node.send("agent", patchbay.jsonsig({"event": "turn", **told, "models": report.get("models") or []}, time=time.time()))
         with open(self.runtime / "logs" / "turns.jsonl", "a") as out:
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -368,6 +448,7 @@ class Mind:
         """Start the turn of a birth or of a dream. Until it ends, nothing else is written to the agent."""
         facts = self.facts(**facts)
         self.special = kind
+        self.record(kind, facts.get("reason", ""), {"special.kind": kind, "special.phase": "begin"})
         await self.write(prompt.render("turn", facts) + "\n" + prompt.render(kind, facts), kind=kind)
 
     async def follow_up(self, kind, ok):
@@ -457,8 +538,12 @@ class Mind:
             dirty = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=self.home).returncode != 0
             if dirty:
                 subprocess.run(["git", "commit", "-q", "-m", message], cwd=self.home, check=True, capture_output=True)
+                head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.home, capture_output=True, text=True).stdout.strip()
+                stat = subprocess.run(["git", "show", "--stat", "--format=", "HEAD"], cwd=self.home, capture_output=True, text=True).stdout
+                self.record("commit", f"{message}\n\n{stat}", {"commit.sha": head, "commit.message": message})
         except (OSError, subprocess.CalledProcessError) as exc:
             log.error("git commit failed: %s", getattr(exc, "stderr", exc))
+            self.record("failure", f"git commit failed: {getattr(exc, 'stderr', exc)}", {"failure.kind": "commit"}, "ERROR")
 
     # ------------------------------------------------------------------------------------------------ life
 
@@ -469,7 +554,9 @@ class Mind:
             notices.append(path.read_text().strip())
             path.unlink()
         data = {"event": "the kernel started", "notices": notices}
-        self.inbox.put("kernel", "boot", {"type": "application/json", "data": data, "flush": True})
+        wire = {"type": "application/json", "data": data, "flush": True}
+        self.inbox.put("kernel", "boot", wire)
+        self.record_signal("kernel", "boot", wire)
 
     async def live(self):
         self.wake.set()
@@ -480,6 +567,7 @@ class Mind:
                 await self.step()
             except (OSError, RuntimeError) as exc:  # the agent's process could not be started or written to
                 log.error("the agent is not reachable: %s", exc)
+                self.record("failure", f"the agent is not reachable: {type(exc).__name__}: {exc}", {"failure.kind": "agent"}, "ERROR")
                 if self.sent or self.special:
                     self.turn = self.turn or {"started": time.time(), "prompts": [], "said": [], "context": 0}
                     self.settle(False, f"{type(exc).__name__}: {exc}")
@@ -519,6 +607,9 @@ class Mind:
         for url in self.config["patchbay"]["peers"]:
             self.node.dial(url)
         await self.modules_ready()
+        modules = sorted(name for name, cfg in self.config["modules"].items() if cfg.get("enabled"))
+        peers = sorted(conn.peer_id for conn in self.node.conns if conn.peer_id)
+        self.record("boot", json.dumps({"pid": os.getpid(), "modules": modules, "peers": peers}), {"boot.peers": peers or None})
         self.boot_signal()
         self.set_status("idle")
         log.info("kernel of %s is up, Patchbay on %s:%s", self.node.id, host, port)
@@ -535,6 +626,9 @@ class Mind:
             await self.node.close()
             server.close()
             socket_path.unlink(missing_ok=True)
+            self.record("stop", "", {"exit_code": self.exit_code or 0})
+            if self.telemetry is not None:
+                await asyncio.to_thread(self.telemetry.close, 5)
         return self.exit_code or 0
 
 
@@ -572,10 +666,16 @@ def main():
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
         handlers=[logging.StreamHandler(), logging.FileHandler(logs / "kernel.log")],
     )
+    mind = None
     try:
-        return asyncio.run(Mind(args.home).run())
+        mind = Mind(args.home)
+        if mind.telemetry is not None:
+            logging.getLogger().addHandler(otlp.Handler(mind.telemetry, "mindform.log"))
+        return asyncio.run(mind.run())
     except Exception:
         log.exception("the kernel died")
+        if mind is not None and mind.telemetry is not None:
+            mind.telemetry.close(5)
         return 1
 
 
