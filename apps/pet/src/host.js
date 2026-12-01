@@ -6,7 +6,7 @@
 //   host.dragStart/dragMove/dragEnd    the owner drags the pet: move the window
 //   host.watchCursor({…})              let clicks through the empty part of the window
 //   host.focus()                       take the keyboard, so the owner can type
-//   host.onMenu(fn)                    fn(id) for an entry of the menu-bar item: settings, history, reconnect
+//   host.onMenu(fn)                    fn(id) for an entry of the menu-bar item: settings, history, letters, reconnect
 //   host.setTitle(text)                the Mindform's name and state, for the menu-bar item's tooltip
 //   host.quit, host.autostart          null in a browser
 //   host.debug()                       what the window is doing, for dev/smoke-linux.sh

@@ -1,14 +1,16 @@
 // A stand-in for the pet module (body/modules/pet): the side of it that faces a face, and nothing behind it.
-// It is a Patchbay node that checks the key on the handshake, keeps `state` and `skin` for whoever subscribes,
-// sends `say` and `express` when told to, and records what arrives on `text` and `touch`.
+// It is a Patchbay node that checks the key on the handshake, keeps `state`, `skin` and `letters` for whoever
+// subscribes, sends `say` and `express` when told to, and records what arrives on `text`, `touch` and `read`; a
+// `read` also marks the letter read, as the module does.
 //
 //   const pet = new FakePet({ key: 'dev', name: 'Aki', skin: loadSkin('dev/skin') });
 //   await pet.listen(8716);
 //   pet.setState('awake'); pet.say('你好'); pet.express('happy'); pet.setSkin(loadSkin(dir));
+//   pet.letter({id?, title, body});   pet.setLetters([...]): the list as it is sent, whole
 //   pet.drop();            close the connections; the server keeps listening
 //   await pet.close();     stop listening as well: the server went away
 //   pet.freeze(true);      stop reading and writing without closing: a connection that died silently
-//   pet.received           [{port: 'text' | 'touch', data}], and the event 'signal' for each
+//   pet.received           [{port: 'text' | 'touch' | 'read', data}], and the event 'signal' for each
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -22,8 +24,9 @@ const OUTPUTS = {
   say: { types: ['text/plain'] },
   express: { types: ['text/plain'] },
   skin: { types: ['application/json'], retain: true },
+  letters: { types: ['application/json'], retain: true },
 };
-const INPUTS = { text: { types: ['text/plain'] }, touch: { types: ['application/json'] } };
+const INPUTS = { text: { types: ['text/plain'] }, touch: { types: ['application/json'] }, read: { types: ['application/json'] } };
 
 /** A skin folder as the signal on `skin`: {hash, manifest, files}. `files` holds what the manifest names. */
 export function loadSkin(dir) {
@@ -45,6 +48,9 @@ export class FakePet extends EventEmitter {
     this.log = log;
     this.retained = { state: { type: 'application/json', data: { status: 'idle', since: Date.now() / 1000, name }, flush: true } };
     if (skin) this.retained.skin = { type: 'application/json', data: skin, flush: true };
+    this.letters = [];
+    this.retained.letters = { type: 'application/json', data: { letters: [] }, flush: true };
+    this.letterCount = 0;
     this.conns = new Set();
     this.received = [];
     this.refused = 0; // handshakes refused for a wrong key
@@ -111,6 +117,16 @@ export class FakePet extends EventEmitter {
   }
   setSkin(payload) {
     this.send('skin', { type: 'application/json', data: payload, flush: true });
+  }
+  /** A letter, as the module keeps it: an id when it has none, the same id replaces. Returns the letter. */
+  letter({ id, title, body }) {
+    const letter = { id: id || `letter-${++this.letterCount}`, title, body, time: Date.now() / 1000, read: null };
+    this.setLetters([...this.letters.filter((other) => other.id !== letter.id), letter]);
+    return letter;
+  }
+  setLetters(list) {
+    this.letters = list;
+    this.send('letters', { type: 'application/json', data: { letters: list }, flush: true });
   }
 
   send(output, signal) {
@@ -205,6 +221,8 @@ export class FakePet extends EventEmitter {
       if (!port || !msg.signal) return;
       const item = { port, type: msg.signal.type, data: msg.signal.data };
       this.received.push(item);
+      const opened = port === 'read' && this.letters.find((letter) => letter.id === item.data?.id && letter.read === null);
+      if (opened) this.setLetters(this.letters.map((letter) => (letter === opened ? { ...letter, read: Date.now() / 1000 } : letter)));
       this.log(`${port}: ${JSON.stringify(item.data)}`);
       this.emit('signal', item);
     }

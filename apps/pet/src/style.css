@@ -377,3 +377,248 @@ input {
   margin: 0;
   color: var(--soft);
 }
+
+/* ------------------------------------------------------------------------------------------------ the letters */
+
+/* The envelope by the pet's feet, while a letter is not read. It does not move unless a letter has just come. */
+#envelope {
+  position: absolute;
+  z-index: 1;
+  left: min(calc(var(--pet-left, 0px) + var(--pet-width, 100px) - 10px), calc(100% - 34px));
+  bottom: 6px;
+  width: 26px;
+  height: 19px;
+  padding: 0;
+  border: 1.5px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper);
+  overflow: visible;
+}
+#envelope::before {
+  /* the flap: two edges of a square turned on its corner, cut off at the top of the envelope */
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 13px;
+  height: 13px;
+  translate: -50% -60%;
+  rotate: 45deg;
+  border: solid var(--line);
+  border-width: 0 1.5px 1.5px 0;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+#envelope:hover,
+#envelope:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+#envelope .count {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 10px/15px sans-serif;
+  text-align: center;
+}
+#envelope .count:empty {
+  display: none;
+}
+#envelope.new {
+  animation: hop 0.5s ease-out 2;
+}
+@keyframes hop {
+  40% { translate: 0 -5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #envelope.new {
+    animation: none;
+  }
+}
+
+#letters {
+  max-height: 248px; /* as the record: the pet stays in view under it */
+}
+#letters header,
+#letter header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#letters header .title,
+#letter header .title {
+  flex: 1;
+  min-width: 0;
+}
+#letters header button,
+#letter header button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+#letters ol {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  scrollbar-width: thin;
+}
+#letters li {
+  border-top: 1px solid var(--wash);
+}
+#letters li button {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  padding: 6px 2px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+}
+#letters li button:hover,
+#letters li button:focus-visible {
+  background: var(--wash);
+  outline: none;
+}
+#letters li b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#letters li .unread b {
+  font-weight: 600;
+}
+#letters li .unread b::before {
+  content: '● ';
+  color: var(--accent);
+  font-size: 9px;
+  vertical-align: 2px;
+}
+#letters li time {
+  color: var(--soft);
+  font-size: 11px;
+  white-space: nowrap;
+}
+#letters .empty {
+  margin: 0;
+  color: var(--soft);
+}
+
+/* The letter being read: the whole window, so that a long letter reads comfortably; it scrolls. */
+#letter header .title {
+  overflow-wrap: anywhere;
+}
+#letter .meta {
+  margin: -3px 0 0;
+  color: var(--soft);
+  font-size: 11px;
+}
+#letter .body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 4px 6px 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+  scrollbar-width: thin;
+}
+#letter .body > :first-child {
+  margin-top: 0;
+}
+#letter .body p,
+#letter .body blockquote,
+#letter .body li {
+  white-space: pre-wrap; /* a single line break in a letter stays one */
+}
+#letter .body p,
+#letter .body ul,
+#letter .body ol,
+#letter .body pre,
+#letter .body blockquote {
+  margin: 0 0 0.7em;
+}
+#letter .body h2,
+#letter .body h3,
+#letter .body h4,
+#letter .body h5,
+#letter .body h6 {
+  margin: 0.9em 0 0.4em;
+  font-size: 14px;
+  line-height: 1.4;
+}
+#letter .body h2 {
+  font-size: 15px;
+}
+#letter .body ul,
+#letter .body ol {
+  padding-left: 1.4em;
+}
+#letter .body blockquote {
+  padding-left: 9px;
+  border-left: 3px solid var(--wash);
+  color: var(--soft);
+}
+#letter .body code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--wash);
+  font: 12px/1.5 ui-monospace, Menlo, monospace;
+}
+#letter .body pre {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--wash);
+  overflow-x: auto;
+  white-space: pre;
+}
+#letter .body pre code {
+  padding: 0;
+  background: none;
+}
+#letter .body hr {
+  border: 0;
+  border-top: 1px dashed var(--soft);
+  margin: 1em 0;
+}
+
+/* a letter in the conversation record */
+#history li p.letter {
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#history li p.letter:hover {
+  color: var(--accent);
+}
+#history li p.letter.gone {
+  color: var(--soft);
+  cursor: default;
+}
+#history .tag {
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 11px;
+}
+#letter .body:focus {
+  outline: none;
+}

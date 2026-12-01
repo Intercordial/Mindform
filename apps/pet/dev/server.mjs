@@ -61,6 +61,8 @@ export function serve({ port = 0, host = '127.0.0.1', control = null, log = null
 const HELP = `state idle|awake|dreaming|birth|offline   the Mindform's state
 say TEXT                                  the Mindform says TEXT (\\n makes a new line)
 long                                      it says something long
+letter [TITLE]                            it leaves a letter (a long one, with headings, lists and code)
+letters                                   the letters and whether each is read
 express NAME|none                         an expression of the skin
 skin FOLDER                               send another skin (dev/skin, dev/skin-alt, …)
 drop                                      close the connections (the module restarted)
@@ -78,6 +80,35 @@ Here is some English too, to see how mixed text wraps: the quick brown fox jumps
 
 就这些。要我现在处理第二件事吗？`;
 
+export const LETTER = `今天替你看了三件事，写在这里，有空的时候看。
+
+# 备份
+
+早上的备份已经完成，一共 **1.2 GB**，比昨天多了一点：
+- 新的对话记录
+- 两张照片
+- 一份 \`notes.md\`
+
+## 那个仓库
+
+有了新的提交，修了连接超时的问题。我看了改动：
+
+\`\`\`
+- timeout = 10
++ timeout = 30
+\`\`\`
+
+> 我觉得可以合并，等你说一声。
+
+---
+
+1. 下午三点：给妈妈打电话
+2. 晚上：<b>不是标记</b>，只是文字
+
+${'这一段很长，用来看看滚动。'.repeat(40)}
+
+就这些。`;
+
 /** Carry out one line of the control language on a FakePet. Returns what to print. */
 export async function command(pet, line, { petPort, host }) {
   const [verb, ...rest] = line.trim().split(/\s+/);
@@ -86,6 +117,8 @@ export async function command(pet, line, { petPort, host }) {
     case 'state': pet.setState(rest[0] || 'idle'); return `state ${rest[0] || 'idle'}`;
     case 'say': pet.say(arg.replaceAll('\\n', '\n')); return 'said';
     case 'long': pet.say(LONG); return 'said';
+    case 'letter': return `letter ${pet.letter({ title: arg || '今天的三件事', body: LETTER }).id}`;
+    case 'letters': return pet.letters.map((l) => `${l.id}  ${l.read ? 'read  ' : 'unread'}  ${l.title}`).join('\n') || '(no letters)';
     case 'express': pet.express(rest[0] || 'none'); return `express ${rest[0] || 'none'}`;
     case 'skin': pet.setSkin(loadSkin(path.resolve(root, arg))); return `skin ${arg}`;
     case 'drop': pet.drop(); return 'dropped';

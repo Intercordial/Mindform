@@ -4,8 +4,8 @@
 // The format is in body/modules/pet/README.md of the Mindform repository. A skin that cannot be read throws; the
 // caller keeps the one it has.
 
-const DB = 'pet';
-const STORE = 'kv';
+import { keep, kept } from './store.js';
+
 const CACHE_KEY = 'skin';
 const LOCAL_KEY = 'pet.skin';
 
@@ -104,34 +104,10 @@ export function placeholderSkin() {
 
 // --------------------------------------------------------------------------------------------------- the cache
 
-function open() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error('blocked'));
-  });
-}
-
-async function withStore(mode, work) {
-  const db = await open();
-  try {
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, mode);
-      const request = work(tx.objectStore(STORE));
-      tx.oncomplete = () => resolve(request.result);
-      tx.onerror = tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
 /** The skin kept from the last time, as it came on the wire; or null. */
 export async function loadCached() {
   try {
-    const payload = await withStore('readonly', (store) => store.get(CACHE_KEY));
+    const payload = await kept(CACHE_KEY);
     if (payload) return payload;
   } catch (error) {
     console.warn('pet: skin cache (IndexedDB):', error?.message);
@@ -146,7 +122,7 @@ export async function loadCached() {
 /** Keep a skin for the next time. IndexedDB first; localStorage when that fails and the skin is small enough. */
 export async function storeCached(payload) {
   try {
-    await withStore('readwrite', (store) => store.put(payload, CACHE_KEY));
+    await keep(CACHE_KEY, payload);
     localStorage.removeItem(LOCAL_KEY);
     return;
   } catch (error) {

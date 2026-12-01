@@ -26,10 +26,13 @@
 
       <canvas id="pet"></canvas>
 
+      <button id="envelope" type="button" hidden aria-label="信"><span class="count"></span></button>
+
       <div id="menu" class="card" role="menu" hidden>
         <div class="head"><b class="name"></b> <span class="status"></span></div>
         <button type="button" role="menuitem" data-do="settings">设置…</button>
         <button type="button" role="menuitem" data-do="history">对话记录</button>
+        <button type="button" role="menuitem" data-do="letters">信件</button>
         <button type="button" role="menuitem" data-do="reconnect">重新连接</button>
         <button type="button" role="menuitem" data-do="quit">退出</button>
       </div>
@@ -68,6 +71,25 @@
         <ol></ol>
         <p class="empty" hidden>还没有说过话。</p>
       </section>
+
+      <section id="letters" class="card panel" hidden>
+        <header>
+          <b class="title">信件</b>
+          <button type="button" data-do="close" title="关闭" aria-label="关闭">×</button>
+        </header>
+        <ol></ol>
+        <p class="empty" hidden>还没有信。</p>
+      </section>
+
+      <article id="letter" class="card panel" hidden>
+        <header>
+          <button type="button" data-do="back" title="全部信件" aria-label="全部信件">‹</button>
+          <b class="title"></b>
+          <button type="button" data-do="close" title="关闭" aria-label="关闭">×</button>
+        </header>
+        <p class="meta"><span class="from"></span> · <time></time></p>
+        <div class="body" tabindex="-1"></div>
+      </article>
     </div>
     <script type="module" src="main.js"></script>
   </body>

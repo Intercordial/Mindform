@@ -99,6 +99,18 @@ test('the page with the real module and the real skin', { skip: !have && 'no uv,
   await page.locator('#ask input').press('Enter');
   assert.equal(JSON.parse((await heard(/^text /)).slice(5)), '你好，真的模块');
 
+  // a letter: the module keeps it and the envelope shows it; opening it tells the Mindform, once
+  tell(`letter ${JSON.stringify({ title: '一封信', body: '# 标题\n\n正文，**粗体**。' })}`);
+  await page.locator('#envelope').waitFor({ state: 'visible' });
+  await page.locator('#envelope').click();
+  await until(() => document.querySelector('#letter .body h2')?.textContent === '标题');
+  const read = JSON.parse((await heard(/^read /)).slice(5));
+  assert.deepEqual([read.title, typeof read.id, typeof read.time], ['一封信', 'string', 'number']);
+  await page.screenshot({ path: path.join(here, 'shots', 'real-4b-letter.png') });
+  await page.keyboard.press('Escape');
+  await until(() => document.getElementById('envelope').hidden && window.pet.debug().letters.pending.length === 0);
+  assert.equal(lines.filter((line) => line.startsWith('read ')).length, 1);
+
   // a connection that only listens stays up: the liveness probe is answered by the real module
   await page.evaluate(() => window.pet.link.nudge());
   await sleep(4000);
