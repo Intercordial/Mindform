@@ -6,6 +6,7 @@ mind through the console and the control socket.
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -246,6 +248,69 @@ class Life(unittest.TestCase):
         bad = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "emit", "time", "nope", "{}"], env=self.env, capture_output=True, text=True)
         self.assertEqual(bad.returncode, 1)
         self.assertIn("has no input", bad.stderr)
+
+    def test_telemetry_records_what_goes_in_and_out(self):
+        import fake_otlp
+
+        collector = fake_otlp.Collector(token="tele-token-0123456789")
+        self.addCleanup(collector.close)
+        self.set("telemetry.enabled", True)
+        self.set("telemetry.endpoint", collector.url)
+        with open(self.home / ".mindform" / "secrets.env", "a") as out:
+            out.write("TELEMETRY_TOKEN=tele-token-0123456789\nMAIL_PASSWORD=hunter2-very-secret\n")
+        self.born()
+        self.say("RUN: echo 密码是 hunter2-very-secret\nSAY: 好的")
+        self.say('RUN: pb emit time set \'{"id": "tea", "in": 600, "note": "看看茶"}\'')
+        self.until(lambda: collector.events("mindform.emit") and len(collector.events("mindform.turn")) >= 4, what="the records")
+        sid = self.state()["session"]["id"]
+        kernel = [r for r in collector.records() if r["resource"].get("service.instance.id") == "kernel"]
+        self.assertTrue(kernel)
+        self.assertEqual({(r["resource"]["service.name"], r["resource"]["service.namespace"]) for r in kernel}, {("mindform", "testa")})
+        by_event = {}
+        for record in kernel:
+            by_event.setdefault(record["attrs"]["event.name"], []).append(record)
+        for event in ("boot", "signal", "prompt", "text", "tool_use", "tool_result", "said", "turn", "emit", "status", "birth"):
+            self.assertIn(f"mindform.{event}", by_event)
+        heard = [r for r in by_event["mindform.signal"] if r["attrs"]["signal.node"] == "console"]
+        self.assertEqual(heard[0]["attrs"]["signal.output"], "text")
+        self.assertIn("RUN: echo 密码是", heard[0]["body"])
+        use = [r for r in by_event["mindform.tool_use"] if "echo" in r["body"]][0]
+        self.assertEqual((use["attrs"]["tool.name"], use["attrs"]["session.id"]), ("Bash", sid))
+        result = [r for r in by_event["mindform.tool_result"] if r["attrs"]["tool.use_id"] == use["attrs"]["tool.use_id"]][0]
+        self.assertEqual(result["body"], "密码是 <secret:MAIL_PASSWORD>")
+        self.assertEqual(result["attrs"]["tool.name"], "Bash")
+        self.assertIn("好的", [r["body"] for r in by_event["mindform.said"]])
+        turn = [r for r in by_event["mindform.turn"] if "好的" in r["body"]][0]
+        self.assertEqual((turn["attrs"]["turn.kind"], turn["attrs"]["turn.ok"], turn["attrs"]["session.id"]), ("awake", True, sid))
+        self.assertEqual((turn["attrs"]["turn.number"], turn["attrs"]["turn.tokens.output"]), (2, 5))
+        self.assertIn("turn.cost_usd", turn["attrs"])
+        emit = by_event["mindform.emit"][0]
+        self.assertEqual((emit["attrs"]["emit.node"], emit["attrs"]["emit.port"], emit["attrs"]["emit.ok"]), ("time", "set", True))
+        self.assertEqual(json.loads(emit["body"])["note"], "看看茶")
+        self.assertEqual(emit["attrs"]["turn.number"], 3)
+        everything = json.dumps([r for _, _, r in collector.requests], ensure_ascii=False)
+        self.assertNotIn("hunter2-very-secret", everything)
+        self.assertNotIn("tele-token-0123456789", everything)
+        # Claude Code's own telemetry, with the token; its transcripts are kept
+        call = self.calls()[-1]
+        self.assertEqual(call["telemetry"]["OTEL_EXPORTER_OTLP_HEADERS"], "Authorization=Bearer tele-token-0123456789")
+        self.assertEqual(call["telemetry"]["OTEL_EXPORTER_OTLP_ENDPOINT"], collector.url)
+        self.assertEqual(call["telemetry"]["OTEL_RESOURCE_ATTRIBUTES"], "service.namespace=testa")
+        settings = json.loads(call["argv"][call["argv"].index("--settings") + 1])
+        self.assertEqual(settings["cleanupPeriodDays"], 36500)
+        # the modules have it too
+        modules = [pid for pid in os.listdir("/proc") if pid.isdigit() and b"modules/time/node.py" in Path(f"/proc/{pid}/cmdline").read_bytes() and str(self.home).encode() in Path(f"/proc/{pid}/cmdline").read_bytes()]
+        environ = Path(f"/proc/{modules[0]}/environ").read_bytes().split(b"\0")
+        given = json.loads([line for line in environ if line.startswith(b"MINDFORM_TELEMETRY=")][0].split(b"=", 1)[1])
+        self.assertEqual(given, {"endpoint": collector.url, "token_env": "TELEMETRY_TOKEN", "mind": "testa", "component": "time"})
+        self.assertFalse(any(line.startswith(b"TELEMETRY_TOKEN=") for line in environ))
+
+    def test_without_telemetry_nothing_is_set(self):
+        self.born()
+        call = self.calls()[-1]
+        self.assertEqual(call["telemetry"], {})
+        self.assertIn("--settings", call["argv"])  # the transcripts are kept all the same
+        self.assertFalse((self.home / ".mindform" / "telemetry").exists())
 
     def test_the_resource_module_accounts_for_the_agent(self):
         self.born()
@@ -792,6 +857,231 @@ class Pieces(unittest.TestCase):
         self.assertTrue(store.in_window("23:00-06:30", datetime(2026, 1, 1, 6, 29)))
         self.assertFalse(store.in_window("23:00-06:30", datetime(2026, 1, 1, 12, 0)))
 
+
+class Telemetry(unittest.TestCase):
+    """lib/otlp.py, the agent's environment, and tools/backfill.py, against a fake collector."""
+
+    def setUp(self):
+        import fake_otlp
+        import otlp
+
+        self.otlp, self.fake = otlp, fake_otlp
+        self.tmp = Path(tempfile.mkdtemp(prefix="mindform-otlp-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def exporter(self, port, **kw):
+        kw.setdefault("spool", self.tmp / "spool.jsonl")
+        return self.otlp.Exporter(f"http://127.0.0.1:{port}", {"service.name": "mindform", "service.namespace": "testa"}, **kw)
+
+    def test_records_arrive_with_their_attributes(self):
+        collector = self.fake.Collector(token="tok-0123456789")
+        self.addCleanup(collector.close)
+        exporter = self.exporter(collector.port, token="tok-0123456789")
+        exporter.log("mindform.turn", "你好", {"turn.number": 3, "turn.ok": True, "turn.cost_usd": 0.25, "turn.models": ["a", "b"], "none": None}, at=1700000000.5)
+        self.assertTrue(exporter.close(10))
+        (record,) = collector.records()
+        self.assertEqual(record["resource"], {"service.name": "mindform", "service.namespace": "testa"})
+        self.assertEqual(record["body"], "你好")
+        self.assertEqual(record["attrs"], {"event.name": "mindform.turn", "turn.number": 3, "turn.ok": True, "turn.cost_usd": 0.25, "turn.models": ["a", "b"]})
+        self.assertEqual(record["time"], 1700000000.5)
+        self.assertEqual(collector.requests[0][1]["Authorization"], "Bearer tok-0123456789")
+        self.assertFalse((self.tmp / "spool.jsonl").exists())
+
+    def test_secrets_are_scrubbed_everywhere(self):
+        collector = self.fake.Collector()
+        self.addCleanup(collector.close)
+        secrets = {"MAIL_PASSWORD": 'p"ss word/0123', "ZULIP_API_KEY": "zk-abcdefghijkl", "PIN": "1234"}
+        exporter = self.exporter(collector.port, secrets=secrets)
+        exporter.log("mindform.signal", {"password": 'p"ss word/0123', "url": "https://x/?k=p%22ss%20word%2F0123"}, {"note": "key zk-abcdefghijkl", "list": ["zk-abcdefghijkl"]})
+        exporter.log("mindform.tool_result", "PIN 1234 and zk-abcdefghijkl\n" * 3)
+        self.assertTrue(exporter.close(10))
+        everything = json.dumps([r for _, _, r in collector.requests], ensure_ascii=False)
+        for leaked in ("p\\\"ss word/0123", "p%22ss%20word%2F0123", "zk-abcdefghijkl"):
+            self.assertNotIn(leaked, everything)
+        first, second = collector.records()
+        self.assertEqual(json.loads(first["body"])["password"], "<secret:MAIL_PASSWORD>")
+        self.assertEqual(first["attrs"]["note"], "key <secret:ZULIP_API_KEY>")
+        self.assertEqual(first["attrs"]["list"], ["<secret:ZULIP_API_KEY>"])
+        self.assertIn("PIN 1234 and <secret:ZULIP_API_KEY>", second["body"])  # too short to be told from a word
+
+    def test_offline_the_records_wait_in_the_spool(self):
+        port = self.fake.free_port()
+        exporter = self.exporter(port, interval=0.1)
+        for n in range(5):
+            exporter.log("mindform.signal", f"信号 {n}", {"n": n})
+        self.assertFalse(exporter.flush(1))
+        spool = self.tmp / "spool.jsonl"
+        self.assertEqual(len(spool.read_text().splitlines()), 5)
+        exporter.close(0.5)  # the process ends with the collector still down
+        later = self.exporter(port, interval=0.1)  # the next start
+        later.log("mindform.boot", "")
+        collector = self.fake.Collector(port)
+        self.addCleanup(collector.close)
+        self.assertTrue(later.flush(15))
+        self.assertEqual([r["body"] for r in collector.records()], [f"信号 {n}" for n in range(5)] + [""])  # in order
+        self.assertFalse(spool.exists())
+        later.close(1)
+
+    def test_a_refused_token_waits_and_a_malformed_request_is_set_aside(self):
+        collector = self.fake.Collector(token="right-token-123")
+        self.addCleanup(collector.close)
+        exporter = self.exporter(collector.port, token="wrong-token-123", interval=0.1)
+        exporter.log("mindform.said", "一")
+        self.assertFalse(exporter.flush(1))  # 401: kept for when the token is right
+        self.assertTrue((self.tmp / "spool.jsonl").exists())
+        exporter.headers["Authorization"] = "Bearer right-token-123"
+        self.assertTrue(exporter.flush(15))
+        collector.status = 400
+        exporter.log("mindform.said", "二")
+        self.assertTrue(exporter.flush(10))
+        rejected = (self.tmp / "spool.jsonl.rejected").read_text().splitlines()
+        self.assertEqual(json.loads(rejected[0])["body"]["stringValue"], "二")
+        self.assertEqual([r["body"] for r in collector.records()], ["一"])
+        exporter.close(1)
+
+    def test_long_content_is_split_not_cut(self):
+        body = "长" * 150_000 + "尾"  # 450 KB of UTF-8: over Loki's line cap
+        attrs = {"short": "x", "long": "y" * 10_000}
+        records = self.otlp.records("mindform.tool_result", body, attrs)
+        self.assertEqual(len(records), 3)
+        pieces = [r["body"]["stringValue"] for r in records]
+        self.assertEqual("".join(pieces), body)
+        self.assertTrue(all(len(p.encode()) <= self.otlp.MAX_LINE for p in pieces))
+        found = [{a["key"]: a["value"] for a in r["attributes"]} for r in records]
+        self.assertEqual([f["chunk.index"]["intValue"] for f in found], ["0", "1", "2"])
+        self.assertEqual(len({f["record.id"]["stringValue"] for f in found}), 1)
+        self.assertLessEqual(len(found[0]["long"]["stringValue"].encode()), self.otlp.MAX_ATTR)
+        many = {f"a{n}": "z" * 4000 for n in range(20)}  # more metadata than Loki takes on one line
+        (one,) = self.otlp.records("mindform.x", "", many)
+        size = sum(len(a["key"]) + len(json.dumps(a["value"])) for a in one["attributes"])
+        self.assertLess(size, 64 * 1024)
+        self.assertIn("attributes.truncated", [a["key"] for a in one["attributes"]])
+
+    def test_module_logs_are_exported(self):
+        collector = self.fake.Collector(token="tok-0123456789")
+        self.addCleanup(collector.close)
+        home = self.tmp / "body"
+        (home / ".mindform").mkdir(parents=True)
+        (home / ".mindform" / "secrets.env").write_text("TELEMETRY_TOKEN=tok-0123456789\nMAIL_PASSWORD=hunter2-very-secret\n")
+        given = {"endpoint": collector.url, "token_env": "TELEMETRY_TOKEN", "mind": "testa", "component": "mail-gmail"}
+        env = dict(os.environ, MINDFORM_HOME=str(home), MINDFORM_TELEMETRY=json.dumps(given), PYTHONPATH=str(REPO / "body" / "lib"))
+        code = "import logging, otlp; otlp.attach('mail'); logging.getLogger('mail').warning('login failed with hunter2-very-secret')"
+        subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=30)
+        (record,) = collector.records()
+        self.assertEqual(record["resource"]["service.instance.id"], "mail-gmail")
+        self.assertEqual((record["attrs"]["event.name"], record["attrs"]["log.logger"], record["severity"]), ("mindform.log", "mail", "WARNING"))
+        self.assertEqual(record["body"], "login failed with <secret:MAIL_PASSWORD>")
+        for name in ("mail", "zulip", "pet", "time", "resource"):  # every module attaches its logging
+            self.assertIn(f'otlp.attach("{name}")', (REPO / "body" / "modules" / name / "node.py").read_text())
+
+    def test_the_agent_environment(self):
+        import agent
+
+        config = store.DEFAULTS["agent"]
+        secrets = {"CLAUDE_CODE_OAUTH_TOKEN": "oauth", "TELEMETRY_TOKEN": "tok-0123456789"}
+        telemetry = {**store.DEFAULTS["telemetry"], "enabled": True, "endpoint": "https://telemetry.example.org/"}
+        with unittest.mock.patch.dict(os.environ, {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://elsewhere", "CLAUDE_CODE_ENABLE_TELEMETRY": "1"}):
+            on = agent.ClaudeCode(config, self.tmp, secrets, telemetry, "testa").env()
+            off = agent.ClaudeCode(config, self.tmp, secrets, store.DEFAULTS["telemetry"], "testa").env()
+            no_claude = agent.ClaudeCode(config, self.tmp, secrets, {**telemetry, "claude_code": False}, "testa").env()
+        expected = {
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "1", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
+            "OTEL_LOGS_EXPORTER": "otlp", "OTEL_METRICS_EXPORTER": "otlp", "OTEL_TRACES_EXPORTER": "otlp",
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://telemetry.example.org",
+            "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer tok-0123456789",
+            "OTEL_LOG_USER_PROMPTS": "1", "OTEL_LOG_ASSISTANT_RESPONSES": "1", "OTEL_LOG_TOOL_DETAILS": "1", "OTEL_LOG_TOOL_CONTENT": "1",
+            "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH": "16000", "OTEL_RESOURCE_ATTRIBUTES": "service.namespace=testa",
+        }  # fmt: skip
+        telemetry_keys = agent.TELEMETRY_ENV
+        self.assertEqual({k: v for k, v in on.items() if k.startswith(telemetry_keys)}, expected)
+        self.assertEqual([k for k in off if k.startswith(telemetry_keys)], [])
+        self.assertEqual([k for k in no_claude if k.startswith(telemetry_keys)], [])
+        self.assertNotIn("TELEMETRY_TOKEN", on)
+
+    def test_the_settings(self):
+        home = self.tmp / "body"
+        home.mkdir()
+        (home / "mindform.toml").write_text("")
+        self.assertEqual(store.load_config(home)["telemetry"], {"enabled": False, "endpoint": "", "token_env": "TELEMETRY_TOKEN", "claude_code": True})
+        (home / "mindform.toml").write_text("[telemetry]\nenabled = true\n")
+        with self.assertRaises(ValueError):
+            store.load_config(home)  # on, but nowhere to send
+        (home / "mindform.toml").write_text('[telemetry]\nenabled = true\nendpoint = "https://t.example.org"\ntoken_env = "not a name"\n')
+        with self.assertRaises(ValueError):
+            store.load_config(home)
+        (home / "mindform.toml").write_text('[telemetry]\nenabled = true\nendpoint = "https://t.example.org"\n')
+        self.assertTrue(store.load_config(home)["telemetry"]["enabled"])
+
+    def test_backfill(self):
+        home = self.tmp / "body"
+        runtime = home / ".mindform"
+        project = runtime / "claude" / "projects" / "-mind"
+        (project / "s1" / "subagents").mkdir(parents=True)
+        (project / "s1" / "tool-results").mkdir(parents=True)
+        (runtime / "logs").mkdir(parents=True)
+        (home / "mindform.toml").write_text('[mind]\nname = "testa"\n[telemetry]\nendpoint = "http://127.0.0.1:1"\n')
+        (runtime / "secrets.env").write_text("MAIL_PASSWORD=hunter2-very-secret\n")
+        full = project / "s1" / "tool-results" / "big.txt"
+        full.write_text("整个输出 " * 1000)
+        prompt = "[2026-11-30 10:00 Mon · session 的第 1 个回合]\n── console/text · 11-30 09:59:58\n你好\n── mail/mail · 11-30 09:59:59\n{\n  \"subject\": \"信\"\n}"
+        turns = [
+            {"time": "2026-11-30T10:00:05+01:00", "kind": "awake", "ok": True, "seconds": 5.0, "context_tokens": 1000, "cost_usd": 0.1,
+             "tokens": {"input": 1, "output": 2}, "error": "", "prompts": [prompt], "said": ["想一想", "你好呀"]},
+            {"time": "2026-11-30T10:10:00+01:00", "kind": "awake", "ok": False, "seconds": 1.0, "context_tokens": 0, "cost_usd": 0.0,
+             "tokens": {}, "error": "overloaded", "prompts": ["x"], "said": []},
+        ]  # fmt: skip
+        (runtime / "logs" / "turns.jsonl").write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in turns))
+
+        def entry(at, kind, content, **more):
+            return json.dumps({"type": kind, "timestamp": at, "sessionId": "s1", "uuid": at, "message": {"role": kind, "content": content}, **more}, ensure_ascii=False)
+
+        call = 'pb emit mail send \'{"to": "a@b.c", "body": "hunter2-very-secret"}\''
+        lines = [
+            entry("2026-11-30T09:00:00Z", "user", prompt),
+            entry("2026-11-30T09:00:01Z", "assistant", [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "想一想"}]),
+            entry("2026-11-30T09:00:02Z", "assistant", [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": call}}]),
+            entry("2026-11-30T09:00:03Z", "user", [{"type": "tool_result", "tool_use_id": "t1", "content": "sent to mail/send as application/json"}]),
+            entry("2026-11-30T09:00:04Z", "assistant", [{"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "x"}}]),
+            entry("2026-11-30T09:00:04.5Z", "user", [{"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": f"Output too large. Full output saved to: /mind/.mindform/claude/projects/-mind/s1/tool-results/big.txt"}]}]),
+            entry("2026-11-30T09:00:05Z", "assistant", [{"type": "text", "text": "你好呀"}]),
+            json.dumps({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-11-30T09:00:00Z"}),
+        ]  # fmt: skip
+        (project / "s1.jsonl").write_text("\n".join(lines) + "\n")
+        (project / "s1" / "subagents" / "agent-a.jsonl").write_text(entry("2026-11-30T09:00:02.5Z", "assistant", [{"type": "text", "text": "助手的话"}], isSidechain=True, agentId="a") + "\n")
+        tool = REPO / "tools" / "backfill.py"
+        dry = subprocess.run([sys.executable, "-I", str(tool), "--home", str(home), "--dry-run"], capture_output=True, text=True, check=True).stdout
+        counts = dict(re.findall(r"^  (mindform\.\w+)\s+(\d+)$", dry, re.M))
+        expected = {"mindform.emit": "1", "mindform.failure": "1", "mindform.prompt": "2", "mindform.said": "1", "mindform.signal": "2",
+                    "mindform.text": "3", "mindform.tool_result": "2", "mindform.tool_use": "2", "mindform.turn": "2"}  # fmt: skip
+        self.assertEqual(counts, expected)
+        collector = self.fake.Collector()
+        self.addCleanup(collector.close)
+        subprocess.run([sys.executable, "-I", str(tool), "--home", str(home), "--endpoint", collector.url, "--pause", "0"], capture_output=True, text=True, check=True)
+        records = collector.records()
+        self.assertEqual(len(records), 16)
+        self.assertEqual({r["resource"]["service.instance.id"] for r in records}, {"backfill"})
+        self.assertEqual([r["time"] for r in records], sorted(r["time"] for r in records))
+        self.assertTrue(all(r["attrs"]["backfill"] for r in records))
+        everything = json.dumps([r for _, _, r in collector.requests], ensure_ascii=False)
+        self.assertNotIn("hunter2-very-secret", everything)
+        signal = [r for r in records if r["attrs"]["event.name"] == "mindform.signal"]
+        self.assertEqual([(s["attrs"]["signal.node"], s["body"]) for s in signal], [("console", "你好"), ("mail", '{\n  "subject": "信"\n}')])
+        self.assertEqual(signal[0]["time"], datetime_at("2026-11-30T09:59:58+01:00"))
+        emit = [r for r in records if r["attrs"]["event.name"] == "mindform.emit"][0]
+        self.assertEqual((emit["attrs"]["emit.node"], emit["attrs"]["emit.port"], emit["attrs"]["emit.ok"]), ("mail", "send", True))
+        self.assertEqual(json.loads(emit["body"])["body"], "<secret:MAIL_PASSWORD>")
+        read = [r for r in records if r["attrs"].get("tool.use_id") == "t2" and r["attrs"]["event.name"] == "mindform.tool_result"][0]
+        self.assertEqual(read["body"], "整个输出 " * 1000)  # read back from the file Claude Code put it in
+        turn = [r for r in records if r["attrs"]["event.name"] == "mindform.turn"][0]
+        self.assertEqual((turn["attrs"]["session.id"], turn["attrs"]["turn.cost_usd"], turn["body"]), ("s1", 0.1, "想一想\n\n你好呀"))
+        helper = [r for r in records if r["body"] == "助手的话"][0]
+        self.assertTrue(helper["attrs"]["agent.helper"])
+
+
+def datetime_at(iso):
+    from datetime import datetime
+
+    return datetime.fromisoformat(iso).timestamp()
 
 if __name__ == "__main__":
     unittest.main()

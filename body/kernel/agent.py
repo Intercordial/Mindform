@@ -4,12 +4,20 @@ to it, and report what happens.
 `ClaudeCode` drives the Claude Code CLI as one process per session, with streaming input: a message written while
 the agent works is read by it after the tool call in progress, or at the end of its answer; a message written
 while it is idle starts a turn. Its state (transcripts, credentials) lives in `.mindform/claude`, inside the body,
-through CLAUDE_CONFIG_DIR.
+through CLAUDE_CONFIG_DIR. Its transcripts are kept for a hundred years (`cleanupPeriodDays`): beside the telemetry,
+they are the record of everything the agent did.
+
+With `[telemetry]` on, Claude Code exports its own OpenTelemetry (prompts, responses, tool calls with their input,
+and, on traces, their output) to the same endpoint, with the token in its environment. Claude Code does not pass
+OTEL_* variables on to the commands it runs.
 
 Events, given to the callback of `start` as (name, data):
 
     read        the tag of a message the agent has taken in
     text        something the agent said
+    block       a piece of the conversation: {"role", "block", "parent"}: what the agent said and the tools it called
+                (assistant: text, tool_use), and what the tools returned (user: tool_result); `parent` is the
+                tool call of the helper it belongs to, or None
     context     the size of the session's context, in tokens
     rate_limit  what the provider says about the limits of the account, as it is
     result      a turn ended: {"ok", "error", "total_cost_usd", "tokens", "models"}; the cost is that of the
@@ -22,15 +30,23 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import signal
 import uuid
 from pathlib import Path
 
+KEEP_TRANSCRIPTS = json.dumps({"cleanupPeriodDays": 36500})
+CONTENT_MAX = 16000  # UTF-16 units of one attribute: CJK takes 3 bytes each, and Loki takes 64 KB of metadata per line
+TELEMETRY_ENV = ("OTEL_", "CLAUDE_CODE_ENABLE_TELEMETRY", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "CLAUDE_CODE_OTEL_")
+PERSISTED = re.compile(r"Full output saved to: (\S+)")
+
 
 class ClaudeCode:
-    def __init__(self, config, home, secrets):
+    def __init__(self, config, home, secrets, telemetry=None, mind=""):
         self.config, self.home = config, Path(home)
         self.token = secrets.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+        self.telemetry, self.mind = telemetry or {}, mind
+        self.telemetry_token = secrets.get(self.telemetry.get("token_env") or "", "")
         self.proc = self.reader = self.on_event = None
         self.stopping = False
 
@@ -38,7 +54,7 @@ class ClaudeCode:
         cfg = self.config
         argv = [cfg["command"], "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         argv += ["--replay-user-messages", "--dangerously-skip-permissions"]
-        argv += ["--append-system-prompt-file", str(system_file)]
+        argv += ["--append-system-prompt-file", str(system_file), "--settings", KEEP_TRANSCRIPTS]
         if cfg["model"]:
             argv += ["--model", cfg["model"]]
         if cfg["effort"]:
@@ -50,7 +66,7 @@ class ClaudeCode:
 
     def env(self):
         runtime = self.home / ".mindform"
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(TELEMETRY_ENV)}
         env.update(
             HOME=str(runtime / "home"),
             CLAUDE_CONFIG_DIR=str(runtime / "claude"),
@@ -61,7 +77,44 @@ class ClaudeCode:
         )
         if self.token:
             env["CLAUDE_CODE_OAUTH_TOKEN"] = self.token
+        env.update(self.telemetry_env())
         return env
+
+    def telemetry_env(self):
+        """Claude Code's own OpenTelemetry, with every piece of content it can export."""
+        cfg = self.telemetry
+        if not (cfg.get("enabled") and cfg.get("claude_code") and cfg.get("endpoint")):
+            return {}
+        env = {
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+            "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",  # traces: the only place Claude Code puts what tools return
+            "OTEL_LOGS_EXPORTER": "otlp",
+            "OTEL_METRICS_EXPORTER": "otlp",
+            "OTEL_TRACES_EXPORTER": "otlp",
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": cfg["endpoint"].rstrip("/"),
+            "OTEL_LOG_USER_PROMPTS": "1",
+            "OTEL_LOG_ASSISTANT_RESPONSES": "1",
+            "OTEL_LOG_TOOL_DETAILS": "1",
+            "OTEL_LOG_TOOL_CONTENT": "1",
+            "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH": str(CONTENT_MAX),
+            "OTEL_RESOURCE_ATTRIBUTES": f"service.namespace={self.mind}",
+        }
+        if self.telemetry_token:
+            env["OTEL_EXPORTER_OTLP_HEADERS"] = f"Authorization=Bearer {self.telemetry_token}"
+        return env
+
+    def persisted(self, text):
+        """A tool's output that Claude Code put in a file because it was long, in full; else the text as it is."""
+        found = PERSISTED.search(text) if isinstance(text, str) else None
+        if found:
+            path = Path(found.group(1))
+            try:
+                if path.resolve().is_relative_to((self.home / ".mindform" / "claude").resolve()) and path.is_file():
+                    return path.read_text(errors="replace")
+            except OSError:
+                pass
+        return text
 
     @property
     def alive(self):
@@ -100,6 +153,11 @@ class ClaudeCode:
                 continue
             kind = event.get("type")
             self.on_event("alive", None)  # any output, a helper's included, shows the agent is still working
+            if kind in ("assistant", "user") and not event.get("isReplay"):
+                content = (event.get("message") or {}).get("content")
+                for block in content if isinstance(content, list) else []:
+                    if block.get("type") in ("text", "tool_use", "tool_result"):
+                        self.on_event("block", {"role": kind, "block": block, "parent": event.get("parent_tool_use_id")})
             if kind == "user" and event.get("isReplay"):
                 self.on_event("read", event.get("uuid"))
             elif kind == "assistant" and not event.get("parent_tool_use_id"):

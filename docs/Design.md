@@ -326,9 +326,48 @@ boot 工具不提供直接运行 Agent 底座的命令。
 `mindform.toml` 的各节：`[mind]`（`name`）、`[owner]`（`name`、`timezone`、`addresses`）、
 `[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
-`[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）。
+`[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）、
+`[telemetry]`（`enabled`、`endpoint`、`token_env`、`claude_code`，见“遥测”）。
 `[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；`init` 写入时它是停用的。
 `[modules.*]`、`[dream]`、`[owner]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
+
+## 遥测
+
+`[telemetry]` 开着时（默认关），Mindform 与外界的一切往来都被记录，以 OTLP/HTTP 送到主人的端点（`endpoint`，
+带 `Authorization: Bearer`，token 是密钥 `token_env`，默认 `TELEMETRY_TOKEN`，不写进 `mindform.toml`）。
+内容不删减；送出前把 `secrets.env` 里每个不短于 8 个字符的值（及其 JSON、URL 转义形式）换成 `<secret:名字>`。
+
+- **内核**（`lib/otlp.py`，只用标准库）。资源属性 `service.name=mindform`、`service.namespace=<mind.name>`、
+  `service.instance.id=kernel`；每条记录带 `session.id`（与 Claude Code 的 session ID 相同）和 `turn.number`。
+  事件 `event.name`：
+
+  | 事件 | 正文 | 属性 |
+  |---|---|---|
+  | `mindform.signal` | 信号的数据（二进制为 base64） | `signal.node/output/type/time/flush` |
+  | `mindform.prompt` | 写给 Agent 的整条消息 | `prompt.kind/tag/signals` |
+  | `mindform.text` | Agent 说的一段话（助手的也在内） | `agent.role/parent` |
+  | `mindform.tool_use` / `tool_result` | 工具的输入 / 返回（Claude Code 存成文件的长输出读回全文） | `tool.name/use_id/is_error`、`agent.parent` |
+  | `mindform.said` | 说出口的话 | |
+  | `mindform.emit` | `pb emit` 的数据 | `emit.node/port/type/ok/error` |
+  | `mindform.turn` | 回合里说的全部话 | `turn.kind/ok/seconds/cost_usd/context_tokens/error/models/prompts/said`、`turn.tokens.*` |
+  | `mindform.birth` / `dream` / `commit` / `command` | 缘由 / 提交信息和改动 | `commit.sha` 等 |
+  | `mindform.boot` / `stop` / `status` / `limits` / `agent_exit` / `module_exit` / `failure` / `log` | | |
+
+  正文是 Loki 的日志行，属性是结构化元数据：内容放正文，属性每个至多 4 KB、合计至多 32 KB（Loki 的上限是 64 KB）；
+  正文超过 192 KB 拆成几条，同一个 `record.id`，带 `chunk.index`、`chunk.count`。
+  记录先写进 `.mindform/telemetry/<组件>.jsonl` 再发送，发送成功才删除：离线、token 被拒（401/403）、进程退出都不丢，
+  恢复后按原顺序补发；端点判为格式错误的请求移到 `<组件>.jsonl.rejected`。积压超过 1 GB 后丢弃新记录。
+- **模块**。内核通过环境变量 `MINDFORM_TELEMETRY` 告诉模块端点、token 的名字和自己的名字；模块的日志由
+  `otlp.attach()` 送出（`service.instance.id=<模块名>`，事件 `mindform.log`）。
+- **Claude Code**（`claude_code = true`）。内核在 Agent 的环境里打开 Claude Code 自己的 OpenTelemetry：日志、指标和
+  traces（工具的返回只在 traces 的 `tool.output` 里），提示、回答、工具参数和内容全开，
+  `CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH=16000`（中文 3 字节一个，单个属性不超过 48 KB），`service.namespace=<mind.name>`。
+  Claude Code 不把 `OTEL_*` 传给它运行的命令。它的导出器没有积压，离线时这一路会丢；内核那一路不丢。
+- **原始记录**。Agent 以 `--settings '{"cleanupPeriodDays": 36500}'` 启动，Claude Code 的 transcript 不再在 30 天后删除。
+- **补录**。`tools/backfill.py --home 本体 [--dry-run]` 把 `turns.jsonl` 和 transcript（含助手的）按原时间送出，
+  事件名同上，带 `backfill`，`service.instance.id=backfill`。信号从当时的消息里按 `signal` 模板解析出来；
+  `pb emit` 从 Bash 命令里解析。重复运行无害：Loki 丢弃时间和内容都相同的行。
+- 只有主人能读：在主人的栈上配置（独立的 Loki/Tempo 租户和只有主人在的 Grafana 组织），不在本体里。
 
 ## 未指定与未实现
 
@@ -355,6 +394,9 @@ boot 工具不提供直接运行 Agent 底座的命令。
 - 升级：没有把仓库里新版本的内核合并进已有本体的办法；`repair` 是整体替换。
 - Agent 底座只有 Claude Code 一种；Claude Code 的自动压缩保持默认，作为上下文超限时的后备。
 - 多个 Mindform 之间的连接没有约定。
+- 遥测：Agent 的思考（thinking）不导出，transcript 里有。Claude Code 的 `user_prompt` 事件把提示写两遍且不截断，
+  很长的提示超过 Loki 的元数据上限时那一条被拒；内核的 `mindform.prompt` 有全文。
+  密钥对 Agent 可读，遥测 token 也一样；Agent 能改 `[telemetry]`，也能关掉它。
 
 ## 测试
 

@@ -25,6 +25,8 @@ DEFAULTS = {
     "patchbay": {"listen": "127.0.0.1:8700", "peers": []},
     "dream": {"window": "02:00-07:00", "min_awake_hours": 8, "max_awake_hours": 36, "context_tokens": 0},
     "modules": {},
+    # everything going in and out, sent to the owner's OpenTelemetry endpoint; the token is the secret `token_env`
+    "telemetry": {"enabled": False, "endpoint": "", "token_env": "TELEMETRY_TOKEN", "claude_code": True},
 }
 
 
@@ -46,6 +48,13 @@ def load_config(home):
     host, _, port = config["patchbay"]["listen"].rpartition(":")
     if not host or not port.isdigit():
         raise ValueError("patchbay.listen must be host:port")
+    telemetry = config["telemetry"]
+    if telemetry["enabled"]:
+        scheme = telemetry["endpoint"].split("://")[0]
+        if scheme not in ("http", "https") or "://" not in telemetry["endpoint"]:
+            raise ValueError("telemetry.endpoint must be an http:// or https:// URL")
+        if not str(telemetry["token_env"]).isidentifier():
+            raise ValueError("telemetry.token_env must be the name of a secret")
     return config
 
 
