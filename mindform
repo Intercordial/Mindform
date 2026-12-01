@@ -2,7 +2,8 @@
 """mindform — the boot tool of Mindform. It sets a Mindform up and keeps it running; it never changes with the
 Mindform, and it does not expose the agent underneath.
 
-    mindform init DIR --name NAME --description FILE [...]   create the body of a new Mindform in DIR
+    mindform init DIR [--answers FILE] [...]                 create the body of a new Mindform in DIR: a wizard that
+                                                             asks in a terminal for what the file and flags leave out
     mindform auth [--token-file FILE]                        set the OAuth token of the agent substrate
     mindform secret set NAME [--file FILE] | list            set a secret for a module
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
@@ -26,17 +27,25 @@ The tool uses only the Python standard library and Docker.
 """
 
 import argparse
+import base64
 import fcntl
 import getpass
+import imaplib
 import json
 import os
 import re
 import shutil
+import smtplib
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
+import urllib.error
+import urllib.request
 from pathlib import Path
+from secrets import token_urlsafe
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REPO = Path(__file__).resolve().parent
 VERSION = (REPO / "VERSION").read_text().strip()
@@ -148,15 +157,6 @@ def run(*argv, check=True, capture=False, **kw):
     return result
 
 
-def ask(prompt, default=None):
-    if not sys.stdin.isatty():
-        if default is None:
-            die(f"missing: {prompt}")
-        return default
-    answer = input(f"{prompt}" + (f" [{default}]" if default else "") + ": ").strip()
-    return answer or default or ask(prompt, default)
-
-
 # ------------------------------------------------------------------------------------------------- the body
 
 
@@ -247,10 +247,20 @@ class Body:
             for binding in bindings or []
         )
 
+    def user(self):
+        """The user the Mindform runs as: whoever runs the tool, or, for root, the owner of the body. The agent
+        refuses to run as root, so a Mindform started as root would never wake."""
+        if os.getuid() != 0:
+            return os.getuid(), os.getgid()
+        stat = self.home.stat()
+        if stat.st_uid == 0:
+            die(f"{self.home} belongs to root, and a Mindform cannot run as root: give the body to a user (chown -R)")
+        return stat.st_uid, stat.st_gid
+
     def exec(self, *argv, tty=False, check=True, capture=False):
         if self.container_state() != "running":
             die(f"{self.name} is not running; `mindform start` first")
-        flags = ["--user", f"{os.getuid()}:{os.getgid()}", *((["-it"] if sys.stdin.isatty() else ["-i"]) if tty else [])]
+        flags = ["--user", ":".join(map(str, self.user())), *((["-it"] if sys.stdin.isatty() else ["-i"]) if tty else [])]
         return run("docker", "exec", *flags, self.container, *argv, check=check, capture=capture)
 
 
@@ -330,40 +340,467 @@ def toml_value(value):
 # ------------------------------------------------------------------------------------------------- commands
 
 
+# ------------------------------------------------------------------------------------------------- init: the wizard
+
+
+TOKEN_HELP = f"""\
+  It thinks with Claude Code, on your Claude subscription. In another terminal run `claude setup-token`, log in,
+  and paste here the long-lived token it prints. Without Claude Code on this machine, after `mindform build`:
+  docker run --rm -it --entrypoint claude {IMAGE} setup-token
+  Such a token cannot read the subscription's usage API: the Mindform knows its use only from what its own
+  turns report."""
+ZULIP_HELP = """\
+  Zulip Cloud is the simplest: create an organization at https://zulip.com/new/, then in it Settings → Personal
+  settings → Bots → Add a new bot, of the type "Generic bot". Copy the bot's email and its API key, and the
+  address of the organization (https://….zulipchat.com)."""
+MAIL_HELP = """\
+  A mailbox of its own, over IMAP (TLS, port 993) and SMTP (STARTTLS). With Gmail, Outlook and the like, use an
+  app password, not the password of the account."""
+PET_HELP = """\
+  The Mindform Pet app (apps/pet/ of the repository) shows it on a Mac's desktop. The Mac must reach this
+  machine at the address you give."""
+TELEMETRY_HELP = """\
+  Everything it receives, says and does is then recorded in full and sent to your OpenTelemetry endpoint
+  (OTLP/HTTP), for you alone to read. Secrets are blanked out before sending."""
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+
+class ProbeError(Exception):
+    """A connection test failed; the message says why."""
+
+
+def probe_zulip(site, email, key):
+    """Log in to Zulip as the account: GET /api/v1/users/me."""
+    token = base64.b64encode(f"{email}:{key}".encode()).decode()
+    request = urllib.request.Request(f"{site}/api/v1/users/me", headers={"Authorization": f"Basic {token}"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as reply:
+            data = json.load(reply)
+    except urllib.error.HTTPError as exc:
+        try:
+            data = json.load(exc)
+        except ValueError:
+            raise ProbeError(f"{site} answered HTTP {exc.code}") from None
+    except (OSError, ValueError) as exc:
+        raise ProbeError(f"{site} cannot be reached ({exc})") from None
+    if data.get("result") != "success":
+        raise ProbeError(data.get("msg") or "the server refused the login")
+    return f"logged in as {data.get('full_name')}" + ("" if data.get("is_bot") else " (not a bot: a person's account)")
+
+
+def probe_mail(mail, password):
+    """Log in to the mailbox as the mail module does: IMAP over TLS, SMTP with STARTTLS."""
+    user = mail.get("user") or mail["address"]
+    try:
+        box = imaplib.IMAP4_SSL(mail["imap_host"], int(mail.get("imap_port", 993)), timeout=20)
+        try:
+            box.login(user, password)
+        finally:
+            try:
+                box.logout()
+            except (OSError, imaplib.IMAP4.error):
+                pass
+    except (OSError, imaplib.IMAP4.error) as exc:
+        raise ProbeError(f"IMAP {mail['imap_host']}: {exc}") from None
+    try:
+        with smtplib.SMTP(mail["smtp_host"], int(mail.get("smtp_port", 587)), timeout=20) as server:
+            server.starttls()
+            server.login(mail.get("smtp_user") or user, password)
+    except (OSError, smtplib.SMTPException) as exc:
+        raise ProbeError(f"SMTP {mail['smtp_host']}: {exc}") from None
+    return "IMAP and SMTP accept the login"
+
+
+def probe_telemetry(endpoint, token):
+    """Send an empty batch of logs to the endpoint, with the token."""
+    request = urllib.request.Request(
+        f"{endpoint}/v1/logs", data=b'{"resourceLogs": []}', method="POST",
+        headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})},
+    )  # fmt: skip
+    try:
+        with urllib.request.urlopen(request, timeout=20):
+            return "the endpoint takes records with the token"
+    except urllib.error.HTTPError as exc:
+        raise ProbeError("the endpoint refuses the token" if exc.code in (401, 403) else f"the endpoint answered HTTP {exc.code}") from None
+    except (OSError, ValueError) as exc:
+        raise ProbeError(f"{endpoint} cannot be reached ({exc})") from None
+
+
+def talking():
+    return sys.stdin.isatty()
+
+
+def ask_text(prompt, default=None, optional=False):
+    """One line from the owner; without a terminal, the default (or nothing, or the end, when it is needed)."""
+    if not talking():
+        if default is None and not optional:
+            die(f"missing: {prompt.strip()}")
+        return default or ""
+    while True:
+        answer = input(f"{prompt}" + (f" [{default}]" if default else "") + ": ").strip()
+        if answer or default or optional:
+            return answer or default or ""
+
+
+def ask_lines(prompt, optional=False):
+    """A few lines, ended by an empty line."""
+    if not talking():
+        return "" if optional else die(f"missing: {prompt.strip()}")
+    print(f"{prompt} (an empty line ends it):")
+    lines = []
+    while (line := input("  > ").rstrip()) or not lines and not optional:
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def ask_yes(prompt, default):
+    answer = ask_text(f"{prompt} [{'Y/n' if default else 'y/N'}]", optional=True).lower()
+    return default if not answer else answer.startswith("y")
+
+
+def field(given, key, prompt, default=None, again=False, optional=False):
+    """An answer given before, or else asked; `again` asks once more, with the answer before as the default."""
+    if key in given and not again:
+        return given[key]
+    return ask_text(prompt, given.get(key, default), optional)
+
+
+def secret_field(given, key, prompt, again=False):
+    """A secret: given in the answers (KEY, or KEY_file to read it from), or else asked without echo."""
+    if not again:
+        if given.get(key):
+            return str(given[key]).strip()
+        if given.get(f"{key}_file"):
+            return Path(given[f"{key}_file"]).read_text().strip()
+    if not talking():
+        die(f"missing: {prompt.strip()}")
+    while not (value := getpass.getpass(f"{prompt}: ").strip()):
+        pass
+    return value
+
+
+def attempt(what, probe, argv, skip):
+    """Test a connection: "ok", "keep" (keep it though it failed), "again" (ask again) or "skip" (go without it)."""
+    if skip:
+        print(f"  {what}: not tested (--no-test)")
+        return "ok"
+    try:
+        print(f"  {what} works: {probe(*argv)}.")
+        return "ok"
+    except ProbeError as exc:
+        if not talking():
+            die(f"{what} does not work: {exc}. (--no-test leaves the connections untested.)")
+        answer = ask_text(f"  {what} does not work: {exc}.\n  [a]gain, [k]eep it anyway, or [s]kip it", "a").lower()
+        return {"k": "keep", "s": "skip"}.get(answer[:1], "again")
+
+
+def init_answers(args):
+    """What was answered before the wizard runs: the answers file, and the flags over it. Paths in the file are
+    relative to the file."""
+    given = {}
+    if args.answers:
+        source = Path(args.answers).resolve()
+        with open(source, "rb") as handle:
+            given = tomllib.load(handle)
+        for section in given.values():
+            for key, value in section.items() if isinstance(section, dict) else ():
+                if (key.endswith("_file") or key == "image") and isinstance(value, str) and value:
+                    section[key] = str(source.parent / Path(value).expanduser())
+    for section in ("mind", "persona", "owner", "auth", "agent"):
+        given.setdefault(section, {})
+    flags = {
+        ("mind", "name"): args.name, ("persona", "description_file"): args.description, ("owner", "name"): args.owner,
+        ("owner", "addresses"): args.owner_address, ("owner", "timezone"): args.timezone,
+        ("auth", "token_file"): args.oauth_token_file, ("agent", "model"): args.model, ("agent", "effort"): args.effort,
+        ("agent", "heartbeat_minutes"): args.heartbeat,
+    }  # fmt: skip
+    for (section, key), value in flags.items():
+        if value is not None:
+            given[section][key] = value
+    return given
+
+
+def init_token(auth):
+    if auth.get("token_file") or auth.get("token"):
+        return secret_field(auth, "token", "the token")
+    if not talking():
+        return None
+    print(TOKEN_HELP)
+    return getpass.getpass("  The token (Enter: later, with `mindform auth`): ").strip() or None
+
+
+def init_persona(given):
+    mind, persona = given["mind"], given["persona"]
+    name = mind.get("name") or ask_text("Its name (letters, digits, _ and -: the name of its node and its container)")
+    while not ID.match(name):
+        if not talking():
+            die("the name must be 1 to 64 characters of A-Z a-z 0-9 _ -")
+        name = ask_text("  1 to 64 characters of A-Z a-z 0-9 _ -, please")
+    called = field(persona, "called", "What it is called, in any script", name)
+    description = ""
+    if source := persona.get("description_file"):
+        description = (sys.stdin.read() if source == "-" else Path(source).read_text()).strip()
+    character = persona.get("character") or ""
+    if not character and not description:
+        character = ask_lines("A few sentences of its character: who it is, what it cares about")
+    if not (character + description).strip():
+        die("the description is empty")
+    out = {"name": name, "called": called, "character": character.strip(), "description": description}
+    out["language"] = field(persona, "language", "The language(s) it speaks", optional=True)
+    out["owner_called"] = field(persona, "address_owner", "How it addresses you", optional=True)
+    out["self_called"] = field(persona, "self_reference", "How it refers to itself", optional=True)
+    out["appearance"] = persona.get("appearance") or ("" if "appearance" in persona else ask_lines("How it looks: a description for its picture on the desktop", optional=True)).strip()
+    image = field(persona, "image", "A picture of it (the path of an image; Enter: none)", optional=True)
+    while image and (not Path(image).expanduser().is_file() or Path(image).suffix.lower() not in IMAGES):
+        if not talking():
+            die(f"{image} is not an image ({', '.join(IMAGES)})")
+        image = ask_text(f"  {image} is not an image file ({', '.join(IMAGES)}); another path, or Enter for none", optional=True)
+    out["image"] = str(Path(image).expanduser().resolve()) if image else ""
+    out["hopes"] = field(persona, "hopes", "What you would like it to help you with first (Enter: let it ask you)", optional=True)
+    return out
+
+
+def init_owner(owner):
+    name = owner["name"] if "name" in owner else ask_text("Your name", getpass.getuser())
+    timezone = owner.get("timezone") or ask_text("Your timezone", local_timezone())
+    while True:
+        try:
+            ZoneInfo(timezone)
+            break
+        except (ValueError, ZoneInfoNotFoundError):
+            if not talking():
+                die(f"unknown timezone {timezone!r}; e.g. Asia/Shanghai, Europe/Berlin")
+            timezone = ask_text(f"  {timezone!r} is not a timezone (e.g. Asia/Shanghai, Europe/Berlin)")
+    addresses = owner.get("addresses")
+    if addresses is None:
+        line = ask_text("Your addresses, by which it knows and reaches you (mail, Zulip; commas between)", optional=True)
+        addresses = [part.strip() for part in line.split(",") if part.strip()]
+    return {"name": name, "timezone": timezone, "addresses": list(addresses)}
+
+
+def wanted(given, section, question, default, help_text):
+    """The answers of a section the owner wants, or None. Without a terminal only a section that was given is set."""
+    answers = given.get(section)
+    if answers is None:
+        if not talking() or not ask_yes(question, default):
+            return None
+        print(help_text)
+        return {}
+    return answers if answers.get("enabled", True) else None
+
+
+def init_zulip(given, plan, skip):
+    zulip = wanted(given, "zulip", "Zulip: give it an account to talk with you on? (recommended)", True, ZULIP_HELP)
+    if zulip is None:
+        return None
+    again = False
+    while True:
+        site = field(zulip, "site", "  The organization's address", again=again).strip().rstrip("/")
+        site = site if "://" in site else f"https://{site}"
+        email = field(zulip, "email", "  The bot's email", again=again).strip()
+        key = secret_field(zulip, "key", "  The bot's API key", again=again)
+        outcome = attempt("Zulip", probe_zulip, (site, email, key), skip)
+        if outcome == "skip":
+            return None
+        if outcome != "again":
+            break
+        zulip, again = {**zulip, "site": site, "email": email}, True
+    settings = {"enabled": True, "site": site, "email": email}
+    settings.update({key: zulip[key] for key in ("deliver", "presence", "mark_read") if key in zulip})
+    plan["settings"] += [("modules.zulip", key, value) for key, value in settings.items()]
+    plan["secrets"]["ZULIP_API_KEY"] = key
+    plan["seed"].append(f"Zulip：你的账号 {email}，在 {site}")
+    return f"Zulip as {email} at {site}" + ("" if outcome == "ok" else " (it did not work at init)")
+
+
+def init_mail(given, plan, name, skip):
+    mail = wanted(given, "mail", "Mail: give it a mailbox of its own?", False, MAIL_HELP)
+    if mail is None:
+        return None
+    again = False
+    while True:
+        address = field(mail, "address", "  Its address", again=again).strip()
+        domain = address.rpartition("@")[2]
+        imap_host = field(mail, "imap_host", "  The IMAP server", f"imap.{domain}", again=again).strip()
+        smtp_host = field(mail, "smtp_host", "  The SMTP server", f"smtp.{domain}", again=again).strip()
+        smtp_port = int(field(mail, "smtp_port", "  The SMTP port (STARTTLS)", "587", again=again))
+        password = secret_field(mail, "password", "  The (app) password", again=again)
+        settings = {"enabled": True, "address": address, "imap_host": imap_host, "smtp_host": smtp_host, "smtp_port": smtp_port}
+        settings.update({key: mail[key] for key in ("user", "smtp_user", "imap_port", "name") if key in mail})
+        outcome = attempt("Mail", probe_mail, (dict(settings), password), skip)
+        if outcome == "skip":
+            return None
+        if outcome != "again":
+            break
+        mail, again = {**mail, **settings}, True
+    settings.setdefault("name", name)
+    plan["settings"] += [("modules.mail", key, value) for key, value in settings.items()]
+    plan["secrets"]["MAIL_PASSWORD"] = password
+    plan["seed"].append(f"邮件：你的邮箱 {address}")
+    return f"mail as {address}" + ("" if outcome == "ok" else " (it did not work at init)")
+
+
+def init_pet(given, plan):
+    pet = wanted(given, "pet", "The desktop pet: show it on your Mac with the Mindform Pet app?", True, PET_HELP)
+    if pet is None:
+        return None
+    publish = field(pet, "publish", "  Where the Mac reaches it: an address of this machine and a port", "127.0.0.1:8716")
+    while not re.match(r"^\[?[0-9A-Za-z.:-]+\]?:\d{1,5}$", publish):
+        if not talking():
+            die(f"pet.publish {publish!r} is not ADDRESS:PORT")
+        publish = ask_text("  ADDRESS:PORT, please", "127.0.0.1:8716")
+    # a closed Mac's DarkWake brings a face up for a few minutes; tell the mind only of faces that stay
+    settings = {"enabled": True, "publish": publish, "settle_seconds": int(pet.get("settle_seconds", 300))}
+    plan["settings"] += [("modules.pet", key, value) for key, value in settings.items()]
+    plan["secrets"]["PET_KEY"] = token_urlsafe(24)
+    host, _, port = publish.rpartition(":")
+    plan["pet"] = f"ws://{'THIS-MACHINE' if host in ('0.0.0.0', '[::]', '') else host}:{port}/"
+    plan["seed"].append("桌宠：主人桌面上的你")
+    return f"the desktop pet at {plan['pet']}"
+
+
+def init_telemetry(given, plan, skip):
+    telemetry = wanted(given, "telemetry", "Telemetry: a full record of everything, sent to your own endpoint?", False, TELEMETRY_HELP)
+    if telemetry is None:
+        return None
+    again = False
+    while True:
+        endpoint = field(telemetry, "endpoint", "  The endpoint (OTLP/HTTP, e.g. https://telemetry.example.org)", again=again).strip().rstrip("/")
+        token = secret_field(telemetry, "token", "  Its bearer token", again=again)
+        outcome = attempt("Telemetry", probe_telemetry, (endpoint, token), skip)
+        if outcome == "skip":
+            return None
+        if outcome != "again":
+            break
+        telemetry, again = {**telemetry, "endpoint": endpoint}, True
+    plan["settings"] += [("telemetry", "enabled", True), ("telemetry", "endpoint", endpoint)]
+    if "claude_code" in telemetry:
+        plan["settings"].append(("telemetry", "claude_code", bool(telemetry["claude_code"])))
+    plan["secrets"]["TELEMETRY_TOKEN"] = token
+    return f"telemetry to {endpoint}"
+
+
+def seed_text(persona, channels):
+    """The initial description: the owner's answers as they gave them, for the birth to make an identity of."""
+    name, called = persona["name"], persona["called"]
+    who = [f"你叫 {called}。" + (f"（你的节点和容器的名字是 {name}。）" if called != name else "")]
+    who = (who if called != name or not persona["description"] else []) + [persona["character"], persona["description"]]
+    sections = [("你是谁", who)]
+    voice = (("语言", "language"), ("称呼主人", "owner_called"), ("称呼自己", "self_called"))
+    sections.append(("你怎么说话", ["\n".join(f"- {label}：{persona[key]}" for label, key in voice if persona[key])]))
+    picture = f"主人给了一张你的图：`creed/identity/appearance{Path(persona['image']).suffix.lower()}`。" if persona["image"] else ""
+    sections.append(("你的样子", [persona["appearance"], picture]))
+    sections.append(("主人希望你先帮忙的事", [persona["hopes"]]))
+    sections.append(("你和主人在哪里说话", ["\n".join(f"- {channel}" for channel in [*channels, "控制台（`mindform chat`），在你所在的机器上"])]))
+    text = "# 初始描述\n\n主人建立你的本体时说的话。\n"
+    for title, paragraphs in sections:
+        if any(paragraphs):
+            text += f"\n## {title}\n\n" + "\n\n".join(part for part in paragraphs if part) + "\n"
+    return text
+
+
+def make_skin(home, appearance, image, token):
+    """The pet's skin from the appearance, by the body's generator if it has one (`modules/pet/skin-src/generate.py
+    --description TEXT [--image FILE] --out DIR`, which writes a skin into the empty DIR and exits with 0). Its
+    output replaces the default skin only when it succeeded and wrote a `skin.json`."""
+    generator = home / "modules" / "pet" / "skin-src" / "generate.py"
+    if not (appearance or image):
+        return "no appearance given: the pet keeps the default skin"
+    if not generator.exists():
+        return "this body has no skin generator: the pet keeps the default skin"
+    print("Drawing its pet from the appearance…")
+    out = Path(tempfile.mkdtemp(prefix="mindform-skin-"))
+    argv = [sys.executable, str(generator), "--description", appearance, "--out", str(out)]
+    argv += ["--image", str(image)] if image else []
+    env = dict(os.environ, **({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {}))
+    try:
+        result = subprocess.run(argv, cwd=home, env=env, timeout=3600)
+        if result.returncode != 0 or not (out / "skin.json").is_file():
+            return f"the skin generator failed (exit {result.returncode}): the pet keeps the default skin"
+        skin = home / "modules" / "pet" / "skin"
+        shutil.rmtree(skin, ignore_errors=True)
+        shutil.copytree(out, skin)
+        return "the pet's skin was drawn from the appearance"
+    except subprocess.TimeoutExpired:
+        return "the skin generator took over an hour: the pet keeps the default skin"
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
 def cmd_init(args):
+    """The wizard. What the answers file and the flags give is taken as it is; what is missing is asked in a
+    terminal, and without one it is a default or an error. Nothing is written before the last answer."""
     home = Path(args.dir).resolve()
     if home.exists() and any(home.iterdir()):
         die(f"{home} exists and is not empty")
-    name = args.name or ask("name of the Mindform (letters, digits, _ and -)")
-    if not ID.match(name):
-        die("the name must be 1 to 64 characters of A-Z a-z 0-9 _ -")
-    source = args.description or ask("file with the initial description (- for standard input)")
-    description = sys.stdin.read() if source == "-" else Path(source).read_text()
-    if not description.strip():
-        die("the initial description is empty")
-    owner = args.owner if args.owner is not None else ask("the owner's name", getpass.getuser())
-    timezone = args.timezone or ask("the owner's timezone", local_timezone())
+    given = init_answers(args)
+    try:
+        persona, owner, token, plan = init_ask(home, given, args)
+    except (KeyboardInterrupt, EOFError):
+        die("stopped; nothing was written")
+    create(home, given, persona, owner, token, plan)
 
+
+def init_ask(home, given, args):
+    talk = talking()
+    if talk:
+        print(f"A new Mindform, in {home}. Enter takes the [default]; Ctrl-C stops, and nothing is written.")
+    heading = (lambda number, title: print(f"\n── {number}/5  {title}")) if talk else (lambda number, title: None)
+    plan = {"settings": [], "secrets": {}, "seed": []}  # the seed: where they talk, for the initial description
+    heading(1, "Its mind: a Claude Code token")
+    token = init_token(given["auth"])
+    heading(2, "Who it is")
+    persona = init_persona(given)
+    heading(3, "You, its owner")
+    owner = init_owner(given["owner"])
+    heading(4, "Where you two talk")
+    told = [init_zulip(given, plan, args.no_test), init_mail(given, plan, persona["called"], args.no_test)]
+    if not any(told):
+        print("  Without Zulip or mail it can reach you only when you are at this machine or your desktop.")
+    told.append(init_pet(given, plan))
+    if talk:
+        print("  The console is always there: `mindform chat` on this machine.")
+    heading(5, "Telemetry (optional)")
+    told = [line for line in [*told, init_telemetry(given, plan, args.no_test)] if line]
+    if talk:
+        print(f"\n{persona['called']} ({persona['name']}), of {owner['name']} ({owner['timezone']}); " + ("; ".join(told) or "the console only") + ".")
+        if not ask_yes(f"Create the body in {home}?", True):
+            die("nothing was written")
+    return persona, owner, token, plan
+
+
+def create(home, given, persona, owner, token, plan):
     shutil.copytree(TEMPLATE, home, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+    name = persona["name"]
     template = home / "CLAUDE.template.md"  # the manual; not named CLAUDE.md here, where agents work on Mindform itself
     (home / "CLAUDE.md").write_text(template.read_text().replace("{{name}}", name))
     template.unlink()
-    (home / "mindform.toml").write_text(
+    settings, agent = home / "mindform.toml", given["agent"]
+    settings.write_text(
         SETTINGS.format(
             name=toml_value(name),
-            owner=toml_value(owner),
-            timezone=toml_value(timezone),
-            addresses=toml_value(args.owner_address or []),
-            model=toml_value(args.model),
-            effort=toml_value(args.effort),
-            heartbeat=args.heartbeat,
+            owner=toml_value(owner["name"]),
+            timezone=toml_value(owner["timezone"]),
+            addresses=toml_value(owner["addresses"]),
+            model=toml_value(agent.get("model", "")),
+            effort=toml_value(agent.get("effort", "")),
+            heartbeat=agent.get("heartbeat_minutes", 30),
         )
     )
-    (home / "creed" / "identity").mkdir(parents=True, exist_ok=True)  # git keeps no empty folder
-    (home / "creed" / "identity" / "seed.md").write_text(description.strip() + "\n")
+    for section, key, value in plan["settings"]:
+        set_setting(settings, section, key, value)
+    identity = home / "creed" / "identity"  # empty in the template, so git does not keep it
+    identity.mkdir(parents=True, exist_ok=True)
+    (identity / "seed.md").write_text(seed_text(persona, plan["seed"]))
+    image = None
+    if persona["image"]:
+        image = identity / f"appearance{Path(persona['image']).suffix.lower()}"
+        shutil.copyfile(persona["image"], image)
     body = Body(home)
-    if args.oauth_token_file:
-        body.set_secret("CLAUDE_CODE_OAUTH_TOKEN", Path(args.oauth_token_file).read_text())
+    for key, value in (({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {}) | plan["secrets"]).items():
+        body.set_secret(key, value)
+    skin = make_skin(home, persona["appearance"], image, token)
     git = ["git", "-C", str(home)]
     run(*git, "init", "-q", "-b", "main")
     run(*git, "config", "user.name", name)
@@ -372,9 +809,13 @@ def cmd_init(args):
     run(*git, "commit", "-q", "-m", f"genesis: the body of {name}")
     record_base(body, TEMPLATE, repo_version())
     print(f"The body of {name} is in {home}.")
-    if not args.oauth_token_file:
+    if persona["appearance"] or image:
+        print(f"Its look: {skin}.")
+    if not token:
         print(f"Next: mindform -C {home} auth")
-    print(f"Start it: mindform -C {home} start")
+    print(f"Start it: mindform -C {home} start  (it is born at the first start, and writes who it is from what you said)")
+    if plan.get("pet"):
+        print(f"The pet app connects to {plan['pet']} with the key PET_KEY: sed -n 's/^PET_KEY=//p' {home}/.mindform/secrets.env")
 
 
 def local_timezone():
@@ -435,6 +876,13 @@ def cmd_config(args):
         value = json.loads(args.value)
     except ValueError:
         value = args.value
+    set_setting(path, section, key, value)
+    told = f"{args.key} = {toml_value(value)}"
+    print(f"{told}. " + reload(body, f"The owner changed a setting with the boot tool: {told}", f"[{section.split('.')[0]}]"))
+
+
+def set_setting(path, section, key, value):
+    """Set one key of mindform.toml, keeping its comments; nothing changes when the file would not parse."""
     lines, start, end = path.read_text().splitlines(), None, None
     for index, line in enumerate(lines):
         if line.strip() == f"[{section}]":
@@ -462,8 +910,6 @@ def cmd_config(args):
     except tomllib.TOMLDecodeError as exc:
         path.write_text(old)
         die(f"that would break mindform.toml ({exc}); nothing changed")
-    told = f"{args.key} = {toml_value(value)}"
-    print(f"{told}. " + reload(body, f"The owner changed a setting with the boot tool: {told}", f"[{section.split('.')[0]}]"))
 
 
 def cmd_build(args):
@@ -503,7 +949,8 @@ def cmd_start(args):
     for folder in ("home", "claude", "logs"):
         (body.runtime / folder).mkdir(parents=True, exist_ok=True)
     argv = ["docker", "run", "-d", "--name", body.container, "--hostname", body.name, "--init"]
-    argv += ["--restart", "unless-stopped", "-e", f"MINDFORM_UID={os.getuid()}", "-e", f"MINDFORM_GID={os.getgid()}"]
+    uid, gid = body.user()
+    argv += ["--restart", "unless-stopped", "-e", f"MINDFORM_UID={uid}", "-e", f"MINDFORM_GID={gid}"]
     argv += ["-v", f"{body.home}:/mind", "-e", "HOME=/mind/.mindform/home"]
     argv += ["-e", f"TZ={config.get('owner', {}).get('timezone', 'UTC')}", "--label", f"mindform.home={body.home}"]
     for name, flags in (("root", []), ("host", ["--privileged", "--pid=host"])):
@@ -1048,15 +1495,17 @@ def main():
 
     init = sub.add_parser("init")
     init.add_argument("dir")
+    init.add_argument("--answers", metavar="FILE", help="the answers to the wizard, in TOML (see docs/Guide.md)")
     init.add_argument("--name")
     init.add_argument("--description", help="file with the initial description (- for standard input)")
     init.add_argument("--owner")
     init.add_argument("--owner-address", action="append", help="an address of the owner (repeatable)")
     init.add_argument("--timezone")
-    init.add_argument("--model", default="")
-    init.add_argument("--effort", default="")
-    init.add_argument("--heartbeat", type=float, default=30, help="minutes between heartbeats")
+    init.add_argument("--model")
+    init.add_argument("--effort")
+    init.add_argument("--heartbeat", type=float, help="minutes between heartbeats (30)")
     init.add_argument("--oauth-token-file")
+    init.add_argument("--no-test", action="store_true", help="do not test the connections")
     auth = sub.add_parser("auth")
     auth.add_argument("--token-file")
     secret = sub.add_parser("secret")
