@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the real pet module (body/modules/pet/node.py) with the real skin, and stands in for the Mindform's node.
+"""Runs the real pet module (mindkit/pet/module/node.py) with the real skin, and stands in for the Mindform's node.
 
     uv run --with websockets dev/real-mindform.py [--face-port 8716] [--key dev] [--name Aki]
 
@@ -21,7 +21,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "body" / "lib"))
 
 from patchbay import Node, Port, jsonsig, text  # noqa: E402
@@ -35,10 +35,10 @@ async def main():
     parser.add_argument("--name", default="Aki")
     args = parser.parse_args()
 
-    config = {"face_listen": f"127.0.0.1:{args.face_port}", "skin": "modules/pet/skin", "poll_seconds": 0.5}
+    config = {"face_listen": f"127.0.0.1:{args.face_port}", "skin": "look", "poll_seconds": 0.5}
     env = dict(os.environ, PYTHONPATH=str(REPO / "body" / "lib"), PET_KEY=args.key, MINDFORM_HOME=str(REPO / "body"))
     module = subprocess.Popen(
-        [sys.executable, str(REPO / "body" / "modules" / "pet" / "node.py"), "--port", str(args.port), "--data", tempfile.mkdtemp(prefix="pet-real-"), "--config", json.dumps(config)],
+        [sys.executable, str(REPO / "mindkit" / "pet" / "module" / "node.py"), "--port", str(args.port), "--data", tempfile.mkdtemp(prefix="pet-real-"), "--config", json.dumps(config)],
         env=env,
     )  # fmt: skip
     signal.signal(signal.SIGTERM, lambda *_: (module.terminate(), os._exit(0)))

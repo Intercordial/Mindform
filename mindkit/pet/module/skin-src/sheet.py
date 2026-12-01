@@ -2,7 +2,7 @@
 
     python3 skin-src/sheet.py OUT.png [--character slime|aki] [--scale 6] [--bg 808080] [--only states,happy,...]
 
-It draws from the source, not from the files in skin/, and needs only the standard library.
+It draws from the source, not from the files of a skin folder, and needs only the standard library.
 """
 
 import os

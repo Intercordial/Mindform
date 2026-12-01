@@ -17,7 +17,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TIME = "modules/time/node.py"
-SKIN = "modules/pet/skin"
+LOOK = "look"
+PET = "mindkit/pet/module"  # in the repository; modules/pet in a body
 FIRST = '"""The time module: a Patchbay node that keeps time for whoever subscribes.\n'
 PORT = 19400
 
@@ -34,6 +35,8 @@ class Upgrade(unittest.TestCase):
         shutil.copy2(REPO / "mindform", self.repo / "mindform")
         shutil.copy2(REPO / "VERSION", self.repo / "VERSION")
         shutil.copytree(REPO / "body", self.repo / "body", ignore=shutil.ignore_patterns("__pycache__"))
+        for module in (REPO / "mindkit").glob("*/module"):  # the bodies of MindKit, without their front ends
+            shutil.copytree(module, self.repo / module.relative_to(REPO), ignore=shutil.ignore_patterns("__pycache__"))
         git(self.repo, "init", "-q", "-b", "main")
         self.commit("v1")
         self.env = dict(os.environ, HOME=str(self.tmp), MINDFORM_FACTORY=str(REPO / "body"), PATH=os.environ["PATH"])
@@ -213,43 +216,70 @@ class Upgrade(unittest.TestCase):
         self.assertIn("Settings the repository's template has and yours does not: telemetry.enabled.", self.notices())
         self.assertNotIn("enabled", (self.home / "mindform.toml").read_text().split("[telemetry]")[1])
 
-    def test_the_skin_is_the_mindforms_own_and_upgrade_leaves_it(self):
-        # The body has the skin it was born with (the same as the base, as Aki's is); the repository draws a new one
-        # and changes the code that draws skins. The code is taken; the skin stays as it was, and is not mentioned.
-        before = {p.name: p.read_bytes() for p in sorted((self.home / SKIN).iterdir())}
-        self.assertEqual(before, {p.name: p.read_bytes() for p in sorted((self.repo / "body" / SKIN).iterdir())})
-        manifest = json.loads((self.repo / "body" / SKIN / "skin.json").read_text())
+    def test_the_look_is_the_mindforms_own_and_upgrade_leaves_it(self):
+        # The body has the look it was born with (the same as the base); the repository draws a new one and changes
+        # the code that draws skins, in the pet of MindKit. The code is taken; the look stays as it was, unmentioned.
+        before = {p.name: p.read_bytes() for p in sorted((self.home / LOOK).iterdir())}
+        self.assertEqual(before, {p.name: p.read_bytes() for p in sorted((self.repo / "body" / LOOK).iterdir())})
+        manifest = json.loads((self.repo / "body" / LOOK / "skin.json").read_text())
         manifest["name"] = "Newer"
-        (self.repo / "body" / SKIN / "skin.json").write_text(json.dumps(manifest))
-        (self.repo / "body" / SKIN / "idle.png").write_bytes((self.repo / "body" / SKIN / "happy.png").read_bytes())
-        (self.repo / "body" / SKIN / "extra.png").write_bytes(b"\x89PNG not really")
-        self.edit(self.repo, "body/modules/pet/skin-src/make.py", "SCALE = 4", "SCALE = 4  # the repository")
+        (self.repo / "body" / LOOK / "skin.json").write_text(json.dumps(manifest))
+        (self.repo / "body" / LOOK / "idle.png").write_bytes((self.repo / "body" / LOOK / "happy.png").read_bytes())
+        (self.repo / "body" / LOOK / "extra.png").write_bytes(b"\x89PNG not really")
+        self.edit(self.repo, f"{PET}/skin-src/make.py", "SCALE = 4", "SCALE = 4  # the repository")
         self.commit("v2")
         out = self.upgrade().stdout
         self.assertIn("taken     modules/pet/skin-src/make.py", out)
-        self.assertNotIn(SKIN + "/", out)
-        self.assertEqual({p.name: p.read_bytes() for p in sorted((self.home / SKIN).iterdir())}, before)
+        self.assertNotIn(LOOK + "/", out)
+        self.assertEqual({p.name: p.read_bytes() for p in sorted((self.home / LOOK).iterdir())}, before)
         self.assertIn("SCALE = 4  # the repository", (self.home / "modules/pet/skin-src/make.py").read_text())
-        self.assertNotIn(SKIN + "/", self.notices())
+        self.assertNotIn(LOOK + "/", self.notices())
         (run,) = self.runs()
-        self.assertFalse((run / SKIN).exists())  # nothing beside it either
+        self.assertFalse((run / LOOK).exists())  # nothing beside it either
+        self.assertFalse((run / "template" / LOOK).exists())  # and it is not a change of the template
 
-        # A skin the body drew for itself, with the repository changing its own again: still no conflict.
-        (self.home / SKIN / "idle.png").write_bytes(b"mine")
-        (self.repo / "body" / SKIN / "idle.png").write_bytes(b"the repository's")
+        # A look the body drew for itself, with the repository changing its own again: still no conflict.
+        (self.home / LOOK / "idle.png").write_bytes(b"mine")
+        (self.repo / "body" / LOOK / "idle.png").write_bytes(b"the repository's")
         self.commit("v3")
         self.assertIn("Nothing to take in", self.upgrade().stdout)
-        self.assertEqual((self.home / SKIN / "idle.png").read_bytes(), b"mine")
+        self.assertEqual((self.home / LOOK / "idle.png").read_bytes(), b"mine")
 
-    def test_repair_keeps_the_skin(self):
-        (self.home / SKIN / "idle.png").write_bytes(b"mine")
+    def test_repair_keeps_the_look_and_puts_back_the_pet(self):
+        (self.home / LOOK / "idle.png").write_bytes(b"mine")
         self.edit(self.home, TIME, FIRST, FIRST.replace("time module", "time module (broken)"))
+        (self.home / "modules" / "pet" / "node.py").write_text("broken(\n")
         out = self.boot("-C", str(self.home), "repair").stdout
-        self.assertIn(f"its own {SKIN}/ stayed", out)
+        self.assertIn(f"its own {LOOK}/ stayed", out)
         self.assertEqual((self.home / TIME).read_text(), (self.repo / "body" / TIME).read_text())
-        self.assertEqual((self.home / SKIN / "idle.png").read_bytes(), b"mine")
-        self.assertIn(f"your own {SKIN}/ stayed", self.notices())
+        self.assertEqual((self.home / "modules" / "pet" / "node.py").read_text(), (self.repo / PET / "node.py").read_text())
+        self.assertEqual((self.home / LOOK / "idle.png").read_bytes(), b"mine")
+        self.assertIn(f"your own {LOOK}/ stayed", self.notices())
+        self.assertIn("with pet from MindKit", self.notices())
         self.assertIn("Nothing to take in", self.upgrade().stdout)
+
+    def test_the_pet_is_upgraded_from_mindkit(self):
+        line = "SKIN_LIMIT = 8 * 1024 * 1024"
+        self.edit(self.home, "modules/pet/node.py", "import argparse\n", "import argparse  # the body's own line\n")
+        self.edit(self.repo, f"{PET}/node.py", line, line + "  # the repository")
+        (self.repo / PET / "extra.py").write_text("# new in the pet\n")
+        self.commit("v2")
+        out = self.upgrade().stdout
+        self.assertIn("merged    modules/pet/node.py", out)
+        self.assertIn("added     modules/pet/extra.py", out)
+        text = (self.home / "modules" / "pet" / "node.py").read_text()
+        self.assertIn("# the body's own line", text)
+        self.assertIn(line + "  # the repository", text)
+        self.assertIn("Nothing to take in", self.upgrade().stdout)
+
+    def test_a_body_without_the_pet_does_not_get_it(self):
+        shutil.rmtree(self.home / "modules" / "pet")
+        self.edit(self.repo, f"{PET}/node.py", "SKIN_LIMIT = 8", "SKIN_LIMIT = 8  # the repository\nSKIN_LIMIT = 8")
+        self.edit(self.repo, "body/kernel/prompt.py", "import base64", "import base64  # the repository")
+        self.commit("v2")
+        out = self.upgrade().stdout
+        self.assertNotIn("modules/pet", out)
+        self.assertFalse((self.home / "modules" / "pet").exists())
 
 
 class Running(unittest.TestCase):

@@ -11,8 +11,8 @@ from pathlib import Path
 
 from test_modules import REPO, load
 
-SRC = REPO / "body" / "modules" / "pet" / "skin-src"
-SKIN = REPO / "body" / "modules" / "pet" / "skin"
+SRC = REPO / "mindkit" / "pet" / "module" / "skin-src"
+SKIN = REPO / "body" / "look"  # the look a body is born with
 sys.path.insert(0, str(SRC))
 sys.dont_write_bytecode = True
 
@@ -49,6 +49,14 @@ class Make(Case):
         subprocess.run([sys.executable, str(SRC / "make.py"), str(self.tmp)], check=True, capture_output=True)
         self.assertEqual(files(self.tmp), files(SKIN))
         self.assertEqual(json.loads((SKIN / "skin.json").read_text())["name"], "Slime")
+
+    def test_without_out_dir_make_draws_the_look_a_body_is_born_with(self):
+        self.assertEqual(Path(make.default_out()), SKIN)  # in the repository: the body template's look/
+        body = self.tmp / "body"
+        shutil.copytree(SRC, body / "modules" / "pet" / "skin-src", ignore=shutil.ignore_patterns("__pycache__"))
+        (body / "mindform.toml").write_text("")
+        subprocess.run([sys.executable, str(body / "modules" / "pet" / "skin-src" / "make.py")], check=True, capture_output=True)
+        self.assertEqual(files(body / "look"), files(SKIN))  # in a body: its look/
 
     def test_rem_is_drawn_when_asked_for_with_everything_the_default_has(self):
         subprocess.run([sys.executable, str(SRC / "make.py"), "--character", "aki", str(self.tmp)], check=True,

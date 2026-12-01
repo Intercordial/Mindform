@@ -9,4 +9,5 @@
 !body/lib
 !body/modules
 !body/bin
+!mindkit/*/module
 **/__pycache__

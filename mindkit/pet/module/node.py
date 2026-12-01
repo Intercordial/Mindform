@@ -238,7 +238,7 @@ class Pet:
     def __init__(self, port, data, config):
         self.port, self.config = port, config
         self.home = Path(os.environ.get("MINDFORM_HOME") or os.getcwd())  # the body
-        self.folder = self.home / config.get("skin", "modules/pet/skin")
+        self.folder = self.home / config.get("skin", "look")
         self.key = os.environ.get("PET_KEY", "")
         self.name = self.configured_name()  # the Mindform's node ID, as far as it is known
         self.source = None  # the connection the Mindform's state comes from
@@ -503,7 +503,7 @@ class Pet:
         """Tell the Mindform what is wrong with the skin, as soon as it listens."""
         if self.untold:
             kept = "the pet keeps the skin it had" if self.skin else "the pet has no skin"
-            request = {"skin": self.config.get("skin", "modules/pet/skin")}
+            request = {"skin": self.config.get("skin", "look")}
             if self.error(f"the skin cannot be used ({kept}): {self.fault}", request):
                 self.untold = False
 

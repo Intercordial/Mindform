@@ -7,7 +7,9 @@ It guarantees one running instance per body (a file lock, with the PID written b
 starts even after the mind has changed its own code:
 
   1. `kernel/main.py --check` must pass. If it does not, the launcher restores the last version that worked
-     (`.mindform/good/`), and failing that the factory version shipped with the launcher.
+     (`.mindform/good/`), and failing that the factory version shipped with the launcher: the code of the body
+     template, and the module of each body of MindKit the body has (`modules/<name>/` from `mindkit/<name>/module/`).
+     Neither touches the Mindform's own look (`look/`), which is not code.
   2. A kernel that completes a turn is healthy; the code it started with is then the last version that worked.
   3. A kernel that exits with status 75 is restarted. One that dies twice before becoming healthy is rolled back.
 
@@ -28,6 +30,7 @@ from pathlib import Path
 
 CODE = ("kernel", "lib", "modules", "bin", "mindform.toml")
 FACTORY = Path(os.environ.get("MINDFORM_FACTORY") or Path(__file__).resolve().parent / "factory")
+KIT = Path(os.environ.get("MINDFORM_KIT") or FACTORY.parent / "mindkit")  # the bodies of MindKit: <name>/module/
 RESTART = 75
 
 
@@ -103,7 +106,11 @@ class Launcher:
         ):
             if not source.exists():
                 continue
+            kits = self.kits() if source == FACTORY else []
             self.copy(source, self.home, names)
+            for kit in kits:  # the factory's modules/ has no bodies of MindKit: theirs come from mindkit/
+                shutil.rmtree(self.home / "modules" / kit, ignore_errors=True)
+                shutil.copytree(KIT / kit / "module", self.home / "modules" / kit, ignore=shutil.ignore_patterns("__pycache__"))
             ok, error = self.check()
             if ok:
                 say(f"rolled back to {source} ({why})")
@@ -116,6 +123,12 @@ class Launcher:
                 return True
             why = error
         return False
+
+    def kits(self):
+        """The bodies of MindKit the body has: those whose module is in its modules/."""
+        if not KIT.is_dir():
+            return []
+        return sorted(p.name for p in KIT.iterdir() if (p / "module").is_dir() and (self.home / "modules" / p.name).is_dir())
 
     # -- running the kernel
 

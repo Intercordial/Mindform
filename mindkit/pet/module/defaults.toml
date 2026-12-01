@@ -1,0 +1,11 @@
+# The desktop pet: the Mindform on the owner's desktop, seen and touched (the app for a Mac is mindkit/pet/mac/).
+# `mindform kit add pet` writes the section below into mindform.toml as it is, comments and all.
+
+[modules.pet]
+enabled = false
+embodiment = true              # a body of MindKit: where the Mindform is seen and touched
+port = 8715
+face_listen = "0.0.0.0:8716"   # where the faces of the desktop pet connect, inside the container
+publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8716"; empty: not published
+skin = "look"                  # the Mindform's look, a folder of the body
+secrets = ["PET_KEY"]          # the key a face connects with; without it the module does not listen for faces

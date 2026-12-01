@@ -1,4 +1,4 @@
-// A stand-in for the pet module (body/modules/pet): the side of it that faces a face, and nothing behind it.
+// A stand-in for the pet module (mindkit/pet/module): the side of it that faces a face, and nothing behind it.
 // It is a Patchbay node that checks the key on the handshake, keeps `state`, `skin` and `letters` for whoever
 // subscribes, sends `say` and `express` when told to, and records what arrives on `text`, `touch` and `read`; a
 // `read` also marks the letter read, as the module does.

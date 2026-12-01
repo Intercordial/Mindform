@@ -1,4 +1,4 @@
-// The page against the real pet module (body/modules/pet/node.py) and the real skin, with dev/real-mindform.py
+// The page against the real pet module (mindkit/pet/module/node.py) and the real skin, with dev/real-mindform.py
 // standing in for the Mindform.   node --test dev/test-real.mjs   (needs `uv`, which fetches Python's websockets)
 
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { serve } from './server.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const KEY = 'real+key/1';
 const FACE_PORT = 18816;
-const have = spawnSync('uv', ['--version']).status === 0 && fs.existsSync(path.join(here, '..', '..', '..', 'body', 'modules', 'pet', 'node.py'));
+const have = spawnSync('uv', ['--version']).status === 0 && fs.existsSync(path.join(here, '..', '..', 'module', 'node.py'));
 
 let mind, lines = [], server, browser, page;
 const tell = (line) => mind.stdin.write(`${line}\n`);

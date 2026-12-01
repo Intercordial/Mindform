@@ -5,7 +5,7 @@
 //
 // Then open the address it prints. The fake module is told what to do by lines on standard input, or by the same
 // lines sent with `curl -d 'say 你好' http://127.0.0.1:8715/control`. `help` lists them.
-// To look at real art, point --skin at its folder (for example ../../body/modules/pet/skin).
+// To look at real art, point --skin at its folder (for example ../../../body/look).
 // A page opened with &log in its address sends its warnings and errors here, and they are printed.
 
 import fs from 'node:fs';
@@ -25,7 +25,7 @@ export function appCsp() {
   return conf.app.security.csp;
 }
 
-/** Serve apps/pet/src. `control(line)` handles POST /control; `log(line)` receives what a page sends with ?log. */
+/** Serve mindkit/pet/mac/src. `control(line)` handles POST /control; `log(line)` receives what a page sends with ?log. */
 export function serve({ port = 0, host = '127.0.0.1', control = null, log = null } = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');

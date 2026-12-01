@@ -151,7 +151,7 @@ class Life(unittest.TestCase):
         self.assertEqual(config["owner"]["addresses"], ["owner@example.org"])
         self.assertEqual((config["modules"]["mail"]["accept_from"], config["modules"]["mail"]["allow_to"]), (["*"], ["*"]))
         self.assertEqual(config["modules"]["time"]["port"], self.port + 1)
-        pet = {"enabled": False, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "modules/pet/skin", "secrets": ["PET_KEY"]}
+        pet = {"enabled": False, "embodiment": True, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "look", "secrets": ["PET_KEY"]}
         self.assertEqual(config["modules"]["pet"], pet)
         self.assertIn("Testa", (self.home / "creed" / "identity" / "seed.md").read_text())
         self.assertIn("testa 的手册", (self.home / "CLAUDE.md").read_text())
@@ -420,8 +420,8 @@ class Life(unittest.TestCase):
         self.set("modules.pet.port", self.port + 3)
         self.set("modules.pet.face_listen", f"127.0.0.1:{self.port + 4}")
         self.set("modules.pet.poll_seconds", 0.2)
-        shutil.rmtree(self.home / "modules" / "pet" / "skin", ignore_errors=True)
-        test_pet.write_skin(self.home / "modules" / "pet" / "skin")
+        shutil.rmtree(self.home / "look", ignore_errors=True)
+        test_pet.write_skin(self.home / "look")
         self.born()
         self.until(lambda: "happy (开心), shy;" in self.pb("ports"), what="the expressions in `pb ports`")
 
@@ -1039,7 +1039,9 @@ class Telemetry(unittest.TestCase):
         self.assertEqual((record["attrs"]["event.name"], record["attrs"]["log.logger"], record["severity"]), ("mindform.log", "mail", "WARNING"))
         self.assertEqual(record["body"], "login failed with <secret:MAIL_PASSWORD>")
         for name in ("mail", "zulip", "pet", "time", "resource"):  # every module attaches its logging
-            self.assertIn(f'otlp.attach("{name}")', (REPO / "body" / "modules" / name / "node.py").read_text())
+            folder = REPO / "body" / "modules" / name
+            folder = folder if folder.is_dir() else REPO / "mindkit" / name / "module"  # a body of MindKit
+            self.assertIn(f'otlp.attach("{name}")', (folder / "node.py").read_text())
 
     def test_the_agent_environment(self):
         import agent

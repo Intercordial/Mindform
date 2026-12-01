@@ -20,6 +20,8 @@ Mindform, and it does not expose the agent underneath.
     mindform logs [-f] [--turns [N]]                         the kernel's log, or the last turns
     mindform upgrade [--dry-run] [--base COMMIT] [--restart] merge this repository's code into the body, keeping its changes
     mindform repair                                          put the factory code back into the body
+    mindform kit list | add NAME [--off] | remove NAME       the bodies of MindKit (mindkit/): which there are, which
+                                                             the Mindform has; install one, or take it out
     mindform identity init | show | delegate | revoke | rotate   the Mindform's Nostr key and the owner's certificate
         (the owner's key stays on this machine: --owner-key FILE, $MINDFORM_OWNER_KEY, ~/.config/mindform/owner.nsec)
     mindform doctor                                          check that everything needed is in place
@@ -53,10 +55,17 @@ REPO = Path(__file__).resolve().parent
 VERSION = (REPO / "VERSION").read_text().strip()
 IMAGE = f"mindform:{VERSION}"
 TEMPLATE = REPO / "body"
+# MindKit: the bodies a Mindform can be in. Each is mindkit/<name>/module/, installed into a body as modules/<name>/
+# (`mindform kit add`), with the settings of mindkit/<name>/module/defaults.toml; and the front ends on devices.
+KIT = REPO / "mindkit"
 CODE = ("kernel", "lib", "modules", "bin")
-# Folders inside the code that belong to the Mindform, not to the repository: its look, like its identity. `upgrade`
-# neither merges nor reports them, and `repair` keeps the body's own; a new body starts with the repository's.
-OWN = ("modules/pet/skin",)
+# Folders of the body that belong to the Mindform, not to the repository: its look, like its identity. They are not
+# code: `upgrade` neither merges nor reports them, `repair` and the launcher's roll-back leave them; a new body starts
+# with the repository's.
+OWN = ("look",)
+# Where the look was before MindKit, inside the pet's code. A body that still has it keeps it out of `upgrade` and
+# `repair` too, until `upgrade` moves it to look/.
+OLD_LOOK = "modules/pet/skin"
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SCOPES = "chat"
 FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
@@ -135,14 +144,6 @@ site = ""
 email = ""
 deliver = "direct+mentions"
 secrets = ["ZULIP_API_KEY"]
-
-[modules.pet]
-enabled = false
-port = 8715
-face_listen = "0.0.0.0:8716"   # where the faces of the desktop pet connect, inside the container
-publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8716"; empty: not published
-skin = "modules/pet/skin"      # the look of the pet, a folder of the body
-secrets = ["PET_KEY"]          # the key a face connects with; without it the module does not listen for faces
 
 [modules.gate]
 enabled = false                # messages over Nostr; needs an identity first (`mindform identity init`)
@@ -369,7 +370,7 @@ MAIL_HELP = """\
   A mailbox of its own, over IMAP (TLS, port 993) and SMTP (STARTTLS). With Gmail, Outlook and the like, use an
   app password, not the password of the account."""
 PET_HELP = """\
-  The Mindform Pet app (apps/pet/ of the repository) shows it on a Mac's desktop. The Mac must reach this
+  The Mindform Pet app (mindkit/pet/mac/ of the repository) shows it on a Mac's desktop. The Mac must reach this
   machine at the address you give."""
 TELEMETRY_HELP = """\
   Everything it receives, says and does is then recorded in full and sent to your OpenTelemetry endpoint
@@ -713,15 +714,16 @@ def seed_text(persona, channels):
 
 
 def make_skin(home, appearance, image, token):
-    """The pet's skin from the appearance, by the body's generator if it has one (`modules/pet/skin-src/generate.py
-    --description TEXT [--image FILE] --out DIR`, which writes a skin into the empty DIR and exits with 0). Its
-    output replaces the default skin only when it succeeded and wrote a `skin.json`."""
+    """The Mindform's look from the appearance, by the pet's skin generator if the body has one
+    (`modules/pet/skin-src/generate.py --description TEXT [--image FILE] --out DIR`, which writes a skin into the empty
+    DIR and exits with 0). Its output replaces the default look (`look/`) only when it succeeded and wrote a
+    `skin.json`."""
     generator = home / "modules" / "pet" / "skin-src" / "generate.py"
     if not (appearance or image):
-        return "no appearance given: the pet keeps the default skin, a slime"
+        return "no appearance given: it keeps the default look, a slime"
     if not generator.exists():
-        return "this body has no skin generator: the pet keeps the default skin, a slime"
-    print("Drawing its pet from the appearance…")
+        return "this body has no skin generator: it keeps the default look, a slime"
+    print("Drawing its look from the appearance…")
     out = Path(tempfile.mkdtemp(prefix="mindform-skin-"))
     argv = [sys.executable, str(generator), "--description", appearance, "--out", str(out)]
     argv += ["--image", str(image)] if image else []
@@ -729,13 +731,13 @@ def make_skin(home, appearance, image, token):
     try:
         result = subprocess.run(argv, cwd=home, env=env, timeout=3600)
         if result.returncode != 0 or not (out / "skin.json").is_file():
-            return f"the skin generator failed (exit {result.returncode}): the pet keeps the default skin, a slime"
-        skin = home / "modules" / "pet" / "skin"
-        shutil.rmtree(skin, ignore_errors=True)
-        shutil.copytree(out, skin)
-        return "the pet's skin was drawn from the appearance"
+            return f"the skin generator failed (exit {result.returncode}): it keeps the default look, a slime"
+        look = home / "look"
+        shutil.rmtree(look, ignore_errors=True)
+        shutil.copytree(out, look)
+        return "its look was drawn from the appearance"
     except subprocess.TimeoutExpired:
-        return "the skin generator took over an hour: the pet keeps the default skin, a slime"
+        return "the skin generator took over an hour: it keeps the default look, a slime"
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
@@ -754,12 +756,22 @@ def cmd_init(args):
     create(home, given, persona, owner, token, plan)
 
 
+def init_kit(args):
+    """The bodies of MindKit a new Mindform is born with: those --kit names, else the desktop pet."""
+    names = [name.strip() for name in ("pet" if args.kit is None else args.kit).split(",") if name.strip()]
+    for name in names:
+        if name not in kit_names():
+            die(f"MindKit has no body {name!r} (it has: {', '.join(kit_names()) or 'none'})")
+    return list(dict.fromkeys(names))
+
+
 def init_ask(home, given, args):
     talk = talking()
     if talk:
         print(f"A new Mindform, in {home}. Enter takes the [default]; Ctrl-C stops, and nothing is written.")
     heading = (lambda number, title: print(f"\n── {number}/5  {title}")) if talk else (lambda number, title: None)
-    plan = {"settings": [], "secrets": {}, "seed": []}  # the seed: where they talk, for the initial description
+    # the seed: where they talk, for the initial description; the kit: the bodies of MindKit it is born with
+    plan = {"settings": [], "secrets": {}, "seed": [], "kit": init_kit(args)}
     heading(1, "Its mind: a Claude Code token")
     token = init_token(given["auth"])
     heading(2, "Who it is")
@@ -770,7 +782,8 @@ def init_ask(home, given, args):
     told = [init_zulip(given, plan, args.no_test), init_mail(given, plan, persona["called"], args.no_test)]
     if not any(told):
         print("  Without Zulip or mail it can reach you only when you are at this machine or your desktop.")
-    told.append(init_pet(given, plan))
+    if "pet" in plan["kit"]:
+        told.append(init_pet(given, plan))
     if talk:
         print("  The console is always there: `mindform chat` on this machine.")
     heading(5, "Telemetry (optional)")
@@ -800,6 +813,8 @@ def create(home, given, persona, owner, token, plan):
             heartbeat=agent.get("heartbeat_minutes", 30),
         )
     )
+    for kit in plan["kit"]:  # the bodies first: the wizard's answers go into their settings
+        install_kit(home, kit)
     for section, key, value in plan["settings"]:
         set_setting(settings, section, key, value)
     identity = home / "creed" / "identity"  # empty in the template, so git does not keep it
@@ -819,8 +834,8 @@ def create(home, given, persona, owner, token, plan):
     run(*git, "config", "user.email", f"{name}@mindform.invalid")
     run(*git, "add", "-A")
     run(*git, "commit", "-q", "-m", f"genesis: the body of {name}")
-    record_base(body, TEMPLATE, repo_version())
-    print(f"The body of {name} is in {home}.")
+    record_base(body, repo_version())
+    print(f"The body of {name} is in {home}" + (f", with {', '.join(plan['kit'])} from MindKit." if plan["kit"] else "."))
     if persona["appearance"] or image:
         print(f"Its look: {skin}.")
     if not token:
@@ -1077,25 +1092,229 @@ def cmd_repair(args):
     running = body.container_state() == "running"
     if running:
         cmd_stop(args)
+    kits = installed_kits(body.home)  # the bodies of MindKit it has come back from mindkit/
+    layout = [what for what, do, _ in old_body_steps(body) if do() or True]  # the look out of modules/ first
     kept = body.runtime / "broken" / time.strftime("%Y%m%d-%H%M%S")
     kept.mkdir(parents=True, exist_ok=True)
+    factory = compose(kept / ".factory", TEMPLATE, KIT, kits)
     for name in CODE:
         if (body.home / name).exists():
             shutil.move(str(body.home / name), str(kept / name))
-        shutil.copytree(TEMPLATE / name, body.home / name, ignore=shutil.ignore_patterns("__pycache__"))
-    for folder in OWN:  # the Mindform's own look stays
+        shutil.move(str(factory / name), str(body.home / name))
+    shutil.rmtree(factory)
+    for folder in (*OWN, OLD_LOOK):  # the Mindform's own look stays, also where it was before MindKit
         if (kept / folder).is_dir():
             shutil.rmtree(body.home / folder, ignore_errors=True)
             shutil.copytree(kept / folder, body.home / folder, symlinks=True)
     shutil.rmtree(body.runtime / "good", ignore_errors=True)
-    record_base(body, TEMPLATE, repo_version())
+    record_base(body, repo_version())
+    own = ", ".join(f"{folder}/" for folder in OWN)
     body.notice(
-        f"The owner put the factory code back into {', '.join(CODE)} with the boot tool (`mindform repair`). "
-        f"What was there is kept in {kept.relative_to(body.home)}/; your own {', '.join(f'{folder}/' for folder in OWN)} stayed."
+        f"The owner put the factory code back into {', '.join(CODE)} with the boot tool (`mindform repair`)"
+        + (f", with {', '.join(kits)} from MindKit" if kits else "")
+        + f". What was there is kept in {kept.relative_to(body.home)}/; your own {own} stayed."
+        + (f" Your body was brought into MindKit's layout: {'; '.join(layout)}." if layout else "")
     )
-    print(f"The factory code is back in {', '.join(CODE)} (its own {', '.join(f'{folder}/' for folder in OWN)} stayed). What was there is kept in {kept}.")
+    print(f"The factory code is back in {', '.join(CODE)} (its own {own} stayed). What was there is kept in {kept}.")
+    if layout:
+        print(f"Into MindKit's layout: {'; '.join(layout)}.")
     if running:
         cmd_start(args)
+
+
+# ------------------------------------------------------------------------------------------------- MindKit
+
+
+def kit_names():
+    """The bodies of MindKit in this repository: the folders mindkit/<name>/ with a module/node.py."""
+    return sorted(path.parent.parent.name for path in KIT.glob("*/module/node.py")) if KIT.is_dir() else []
+
+
+def installed_kits(home):
+    """The bodies of MindKit a body has: those whose module is in its modules/<name>/."""
+    return [name for name in kit_names() if (Path(home) / "modules" / name).is_dir()]
+
+
+def kit_defaults(name):
+    """The settings a body of MindKit is installed with: (the [modules.<name>] section of its defaults.toml, as text
+    with its comments, the table)."""
+    path = KIT / name / "module" / "defaults.toml"
+    text = path.read_text() if path.exists() else f"[modules.{name}]\nenabled = false\nembodiment = true\n"
+    lines = text.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.startswith("[")), len(lines))
+    section = "\n".join(lines[start:]).strip() + "\n"
+    return section, tomllib.loads(section).get("modules", {}).get(name, {})
+
+
+def compose(target, template, kit, kits):
+    """The code a body with these bodies of MindKit derives from, written into `target`: `template` (a body/ of the
+    repository) and over it each `kit`/<name>/module/ as modules/<name>/, where there is one. -> `target`."""
+    target = Path(target)
+    shutil.copytree(template, target, ignore=UNWANTED, dirs_exist_ok=True)
+    for name in kits:
+        if (Path(kit) / name / "module").is_dir():
+            shutil.rmtree(target / "modules" / name, ignore_errors=True)
+            shutil.copytree(Path(kit) / name / "module", target / "modules" / name, ignore=UNWANTED)
+    return target
+
+
+def free_port(config, port):
+    """`port`, or the next one no module and not the mind's node listens on."""
+    used = {int(config.get("patchbay", {}).get("listen", "127.0.0.1:8700").rpartition(":")[2])}
+    used |= {int(cfg["port"]) for cfg in config.get("modules", {}).values() if isinstance(cfg, dict) and str(cfg.get("port", "")).isdigit()}
+    while port in used:
+        port += 1
+    return port
+
+
+def add_section(path, text):
+    """Put a section into mindform.toml after the last [modules.*]; nothing changes when the file would not parse."""
+    old = path.read_text()
+    lines = old.rstrip("\n").splitlines()
+    last = max((index for index, line in enumerate(lines) if line.startswith("[modules.")), default=None)
+    end = len(lines) if last is None else next((i for i in range(last + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    lines[end:end] = ["", *text.rstrip("\n").splitlines()]
+    path.write_text("\n".join(lines) + "\n")
+    try:
+        with open(path, "rb") as handle:
+            tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        path.write_text(old)
+        die(f"that would break mindform.toml ({exc}); nothing changed")
+
+
+def remove_section(path, section):
+    """Take a section out of mindform.toml. -> its text, or "" when there was none."""
+    old = path.read_text()
+    lines = old.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.strip() == f"[{section}]"), None)
+    if start is None:
+        return ""
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("[")), len(lines))
+    removed = lines[start:end]
+    rest = lines[:start] + lines[end:]
+    while rest and not rest[-1].strip():
+        rest.pop()
+    path.write_text("\n".join(rest) + "\n")
+    try:
+        with open(path, "rb") as handle:
+            tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        path.write_text(old)
+        die(f"that would break mindform.toml ({exc}); nothing changed")
+    return "\n".join(removed).strip() + "\n"
+
+
+def install_kit(home, name, enabled=None):
+    """Put a body of MindKit into a body: its module into modules/<name>/ and its settings into [modules.<name>]
+    (each unless the body has it already), marked `embodiment = true`; `enabled` when it is given. -> what was done."""
+    home, done = Path(home), []
+    target, settings = home / "modules" / name, home / "mindform.toml"
+    if not target.exists():
+        shutil.copytree(KIT / name / "module", target, ignore=UNWANTED)
+        done.append(f"its module is in modules/{name}/")
+        base = home / ".mindform" / "base"
+        if base.is_dir():  # what the module derives from, for `upgrade`: the repository's, as it is now
+            shutil.rmtree(base / "modules" / name, ignore_errors=True)
+            shutil.copytree(KIT / name / "module", base / "modules" / name, ignore=UNWANTED)
+    with open(settings, "rb") as handle:
+        config = tomllib.load(handle)
+    have = config.get("modules", {}).get(name)
+    if not isinstance(have, dict):
+        text, have = kit_defaults(name)
+        add_section(settings, text)
+        if "port" in have and free_port(config, int(have["port"])) != int(have["port"]):
+            set_setting(settings, f"modules.{name}", "port", free_port(config, int(have["port"])))
+        done.append(f"its settings are in [modules.{name}]")
+    elif have.get("embodiment") is not True:
+        set_setting(settings, f"modules.{name}", "embodiment", True)
+        done.append(f"[modules.{name}] embodiment = true")
+    if enabled is not None and bool(have.get("enabled")) != enabled:
+        set_setting(settings, f"modules.{name}", "enabled", enabled)
+        done.append(f"[modules.{name}] enabled = {toml_value(enabled)}")
+    return done
+
+
+def old_body_steps(body):
+    """What brings a body older than MindKit into its layout, as [(what, do, the setting it writes)]; nothing once it
+    is there, so it can run any number of times:
+    - each body of MindKit it has (modules/<name>/) gets `embodiment = true` in its settings, if they say nothing of it;
+    - its look moves from modules/pet/skin/ to look/, unchanged, when it has no look/ yet;
+    - [modules.pet] skin, when it is the old default, becomes "look"."""
+    home, modules = body.home, body.config.get("modules", {})
+    settings, steps = home / "mindform.toml", []
+    for name in installed_kits(home):
+        if isinstance(modules.get(name), dict) and "embodiment" not in modules[name]:
+            do = lambda name=name: set_setting(settings, f"modules.{name}", "embodiment", True)  # noqa: E731
+            steps.append((f"[modules.{name}] embodiment = true ({name} is a body of MindKit)", do, f"modules.{name}.embodiment"))
+    old, look = home / OLD_LOOK, home / OWN[0]
+    moving = old.is_dir() and not look.exists()
+    if moving:
+        steps.append((f"{OLD_LOOK}/ moved to look/, unchanged (the look is yours, not the pet's)", lambda: shutil.move(str(old), str(look)), None))
+    pet = modules.get("pet")
+    if isinstance(pet, dict) and pet.get("skin") == OLD_LOOK and (moving or (look.is_dir() and not old.exists())):
+        steps.append(('[modules.pet] skin = "look"', lambda: set_setting(settings, "modules.pet", "skin", "look"), "modules.pet.skin"))
+    return steps
+
+
+def kit_summary(name):
+    """What a body of MindKit is, in a line: the first comment of its defaults.toml."""
+    path = KIT / name / "module" / "defaults.toml"
+    first = path.read_text().splitlines()[:1] if path.exists() else []
+    return first[0].lstrip("# ").strip() if first and first[0].startswith("#") else ""
+
+
+def cmd_kit(args):
+    names = kit_names()
+    if args.action == "list":
+        home = Path(args.C or os.environ.get("MINDFORM_HOME") or os.getcwd())
+        body = Body(home) if (home / "mindform.toml").exists() else None
+        print(f"MindKit, in {KIT}" + (f"; the bodies {body.name} has are marked:" if body else ":"))
+        modules = body.config.get("modules", {}) if body else {}
+        for name in names:
+            mark = ""
+            if body and name in installed_kits(body.home):
+                mark = "installed, " + ("enabled" if modules.get(name, {}).get("enabled") else "off")
+            print(f"  {name:<12} {mark:<20} {kit_summary(name)}")
+        if not names:
+            print("  (none)")
+        return
+    if not args.name:
+        die(f"kit {args.action} NAME")
+    name = args.name
+    if name not in names:
+        die(f"MindKit has no body {name!r} (it has: {', '.join(names) or 'none'})")
+    body = find_body(args)
+    as_the_owner(body)
+    if args.action == "add":
+        done = install_kit(body.home, name, enabled=not args.off)
+        if not done:
+            return print(f"{body.name} has {name} already, as it is.")
+        table = body.config.get("modules", {}).get(name, {})
+        notice = (f"The owner installed the body {name} from MindKit with the boot tool (`mindform kit add {name}`): "
+                  f"{'; '.join(done)}. It is a module like the others; `mindform upgrade` keeps it up to date.")  # fmt: skip
+        print(f"{name} is installed in {body.name}: {'; '.join(done)}. " + reload(body, notice, "[modules]"))
+        missing = [secret for secret in table.get("secrets", []) if secret not in body.secrets()]
+        if missing and table.get("enabled"):
+            print(f"It needs {', '.join(missing)}: `mindform secret set NAME` (see modules/{name}/README.md).")
+        return
+    folder = body.home / "modules" / name
+    if not folder.exists() and name not in body.config.get("modules", {}):
+        die(f"{body.name} does not have {name}")
+    kept = body.runtime / "removed" / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
+    kept.mkdir(parents=True)
+    text = remove_section(body.home / "mindform.toml", f"modules.{name}")
+    if text:
+        (kept / "settings.toml").write_text(text)
+    notice = (f"The owner took the body {name} out of you with the boot tool (`mindform kit remove {name}`): its module "
+              f"and its settings are kept in {kept.relative_to(body.home)}/. Your look/ stays; it is yours.")  # fmt: skip
+    told = reload(body, notice, "[modules]")  # the kernel stops it before its code goes
+    if folder.exists():
+        shutil.move(str(folder), str(kept / name))
+    shutil.rmtree(body.runtime / "base" / "modules" / name, ignore_errors=True)
+    print(f"{name} is out of {body.name}; its module and its settings are kept in {kept}. {told}")
 
 
 # ------------------------------------------------------------------------------------------------- versions and upgrades
@@ -1105,14 +1324,15 @@ WRITES = ("merged", "taken", "added", "removed")
 
 
 def repo_version():
-    """This repository's version: VERSION, the commit when it is a git checkout, and whether body/ has changes
-    that are not committed."""
+    """This repository's version: VERSION, the commit when it is a git checkout, and whether body/ or the modules of
+    MindKit have changes that are not committed."""
     info = {"version": VERSION, "commit": None, "dirty": False}
     if shutil.which("git"):
         head = run("git", "-C", str(REPO), "rev-parse", "HEAD", check=False, capture=True)
         if head.returncode == 0:
             info["commit"] = head.stdout.strip()
-            status = run("git", "-C", str(REPO), "status", "--porcelain", "--", "body", check=False, capture=True)
+            trees = ["body", *(f"mindkit/{name}/module" for name in kit_names())]
+            status = run("git", "-C", str(REPO), "status", "--porcelain", "--", *trees, check=False, capture=True)
             info["dirty"] = bool(status.stdout.strip())
     return info
 
@@ -1122,24 +1342,26 @@ def describe(info):
     return f"{info.get('version', '?')}" + (f" ({commit}{', with changes not committed' if info.get('dirty') else ''})" if commit else "")
 
 
-def record_base(body, source, info):
-    """Remember the repository's body/ that the body's code now derives from; `mindform upgrade` merges from it."""
+def record_base(body, info):
+    """Remember the code the body's now derives from: the repository's body/, with the bodies of MindKit the body has
+    from mindkit/; `mindform upgrade` merges from it."""
     fresh, target = body.runtime / "base.new", body.runtime / "base"
     shutil.rmtree(fresh, ignore_errors=True)
-    shutil.copytree(source, fresh, ignore=UNWANTED)
+    compose(fresh, TEMPLATE, KIT, installed_kits(body.home))
     shutil.rmtree(target, ignore_errors=True)
     fresh.rename(target)
     (body.runtime / "base.json").write_text(json.dumps({**info, "time": time.strftime("%FT%T%z")}, indent=2) + "\n")
 
 
 def is_own(path):
-    """Whether a path of the code ("modules/pet/skin/idle.png") is in one of the folders the Mindform owns (OWN)."""
-    return any(path == folder or path.startswith(folder + "/") for folder in OWN)
+    """Whether a path of the body ("look/idle.png") is in one of the folders the Mindform owns (OWN), or where its look
+    was before MindKit."""
+    return any(path == folder or path.startswith(folder + "/") for folder in (*OWN, OLD_LOOK))
 
 
 def code_files(root):
     """{"kernel/main.py": path, ...}: the files of the code under `root`, without what Python leaves behind and
-    without the folders the Mindform owns (OWN)."""
+    without the folders the Mindform owns."""
     found = {}
     for tree in CODE:
         for folder, dirs, names in os.walk(Path(root) / tree):
@@ -1152,13 +1374,15 @@ def code_files(root):
 
 
 def template_files(root):
-    """The files of the repository's body/ outside the code: the manual's template and the skeleton of the creed."""
+    """The files of the repository's body/ outside the code and the Mindform's own folders: the manual's template
+    and the skeleton of the creed."""
     root = Path(root)
     return {
-        path.relative_to(root).as_posix(): path
+        rel: path
         for path in sorted(root.rglob("*"))
         if path.is_file() and path.relative_to(root).parts[0] not in CODE and "__pycache__" not in path.parts
-    }
+        and not is_own(rel := path.relative_to(root).as_posix())
+    }  # fmt: skip
 
 
 def read(files, path):
@@ -1179,8 +1403,10 @@ def git_blob(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def base_at(commit, scratch):
-    """The repository's body/ at a commit, extracted into `scratch`: (folder, info)."""
+def base_at(commit, scratch, kits):
+    """The code a body with these bodies of MindKit derived from at a commit of the repository: its body/, with
+    mindkit/<name>/module/ as modules/<name>/ where the commit has it (before MindKit, body/modules/<name>/ was
+    the module). Extracted into `scratch`: (folder, info)."""
     import io
     import tarfile
 
@@ -1188,16 +1414,27 @@ def base_at(commit, scratch):
     if full.returncode != 0:
         die(f"{commit} is not a commit of {REPO}")
     sha = full.stdout.strip()
-    archive = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", sha, "body"], capture_output=True, check=True)
+    trees = ["body"] + [f"mindkit/{name}/module" for name in kits if run("git", "-C", str(REPO), "cat-file", "-e", f"{sha}:mindkit/{name}/module", check=False, capture=True).returncode == 0]
+    archive = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", sha, *trees], capture_output=True, check=True)
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-        tar.extractall(scratch, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        tar.extractall(Path(scratch) / "at", **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     version = run("git", "-C", str(REPO), "show", f"{sha}:VERSION", check=False, capture=True)
-    return Path(scratch) / "body", {"version": version.stdout.strip() if version.returncode == 0 else "0.1.0", "commit": sha, "dirty": False}
+    folder = compose(Path(scratch) / "base", Path(scratch) / "at" / "body", Path(scratch) / "at" / "mindkit", kits)
+    return folder, {"version": version.stdout.strip() if version.returncode == 0 else "0.1.0", "commit": sha, "dirty": False}
+
+
+def code_path(path):
+    """Where a file of the repository is in a body: body/kernel/main.py is kernel/main.py, and
+    mindkit/pet/module/node.py is modules/pet/node.py."""
+    if path.startswith("mindkit/"):
+        _, name, _, rest = path.split("/", 3)
+        return f"modules/{name}/{rest}"
+    return path.removeprefix("body/")
 
 
 def guess_base(body):
     """The commit of this repository whose code is closest to the body's: (commit, files alike, files in all), or None."""
-    trees = [f"body/{tree}" for tree in CODE]
+    trees = [f"body/{tree}" for tree in CODE] + [f"mindkit/{name}/module" for name in installed_kits(body.home)]
     log = run("git", "-C", str(REPO), "log", "--format=%H", "-n", "300", "HEAD", "--", *trees, check=False, capture=True)
     head = run("git", "-C", str(REPO), "rev-parse", "HEAD", check=False, capture=True)
     if log.returncode != 0 or head.returncode != 0:
@@ -1207,10 +1444,10 @@ def guess_base(body):
     for commit in dict.fromkeys([head.stdout.strip(), *log.stdout.split()]):
         listing = run("git", "-C", str(REPO), "ls-tree", "-r", commit, "--", *trees, check=False, capture=True).stdout
         theirs = {}
-        for line in listing.splitlines():
+        for line in listing.splitlines():  # in the order of the paths: mindkit/ after body/, should a commit have both
             meta, _, path = line.partition("\t")
-            if not is_own(path.removeprefix("body/")):
-                theirs[path.removeprefix("body/")] = meta.split()[2]
+            if not is_own(code_path(path)):
+                theirs[code_path(path)] = meta.split()[2]
         alike = sum(ours.get(path) == blob for path, blob in theirs.items())
         everything = len(set(ours) | set(theirs)) or 1
         if best is None or alike / everything > best[1] / best[2]:
@@ -1279,9 +1516,12 @@ def upgrade_plan(base, ours, theirs, enabled, labels):
     return plan
 
 
-def missing_settings(config):
-    """Sections and keys of the settings `init` writes now that this body's mindform.toml does not have."""
+def missing_settings(config, kits):
+    """Sections and keys of the settings `init` and `kit add` write now that this body's mindform.toml does not
+    have, for the bodies of MindKit `kits` it has."""
     fresh = tomllib.loads(SETTINGS.format(name='"x"', owner='"x"', timezone='"UTC"', addresses="[]", model='""', effort='""', heartbeat=30))
+    for name in kits:
+        fresh["modules"][name] = kit_defaults(name)[1]
     missing = []
     for section, keys in fresh.items():
         tables = keys.items() if section == "modules" else [(None, keys)]
@@ -1324,14 +1564,19 @@ def check_code(body, folder):
     return result.returncode == 0, (result.stderr or result.stdout).strip()[-1500:]
 
 
+def as_the_owner(body):
+    """Refuse to write code into a body as root when the body is not root's: the mind could not change it after."""
+    if os.geteuid() == 0 and body.home.stat().st_uid != 0:
+        uid = body.home.stat().st_uid
+        die(f"run it as the owner of the body (uid {uid}), so that the mind can still change its code: `sudo -u '#{uid}' {REPO / 'mindform'} …`")
+
+
 def cmd_upgrade(args):
     """Merge the repository's body/ code into the body, keeping the body's own changes (see docs/Design.md)."""
     import tempfile
 
     body = find_body(args)
-    if os.geteuid() == 0 and body.home.stat().st_uid != 0:
-        uid = body.home.stat().st_uid
-        die(f"run it as the owner of the body (uid {uid}), so that the mind can still change its code: `sudo -u '#{uid}' {REPO / 'mindform'} …`")
+    as_the_owner(body)
     scratch = Path(tempfile.mkdtemp(prefix="mindform-upgrade-"))
     try:
         upgrade(body, args, scratch)
@@ -1340,8 +1585,9 @@ def cmd_upgrade(args):
 
 
 def upgrade(body, args, scratch):
+    kits = installed_kits(body.home)  # the bodies of MindKit it has: their code comes from mindkit/<name>/module/
     if args.base:
-        base_root, old = base_at(args.base, scratch)
+        base_root, old = base_at(args.base, scratch, kits)
     elif (body.runtime / "base.json").exists() and (body.runtime / "base").is_dir():
         base_root, old = body.runtime / "base", json.loads((body.runtime / "base.json").read_text())
     else:
@@ -1350,12 +1596,14 @@ def upgrade(body, args, scratch):
         die(f"this body does not record which version of the repository its code came from (it is older than `upgrade`); "
             f"name it with --base COMMIT.{hint}")  # fmt: skip
     new = repo_version()
-    base, ours, theirs = code_files(base_root), code_files(body.home), code_files(TEMPLATE)
+    source = compose(scratch / "theirs", TEMPLATE, KIT, kits)
+    base, ours, theirs = code_files(base_root), code_files(body.home), code_files(source)
     seen = {path: file.read_bytes() for path, file in ours.items()}
     labels = ["yours", f"base {describe(old)}", f"repository {describe(new)}"]
     plan = upgrade_plan(base, ours, theirs, enabled_module_folders(body.config), labels)
-    manual, manual_diff = template_changes(template_files(base_root), template_files(TEMPLATE), body.name)
-    settings = missing_settings(body.config)
+    manual, manual_diff = template_changes(template_files(base_root), template_files(source), body.name)
+    layout = old_body_steps(body)  # a body older than MindKit
+    settings = [key for key in missing_settings(body.config, kits) if key not in {sets for _, _, sets in layout}]
     changed = sorted({entry["path"].split("/")[0] for entry in plan if entry["action"] in WRITES})
     told = [entry for entry in plan if entry["action"] != "kept" or entry["why"]]  # what the mind hears of
     where = body.runtime / "upgrade" / time.strftime("%Y%m%d-%H%M%S")
@@ -1373,11 +1621,13 @@ def upgrade(body, args, scratch):
         lines.append(f"  The repository's template changed outside the code (the body's own files are not touched): {', '.join(manual)}")
     if settings:
         lines.append(f"  Settings the repository's template has and mindform.toml does not (not added): {', '.join(settings)}")
+    if layout:
+        lines.append(f"  Into MindKit's layout: {'; '.join(what for what, _, _ in layout)}")
     print("\n".join(lines))
     if args.dry_run:
         return print("Nothing was changed (--dry-run).")
-    if not told and not manual:
-        record_base(body, TEMPLATE, new)
+    if not told and not manual and not layout:
+        record_base(body, new)
         return print("Nothing to take in; the version the body's code derives from is recorded.")
 
     where.mkdir(parents=True)
@@ -1389,14 +1639,19 @@ def upgrade(body, args, scratch):
     if manual:
         (where / "template.diff").write_text(manual_diff)
         for path in manual:
-            if (TEMPLATE / path).exists():
+            if (source / path).exists():
                 (where / "template" / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(TEMPLATE / path, where / "template" / path)
+                shutil.copy2(source / path, where / "template" / path)
+    moving = (body.home / OLD_LOOK).is_dir() and not (body.home / OWN[0]).exists()
+
+    def unwanted(folder, names):  # the look that moves out of modules/ stays out of the code put in its place
+        return set(UNWANTED(folder, names)) | ({"skin"} if moving and Path(folder) == (body.home / OLD_LOOK).parent else set())
+
     if changed:
         stage.mkdir()
         for tree in CODE:
             if (body.home / tree).exists():
-                shutil.copytree(body.home / tree, stage / tree, symlinks=True, ignore=UNWANTED)
+                shutil.copytree(body.home / tree, stage / tree, symlinks=True, ignore=unwanted)
         shutil.copy2(body.home / "mindform.toml", stage / "mindform.toml")
         for entry in plan:
             target = stage / entry["path"]
@@ -1418,16 +1673,22 @@ def upgrade(body, args, scratch):
         if now.keys() != seen.keys() or any(file.read_bytes() != seen[path] for path, file in now.items()):
             shutil.rmtree(where)
             die("the body's code changed while it was being merged; nothing was changed. Run `mindform upgrade` again.")
+        for _, do, _ in layout:
+            do()
         (where / "before").mkdir()
         for tree in changed:
             if (body.home / tree).exists():
                 (body.home / tree).rename(where / "before" / tree)
             (stage / tree).rename(body.home / tree)
         shutil.rmtree(stage)
-    record_base(body, TEMPLATE, new)
+    else:
+        for _, do, _ in layout:
+            do()
+    record_base(body, new)
     hot = [f"{tree}/" for tree in ("kernel", "lib") if tree in changed]
     running = body.locked()
-    notice = upgrade_notice(told, manual, settings, hot, running, running and args.restart, old, new, shown, bool(changed))
+    layout = [what for what, _, _ in layout]
+    notice = upgrade_notice(told, manual, settings, hot, running, running and args.restart, old, new, shown, bool(changed), layout)
     (where / "report.md").write_text("\n".join(lines) + "\n\nWhat the mind is told:\n\n" + notice + "\n")
     reply = ask_kernel(body, {"cmd": "reload", "notice": notice}) if running else None
     if reply is None or "error" in reply:
@@ -1444,7 +1705,7 @@ def upgrade(body, args, scratch):
     print(f"The report is in {where}/" + (", with the code as it was before in before/." if changed else "."))
 
 
-def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, shown, changed):
+def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, shown, changed, layout=()):
     """What the mind is told of an upgrade."""
     told = [f"The owner upgraded your code from the Mindform repository with the boot tool (`mindform upgrade`): {describe(old)} → {describe(new)}."]
     groups = {
@@ -1472,9 +1733,15 @@ def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, s
             f"creed/ are your own and were not touched: the changes are in {shown}/template.diff, the new versions in "
             f"{shown}/template/. Take into your manual what is true for you."
         )
+    if layout:
+        told.append(
+            "Your body was brought into the layout of MindKit, where the bodies you can be in (the desktop pet and those "
+            f"to come) are kept apart from you and your look is your own: {'; '.join(layout)}."
+        )
     if settings:
         told.append(
-            f"Your mindform.toml was not touched. Settings the repository's template has and yours does not: {', '.join(settings)}. "
+            ("Apart from that, your" if any(what.startswith("[") for what in layout) else "Your")
+            + f" mindform.toml was not touched. Settings the repository's template has and yours does not: {', '.join(settings)}. "
             "The kernel's defaults apply where it has them; a new module stays off until its section is there."
         )
     if hot and running:
@@ -1678,6 +1945,7 @@ def main():
     init.add_argument("--heartbeat", type=float, help="minutes between heartbeats (30)")
     init.add_argument("--oauth-token-file")
     init.add_argument("--no-test", action="store_true", help="do not test the connections")
+    init.add_argument("--kit", metavar="NAMES", help="the bodies of MindKit to install, comma-separated (default: pet; \"\": none)")
     auth = sub.add_parser("auth")
     auth.add_argument("--token-file")
     secret = sub.add_parser("secret")
@@ -1706,6 +1974,10 @@ def main():
     upgrade.add_argument("--base", metavar="COMMIT", help="the commit of this repository the body's code came from (for a body that does not record it)")
     upgrade.add_argument("--restart", action="store_true", help="restart a running kernel when kernel/ or lib/ changed")
     sub.add_parser("repair")
+    kit = sub.add_parser("kit")
+    kit.add_argument("action", choices=["list", "add", "remove"])
+    kit.add_argument("name", nargs="?")
+    kit.add_argument("--off", action="store_true", help="add: install it without enabling it")
     identity = sub.add_parser("identity")
     identity.add_argument("action", choices=["init", "show", "delegate", "revoke", "rotate"])
     identity.add_argument("npub", nargs="?", help="revoke: the key to revoke (default: the Mindform's)")

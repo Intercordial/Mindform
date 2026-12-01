@@ -2,7 +2,9 @@
 
     python3 skin-src/make.py [--character slime|aki] [OUT_DIR]
 
-The character is the slime (slime.py), the default skin, unless named; OUT_DIR is ../skin/ unless given. Aki's skin
+The character is the slime (slime.py), the default skin, unless named. OUT_DIR is, unless given, the look a body is
+born with: look/ of the repository's body template, when this is mindkit/pet/module/skin-src/ in the repository;
+look/ of the body, when this is modules/pet/skin-src/ in a body. Aki's skin
 (chibi.py) is drawn only when asked for: `make.py --character slime OUT_DIR`. The same source always gives the same bytes.
 Files that did not change are left alone; PNG files the manifest no longer names are removed.
 """
@@ -126,6 +128,18 @@ def skin(character=DEFAULT):
     return animations, manifest_text(animations, c["name"], c["module"].CELL, SCALE, c["touch"], c["bubble"])
 
 
+def default_out():
+    """Where make.py draws without OUT_DIR: the look of the body template, or of the body it is in."""
+    module = os.path.dirname(HERE)
+    kit = os.path.dirname(os.path.dirname(module))
+    if os.path.basename(kit) == "mindkit":  # mindkit/pet/module/skin-src/ of the repository
+        return os.path.join(os.path.dirname(kit), "body", "look")
+    body = os.path.dirname(os.path.dirname(module))  # modules/pet/skin-src/ of a body
+    if os.path.exists(os.path.join(body, "mindform.toml")):
+        return os.path.join(body, "look")
+    raise SystemExit(f"make.py: not in the repository nor in a body: name OUT_DIR\n{__doc__}")
+
+
 def main(argv):
     character, rest = DEFAULT, list(argv)
     if rest[:1] == ["--character"]:
@@ -134,7 +148,7 @@ def main(argv):
         character, rest = rest[1], rest[2:]
     if len(rest) > 1 or (rest and rest[0].startswith("-")):
         raise SystemExit(__doc__)
-    out = rest[0] if rest else os.path.join(os.path.dirname(HERE), "skin")
+    out = rest[0] if rest else default_out()
     animations, manifest = skin(character)
     changed = write(out, animations, manifest)
     print(f"{out}: {character}, {len(animations)} animations, {changed} files written")
