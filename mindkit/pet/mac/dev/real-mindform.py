@@ -3,9 +3,10 @@
 
     uv run --with websockets dev/real-mindform.py [--face-port 8716] [--key dev] [--name Aki]
 
-Lines on standard input are sent to the module as the Mindform would: `state awake`, `say 你好`, `express happy`,
-`letter {"title": …, "body": …}`. What the module passes on from a face is printed: `text …`, `touch {…}`,
-`read {…}`, `error {…}`. For dev/test-real.mjs, and
+Lines on standard input are sent to the module as the Mindform and its kernel would: `state awake`, `say 你好`,
+`express happy`, `letter {"title": …, "body": …}` (kept here, as the kernel keeps the letters, and all of them sent
+on `letters`), `go PLACE`. What the module sends is printed: `text …`, `touch {…}`, `read {…}` (and the letter is
+noted read, and the letters sent again), `places {…}`, `call {…}`, `error {…}`. For dev/test-real.mjs, and
 for trying the page against the real module by hand:
 
     http://127.0.0.1:8715/?url=ws://127.0.0.1:8716/&key=dev     (with `npm run dev -- --pet-port 0` serving the page)
@@ -19,6 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
@@ -44,6 +46,18 @@ async def main():
     signal.signal(signal.SIGTERM, lambda *_: (module.terminate(), os._exit(0)))
 
     mind = Node(args.name, inputs=[Port("sense", ["*/*"])])
+    letters = []  # as the kernel keeps them
+
+    def hand_letters():
+        mind.send("letters", jsonsig({"letters": letters}))
+
+    def on_signal(conn, input_id, signal, meta):
+        print(meta["output"], json.dumps(signal.data, ensure_ascii=False), flush=True)
+        if meta["output"] == "read" and isinstance(signal.data, dict):
+            for letter in letters:
+                if letter["id"] == signal.data.get("id") and letter["read"] is None:
+                    letter["read"] = signal.data.get("time") or time.time()
+                    hand_letters()
 
     def on_hello(conn):  # as the mind does: an output for each input of the module, and listen to all it sends
         mirror = [Port(p.id, p.types) for p in conn.peer_inputs.values()]
@@ -52,7 +66,7 @@ async def main():
         conn.patch_all("sense")
 
     mind.on_hello = on_hello
-    mind.on_signal = lambda conn, input_id, signal, meta: print(meta["output"], json.dumps(signal.data, ensure_ascii=False), flush=True)
+    mind.on_signal = on_signal
     mind.dial(f"ws://127.0.0.1:{args.port}")
     while not any(conn.subscribers("state") for conn in mind.conns):  # the module hears what the Mindform sends
         await asyncio.sleep(0.05)
@@ -70,7 +84,12 @@ async def main():
             elif verb in ("say", "express"):
                 mind.send(verb, text(rest.replace("\\n", "\n")))
             elif verb == "letter":
-                mind.send("letter", jsonsig(json.loads(rest)))
+                letter = json.loads(rest)
+                letter = {"id": letter.get("id") or f"letter-{len(letters) + 1}", "title": letter["title"], "body": letter["body"], "time": time.time(), "read": None}
+                letters[:] = [other for other in letters if other["id"] != letter["id"]] + [letter]
+                hand_letters()
+            elif verb == "go":
+                mind.send("go", jsonsig({"place": rest}))
             elif verb == "leave":  # the Mindform's node goes away: the module tells its faces `offline`
                 await mind.close()
     finally:

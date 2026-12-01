@@ -1,7 +1,7 @@
 // The small things around the pet: the line to type in, the menu, the settings and the record of what was said.
 // Their elements are in index.html; this file makes them work.
 
-import { splitAddress } from './settings.js';
+import { splitAddress, PLACE } from './settings.js';
 
 const show = (el, on) => {
   el.hidden = !on;
@@ -104,8 +104,9 @@ export function setupMenu(root, frame, { actions, describe }) {
 
 // ------------------------------------------------------------------------------------------------ the settings
 
-/** `onSave(changes)` receives {url, key, scale, clickThrough}; `describe()` gives the line about the connection. */
-export function setupSettings(root, { settings, host, onSave, describe }) {
+/** `onSave(changes)` receives {url, key, scale, place, clickThrough}; `describe()` gives the line about the
+ *  connection; `place()` the name of the place this face is at when none is set (the device's). */
+export function setupSettings(root, { settings, host, onSave, describe, place = () => 'browser' }) {
   const field = (name) => root.elements[name];
   for (const el of root.querySelectorAll('.app-only')) show(el, host.tauri);
 
@@ -117,6 +118,9 @@ export function setupSettings(root, { settings, host, onSave, describe }) {
       field('url').value = settings.url;
       field('key').value = settings.key;
       field('scale').value = String(settings.scale || 0);
+      field('place').value = settings.place;
+      field('place').placeholder = place();
+      field('place').setCustomValidity('');
       field('clickThrough').checked = settings.clickThrough;
       api.refresh();
       show(root, true);
@@ -133,6 +137,12 @@ export function setupSettings(root, { settings, host, onSave, describe }) {
     },
   };
 
+  // The name of the place: letters, digits and . _ : -, as the module takes it; empty for the device's name.
+  field('place').addEventListener('input', () => {
+    const value = field('place').value.trim();
+    field('place').setCustomValidity(!value || PLACE.test(value) ? '' : '位置的名字只用字母、数字和 . _ : -');
+  });
+
   root.addEventListener('submit', (event) => {
     event.preventDefault();
     const address = splitAddress(field('url').value);
@@ -140,6 +150,7 @@ export function setupSettings(root, { settings, host, onSave, describe }) {
       url: field('url').value.trim() ? address.url : '',
       key: address.key ?? field('key').value,
       scale: Number(field('scale').value) || 0,
+      place: field('place').value.trim(),
       clickThrough: field('clickThrough').checked,
     };
     if (host.autostart) host.autostart.set(field('autostart').checked);

@@ -622,3 +622,54 @@ input {
 #letter .body:focus {
   outline: none;
 }
+
+/* ------------------------------------------------------------------------------------- at another place */
+
+/* The Mindform is at another place: nothing of it is drawn here, and its letters are not at its feet. It fades out
+   and in as it goes and comes. (The panels still open here: the settings, the record.) */
+#pet,
+#envelope {
+  transition: opacity 0.6s ease;
+}
+#win.away #pet,
+#win.away #envelope {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* In a browser, a line says where it is instead, with a button to call it here. */
+#away {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+  animation: fade-in 0.6s ease;
+}
+#away button {
+  padding: 4px 10px;
+  border: 1.5px solid var(--line);
+  border-radius: 7px;
+  background: var(--accent);
+  color: #fff;
+}
+#away button[data-do='settings'] {
+  padding: 4px;
+  border-color: transparent;
+  background: none;
+  color: var(--soft);
+}
+#away button:disabled {
+  background: none;
+  color: var(--soft);
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}

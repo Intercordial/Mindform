@@ -45,6 +45,9 @@
         <label>密钥
           <input name="key" type="password" placeholder="PET_KEY" autocomplete="off" />
         </label>
+        <label>位置
+          <input name="place" type="text" maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" />
+        </label>
         <label>大小
           <select name="scale">
             <option value="0">跟随皮肤</option>
@@ -90,6 +93,14 @@
         <p class="meta"><span class="from"></span> · <time></time></p>
         <div class="body" tabindex="-1"></div>
       </article>
+    </div>
+
+    <!-- Where the Mindform is not drawn because it is at another place: in a browser, what is said instead of it.
+         (The app shows nothing in its window then; its menu-bar item says the same.) -->
+    <div id="away" class="card" hidden>
+      <span class="where"></span>
+      <button type="button" data-do="call">叫她过来</button>
+      <button type="button" data-do="settings" title="设置" aria-label="设置">设置…</button>
     </div>
     <script type="module" src="main.js"></script>
   </body>

@@ -7,10 +7,16 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
-    Emitter, Manager,
+    Emitter, Manager, Wry,
 };
 
 const TRAY: &str = "pet";
+
+/// The two entries of the menu-bar item that follow where the Mindform is: a line that says it, and 叫她过来.
+struct Presence {
+    line: MenuItem<Wry>,
+    call: MenuItem<Wry>,
+}
 
 /// Where the cursor is, in the window's own logical coordinates (CSS pixels from its top left corner), also when
 /// the cursor is outside the window. The page uses it to let clicks through the empty part of the window.
@@ -41,6 +47,22 @@ fn set_title(app: tauri::AppHandle, text: String) {
     }
 }
 
+/// Where the Mindform is, in the menu-bar item: `line` ("Aki 在 phone"), and whether "叫她过来" can be chosen (only
+/// where it is not).
+#[tauri::command]
+fn set_presence(presence: tauri::State<'_, Presence>, line: String, call: bool) {
+    let _ = presence.line.set_text(line);
+    let _ = presence.call.set_enabled(call);
+}
+
+/// The device's name, from which the page makes the default name of its place.
+#[tauri::command]
+fn hostname() -> Option<String> {
+    let out = std::process::Command::new("hostname").output().ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 #[tauri::command]
 fn quit(app: tauri::AppHandle) {
     app.exit(0);
@@ -52,7 +74,7 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
-        .invoke_handler(tauri::generate_handler![cursor, set_title, quit])
+        .invoke_handler(tauri::generate_handler![cursor, set_title, set_presence, hostname, quit])
         .setup(|app| {
             // No Dock icon and no menu bar of its own: the pet is an accessory. (Info.plist says the same with
             // LSUIElement, which takes effect before this line runs.)
@@ -60,9 +82,15 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             // The menu-bar item. The page carries out all entries but "quit": it hears them as the event `pet-menu`.
+            // The first line says where the Mindform is; the page sets it, and enables 叫她过来 where it is not.
+            let line = MenuItem::with_id(app, "presence", "Mindform", false, None::<&str>)?;
+            let call = MenuItem::with_id(app, "call", "叫她过来", false, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
+                    &line,
+                    &call,
+                    &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?,
                     &MenuItem::with_id(app, "history", "对话记录", true, None::<&str>)?,
                     &MenuItem::with_id(app, "letters", "信件", true, None::<&str>)?,
@@ -84,6 +112,7 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            app.manage(Presence { line, call });
 
             // PET_DEVTOOLS=1 opens the web inspector (debug builds only; the page has no context menu to ask for it).
             #[cfg(debug_assertions)]

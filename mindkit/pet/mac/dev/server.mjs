@@ -64,11 +64,13 @@ long                                      it says something long
 letter [TITLE]                            it leaves a letter (a long one, with headings, lists and code)
 letters                                   the letters and whether each is read
 express NAME|none                         an expression of the skin
+go PLACE|none                             the Mindform goes to another place (open a second page with &place=phone)
+places                                    the places of the faces connected, and where the Mindform is
 skin FOLDER                               send another skin (dev/skin, dev/skin-alt, …)
 drop                                      close the connections (the module restarted)
 down / up                                 stop / start listening (the server went away / came back)
 freeze / thaw                             stop / start answering, without closing (a connection that died silently)
-log                                       what arrived on text and touch`;
+log                                       what arrived on text, touch, read and call`;
 
 const LONG = `我刚才把今天的日志整理了一遍，有三件事想跟你说。
 
@@ -120,6 +122,8 @@ export async function command(pet, line, { petPort, host }) {
     case 'letter': return `letter ${pet.letter({ title: arg || '今天的三件事', body: LETTER }).id}`;
     case 'letters': return pet.letters.map((l) => `${l.id}  ${l.read ? 'read  ' : 'unread'}  ${l.title}`).join('\n') || '(no letters)';
     case 'express': pet.express(rest[0] || 'none'); return `express ${rest[0] || 'none'}`;
+    case 'go': pet.go(!rest[0] || rest[0] === 'none' ? null : rest[0]); return `here: ${pet.here ?? 'nowhere'}`;
+    case 'places': return `${pet.places.join(', ') || '(no faces)'}; here: ${pet.here ?? 'nowhere'}`;
     case 'skin': pet.setSkin(loadSkin(path.resolve(root, arg))); return `skin ${arg}`;
     case 'drop': pet.drop(); return 'dropped';
     case 'down': await pet.close(); return 'not listening';

@@ -4,6 +4,10 @@ A small transparent window on the macOS desktop that shows a Mindform: its state
 makes, the letters it leaves you. You can type to it and pet it. It is a *face* of the pet module; the contract between the two is
 `mindkit/pet/module/README.md`.
 
+Each face is at a *place* (this Mac, a phone…), and the Mindform is at one place at a time. Where it is, the pet is
+drawn; at any other place the window shows nothing of it, and the menu-bar item says where it is (“Aki 在 phone”)
+and offers 叫她过来.
+
 The app is a Tauri 2 shell (`src-tauri/`) around a plain web page (`src/`: no framework, no build step). The page
 is the whole pet and also runs in an ordinary browser, which is how it is developed and tested.
 
@@ -18,9 +22,9 @@ src/          the pet: index.html, style.css and ES modules
   store.js      what is kept in IndexedDB: the skin, the letters
   gesture.js    click, petting, dragging, the menu button
   ui.js         the line to type in, the menu, the settings, the record's panel
-  settings.js   address, key, scale (local storage; the query string in a browser)
+  settings.js   address, key, place, scale (local storage; the query string in a browser)
   host.js       the only file that knows about Tauri; does nothing harmful in a browser
-src-tauri/    the app: one window, a menu-bar item, three small commands (src/main.rs)
+src-tauri/    the app: one window, a menu-bar item, five small commands (src/main.rs)
 dev/          a fake pet module, a test skin, the tests, the Linux checks
 ```
 
@@ -50,7 +54,9 @@ reach (`[modules.pet]` in the Mindform's settings; see the module's README).
 
 On first launch the settings open by themselves. Later: the menu-bar item (the small face) or a right-click on the
 pet, then 设置…. Enter the address (`ws://host:8716/`; an address pasted with `?key=…` in it is taken apart) and
-the key, and save. Both are kept in the webview's local storage (`~/Library/WebKit/org.intercordial.mindform.pet`),
+the key, and save. 位置 is the name of the place this pet is at: empty for this Mac's name (`hostname`, made into a
+name: `Alices-MacBook-Pro.local` is `alices-macbook-pro`), or a name of your own such as `mbp` (letters, digits
+and `. _ : -`). The Mindform sees it (`pet@mbp`) and goes by it. Both are kept in the webview's local storage (`~/Library/WebKit/org.intercordial.mindform.pet`),
 in plain form. The page never prints the key and never shows it; the web inspector's own line about a failed
 connection does show the address with the key in it, because the contract puts the key in the address.
 
@@ -69,6 +75,7 @@ three failures with an address that has never worked, the settings open and say 
 | Right-click the pet, or the menu-bar item | settings, the conversation record (对话记录), the letters (信件), reconnect, quit |
 | Pointer on the bubble | it stays; × closes it; long speech scrolls |
 | Click the envelope by the pet | the oldest letter not yet read; ‹ goes to all the letters, × or Escape puts it away |
+| The menu-bar item, when the Mindform is elsewhere | its first line says where it is; 叫她过来 asks it to come here (once in 10 seconds); it decides |
 
 ## In a browser, against the fake module
 
@@ -79,8 +86,9 @@ npm run dev
 ```
 
 Type commands at the terminal (or `curl -d 'say 你好' http://127.0.0.1:8715/control`): `state awake`,
-`say TEXT`, `long`, `letter TITLE`, `letters`, `express happy`, `skin dev/skin-alt`, `drop`, `down`, `up`, `freeze`,
-`thaw`, `log`; `help` lists them. `npm run dev -- --skin ../../../body/look` shows the real art.
+`say TEXT`, `long`, `letter TITLE`, `letters`, `express happy`, `go PLACE`, `places`, `skin dev/skin-alt`, `drop`,
+`down`, `up`, `freeze`, `thaw`, `log`; `help` lists them. A page is at the place `browser`; open a second one with
+`&place=phone` in its address and `go phone` to see the Mindform move. `npm run dev -- --skin ../../../body/look` shows the real art.
 In the address: `&bg=%23223344` sets the backdrop, `&scale=3` the size, `&log` sends the page's warnings to the
 terminal. The dashed outline is where the app's window would end.
 
@@ -88,9 +96,9 @@ terminal. The dashed outline is where the app's window would end.
 
 | Command | What it does |
 |---|---|
-| `npm test` | The page in headless Chrome against the fake module: 23 tests of everything the pet does, and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
+| `npm test` | The page in headless Chrome against the fake module: 24 tests of everything the pet does (places included), and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
 | `npm run test:webkit` | The same in WebKit, the engine of the app's webview, in Playwright's container. |
-| `npm run test:real` | The page against the real module `mindkit/pet/module/node.py` with the real skin (needs `uv`). |
+| `npm run test:real` | The page against the real module `mindkit/pet/module/node.py` with the look of a new body, `dev/real-mindform.py` standing in for the Mindform and its kernel (needs `uv`). |
 | `npm run check` | `cargo check` in a container, for Linux and for `aarch64-apple-darwin`: the second type-checks the macOS-only code without a Mac. It also validates `tauri.conf.json` and the capability file. |
 | `npm run smoke` | Builds the app for Linux, runs it without a screen against the fake module, moves the pointer over it and clicks it, and prints what the page reported. |
 
@@ -123,7 +131,14 @@ icon, black on transparent).
   added while it is open. The newest 200 are kept in the webview's local storage, next to the settings, and survive a
   restart. 清空 empties it after a second click. The record is this app's own: it holds only what arrived while the
   app was running (the module keeps no history), and another face, or `npm run app`, has its own.
-- **Letters** are for what is longer than a bubble. The module keeps them and sends them all, with which are read;
+- **One place at a time.** The page says its place in its hello (`x-place`). The module's `presence` says where
+  the Mindform is; where that is not this place, the pet and the envelope fade out (0.6 s), what was open is put
+  away, letters cannot be opened, and the window lets every click through (the settings and the record still open
+  from the menu-bar item, and then the window takes the clicks). Where it comes, it fades in, and the module hands
+  over what it was saying and its expression (an expression that arrives before the skin waits for it). Whether
+  the Mindform was elsewhere is remembered: the app starts as it was last. While there is no connection the page
+  stays as it was: elsewhere it shows nothing, here it shows the pet offline.
+- **Letters** are for what is longer than a bubble. The kernel keeps them, and the module passes them all on, with which are read;
   while one is not read, an envelope stands by the pet's feet (it hops when a letter comes, and nothing else
   happens: no bubble, no panel, no focus taken). Clicking it opens the oldest unread letter in a panel that may take
   the whole window and scrolls; ‹ lists all the letters, the newest first, and any can be opened again. Each letter
