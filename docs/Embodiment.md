@@ -43,7 +43,7 @@ mindkit/
 
 ## 内核
 
-- 设置：一个模块的 `[modules.X]` 里 `embodiment = true`，它就是身体。所在之处存在运行时状态里（`.mindform/` 下），
+- 设置：一个模块的 `[modules.X]` 里 `embodiment = true`，它就是身体。所在之处存在运行时状态里（`.mindform/state.json` 的 `where`），
   重启后仍在；`[embodiment] start = "pet"` 是没有记录时的默认。
 - **同时只运行一个身体模块**。其他身体模块启用着但不启动（`pb modules` 显示 `dormant`）。
 - `pb go <身体>[@<位置>]`：换身体（热插拔：停旧的、起新的）或在同一个身体里换位置（给身体的 `go` 端口发一个信号，不重启）。
@@ -56,6 +56,25 @@ mindkit/
   交给当前身体；换身体时交给新的身体（全部，带已读状态）。身体报告 `read` 时，内核记下已读，再把 `read` 转给 Mindform。
   不在任何身体里时信照样收下，等有了身体再交出去。
 - 说出的话（回合的最后一段）只给当前身体和控制台。
+
+### 实现时的取舍（内核，分支 B）
+
+实现见 Design.md 的“身体”。和上面不同或上面没说的：
+
+- `[embodiment] start` 缺省为空；没有记录、`start` 也不是启用的身体时，进入按名字的第一个身体（只有一个身体的本体不必设它）。
+- 没有“离开所有身体”的命令：不在任何身体里只发生在没有启用的身体时。
+- `pb go @位置` 是当前身体里换位置的简写。身体报告过位置而其中没有这一个时拒绝；身体在 10 秒内报告 `here` 是它，才算换了、
+  才发 `kernel/embodied`，否则回复错误（之后到了由 `places` 告诉 Mindform）。
+- 回退时的 `kernel/embodied`：`from` 是没能去成的身体，另带 `error` 和 `log`。`pb reload` 换了身体（所在的身体停用了，或有了第一个身体）
+  不发 `kernel/embodied`，写在 reload 的回复和 `kernel/reload` 里；`by` 只有 `mind`、`owner`、`fallback`。
+- 重启后“所在之处仍在”包括位置：身体启动后一分钟内，它报告记着的位置可去而不在那里时，内核在 `go` 上发一次。
+- 身体的 `places` 作为状态信号（`flush`）交给 Mindform，`call` 照常交给它：都是线索。
+- 信：`pb emit body letter` 格式不对时直接报错（不经身体的 `error`）。已读交给 Mindform 时是 `<身体>/read`（身体的节点名），
+  不是 `kernel/read`；内核不认识的 `id` 原样转交。按名字发给身体的信（`pb emit pet letter`）也归内核。
+  `letters` 不能直接 `pb emit`。按名字发给 `dormant` 的身体时拒绝，提示 `pb go`。
+- 兼容 C 之前的 pet：没有 `letters` 输入而有 `letter` 输入的身体，内核把每封新信连同 `id` 发到 `letter`（pet 照旧自己也存一份、
+  自己报告 `read`，内核去重）；第一次启动时把 `.mindform/modules/*/letters.json` 接过来，其中打开过而没告诉过 Mindform 的补告诉一次。
+- 主人的“控制台命令”没有做：主人用 `mindform go`。
 
 ## 身体的契约（每个身体模块都要遵守）
 

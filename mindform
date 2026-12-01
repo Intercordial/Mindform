@@ -17,6 +17,8 @@ Mindform, and it does not expose the agent underneath.
     mindform chat                                            talk with it
     mindform say TEXT                                        say one thing and print the answer
     mindform dream                                           send it to sleep
+    mindform go [BODY[@PLACE] | @PLACE]                      move it to another of its bodies, or to a place in the
+                                                             one it is in; without an argument, say where it is
     mindform logs [-f] [--turns [N]]                         the kernel's log, or the last turns
     mindform upgrade [--dry-run] [--base COMMIT] [--restart] merge this repository's code into the body, keeping its changes
     mindform repair                                          put the factory code back into the body
@@ -1052,6 +1054,22 @@ def cmd_dream(args):
     print(f"{body.name} will fall asleep as soon as it is idle.")
 
 
+def cmd_go(args):
+    body = find_body(args)
+    reply = ask_kernel(body, {"cmd": "go", "to": args.where, "by": "owner"})
+    if reply is None:
+        die(f"{body.name} is not running")
+    if "error" in reply:
+        die(reply["error"])
+    if args.where:
+        print(f"{body.name} is in {reply['here'] or 'no body'}" + ("" if reply.get("moved") else " already"))
+        return
+    print(f"{body.name} is in {reply['here'] or 'no body'}")
+    for row in reply["bodies"]:
+        places = ", ".join(str(p.get("place")) for p in row.get("places") or [] if isinstance(p, dict))
+        print(f"  {row['body']:<14} {row['state']}{'  (here)' if row['here'] else ''}" + (f"; places: {places}" if places else ""))
+
+
 def cmd_logs(args):
     body = find_body(args)
     if args.turns is not None:
@@ -1698,6 +1716,8 @@ def main():
     say = sub.add_parser("say")
     say.add_argument("text", nargs="+")
     say.add_argument("--timeout", type=float, default=1800)
+    go = sub.add_parser("go")
+    go.add_argument("where", nargs="?")
     logs = sub.add_parser("logs")
     logs.add_argument("-f", "--follow", action="store_true")
     logs.add_argument("--turns", type=int, nargs="?", const=5, help="show the last N turns")

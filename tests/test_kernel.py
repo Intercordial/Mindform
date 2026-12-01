@@ -805,6 +805,191 @@ class Life(unittest.TestCase):
         out = self.boot("-C", str(self.home), "config", "set", "dream.window", '"01:00-06:00"').stdout
         self.assertIn("It takes effect when the kernel starts.", out)
 
+    # -- bodies
+
+    def add_body(self, name, offset, **settings):
+        """A body module: tests/fake_body.py, listening on self.port + offset."""
+        cfg = {"enabled": True, "embodiment": True, "port": self.port + offset, "command": ["python3", str(REPO / "tests" / "fake_body.py")], **settings}
+        with open(self.home / "mindform.toml", "a") as out:
+            out.write(f"\n[modules.{name}]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in cfg.items()))
+
+    def received(self, name, port):
+        """What the body `name` received on `port`, in order."""
+        path = self.home / ".mindform" / "modules" / name / "received.jsonl"
+        items = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [item["data"] for item in items if item["port"] == port]
+
+    def body_sends(self, name, output, data):
+        (self.home / ".mindform" / "modules" / name / f"send-{time.time_ns()}.json").write_text(json.dumps({"output": output, "data": data}))
+
+    def told(self, source):
+        """The data of every signal `node/output` the mind was given, in order."""
+        found = []
+        for call in self.calls():
+            for part in call["prompt"].split(f"── {source} · ")[1:]:
+                found.append(json.loads(part.split("\n", 1)[1].split("\n── ")[0]))
+        return found
+
+    def pb_fails(self, *argv):
+        result = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), *argv], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        return result.stderr
+
+    def here(self):
+        return self.control({"cmd": "status"})["here"]
+
+    def test_one_body_at_a_time(self):
+        self.add_body("a", 5, places=["mbp", "phone"])
+        self.add_body("b", 6, places=["mbp", "phone"])
+        with open(self.home / "mindform.toml", "a") as out:
+            out.write('\n[embodiment]\nstart = "b"\n')
+        self.born()
+        rows = self.modules()
+        self.assertEqual((rows["a"]["state"], rows["a"]["pid"], rows["a"]["here"]), ("dormant", None, False))
+        self.assertEqual((rows["b"]["state"], rows["b"]["here"]), ("up", True))
+        self.assertRegex(self.pb("modules"), r"(?m)^a +dormant +restarts 0  body$")
+        self.assertRegex(self.pb("modules"), r"(?m)^b +up +pid \d+, up \d+m\d+s +restarts 0  body, you are in it$")
+        self.until(lambda: self.here() == "b@mbp", what="the place of the body")
+        self.say("SAY: 你好")
+        self.assertIn("· 在 b@mbp · 连着的节点：b, console, resource, time]", self.calls()[-1]["prompt"])
+        self.until(lambda: "你好" in self.received("b", "say"), what="the words in the body")
+        self.assertTrue(self.received("b", "state"))
+        self.assertEqual(self.received("a", "say"), [])  # it never ran
+        self.assertEqual(self.pb("go"), "you are in b@mbp\n  a              dormant\n  b              up  (here); places: mbp, phone, at mbp\n")
+        self.assertEqual(self.pb("emit", "body", "express", "happy").strip(), "sent to body/express as text/plain")
+        self.until(lambda: self.received("b", "express") == ["happy"], what="the expression")
+        self.assertIn("a is a body you are not in (you are in b@mbp); `pb go a` to go there", self.pb_fails("emit", "a", "express", "happy"))
+        self.assertIn("the kernel gives a body the letters", self.pb_fails("emit", "body", "letters", '{"letters": []}'))
+
+    def test_go_to_another_body_and_back(self):
+        self.add_body("a", 5, places=["mbp", "phone"])
+        self.add_body("b", 6, places=["mbp", "phone"])
+        self.born()  # nothing recorded and no [embodiment] start: the first body
+        self.until(lambda: self.here() == "a@mbp", what="the first body")
+        self.assertEqual(self.pb("go", "b@phone").strip(), "you are in b@phone")
+        rows = self.modules()
+        self.assertEqual((rows["a"]["state"], rows["b"]["state"]), ("dormant", "up"))
+        self.assertEqual(self.received("b", "go"), [{"place": "phone"}])
+        self.until(lambda: self.told("kernel/embodied"), what="the mind told of the move")
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "b@phone", "by": "mind"}])
+        self.say("SAY: 我在这里")
+        self.assertIn("· 在 b@phone · 连着的节点：b, console, resource, time]", self.calls()[-1]["prompt"])
+        self.until(lambda: "我在这里" in self.received("b", "say"), what="the words in the new body")
+        self.assertNotIn("我在这里", self.received("a", "say"))
+        self.assertTrue(self.received("b", "state"))  # the state, retained, reaches the new body
+        # the owner moves it
+        self.assertEqual(self.boot("-C", str(self.home), "go", "a").stdout.strip(), "testa is in a@mbp")
+        self.until(lambda: len(self.told("kernel/embodied")) == 2, what="the mind told of the owner's move")
+        self.assertEqual(self.told("kernel/embodied")[1], {"from": "b@phone", "to": "a@mbp", "by": "owner"})
+        self.assertIn("testa is in a@mbp", self.boot("-C", str(self.home), "go").stdout)
+        # where it is outlives the kernel: the body starts at mbp, and is brought to phone
+        self.pb("go", "b@phone")
+        self.pb("restart")
+        self.until(lambda: sum("kernel/boot" in call["prompt"] for call in self.calls()) == 2, what="the kernel restarted")
+        self.until(lambda: self.here() == "b@phone", what="the place after the restart")
+        self.assertEqual(self.received("b", "go"), [{"place": "phone"}] * 3)
+        self.assertEqual(self.modules()["a"]["state"], "dormant")
+
+    def test_a_body_that_does_not_come_up_is_given_up(self):
+        self.add_body("a", 5)
+        self.add_body("c", 6, crash=True)
+        self.born()
+        self.until(lambda: self.here() == "a@mbp", what="the first body")
+        before = self.modules()["a"]["pid"]
+        self.assertIn("c kept dying; you are back in a@mbp (see .mindform/logs/c.log)", self.pb_fails("go", "c"))
+        rows = self.modules()
+        self.assertEqual((rows["a"]["state"], rows["c"]["state"]), ("up", "dormant"))
+        self.assertNotEqual(rows["a"]["pid"], before)
+        self.until(lambda: self.told("kernel/embodied"), what="the mind told of the fallback")
+        told = {"from": "c", "to": "a@mbp", "by": "fallback", "error": "c kept dying", "log": ".mindform/logs/c.log"}
+        self.assertEqual(self.told("kernel/embodied"), [told])
+        self.assertEqual(self.state()["where"], {"body": "a", "place": "mbp"})
+
+    def test_another_place_in_the_same_body(self):
+        self.add_body("a", 5, places=["mbp", "phone"])
+        self.born()
+        self.until(lambda: self.here() == "a@mbp", what="the body")
+        pid = self.modules()["a"]["pid"]
+        self.assertEqual(self.pb("go", "@phone").strip(), "you are in a@phone")
+        self.assertEqual(self.modules()["a"]["pid"], pid)  # not restarted: only asked
+        self.assertEqual(self.received("a", "go"), [{"place": "phone"}])
+        self.until(lambda: self.told("kernel/embodied"), what="the mind told of the move")
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a@phone", "by": "mind"}])
+        self.assertEqual(self.state()["where"], {"body": "a", "place": "phone"})
+        self.assertEqual(self.pb("go", "a@phone").strip(), "you are in a@phone already")
+        self.assertIn("a has no place 'attic' now (it has: mbp, phone)", self.pb_fails("go", "@attic"))
+        self.assertIn("'nothing' is not a body (the bodies: a)", self.pb_fails("go", "nothing"))
+        self.assertEqual(self.received("a", "go"), [{"place": "phone"}])
+
+    def test_the_letters_go_with_the_mind(self):
+        self.add_body("a", 5)
+        self.add_body("b", 6)
+        self.born()
+        out = self.pb("emit", "body", "letter", json.dumps({"title": "一封 信", "body": "正文\n"}))
+        letter_id = re.match(r"the letter (\S+) is kept; given to a$", out.strip()).group(1)
+        letters = lambda name: self.received(name, "letters")[-1]["letters"]  # noqa: E731
+        self.until(lambda: [letter["id"] for letter in letters("a")] == [letter_id], what="the letter in the body")
+        self.assertEqual({k: letters("a")[0][k] for k in ("title", "body", "read")}, {"title": "一封 信", "body": "正文", "read": None})
+        self.assertIn('the letter is not kept: a letter needs a "title"', self.pb_fails("emit", "body", "letter", '{"body": "x"}'))
+        self.pb("emit", "body", "letter", json.dumps({"id": "second", "title": "二", "body": "又一封"}))
+        self.pb("go", "b")
+        self.until(lambda: [letter["id"] for letter in letters("b")] == [letter_id, "second"], what="the letters in the new body")
+        # the owner opens a letter: the mind hears it once; a letter the kernel does not know is passed on as it came
+        self.body_sends("b", "read", {"id": letter_id, "time": 1234.5})
+        self.until(lambda: self.told("b/read"), what="the read")
+        self.body_sends("b", "read", {"id": letter_id, "time": 2000})
+        self.body_sends("b", "read", {"id": "unknown"})
+        self.until(lambda: len(self.told("b/read")) == 2, what="the second read")
+        self.assertEqual(self.told("b/read"), [{"id": letter_id, "title": "一封 信", "time": 1234.5}, {"id": "unknown"}])
+        self.until(lambda: letters("b")[0]["read"] == 1234.5, what="the read letter in the body")
+        kept = json.loads((self.home / ".mindform" / "letters.json").read_text())
+        self.assertEqual([(letter["id"], letter["read"]) for letter in kept], [(letter_id, 1234.5), ("second", None)])
+        # a letter to a body by its name is the kernel's too
+        self.assertEqual(self.pb("emit", "a", "letter", '{"id": "third", "title": "三", "body": "三"}').strip(), "the letter third is kept; given to b")
+
+    def test_no_body_and_bodies_that_come_and_go(self):
+        self.born()
+        self.say("SAY: 在哪")
+        self.assertIn("· 不在任何身体里 · 连着的节点：console, resource, time]", self.calls()[-1]["prompt"])
+        self.assertIn("you are in no body, so `body` stands for nothing", self.pb_fails("emit", "body", "express", "happy"))
+        out = self.pb("emit", "body", "letter", '{"id": "waiting", "title": "等着", "body": "等你有了身体"}')
+        self.assertEqual(out.strip(), "the letter waiting is kept; kept until you are in a body that takes letters")
+        self.assertEqual(self.pb("go"), "you are in no body\n")
+        # a body appears: the mind is in it, and the letter is there
+        self.add_body("a", 5)
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["started"], reply["embodied"]["from"]), (["a"], None))
+        self.until(lambda: [letter["id"] for letter in self.received("a", "letters")[-1]["letters"]] == ["waiting"], what="the letter that waited")
+        # another body is dormant; `start` does not move a mind that is somewhere
+        self.add_body("b", 6)
+        with open(self.home / "mindform.toml", "a") as out:
+            out.write('\n[embodiment]\nstart = "b"\n')
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["started"], reply["applied"], reply["needs_restart"]), ([], ["embodiment"], []))
+        self.assertNotIn("embodied", reply)
+        self.assertEqual(self.modules()["b"]["state"], "dormant")
+        # the body it is in is no longer enabled: it goes to `start`
+        self.edit("[modules.a]\nenabled = true", "[modules.a]\nenabled = false")
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["stopped"], reply["started"]), (["a"], ["b"]))
+        self.assertEqual(reply["embodied"]["from"], "a@mbp")
+        self.until(lambda: self.here() == "b@mbp", what="the next body")
+        # a body that is no longer one runs as a module beside the body
+        self.edit("[modules.a]\nenabled = false\nembodiment = true", "[modules.a]\nenabled = true\nembodiment = false")
+        reply = self.control({"cmd": "reload"})
+        self.assertEqual((reply["started"], self.here()), (["a"], "b@mbp"))
+        self.assertNotIn("body", self.modules()["a"])
+
+    def test_a_body_of_old_is_given_the_letter_alone(self):
+        self.add_body("p", 5, legacy=True)
+        self.born()
+        self.pb("emit", "body", "letter", '{"id": "x-1", "title": "旧", "body": "旧的身体"}')
+        self.until(lambda: self.received("p", "letter"), what="the letter")
+        self.assertEqual(self.received("p", "letter"), [{"id": "x-1", "title": "旧", "body": "旧的身体"}])
+        self.assertIn("the body p has no input `go`", self.pb_fails("go", "@mbp"))
+        self.say("SAY: 旧")
+        self.assertIn("· 在 p · ", self.calls()[-1]["prompt"])
+
 
 class Pieces(unittest.TestCase):
     def test_the_plan_of_a_reload(self):
@@ -872,6 +1057,52 @@ class Pieces(unittest.TestCase):
             main.EARLY = early
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_the_letters_a_body_kept_are_taken_over(self):
+        import letters
+
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "modules" / "pet").mkdir(parents=True)
+        old = [
+            {"id": "a", "title": "A", "body": "a", "time": 1.0, "read": None, "told": False},
+            {"id": "b", "title": "B", "body": "b", "time": 2.0, "read": 3.0, "told": True},
+            {"id": "c", "title": "C", "body": "c", "time": 3.0, "read": 4.0, "told": False},
+            "not a letter",
+        ]
+        (tmp / "modules" / "pet" / "letters.json").write_text(json.dumps(old))
+        with self.assertLogs("kernel", "INFO"):
+            kept = letters.Letters(tmp)
+        self.assertEqual(kept.shown(), [{k: v for k, v in letter.items() if k != "told"} for letter in old[:3]])
+        self.assertEqual([(name, letter["id"]) for name, letter in kept.untold], [("pet", "c")])  # opened, never told
+        again = letters.Letters(tmp)  # once: the kernel's file is the record now
+        self.assertEqual((len(again.items), again.untold), (3, []))
+        # the rules of the pet's letters
+        self.assertEqual(again.opened("c"), None)  # read before
+        self.assertEqual(again.opened("a", 9.0)["read"], 9.0)
+        self.assertIsNone(again.opened("a"))
+        self.assertIsNone(again.opened("nothing"))
+        self.assertEqual(again.add({"id": "a", "title": " new\n title ", "body": "\nagain\n"})["read"], None)  # replaced, unread
+        self.assertEqual([letter["id"] for letter in again.items], ["b", "c", "a"])
+        self.assertEqual(again.find("a")["title"], "new title")
+        for bad in ({"title": "", "body": "x"}, {"title": "x", "body": " "}, {"id": "a b", "title": "x", "body": "x"}, "letter"):
+            self.assertRaises(ValueError, again.add, bad)
+        for index in range(105):
+            again.add({"title": f"t{index}", "body": "x"})
+        self.assertEqual(len(letters.Letters(tmp).items), letters.KEPT)
+        self.assertEqual(len({letter["id"] for letter in again.items}), letters.KEPT)
+        shutil.rmtree(tmp)
+
+    def test_the_settings_of_the_bodies(self):
+        tmp = Path(tempfile.mkdtemp())
+        toml = tmp / "mindform.toml"
+        toml.write_text('[modules.a]\nenabled = true\nembodiment = true\n[modules.b]\nenabled = false\nembodiment = true\n[modules.c]\nenabled = true\n')
+        config = store.load_config(tmp)
+        self.assertEqual((store.bodies(config), config["embodiment"]), (["a"], {"start": ""}))
+        toml.write_text('[modules.a]\nembodiment = "yes"\n')
+        self.assertRaisesRegex(ValueError, "modules.a.embodiment must be true or false", store.load_config, tmp)
+        toml.write_text("[embodiment]\nstart = 1\n")
+        self.assertRaisesRegex(ValueError, "embodiment.start", store.load_config, tmp)
+        shutil.rmtree(tmp)
+
     def test_inbox_flush(self):
         tmp = Path(tempfile.mkdtemp())
         inbox = store.Inbox(tmp)
@@ -890,10 +1121,11 @@ class Pieces(unittest.TestCase):
         import prompt
 
         facts = {"owner": {"name": "测试员", "addresses": ["a@b.c", "d@e.f"]}, "now": "2026-01-01 03:00 Thu", "session": {"turn": 2},
-                 "since": {"turn": prompt.span(125), "dream": prompt.span(None)}, "context": {"used": "3k", "limit": "120k"}, "nodes": ["time"]}  # fmt: skip
+                 "since": {"turn": prompt.span(125), "dream": prompt.span(None)}, "context": {"used": "3k", "limit": "120k"}, "nodes": ["time"],
+                 "where": "在 pet@mbp"}  # fmt: skip
         self.assertEqual(
             prompt.render("turn", facts),
-            "[2026-01-01 03:00 Thu · session 的第 2 个回合 · 上个回合 2m ago · 上次做梦 never · 上下文 3k/120k · 连着的节点：time]\n",
+            "[2026-01-01 03:00 Thu · session 的第 2 个回合 · 上个回合 2m ago · 上次做梦 never · 上下文 3k/120k · 在 pet@mbp · 连着的节点：time]\n",
         )
         self.assertIn("主人的地址：a@b.c, d@e.f。", prompt.render("system", facts))
         self.assertIn("{mind.name}", prompt.render("system", facts))  # no such fact: the field stays

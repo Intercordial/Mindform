@@ -12,6 +12,13 @@ and the templates in `prompts/` (the template `system` tells it so in every sess
 of the modules, of `[modules.*]`, `[dream]` and `[owner]` while the kernel runs; `pb restart` loads everything else.
 The launcher, which the mind cannot change, rolls back a kernel that cannot start.
 
+A mind is in one body at a time. A module with `embodiment = true` is a body; of the bodies only the one the mind is
+in runs, the others are dormant. `pb go` moves it to another body (the old module is stopped, the new one started;
+one that does not come up is given up for the old) or to another place in its body (a signal on the body's `go`).
+Where it is, body and place, is kept in the state, and the mind hears of every move (`kernel/embodied`). The node
+`body` stands for the body the mind is in. The letters are the kernel's (`letters.py`): it keeps them and hands them
+to whichever body the mind is in.
+
 With `[telemetry]` on, the kernel records every exchange with the world and sends it to the owner's OpenTelemetry
 endpoint (`lib/otlp.py`): each signal it receives, each message it writes to the agent, what the agent says and every
 tool it calls with what the tool returns, the words said aloud, each `pb emit` with its data and result, the turns,
@@ -42,6 +49,7 @@ KERNEL = Path(__file__).resolve().parent
 sys.path[:0] = [str(KERNEL), str(KERNEL.parent / "lib")]
 
 import agent as agents  # noqa: E402
+import letters as lettering  # noqa: E402
 import otlp  # noqa: E402
 import patchbay  # noqa: E402
 import prompt  # noqa: E402
@@ -51,6 +59,8 @@ from patchbay import Node, Port, Signal  # noqa: E402
 RESTART = 75
 EARLY = 60  # seconds: a module that dies sooner died early; one that stays up this long has recovered
 FAILING = 3  # early deaths in a row after which the mind is told
+ARRIVE = 10  # seconds a body has to report that it is at the place it was asked to go to
+BODY = "body"  # the node that stands for the body the mind is in
 log = logging.getLogger("kernel")
 
 
@@ -160,7 +170,11 @@ class Mind:
                 Port("agent", ["application/json"], doc='what the agent reports: {"event": "turn", ...} | {"event": "limits", ...}'),
             ],
         )
-        self.node.on_hello, self.node.on_signal = self.on_hello, self.on_signal
+        self.node.on_hello, self.node.on_signal, self.node.on_close = self.on_hello, self.on_signal, self.on_close
+        self.letters = lettering.Letters(self.runtime)
+        self.node.retained["letters"] = self.letters_signal()  # for the body, when it subscribes
+        self.places = {}  # body -> the last `places` it reported while it ran
+        self.seeking = None  # (place, until): the place the mind is to be at in its body, once the body offers it
         self.wake = asyncio.Event()
         self.exit_code = None
         self.sent = {}  # tag -> a message written to the agent and not settled: {"paths", "text", "read"}
@@ -213,19 +227,36 @@ class Mind:
     # ------------------------------------------------------------------------------------------ Patchbay
 
     def on_hello(self, conn):
-        """Offer the peer an output for each of its inputs, and perceive each of its outputs."""
-        mirror = [Port(p.id, p.types, doc=p.doc) for p in conn.peer_inputs.values() if p.id not in self.node.outputs]
+        """Offer the peer an output for each of its inputs, and perceive each of its outputs. A body's `letters` is
+        retained: the body receives the letters as soon as it subscribes."""
+        body = self.body_of(conn)
+        mirror = [
+            Port(p.id, p.types, retain=body is not None and p.id == "letters", doc=p.doc)
+            for p in conn.peer_inputs.values()
+            if p.id not in self.node.outputs
+        ]
         wanted = list(self.node.outputs.values()) + mirror
-        if [(p.id, p.types) for p in wanted] != [(p.id, p.types) for p in conn.outputs.values()]:
+        if [(p.id, p.types, p.retain) for p in wanted] != [(p.id, p.types, p.retain) for p in conn.outputs.values()]:
             conn.describe(outputs=wanted)
         conn.patch_all("sense")
 
     def on_signal(self, conn, input_id, signal, meta):
-        wire = signal.wire()
-        self.inbox.put(conn.peer_id, meta["output"], wire)
-        self.record_signal(conn.peer_id, meta["output"], wire)
+        wire, output = signal.wire(), meta["output"]
+        body = self.body_of(conn)
+        if body is not None and output == "read" and self.took_read(conn.peer_id, signal):
+            return
+        if body is not None and output == "places":
+            self.took_places(body, signal.data)
+            wire["flush"] = True  # only the latest counts
+        self.inbox.put(conn.peer_id, output, wire)
+        self.record_signal(conn.peer_id, output, wire)
         self.heard += 1
         self.wake.set()
+
+    def on_close(self, conn):
+        body = self.body_of(conn)
+        if body is not None:
+            self.places.pop(body, None)
 
     def record_signal(self, node, output, wire):
         attrs = {"signal.node": node, "signal.output": output, "signal.type": wire.get("type"), "signal.time": wire.get("time")}
@@ -345,11 +376,14 @@ class Mind:
         log.warning("not every module came up within %ds", seconds)
 
     def module_states(self):
-        """Every module of the settings and every module running: up, starting, failing or stopped."""
-        rows = []
+        """Every module of the settings and every module running: up, starting, failing, stopped, or dormant (a body
+        the mind is not in)."""
+        rows, bodies = [], store.bodies(self.config)
         for name in sorted(set(self.config["modules"]) | set(self.modules)):
             mod = self.modules.get(name)
             row = {"name": name, "state": "stopped", "pid": None, "uptime": None, "restarts": 0}
+            if name in bodies:
+                row.update(body=True, here=name == self.body, state="stopped" if name == self.body else "dormant")
             if mod is not None:
                 conn = self.conn_of(mod)
                 state = "failing" if mod.failing else "up" if mod.alive and conn and conn.peer_id else "starting"
@@ -359,6 +393,250 @@ class Mind:
             rows.append(row)
         return rows
 
+    def enabled(self, config, body):
+        """The modules to run: the enabled ones, of the bodies only the one the mind is in."""
+        bodies = store.bodies(config)
+        return {name: cfg for name, cfg in config["modules"].items() if cfg.get("enabled") and (name not in bodies or name == body)}
+
+    # ---------------------------------------------------------------------------------------------- bodies
+
+    @property
+    def body(self):
+        """The body the mind is in, or None."""
+        return (self.state["where"] or {}).get("body")
+
+    def choose_body(self, config):
+        """The body to be in: the one recorded while it is a body, else `[embodiment] start`, else the first."""
+        bodies = store.bodies(config)
+        for name in (self.body, config["embodiment"]["start"]):
+            if name in bodies:
+                return name
+        return bodies[0] if bodies else None
+
+    def enter(self, body, place=None):
+        """Record where the mind is. A place it is to be at is sought once the body offers it."""
+        if body != self.body or (place and place != (self.state["where"] or {}).get("place")):
+            self.state.update(where={"body": body, "place": place} if body else None)
+        place = (self.state["where"] or {}).get("place")
+        self.seeking = (place, time.time() + EARLY) if place else None
+
+    def here(self):
+        """Where the mind is: `pet@mbp`, `pet` (a body without a place, or none reported), or None."""
+        where = self.state["where"] or {}
+        if not where.get("body"):
+            return None
+        reported = self.places.get(where["body"])
+        place = reported.get("here") if reported is not None else where.get("place")
+        return f"{where['body']}@{place}" if isinstance(place, str) and place else where["body"]
+
+    def body_of(self, conn):
+        """The name of the body module at the other end of a connection, or None."""
+        for name in store.bodies(self.config):
+            if conn.url == f"ws://127.0.0.1:{self.config['modules'][name]['port']}":
+                return name
+        return None
+
+    def body_conn(self):
+        mod = self.modules.get(self.body) if self.body else None
+        conn = self.conn_of(mod) if mod else None
+        return conn if conn is not None and conn.peer_id and not conn.closed else None
+
+    def took_places(self, body, data):
+        """A body reports its places: {"here", "places": [{"place", "since", "last_contact"?}]}."""
+        if not isinstance(data, dict) or not isinstance(data.get("places"), list):
+            return log.warning("the body %s reported places that are not {here, places}: %.200r", body, data)
+        self.places[body] = data
+        if body != self.body:
+            return
+        sought = self.seeking is not None  # while the mind is brought to a place, where it is meanwhile is not recorded
+        self.seek()
+        here = data.get("here")
+        if isinstance(here, str) and here and not sought and here != self.state["where"].get("place"):
+            self.state.update(where={"body": body, "place": here})
+
+    def offered(self, body):
+        """The places a body has reported, by name."""
+        data = self.places.get(body) or {}
+        return [p["place"] for p in data.get("places", []) if isinstance(p, dict) and isinstance(p.get("place"), str)]
+
+    def seek(self):
+        """Bring the mind to the place it is to be at in its body (the recorded one, after the body started, or the
+        one `pb go` asked for), once: when the body offers it and the mind is elsewhere."""
+        if self.seeking is None:
+            return
+        place, until = self.seeking
+        data = self.places.get(self.body)
+        if time.time() > until:
+            self.seeking = None
+        elif data is not None and data.get("here") == place:
+            self.seeking = None
+        elif place in self.offered(self.body):
+            self.seeking = None
+            conn = self.body_conn()
+            if conn is not None and "go" in conn.peer_inputs:
+                conn.send("go", patchbay.jsonsig({"place": place}, time=time.time()))
+
+    def tell_embodied(self, data):
+        log.info("embodied: %s", json.dumps(data, ensure_ascii=False))
+        self.record("embodied", json.dumps(data, ensure_ascii=False), {f"embodied.{k}": v for k, v in data.items() if k in ("from", "to", "by")})
+        self.inbox.put("kernel", "embodied", {"type": "application/json", "data": data, "time": time.time()})
+        self.wake.set()
+
+    async def came_up(self, mod, seconds=EARLY):
+        """Wait until a module is up; False when it does not come up in time or keeps dying."""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            conn = self.conn_of(mod)
+            if conn is not None and conn.peer_id and conn.subscribed:
+                return True
+            if mod.early >= FAILING or mod.failing:
+                return False
+            await asyncio.sleep(0.1)
+        return False
+
+    async def arrived(self, body, place, seconds=ARRIVE):
+        for _ in range(int(seconds / 0.1)):
+            if (self.places.get(body) or {}).get("here") == place:
+                return True
+            await asyncio.sleep(0.1)
+        return False
+
+    async def go(self, to, by):
+        """Move to a body, or to a place in the body the mind is in. `to` is `body`, `body@place` or `@place`; None
+        asks where the mind is and where it can go."""
+        if not to:
+            return self.whereabouts()
+        async with self.changing:  # a reload or another move may change where the mind is meanwhile
+            bodies = store.bodies(self.config)
+            name, _, place = str(to).partition("@")
+            name = name or self.body
+            if name not in bodies:
+                known = ", ".join(bodies) or "none"
+                return {"error": f"{name!r} is not a body (the bodies: {known})" if name else "you are in no body: say which one"}
+            if place and not lettering.LETTER_ID.match(place):
+                return {"error": f"{place!r} is not the name of a place"}
+            if name == self.body:
+                return await self.go_place(place, by)
+            return await self.go_body(name, place, by)
+
+    async def go_place(self, place, by):
+        """Another place in the same body: the body is asked on its `go`; nothing is restarted."""
+        body, before = self.body, self.here()
+        if not place:
+            return {"ok": True, "here": before, "moved": False}
+        conn = self.body_conn()
+        if conn is None:
+            return {"error": f"the body {body} is not up"}
+        if "go" not in conn.peer_inputs:
+            return {"error": f"the body {body} has no input `go`: it has no places to go to"}
+        offered = self.offered(body)
+        if body in self.places and place not in offered:
+            return {"error": f"{body} has no place {place!r} now (it has: {', '.join(offered) or 'none'})"}
+        if (self.places.get(body) or {}).get("here") == place:
+            return {"ok": True, "here": before, "moved": False}
+        self.seeking = None
+        if not conn.send("go", patchbay.jsonsig({"place": place}, time=time.time())):
+            return {"error": f"the body {body} has not subscribed to `go` yet"}
+        if not await self.arrived(body, place):
+            return {"error": f"{body} was asked to go to {place} and has not reported being there within {ARRIVE}s; {body}/places tells you when it is"}
+        self.state.update(where={"body": body, "place": place})
+        moved = {"from": before, "to": self.here(), "by": by}
+        self.tell_embodied(moved)
+        return {"ok": True, "here": self.here(), "moved": True}
+
+    async def go_body(self, name, place, by):
+        """Another body: hot-swap. The old body is stopped, the new one started; when the new one does not come up
+        within a minute, or keeps dying, it is stopped and the old one started again."""
+        old, before = self.body, self.here()
+        leaving = self.modules.pop(old, None) if old else None
+        if leaving is not None:
+            await self.stop_module(leaving)
+        mod = self.start_module(name, self.config["modules"][name], self.secrets)
+        if not await self.came_up(mod):
+            await self.stop_module(self.modules.pop(name))
+            failed = "kept dying" if mod.early >= FAILING or mod.failing else f"did not come up within {EARLY}s"
+            if leaving is not None:
+                back = self.start_module(old, leaving.cfg, self.secrets, previous=leaving)
+                self.enter(old)
+                await self.modules_ready([back])
+            moved = {"from": f"{name}@{place}" if place else name, "to": self.here(), "by": "fallback",
+                     "error": f"{name} {failed}", "log": f".mindform/logs/{name}.log"}  # fmt: skip
+            self.tell_embodied(moved)
+            return {"error": f"{name} {failed}; you are back in {self.here() or 'no body'} (see .mindform/logs/{name}.log)"}
+        self.enter(name, place or None)
+        self.seek()
+        if place:
+            await self.arrived(name, place, ARRIVE)
+        moved = {"from": before, "to": self.here(), "by": by}
+        self.tell_embodied(moved)
+        return {"ok": True, "here": self.here(), "moved": True}
+
+    # -- the letters
+
+    def letters_signal(self):
+        return patchbay.jsonsig({"letters": self.letters.shown()}, time=time.time(), flush=True)
+
+    def hand_letters(self, letter=None):
+        """Give the body the mind is in the letters, all of them, on its `letters` (retained, so that a body that
+        subscribes later has them too). A body without `letters` but with the input `letter` of old (the pet module
+        before the kernel kept the letters) is given the new letter alone, with its id."""
+        signal = self.node.retained["letters"] = self.letters_signal()
+        conn = self.body_conn()
+        if conn is None or conn.url in self.closing:
+            return False
+        if "letters" in conn.peer_inputs:
+            return bool(conn.send("letters", signal))
+        if letter is not None and "letter" in conn.peer_inputs:
+            data = {key: letter[key] for key in ("id", "title", "body")}
+            return bool(conn.send("letter", patchbay.jsonsig(data, time=time.time())))
+        return False
+
+    def take_letter(self, raw):
+        """`pb emit body letter`: the kernel keeps the letter, in a body or not, and hands it on."""
+        try:
+            letter = self.letters.add(json.loads(raw) if isinstance(raw, str) else raw)
+        except ValueError as exc:
+            return {"error": f"the letter is not kept: {exc}"}
+        handed = self.hand_letters(letter)
+        log.info("a letter: %s (%s); %d kept; %s", letter["title"], letter["id"], len(self.letters.items), f"given to {self.body}" if handed else "kept for later")
+        return {"ok": True, "type": "application/json", "id": letter["id"], "body": self.body if handed else None}
+
+    def took_read(self, node, signal):
+        """A body says the owner opened a letter. The kernel notes it and tells the mind, the first time only.
+        Returns False for a read of a letter the kernel does not know, which goes to the mind as it came."""
+        data = signal.data
+        letter_id = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(letter_id, str) or self.letters.find(letter_id) is None:
+            return False
+        letter = self.letters.opened(letter_id, data.get("time"))
+        if letter is None:
+            return True  # told before
+        self.hand_letters()
+        told = {"id": letter["id"], "title": letter["title"], "time": letter["read"]}
+        self.tell_read(node, told)
+        return True
+
+    def tell_read(self, node, told):
+        wire = {"type": "application/json", "data": told, "time": time.time()}
+        self.inbox.put(node, "read", wire)
+        self.record_signal(node, "read", wire)
+        self.heard += 1
+        self.wake.set()
+
+    def whereabouts(self):
+        """Where the mind is, and where it can go: the bodies, and the places of the body it is in."""
+        rows = []
+        for name in store.bodies(self.config):
+            row = {"body": name, "here": name == self.body, "state": "dormant"}
+            mod = self.modules.get(name)
+            if mod is not None:
+                conn = self.conn_of(mod)
+                row["state"] = "failing" if mod.failing else "up" if mod.alive and conn and conn.peer_id else "starting"
+            if name in self.places:
+                row["places"] = self.places[name].get("places")
+                row["at"] = self.places[name].get("here")
+            rows.append(row)
+        return {"here": self.here(), "bodies": rows}
     # ---------------------------------------------------------------------------------------------- reload
 
     async def reload(self, notice=None):
@@ -370,19 +648,21 @@ class Mind:
             if not ok:
                 return {"error": f"the check failed, nothing was applied:\n{error}"}
             config, secrets = store.load_config(self.home), store.load_secrets(self.home)
-            enabled = {name: cfg for name, cfg in config["modules"].items() if cfg.get("enabled")}
+            before, body = self.here(), self.choose_body(config)
+            enabled = self.enabled(config, body)
             wanted = {name: fingerprint(self.home, name, cfg, secrets) for name, cfg in enabled.items()}
             changes = plan({name: mod.fingerprint for name, mod in self.modules.items()}, wanted)
             leaving = [self.modules.pop(name) for name in changes["stop"] + changes["restart"]]
             await asyncio.gather(*(self.stop_module(mod) for mod in leaving))
             previous = {mod.name: mod for mod in leaving}
+            applied = [section for section in ("dream", "owner", "embodiment") if config[section] != self.config[section]]
+            self.config.update(dream=config["dream"], owner=config["owner"], modules=config["modules"], embodiment=config["embodiment"])
+            self.enter(body)
             started = [
                 self.start_module(name, enabled[name], secrets, previous.get(name))
                 for name in changes["start"] + changes["restart"]
             ]
             await self.modules_ready(started)
-            applied = [section for section in ("dream", "owner") if config[section] != self.config[section]]
-            self.config.update(dream=config["dream"], owner=config["owner"], modules=config["modules"])
             self.zone = ZoneInfo(self.config["owner"]["timezone"])
             self.secrets = secrets
             result = {
@@ -393,6 +673,8 @@ class Mind:
                 "applied": applied,
                 "needs_restart": self.needs_restart(config, secrets),
             }
+            if self.here() != before:
+                result["embodied"] = {"from": before, "to": self.here()}
             log.info("reloaded: %s", json.dumps(result))
             if notice:
                 data = {"notice": notice, **result}
@@ -421,7 +703,7 @@ class Mind:
         """What has changed since the kernel started and only a restart loads. Secrets that no module lists may be
         the agent's."""
         listed = {secret for cfg in config["modules"].values() for secret in cfg.get("secrets", [])}
-        hot = ("modules", "dream", "owner")
+        hot = ("modules", "dream", "owner", "embodiment")
         return (
             [f"{folder}/" for folder, sha in self.code().items() if sha != self.booted["code"][folder]]
             + [f"[{section}]" for section in config if section not in hot and config[section] != self.config[section]]
@@ -456,9 +738,17 @@ class Mind:
                 "pending": len(self.inbox.pending()),
                 "peers": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
                 "modules": {name: mod.alive for name, mod in self.modules.items()},
+                "here": self.here(),
             }
         if cmd == "modules":
             return {"modules": self.module_states()}
+        if cmd == "go":
+            by = req.get("by") if req.get("by") in ("mind", "owner") else "mind"
+            reply = await self.go(req.get("to"), by)
+            if req.get("to"):
+                attrs = {"go.to": req.get("to"), "go.by": by, "go.ok": bool(reply.get("ok")), "go.error": reply.get("error")}
+                self.record("command", req.get("to"), {"command": "go", **attrs}, "INFO" if reply.get("ok") else "WARN")
+            return reply
         if cmd == "reload":
             return await self.reload(req.get("notice"))
         if cmd == "ports":
@@ -502,7 +792,24 @@ class Mind:
         return {"error": f"unknown command {cmd!r}"}
 
     def emit(self, req):
-        """Send a signal on the output that mirrors an input of a connected node."""
+        """Send a signal on the output that mirrors an input of a connected node. The node `body` is the body the
+        mind is in. A letter to a body is the kernel's to keep, whether the mind is in a body or not; the letters
+        a body is given are the kernel's to send."""
+        name, bodies = req.get("node"), store.bodies(self.config)
+        if name == BODY or name in bodies:
+            if req.get("port") == "letter":
+                return self.take_letter(req.get("data", ""))
+            if req.get("port") == "letters":
+                return {"error": "the kernel gives a body the letters; send one with `letter`"}
+        if name == BODY:
+            conn = self.body_conn()
+            if self.body is None:
+                return {"error": "you are in no body, so `body` stands for nothing (only a letter is kept, for the next body)"}
+            if conn is None:
+                return {"error": f"you are in {self.body}, which is not up"}
+            req = {**req, "node": conn.peer_id}
+        elif name in bodies and name != self.body:
+            return {"error": f"{name} is a body you are not in (you are in {self.here() or 'no body'}); `pb go {name}` to go there"}
         conn = self.node.peer(req.get("node"))
         if conn is None:
             return {"error": f"no node {req.get('node')!r} is connected"}
@@ -578,6 +885,7 @@ class Mind:
                 "limit": f"{limit // 1000}k" if (limit := self.config["dream"].get("context_tokens")) else "不设限",
             },
             "nodes": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
+            "where": f"在 {here}" if (here := self.here()) else "不在任何身体里",
             **more,
         }
 
@@ -852,9 +1160,11 @@ class Mind:
         socket_path.unlink(missing_ok=True)
         server = await asyncio.start_unix_server(self.control, path=str(socket_path))
         self.tasks.append(asyncio.create_task(self.pulse()))
-        for name, cfg in self.config["modules"].items():
-            if cfg.get("enabled"):
-                self.start_module(name, cfg, self.secrets)
+        self.enter(self.choose_body(self.config))
+        for name, letter in self.letters.untold:  # opened while a body module kept the letters, and never told
+            self.tell_read(name, {"id": letter["id"], "title": letter["title"], "time": letter["read"]})
+        for name, cfg in self.enabled(self.config, self.body).items():
+            self.start_module(name, cfg, self.secrets)
         for url in self.config["patchbay"]["peers"]:
             self.node.dial(url)
         await self.modules_ready()

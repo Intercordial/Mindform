@@ -16,6 +16,10 @@
   `skin-src/make.py --character slime` 画出它；`make.py` 不指明时画史莱姆。
 - 皮肤属于 Mindform 自己：`mindform upgrade` 不合并也不报告 `modules/pet/skin/`，`mindform repair` 保留本体的皮肤，
   所以出厂皮肤换了，已有的本体（包括 Aki）不会因此换样子。
+- 唯一具身（内核）：`embodiment = true` 的模块是身体，同时只运行 Mindform 所在的那一个，其余 `dormant`；所在之处（身体@位置）
+  记在运行时状态里，重启后仍在，并写进每个回合的环境行。`pb go 身体[@位置]` 热插拔换身体（起不来就回到原来的）或在身体里换位置，
+  主人用 `mindform go`；换完 Mindform 收到 `kernel/embodied`。`pb emit body ...` 发给当前身体。信归内核
+  （`.mindform/letters.json`），跟着 Mindform 走；已读只告诉一次；pet 自己存的信第一次启动时接过来。设计见 `docs/Embodiment.md`。
 
 Claude Code 2.1.331。
 
