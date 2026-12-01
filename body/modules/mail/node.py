@@ -4,10 +4,14 @@
     out mail    application/json   a message that arrived: {"sender", "from", "to", "subject", "date",
                                    "message_id", "in_reply_to", "headers", "body", "attachments"}
     in  send    application/json   a message to send: {"to", "subject", "body", "in_reply_to"?}
-    out error   application/json   a message that could not be sent: {"error", "request"}
+    in  act     application/json   do something to a delivered message: {"uid", "action", "folder"?}
+                                   action: "trash" | "junk" | "archive" | "move" | "flag" | "unflag" | "seen" | "unseen"
+    out error   application/json   a message that could not be sent or an action that failed: {"error", "request"}
+    out done    application/json   an action that was carried out: {"uid", "action", "folder"?}
 
 Only mail that arrives after the first start is delivered. The password comes from the environment variable
-MAIL_PASSWORD. `accept_from` lists whose mail is delivered, `allow_to` where mail is sent: each entry is an
+named by `password_env` (default MAIL_PASSWORD). With `mark_seen = false` delivered mail stays unread, for a
+mailbox that a person reads as well. One module can run several times, once per mailbox (see README). `accept_from` lists whose mail is delivered, `allow_to` where mail is sent: each entry is an
 address, "@domain", or "*". Mail from anyone else stays unread in the mailbox.
 """
 
@@ -52,21 +56,31 @@ class Mail:
         self.port, self.config = port, config
         self.address = config["address"]
         self.user = config.get("user", self.address)
-        self.password = os.environ.get("MAIL_PASSWORD", "")
+        self.password = os.environ.get(config.get("password_env", "MAIL_PASSWORD"), "")
+        self.mark_seen = config.get("mark_seen", True)
         self.state_path = Path(data) / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
         self.pending = deque()  # (uid, payload) fetched and not yet handed over
         self.fetched = 0
         self.node = Node(
             config.get("id", "mail"),
-            inputs=[Port("send", ["application/json"], doc='{"to": "a@b" | [...], "subject", "body", "in_reply_to"?}')],
+            inputs=[
+                Port("send", ["application/json"], doc='{"to": "a@b" | [...], "subject", "body", "in_reply_to"?}'),
+                Port("act", ["application/json"], doc='{"uid", "action": "trash"|"junk"|"archive"|"move"|"flag"|'
+                     '"unflag"|"seen"|"unseen", "folder"?} on a message in INBOX'),
+            ],
             outputs=[
                 Port("mail", ["application/json"], doc=f"mail that arrived for {self.address}"),
-                Port("error", ["application/json"], doc="mail that could not be sent"),
+                Port("error", ["application/json"], doc="mail that could not be sent, or an action that failed"),
+                Port("done", ["application/json"], doc="an action that was carried out"),
             ],
         )
         self.node.on_hello = lambda conn: conn.patch_same_name()
-        self.node.on_signal = lambda conn, input_id, signal, meta: asyncio.create_task(self.send(signal.data))
+        self.node.on_signal = self.on_signal
+
+    def on_signal(self, conn, input_id, signal, meta):
+        handler = self.act if input_id == "act" else self.send
+        asyncio.create_task(handler(signal.data))
 
     # -- receiving
 
@@ -75,7 +89,7 @@ class Mail:
         box = imaplib.IMAP4_SSL(self.config["imap_host"], int(self.config.get("imap_port", 993)), timeout=30)
         try:
             box.login(self.user, self.password)
-            box.select("INBOX")
+            box.select("INBOX", readonly=not self.mark_seen)  # EXAMINE: nothing in the mailbox changes
             validity = int(box.response("UIDVALIDITY")[1][0])
             uid_next = int(box.status("INBOX", "(UIDNEXT)")[1][0].split()[-1].rstrip(b")"))
             if self.state.get("uidvalidity") != validity:
@@ -91,6 +105,8 @@ class Mail:
                 raw = box.uid("fetch", str(uid), "(BODY.PEEK[])")[1][0][1]
                 payload = self.payload(email.message_from_bytes(raw, policy=email.policy.default))
                 if payload is not None:
+                    payload["uid"] = uid
+                if payload is not None and self.mark_seen:
                     box.uid("store", str(uid), "+FLAGS", "(\\Seen)")
                 messages.append((uid, payload))
             return messages
@@ -107,7 +123,15 @@ class Mail:
         if not self.listed("accept_from", sender):
             log.info("left unread: mail from %s", sender)
             return None
+        if self.config.get("accept_to"):
+            # a mailbox shared by several minds: take only what is addressed to one of ours
+            recipients = {a.lower() for _, a in email.utils.getaddresses(
+                [str(v) for name in ("To", "Cc", "Delivered-To", "X-Original-To") for v in message.get_all(name, [])])}
+            if not recipients & {a.lower() for a in self.config["accept_to"]}:
+                log.info("left alone: mail to %s", ", ".join(sorted(recipients)) or "nobody visible")
+                return None
         return {
+            "mailbox": self.address,
             "sender": sender,
             "from": str(message.get("From", "")),
             "to": str(message.get("To", "")),
@@ -147,6 +171,83 @@ class Mail:
                 self.save()
             await asyncio.sleep(1)
 
+    # -- acting on a message
+
+    def special_folders(self, box):
+        """{"trash": name, "junk": name, "archive": name} from the server's SPECIAL-USE flags and the settings."""
+        found = {}
+        for line in box.list()[1] or []:
+            text = line.decode(errors="replace") if isinstance(line, bytes) else str(line)
+            match = re.match(r'\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$', text)
+            if not match:
+                continue
+            name = match["name"].strip()
+            flags = match["flags"].lower()
+            plain = name.strip('"').lower()
+            for kind, flag, guesses in (("trash", "\\trash", ("trash", "deleted items", "deleted messages")),
+                                        ("junk", "\\junk", ("spam", "junk", "junk e-mail")),
+                                        ("archive", "\\archive", ("archive", "archives"))):
+                if flag in flags or (kind not in found and plain in guesses):
+                    found[kind] = name
+        found.update(self.config.get("folders", {}))
+        return found
+
+    def do_act(self, request):
+        uid = str(int(request["uid"]))
+        action = request["action"]
+        box = imaplib.IMAP4_SSL(self.config["imap_host"], int(self.config.get("imap_port", 993)), timeout=30)
+        try:
+            box.login(self.user, self.password)
+            capabilities = box.capability()[1][0].decode().upper().split()  # the list before login can be shorter
+            box.select("INBOX")
+            flags = {"flag": ("+FLAGS", "(\\Flagged)"), "unflag": ("-FLAGS", "(\\Flagged)"),
+                     "seen": ("+FLAGS", "(\\Seen)"), "unseen": ("-FLAGS", "(\\Seen)")}
+            if action in flags:
+                status, _ = box.uid("store", uid, *flags[action])
+                if status != "OK":
+                    raise RuntimeError(f"STORE failed for uid {uid}")
+                return {"uid": int(uid), "action": action}
+            if action == "move":
+                folder = request["folder"]
+            elif action in ("trash", "junk", "archive"):
+                folder = self.special_folders(box).get(action)
+                if not folder:
+                    raise RuntimeError(f"no {action} folder found; set [folders] in the settings")
+            else:
+                raise ValueError(f"unknown action {action!r}")
+            if not box.uid("search", None, f"UID {uid}")[1][0].split():
+                raise LookupError(f"no message with uid {uid} in INBOX")
+            if "MOVE" in capabilities:
+                status, data = box.uid("move", uid, folder)
+            elif "UIDPLUS" in capabilities:  # expunge only this message, never others marked deleted
+                status, data = box.uid("copy", uid, folder)
+                if status == "OK":
+                    box.uid("store", uid, "+FLAGS", "(\\Deleted)")
+                    box.uid("expunge", uid)
+            else:
+                raise RuntimeError("the server supports neither MOVE nor UIDPLUS")
+            if status != "OK":
+                raise RuntimeError(f"moving uid {uid} to {folder} failed: {data}")
+            return {"uid": int(uid), "action": action, "folder": folder.strip('"')}
+        finally:
+            try:
+                box.logout()
+            except Exception:
+                pass
+
+    async def act(self, request):
+        try:
+            if self.config.get("readonly"):
+                raise PermissionError(f"{self.address} is read-only")
+            if not isinstance(request, dict) or "uid" not in request or "action" not in request:
+                raise ValueError('a request is {"uid", "action", "folder"?}')
+            result = await asyncio.to_thread(self.do_act, request)
+            log.info("%s uid %s", result["action"], result["uid"])
+            self.node.send("done", jsonsig(result))
+        except Exception as exc:
+            log.warning("action failed: %s", exc)
+            self.node.send("error", jsonsig({"error": f"{type(exc).__name__}: {exc}", "request": request}))
+
     # -- sending
 
     def listed(self, setting, address):
@@ -160,23 +261,29 @@ class Mail:
     def smtp(self, message, recipients):
         with smtplib.SMTP(self.config["smtp_host"], int(self.config.get("smtp_port", 587)), timeout=30) as server:
             server.starttls()
-            server.login(self.user, self.password)
+            server.login(self.config.get("smtp_user", self.user), self.password)
             server.send_message(message, to_addrs=recipients)
 
     async def send(self, request):
         try:
+            if self.config.get("readonly"):
+                raise PermissionError(f"{self.address} is read-only")
             if not isinstance(request, dict):
                 raise ValueError("a request is a JSON object")
-            to = request.get("to")
-            recipients = [to] if isinstance(to, str) else list(to or [])
-            if not recipients or not all(isinstance(r, str) and "@" in r for r in recipients):
-                raise ValueError('"to" is an address or a list of addresses')
+            to, cc = request.get("to"), request.get("cc")
+            to = [to] if isinstance(to, str) else list(to or [])
+            cc = [cc] if isinstance(cc, str) else list(cc or [])
+            if not to or not all(isinstance(r, str) and "@" in r for r in to + cc):
+                raise ValueError('"to" and "cc" are an address or a list of addresses')
+            recipients = to + cc
             refused = [r for r in recipients if not self.listed("allow_to", r)]
             if refused:
                 raise PermissionError(f"not in allow_to: {', '.join(refused)}")
             message = EmailMessage()
             message["From"] = email.utils.formataddr((self.config.get("name", ""), self.address))
-            message["To"] = ", ".join(recipients)
+            message["To"] = ", ".join(to)
+            if cc:
+                message["Cc"] = ", ".join(cc)
             message["Subject"] = str(request.get("subject", ""))
             message["Date"] = email.utils.formatdate(localtime=True)
             message["Message-ID"] = email.utils.make_msgid(domain=self.address.split("@")[-1])
