@@ -1,0 +1,10 @@
+{
+  "name": "Hina",
+  "hair": {"color": "#f39042", "length": "bob", "style": "ponytail", "bangs": "swept"},
+  "eyes": {"color": "#c8701e"},
+  "skin": "light",
+  "outfit": {"type": "hoodie", "main": "#ffd35c", "secondary": "#4cb0a8", "bottom": "skirt", "legwear": "socks"},
+  "accessories": [{"type": "clip", "side": "right"}, {"type": "tie", "color": "#4cb0a8"}],
+  "accent": "#ff7a8a",
+  "work": "book"
+}
