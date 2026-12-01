@@ -40,7 +40,7 @@ mindform config set modules.gate.enabled true
 ```
 
 机器上已经有反向代理占着 443（例如 nginx）时，只起中继：`docker compose up -d relay`，它在 `127.0.0.1:7447`；
-在已有的代理里给它一个域名：
+在已有的代理里给它一个域名（`$connection_upgrade` 要在 `http` 块里定义：`map $http_upgrade $connection_upgrade { default upgrade; "" close; }`）：
 
 ```
 server {
@@ -51,7 +51,7 @@ server {
         proxy_pass http://127.0.0.1:7447;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $connection_upgrade;   # map $http_upgrade: "upgrade", or "close" for NIP-11 over plain HTTP
         proxy_read_timeout 1h;
     }
 }
