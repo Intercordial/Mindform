@@ -17,6 +17,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TIME = "modules/time/node.py"
+SKIN = "modules/pet/skin"
 FIRST = '"""The time module: a Patchbay node that keeps time for whoever subscribes.\n'
 PORT = 19400
 
@@ -211,6 +212,44 @@ class Upgrade(unittest.TestCase):
         self.assertIn("Settings the repository's template has and mindform.toml does not (not added): telemetry.enabled", out)
         self.assertIn("Settings the repository's template has and yours does not: telemetry.enabled.", self.notices())
         self.assertNotIn("enabled", (self.home / "mindform.toml").read_text().split("[telemetry]")[1])
+
+    def test_the_skin_is_the_mindforms_own_and_upgrade_leaves_it(self):
+        # The body has the skin it was born with (the same as the base, as Aki's is); the repository draws a new one
+        # and changes the code that draws skins. The code is taken; the skin stays as it was, and is not mentioned.
+        before = {p.name: p.read_bytes() for p in sorted((self.home / SKIN).iterdir())}
+        self.assertEqual(before, {p.name: p.read_bytes() for p in sorted((self.repo / "body" / SKIN).iterdir())})
+        manifest = json.loads((self.repo / "body" / SKIN / "skin.json").read_text())
+        manifest["name"] = "Newer"
+        (self.repo / "body" / SKIN / "skin.json").write_text(json.dumps(manifest))
+        (self.repo / "body" / SKIN / "idle.png").write_bytes((self.repo / "body" / SKIN / "happy.png").read_bytes())
+        (self.repo / "body" / SKIN / "extra.png").write_bytes(b"\x89PNG not really")
+        self.edit(self.repo, "body/modules/pet/skin-src/make.py", "SCALE = 4", "SCALE = 4  # the repository")
+        self.commit("v2")
+        out = self.upgrade().stdout
+        self.assertIn("taken     modules/pet/skin-src/make.py", out)
+        self.assertNotIn(SKIN + "/", out)
+        self.assertEqual({p.name: p.read_bytes() for p in sorted((self.home / SKIN).iterdir())}, before)
+        self.assertIn("SCALE = 4  # the repository", (self.home / "modules/pet/skin-src/make.py").read_text())
+        self.assertNotIn(SKIN + "/", self.notices())
+        (run,) = self.runs()
+        self.assertFalse((run / SKIN).exists())  # nothing beside it either
+
+        # A skin the body drew for itself, with the repository changing its own again: still no conflict.
+        (self.home / SKIN / "idle.png").write_bytes(b"mine")
+        (self.repo / "body" / SKIN / "idle.png").write_bytes(b"the repository's")
+        self.commit("v3")
+        self.assertIn("Nothing to take in", self.upgrade().stdout)
+        self.assertEqual((self.home / SKIN / "idle.png").read_bytes(), b"mine")
+
+    def test_repair_keeps_the_skin(self):
+        (self.home / SKIN / "idle.png").write_bytes(b"mine")
+        self.edit(self.home, TIME, FIRST, FIRST.replace("time module", "time module (broken)"))
+        out = self.boot("-C", str(self.home), "repair").stdout
+        self.assertIn(f"its own {SKIN}/ stayed", out)
+        self.assertEqual((self.home / TIME).read_text(), (self.repo / "body" / TIME).read_text())
+        self.assertEqual((self.home / SKIN / "idle.png").read_bytes(), b"mine")
+        self.assertIn(f"your own {SKIN}/ stayed", self.notices())
+        self.assertIn("Nothing to take in", self.upgrade().stdout)
 
 
 class Running(unittest.TestCase):
