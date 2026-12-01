@@ -650,6 +650,29 @@ class Life(unittest.TestCase):
         self.assertIn("你的主人是 新主人，时区 Asia/Tokyo", self.calls()[3]["system"])  # the next session
         self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)
 
+    def test_the_boot_tool_reloads_a_running_mind(self):
+        self.born()
+        before = self.modules()["time"]["pid"]
+        notices = self.home / ".mindform" / "notices"
+        out = self.boot("-C", str(self.home), "config", "set", "modules.time.heartbeat_minutes", "500").stdout
+        self.assertIn("The running kernel reloaded: restarted time.", out)
+        self.assertNotEqual(self.modules()["time"]["pid"], before)
+        self.until(lambda: any("kernel/reload" in call["prompt"] for call in self.calls()), what="the mind told of the reload")
+        told = next(call["prompt"] for call in self.calls() if "kernel/reload" in call["prompt"])
+        self.assertIn("The owner changed a setting with the boot tool: modules.time.heartbeat_minutes = 500", told)
+        self.assertEqual(list(notices.glob("*.md")), [])  # applied: nothing is left for the next start
+        out = self.boot("-C", str(self.home), "config", "set", "agent.model", "another").stdout
+        self.assertIn("[agent] takes effect when the kernel restarts", out)
+        self.assertIn("agent.model", "".join(path.read_text() for path in notices.glob("*.md")))
+        (self.tmp / "key").write_text("k\n")
+        out = self.boot("-C", str(self.home), "secret", "set", "CLAUDE_CODE_OAUTH_TOKEN", "--file", str(self.tmp / "key")).stdout
+        self.assertIn("secret CLAUDE_CODE_OAUTH_TOKEN takes effect when the kernel restarts", out)
+        self.assertEqual(len(list(notices.glob("*.md"))), 2)
+        self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)
+        self.stop()
+        out = self.boot("-C", str(self.home), "config", "set", "dream.window", '"01:00-06:00"').stdout
+        self.assertIn("It takes effect when the kernel starts.", out)
+
 
 class Pieces(unittest.TestCase):
     def test_the_plan_of_a_reload(self):

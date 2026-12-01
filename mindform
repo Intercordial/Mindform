@@ -6,6 +6,7 @@ Mindform, and it does not expose the agent underneath.
     mindform auth [--token-file FILE]                        set the OAuth token of the agent substrate
     mindform secret set NAME [--file FILE] | list            set a secret for a module
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
+        (after `secret set` and `config set`, a running Mindform applies at once what it can: `pb reload`)
     mindform build                                           build the container image
     mindform start | stop | restart                          run the Mindform in its container
         --root / --no-root                                   give or take root inside the container (sudo)
@@ -43,10 +44,20 @@ TEMPLATE = REPO / "body"
 CODE = ("kernel", "lib", "modules", "bin")
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
+# one request on the kernel's control socket: `python3 -c CONTROL SOCKET REQUEST`. It does not depend on the `pb`
+# of the image or of the body, which may be older than the kernel
+CONTROL = (
+    "import socket, sys\n"
+    "s = socket.socket(socket.AF_UNIX)\n"
+    "s.connect(sys.argv[1])\n"
+    "s.sendall(sys.argv[2].encode() + b'\\n')\n"
+    "print(s.makefile().readline(), end='')\n"
+)
 
 SETTINGS = """\
 # The settings of this Mindform. The boot tool writes this file; the Mindform may change it too.
-# A change takes effect when the kernel restarts (`pb restart`, or `mindform restart`).
+# A change of [modules.*], [dream] or [owner] takes effect at `pb reload` (the boot tool runs it after `config set`);
+# any other at a restart of the kernel (`pb restart`, or `mindform restart`).
 
 [mind]
 name = {name}                 # the Patchbay node ID and the container name
@@ -195,6 +206,8 @@ class Body:
     # -- the container
 
     def container_state(self):
+        if shutil.which("docker") is None:
+            return "absent"
         result = run("docker", "inspect", "-f", "{{.State.Status}}", self.container, check=False, capture=True)
         return result.stdout.strip() if result.returncode == 0 else "absent"
 
@@ -232,6 +245,46 @@ class Body:
             die(f"{self.name} is not running; `mindform start` first")
         flags = ["--user", f"{os.getuid()}:{os.getgid()}", *((["-it"] if sys.stdin.isatty() else ["-i"]) if tty else [])]
         return run("docker", "exec", *flags, self.container, *argv, check=check, capture=capture)
+
+
+def control_argv(request, socket_path="/mind/.mindform/kernel.sock"):
+    return ["python3", "-c", CONTROL, socket_path, json.dumps(request, ensure_ascii=False)]
+
+
+def ask_kernel(body, request):
+    """One request to the running kernel: its reply, {"error": ...}, or None when no kernel runs. A kernel runs in
+    the container, or, when there is none, as a launcher started by hand on this machine (as the tests do)."""
+    if not body.locked():
+        return None
+    if body.container_state() == "running":
+        result = body.exec(*control_argv(request), check=False, capture=True)
+    else:
+        argv = control_argv(request, str(body.runtime / "kernel.sock"))
+        result = run(sys.executable, *argv[1:], check=False, capture=True)
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        return {"error": result.stderr.strip()[-500:] or "the kernel did not answer"}
+
+
+def reload(body, notice, needs):
+    """Have the running kernel apply the change now (`pb reload`), and tell the mind with the reload. When there is
+    no running kernel, when it cannot reload, or when what changed (`needs`, as `needs_restart` names it) still
+    needs a restart, leave the notice for the next start as well. Returns what to tell the owner."""
+    reply = ask_kernel(body, {"cmd": "reload", "notice": notice})
+    if reply is None:
+        body.notice(notice)
+        return "It takes effect when the kernel starts."
+    if "error" in reply:
+        body.notice(notice)
+        return f"The running kernel could not apply it ({reply['error'].strip()}); it takes effect when the kernel restarts."
+    done = [f"{key} {', '.join(reply[key])}" for key in ("started", "stopped", "restarted") if reply.get(key)]
+    done += [f"applied [{section}]" for section in reply.get("applied", [])]
+    told = "The running kernel reloaded" + (f": {'; '.join(done)}." if done else "; nothing of it needed applying.")
+    if needs in reply.get("needs_restart", []):
+        body.notice(notice)
+        told += f" {needs} takes effect when the kernel restarts (`mindform restart`, or the Mindform's `pb restart`)."
+    return told
 
 
 def find_body(args):
@@ -352,8 +405,7 @@ def cmd_secret(args):
     else:
         value = sys.stdin.read()
     body.set_secret(args.name, value)
-    body.notice(f"The owner set the secret {args.name} with the boot tool.")
-    print(f"{args.name} is stored. It takes effect when the kernel restarts.")
+    print(f"{args.name} is stored. " + reload(body, f"The owner set the secret {args.name} with the boot tool.", f"secret {args.name}"))
 
 
 def cmd_config(args):
@@ -401,8 +453,8 @@ def cmd_config(args):
     except tomllib.TOMLDecodeError as exc:
         path.write_text(old)
         die(f"that would break mindform.toml ({exc}); nothing changed")
-    body.notice(f"The owner changed a setting with the boot tool: {args.key} = {toml_value(value)}")
-    print(f"{args.key} = {toml_value(value)}. It takes effect when the kernel restarts.")
+    told = f"{args.key} = {toml_value(value)}"
+    print(f"{told}. " + reload(body, f"The owner changed a setting with the boot tool: {told}", f"[{section.split('.')[0]}]"))
 
 
 def cmd_build(args):
