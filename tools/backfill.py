@@ -258,7 +258,7 @@ def main():
         sent += len(batch)
         print(f"\r{sent}/{len(out)}", end="", flush=True)
         time.sleep(args.pause)
-    print("\ndone. Loki shows a backfill once the ingester has flushed it (/admin/flush on the ingest host).")
+    print("\ndone.")
     return 0
 
 
