@@ -1,0 +1,10 @@
+{
+  "name": "Ren",
+  "hair": {"color": "#2f3448", "length": "short", "bangs": "covered", "side": "right"},
+  "eyes": {"color": "#6f94c8"},
+  "skin": "fair",
+  "outfit": {"type": "coat", "main": "#363a52", "secondary": "#ece6da", "neck": "scarf", "shoes": "#3a2e2a"},
+  "accent": "#b8483e",
+  "proportion": "tall",
+  "work": "book"
+}

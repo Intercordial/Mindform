@@ -1,0 +1,10 @@
+{
+  "name": "Neko",
+  "hair": {"color": "#8e86b8", "length": "bob", "bangs": "blunt"},
+  "eyes": {"color": "#46c29a"},
+  "skin": "fair",
+  "outfit": {"type": "hoodie", "main": "#3d4a72", "secondary": "#2c2f40", "bottom": "pants"},
+  "accessories": ["cat_ears", {"type": "glasses", "color": "#2f2a40"}, "ahoge"],
+  "accent": "#46c29a",
+  "work": "laptop"
+}

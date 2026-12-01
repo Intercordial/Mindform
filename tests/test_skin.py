@@ -1,0 +1,247 @@
+"""The skin source: Aki's skin as make.py draws it, and skins drawn by generate.py from a spec, words or a picture."""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_modules import REPO, load
+
+SRC = REPO / "body" / "modules" / "pet" / "skin-src"
+SKIN = REPO / "body" / "modules" / "pet" / "skin"
+sys.path.insert(0, str(SRC))
+sys.dont_write_bytecode = True
+
+import anims  # noqa: E402
+import generate  # noqa: E402
+import make  # noqa: E402
+import picture  # noqa: E402
+import spec as specs  # noqa: E402
+from figure import Figure  # noqa: E402
+from pix import Canvas, rgb, scaled, write_png  # noqa: E402
+
+EXAMPLES = sorted((SRC / "examples").glob("*.json"))
+
+
+def run(*args):
+    return subprocess.run([sys.executable, str(SRC / "generate.py"), *args], capture_output=True, text=True,
+                          timeout=120)
+
+
+def files(folder):
+    return {p.name: p.read_bytes() for p in sorted(Path(folder).iterdir())}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mindform-skin-src-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+
+class Aki(Case):
+    def test_make_draws_the_skin_in_the_body_byte_for_byte(self):
+        subprocess.run([sys.executable, str(SRC / "make.py"), str(self.tmp)], check=True, capture_output=True)
+        self.assertEqual(files(self.tmp), files(SKIN))
+
+
+class Generated(Case):
+    @classmethod
+    def setUpClass(cls):
+        cls.pet = load("pet")
+        cls.aki = cls.pet.read_skin(SKIN)["manifest"]
+
+    def generated(self, look_spec, folder=None):
+        folder = folder or self.tmp / "skin"
+        look = specs.normalize(look_spec)
+        animations, manifest = generate.skin_of(look)
+        make.write(str(folder), animations, manifest)
+        return folder
+
+    def test_every_example_is_a_skin_the_pet_module_accepts_with_everything_rem_has(self):
+        self.assertEqual(len(EXAMPLES), 3)
+        for path in EXAMPLES:
+            with self.subTest(path.name):
+                folder = self.generated(json.loads(path.read_text()), self.tmp / path.stem)
+                manifest = self.pet.read_skin(folder)["manifest"]
+                self.assertEqual(manifest["cell"], self.aki["cell"])
+                self.assertEqual(manifest["scale"], self.aki["scale"])
+                for group in ("states", "expressions", "reactions"):
+                    self.assertEqual(list(manifest[group]), list(self.aki[group]), group)
+                for name, anim in self.aki["expressions"].items():
+                    self.assertEqual(manifest["expressions"][name]["frames"], anim["frames"], name)
+                    self.assertEqual(manifest["expressions"][name]["doc"], anim["doc"], name)
+                x, y, w, h = manifest["touch"]
+                self.assertTrue(0 <= x and 0 <= y and x + w <= 56 and y + h <= 56)
+
+    def test_the_same_spec_gives_the_same_bytes_and_another_spec_others(self):
+        look = json.loads(EXAMPLES[0].read_text())
+        first = files(self.generated(look, self.tmp / "a"))
+        self.assertEqual(files(self.generated(look, self.tmp / "b")), first)
+        look["hair"]["color"] = "#40a040"
+        self.assertNotEqual(files(self.generated(look, self.tmp / "c"))["idle.png"], first["idle.png"])
+
+    def test_every_choice_draws_inside_the_cell(self):
+        # Together these name every value of every choice at least once; skin_of checks each frame for the edge.
+        looks = [
+            {"hair": {"length": "short", "style": "straight", "bangs": "blunt"}, "outfit": {"type": "maid"},
+             "accessories": ["cat_ears", "halo", "glasses"], "proportion": "tall", "work": "broom"},
+            {"hair": {"length": "bob", "style": "ponytail", "bangs": "swept", "side": "right"},
+             "outfit": {"type": "dress"}, "accessories": ["ribbon", "beret"], "proportion": "short", "work": "book"},
+            {"hair": {"length": "long", "style": "twintails", "bangs": "parted"}, "outfit": {"type": "sailor"},
+             "accessories": [{"type": "flower", "side": "left"}, "headphones", "ahoge"], "proportion": "tall"},
+            {"hair": {"length": "long", "style": "bun", "bangs": "covered"},
+             "outfit": {"type": "hoodie", "bottom": "shorts", "legwear": "stockings"},
+             "accessories": ["clip", "beanie", "horns", "tie"], "skin": "dark", "proportion": "tall"},
+            {"hair": {"color": "black", "length": "long", "bangs": "spiky"},
+             "outfit": {"type": "coat", "neck": "scarf"}, "accessories": ["headband", "cat_ears"],
+             "proportion": "tall", "work": "laptop"},
+            {"hair": {"color": "white"}, "outfit": {"type": "shirt", "bottom": "skirt", "neck": "tie"}, "skin": "tan"},
+        ]
+        for look in looks:
+            with self.subTest(look):
+                animations, manifest = generate.skin_of(specs.normalize(look))
+                json.loads(manifest)
+                self.assertEqual(len(animations), len(anims.ALL))
+
+    def test_the_awake_animation_follows_the_work(self):
+        for work in ("broom", "book", "laptop"):
+            figure = Figure(specs.normalize({"work": work}))
+            awake = anims.awake(figure)
+            self.assertEqual(awake.name, "awake")
+            self.assertGreater(len(awake.frames), 3)
+
+
+class Spec(unittest.TestCase):
+    def test_defaults_make_a_whole_spec(self):
+        look = specs.normalize({})
+        self.assertEqual(look["outfit"]["type"], "hoodie")
+        self.assertEqual(look["work"], "laptop")
+        self.assertRegex(look["hair"]["color"], r"^#[0-9a-f]{6}$")
+        self.assertEqual(specs.normalize(look), look)        # a whole spec stays as it is
+
+    def test_colours_by_name_and_by_number(self):
+        look = specs.normalize({"hair": {"color": "Light Blue"}, "eyes": {"colour": "#F80"}, "skin": "tan"})
+        self.assertNotEqual(look["hair"]["color"], specs.COLOURS["blue"])
+        self.assertEqual(look["eyes"]["color"], "#ff8800")
+        self.assertEqual(look["skin"], specs.SKINS["tan"])
+
+    def test_what_is_not_a_spec_is_refused_with_the_reason(self):
+        for bad, words in [
+            ({"hiar": {}}, "unknown keys"),
+            ({"hair": {"color": "bleu"}}, "not a colour"),
+            ({"hair": {"length": "very long"}}, "hair.length"),
+            ({"outfit": {"type": "maid", "bottom": "pants"}}, "skirt"),
+            ({"accessories": ["monocle"]}, "accessories"),
+            ({"accessories": ["beret", "beanie"]}, "one hat"),
+            ({"scale": 0}, "scale"),
+        ]:
+            with self.subTest(bad), self.assertRaisesRegex(specs.SpecError, words):
+                specs.normalize(bad)
+
+
+class Description(unittest.TestCase):
+    def read(self, text):
+        return specs.normalize(specs.describe(text)[0])
+
+    def test_chinese(self):
+        look = self.read("蓝色短发，红色眼睛，穿女仆装，戴黑框眼镜")
+        self.assertEqual(look["hair"]["color"], specs.COLOURS["blue"])
+        self.assertEqual(look["hair"]["length"], "short")
+        self.assertEqual(look["eyes"]["color"], specs.COLOURS["red"])
+        self.assertEqual(look["outfit"]["type"], "maid")
+        self.assertEqual(look["work"], "broom")
+        self.assertEqual(look["accessories"], [{"type": "glasses", "color": specs.COLOURS["black"]}])
+
+    def test_english(self):
+        look = self.read("a cheerful girl with orange hair in a green hoodie, ponytail, cat ears")
+        self.assertEqual(look["hair"]["color"], specs.COLOURS["orange"])
+        self.assertEqual(look["hair"]["style"], "ponytail")
+        self.assertEqual(look["outfit"]["type"], "hoodie")
+        self.assertEqual(look["outfit"]["main"], specs.COLOURS["green"])
+        self.assertEqual(look["outfit"]["bottom"], "skirt")              # a girl
+        self.assertEqual([a["type"] for a in look["accessories"]], ["cat_ears"])
+
+    def test_japanese(self):
+        look = self.read("金髪ツインテールのメガネっ子、セーラー服、ヘッドホン")
+        self.assertEqual(look["hair"]["color"], specs.COLOURS["blonde"])
+        self.assertEqual(look["hair"]["style"], "twintails")
+        self.assertEqual(look["outfit"]["type"], "sailor")
+        self.assertEqual([a["type"] for a in look["accessories"]], ["glasses", "headphones"])
+
+    def test_a_colour_with_nothing_beside_it_continues_the_clause_before(self):
+        look = self.read("maid outfit in black and white, silver hair, purple eyes")
+        self.assertEqual((look["outfit"]["main"], look["outfit"]["secondary"]),
+                         (specs.COLOURS["black"], specs.COLOURS["white"]))
+        self.assertEqual(look["hair"]["color"], specs.COLOURS["silver"])
+        self.assertEqual(look["eyes"]["color"], specs.COLOURS["purple"])
+
+    def test_dark_alone_and_dark_before_a_colour(self):
+        look = self.read("a calm boy in a dark coat with a red scarf, dark blue eyes, hair over one eye")
+        self.assertEqual(look["outfit"]["type"], "coat")
+        self.assertEqual(look["outfit"]["main"], specs.COLOURS["charcoal"])
+        self.assertEqual(look["outfit"]["neck"], "scarf")
+        self.assertEqual(look["accent"], specs.COLOURS["red"])
+        self.assertEqual(look["hair"]["length"], "short")                 # a boy
+        self.assertEqual(look["hair"]["bangs"], "covered")
+        self.assertEqual(look["eyes"]["color"], specs.shade(specs.COLOURS["blue"], -0.18))
+
+    def test_words_that_contain_other_words(self):
+        look = self.read("双马尾，猫耳，耳机")  # 双马尾 is not 马尾; 猫耳 and 耳机 are not each other
+        self.assertEqual(look["hair"]["style"], "twintails")
+        self.assertEqual([a["type"] for a in look["accessories"]], ["cat_ears", "headphones"])
+
+
+class Picture(Case):
+    def test_colours_come_back_from_a_picture_of_a_figure(self):
+        look = specs.normalize(json.loads((SRC / "examples" / "sunny-hoodie.json").read_text()))
+        frame = Canvas(56, 56, rgb("#f2f2f2")).stamp(Figure(look).draw({}))
+        path = self.tmp / "ref.png"
+        write_png(str(path), scaled(frame, 5))
+        found = picture.palette(picture.read_png(str(path)))
+        self.assertEqual(found["hair"]["color"], look["hair"]["color"])
+        self.assertEqual(found["skin"], look["skin"])
+        self.assertEqual(found["outfit"]["main"], look["outfit"]["main"])
+        self.assertEqual(found["outfit"]["secondary"], look["outfit"]["secondary"])
+
+    def test_a_picture_that_is_not_a_png_is_refused(self):
+        path = self.tmp / "photo.jpg"
+        path.write_bytes(b"\xff\xd8\xff\xe0 not a png")
+        with self.assertRaisesRegex(picture.PictureError, "not a PNG"):
+            picture.read_png(str(path))
+
+
+class Command(Case):
+    def test_print_spec_from_words(self):
+        done = run("--description", "蓝色短发, maid outfit, メガネ", "--print-spec")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        look = json.loads(done.stdout)
+        self.assertEqual((look["hair"]["length"], look["outfit"]["type"]), ("short", "maid"))
+        self.assertEqual(look["accessories"][0]["type"], "glasses")
+
+    def test_a_spec_to_a_skin_and_a_preview(self):
+        spec = self.tmp / "spec.toml"
+        spec.write_text('name = "Mio"\nwork = "book"\n[hair]\ncolor = "pink"\nstyle = "bun"\n')
+        done = run("--spec", str(spec), "--description", "blue hair, glasses", "--out", str(self.tmp / "skin"),
+                   "--preview", str(self.tmp / "preview.png"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        skin = load("pet").read_skin(self.tmp / "skin")
+        self.assertEqual(skin["manifest"]["name"], "Mio")
+        kept = json.loads((self.tmp / "skin" / "spec.json").read_text())
+        self.assertEqual(kept["hair"]["color"], specs.COLOURS["pink"])        # the spec wins over the words
+        self.assertEqual(kept["accessories"][0]["type"], "glasses")         # what only the words say stays
+        self.assertEqual((self.tmp / "preview.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_a_bad_spec_exits_2_with_the_reason(self):
+        spec = self.tmp / "spec.json"
+        spec.write_text('{"hair": {"color": "bleu"}}')
+        done = run("--spec", str(spec), "--out", str(self.tmp / "skin"))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("not a colour", done.stderr)
+        self.assertFalse((self.tmp / "skin").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
