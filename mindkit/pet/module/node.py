@@ -1,34 +1,46 @@
 #!/usr/bin/env python3
 """The pet module: the Mindform on the owner's desktop. One process, two Patchbay nodes, both named `pet`.
 
+It is a body of MindKit (mindkit/README.md): the Mindform is in it or not, and within it at one place at a time.
+A place is where faces show the pet: the owner's Mac, a phone. Each face says at which place it is; the Mindform is
+drawn only at the place where it is (`here`), and the faces elsewhere know it is elsewhere.
+
 Toward the Mindform, on 127.0.0.1:<port>:
 
     in  state     application/json   the Mindform's state (its output of the same name)
     in  say       text/plain         what the Mindform says
     in  express   text/plain         the name of an expression of the skin, or `none`
-    in  letter    application/json   a letter to the owner, for what is longer than a bubble: {"id"?, "title", "body"}
-    out text      text/plain         what the owner typed to the pet
-    out touch     application/json   the owner touched the pet: {"kind": "pet", "seconds": 2.4}
-    out faces     application/json   retained: the faces connected now: {"count": 1, "faces": ["pet-face"]}
+    in  letters   application/json   the kernel's letters, all of them: {"letters": [{"id", "title", "body", "time", "read"}]}
+    in  go        application/json   {"place"}: be at another place of this body
+    out text      text/plain         what the owner typed to the pet, where the Mindform is
+    out touch     application/json   the owner touched the pet, where the Mindform is: {"kind": "pet", "seconds": 2.4}
+    out places    application/json   retained: {"here", "places": [{"place", "since", "last_contact"?}]}
+    out call      application/json   someone at a place where the Mindform is not asks it to come: {"place"}
     out read      application/json   the owner opened a letter for the first time: {"id", "title", "time"}
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
-Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key:
+Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key. A face
+names its place in its hello (`"x-place"`); without one, its node ID is its place.
 
+    out presence  application/json   retained, to every face: {"here": place | null, "name"}
     out state     application/json   retained: the Mindform's state with its "name"; {"status": "offline", "name"}
                                      while the Mindform's node is not connected
     out say       text/plain         what the Mindform says
     out express   text/plain         a name the skin has, or `none`
     out skin      application/json   retained: {"hash", "manifest", "files"}, the skin folder whole
-    out letters   application/json   retained: {"letters": [{"id", "title", "body", "time", "read"}, …]}, the letters
-                                     kept, the oldest first
-    in  text      text/plain         passed on to the Mindform
-    in  touch     application/json   passed on to the Mindform
+    out letters   application/json   retained: {"letters": [...]}, as the kernel gave them
+    in  text      text/plain         passed on to the Mindform, from the place where it is
+    in  touch     application/json   passed on to the Mindform, from the place where it is
     in  read      application/json   {"id"}: the owner opened a letter
+    in  call      application/json   anything: "come here", from a place where the Mindform is not
+
+Only the faces at the place where the Mindform is are offered state, say, express, skin and letters: each face is
+described to with the outputs that are its own (Patchbay lets a node describe itself per connection), and a face
+that is somewhere else has `presence` alone.
 
 The key comes from the environment variable PET_KEY; without it the module does not listen for faces. The skin is
 a folder of the body, described in README.md; the module reads it again whenever its files change. The letters are
-kept in `letters.json` in the data directory, and survive a restart.
+the kernel's: the module keeps nothing of them on disk.
 """
 
 import argparse
@@ -41,7 +53,7 @@ import logging
 import math
 import os
 import re
-import secrets
+import signal
 import struct
 import time
 import tomllib
@@ -55,11 +67,11 @@ log = logging.getLogger("pet")
 
 SKIN_LIMIT = 8 * 1024 * 1024  # the data of a `skin` signal, as JSON
 TEXT_LIMIT = 4000  # characters of one `text`
-TITLE_LIMIT = 200  # characters of the title of a letter
-BODY_LIMIT = 100_000  # characters of the body of a letter
-LETTERS_KEPT = 100  # letters kept at most; the oldest go first
-LETTERS_LIMIT = 4 * 1024 * 1024  # the data of a `letters` signal, as JSON; the oldest letters go first
-LETTER_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+NAME = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")  # the name of a place; the id of a letter (the kernel's rule for both)
+CALL_GAP = 10  # seconds: a call from a place this soon after the last one passed on from there is not passed on
+FIRST_SETTLE = 2  # seconds: the first report of the places since the module started waits no longer than this
+HAND_OVER = 5  # seconds the faces of a new place have to subscribe again before what was showing is handed to them
+EARLY_READS = 100  # letters opened before the kernel's letters are known, kept until they are
 PNG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -187,48 +199,38 @@ def express_doc(skin):
     return f"the name of an expression of the skin, shown for a few seconds: {', '.join(listed)}; `none` ends the one showing"
 
 
+
+def reading_time(said):
+    """How long a face keeps words in its bubble, in seconds (the face's `readingTime`): between 3.5 and 40."""
+    return min(40.0, max(3.5, 1.5 + 0.13 * len(said)))
+
+
 # ------------------------------------------------------------------------------------------------- the letters
 
 
-def read_letter(data):
-    """A `letter` signal's data as a letter without its "id" and "time": {"title", "body"}, and the id it asks for
-    (None: one is to be given). Raises ValueError with the reason when it is not a letter."""
-    if not isinstance(data, dict):
-        raise ValueError('a letter is an object: {"id"?, "title", "body"}')
-    title, body, wanted = data.get("title"), data.get("body"), data.get("id")
-    if not isinstance(title, str) or not title.strip() or len(title.strip()) > TITLE_LIMIT:
-        raise ValueError(f'a letter needs a "title": text of 1 to {TITLE_LIMIT} characters')
-    if not isinstance(body, str) or not body.strip():
-        raise ValueError('a letter needs a "body": text that is not empty')
-    if len(body) > BODY_LIMIT:
-        raise ValueError(f'the "body" of a letter is {len(body)} characters; the limit is {BODY_LIMIT}')
-    if wanted is not None and not (isinstance(wanted, str) and LETTER_ID.match(wanted)):
-        raise ValueError('the "id" of a letter is 1 to 64 letters, digits and . _ : -; or leave it out')
-    try:
-        (title + body).encode()
-    except UnicodeEncodeError:
-        raise ValueError("a letter holds a string that is not Unicode text") from None
-    return {"title": " ".join(title.split()), "body": body.strip("\n").rstrip()}, wanted
+def shown_letters(data):
+    """The kernel's `letters` as the letters a face is given: the well-formed ones, each {"id", "title", "body",
+    "time", "read"}. None when the data is not {"letters": [...]}."""
+    if not isinstance(data, dict) or not isinstance(data.get("letters"), list):
+        return None
+    good = []
+    for letter in data["letters"]:
+        if (
+            isinstance(letter, dict)
+            and isinstance(letter.get("id"), str)
+            and NAME.match(letter["id"])
+            and isinstance(letter.get("title"), str)
+            and isinstance(letter.get("body"), str)
+            and number(letter.get("time"))
+            and (letter.get("read") is None or number(letter.get("read")))
+        ):
+            good.append({key: letter.get(key) for key in ("id", "title", "body", "time", "read")})
+    return good
 
 
-def letter_size(letter):
-    return len(json.dumps(letter, ensure_ascii=False).encode())
-
-
-def kept(letter):
-    """Is a letter read from `letters.json` well-formed?"""
-    try:
-        read_letter(letter)
-    except ValueError:
-        return False
-    when = letter.get("read")
-    return (
-        isinstance(letter.get("id"), str)
-        and LETTER_ID.match(letter["id"]) is not None
-        and number(letter.get("time"))
-        and (when is None or number(when))
-        and isinstance(letter.get("told"), bool)
-    )
+def key_of(letter):
+    """A letter's identity: a letter replaced under the same id is another letter."""
+    return f"{letter['id']}@{letter['time']}"
 
 
 # --------------------------------------------------------------------------------------------------- the module
@@ -240,14 +242,29 @@ class Pet:
         self.home = Path(os.environ.get("MINDFORM_HOME") or os.getcwd())  # the body
         self.folder = self.home / config.get("skin", "look")
         self.key = os.environ.get("PET_KEY", "")
+        self.settle = float(config.get("settle_seconds", 2))
         self.name = self.configured_name()  # the Mindform's node ID, as far as it is known
         self.source = None  # the connection the Mindform's state comes from
         self.skin = None  # the last good skin: the data of the `skin` signal
         self.seen = self.tried = None  # what the folder looked like: at the last look, and when it was last read
         self.fault, self.untold = None, False  # what is wrong with the folder, and whether the Mindform has to hear it
-        self.told, self.settling = [], None  # the faces the Mindform was last told of, and the wait before telling it again
-        self.letters_path = Path(data) / "letters.json"
-        self.letters = self.load_letters()  # the letters kept, the oldest first; "told": the Mindform heard it was read
+
+        # where the Mindform is
+        self.place_of = {}  # a face's connection -> its place
+        self.places = {}  # place -> {"since", "last_contact"?}: the places with a face, and those left less than settle_seconds ago
+        self.leaving = {}  # place -> the timer that takes it away once it has had no face for settle_seconds
+        self.here = None  # the place where the Mindform is, or None
+        self.reported = None  # the last `places` the Mindform was sent
+        self.settling = None  # the wait before the Mindform hears of a change of the places
+        self.called = {}  # place -> when a call from there was last passed on
+        self.said = None  # (signal, until): the last words said, and until when a bubble would show them
+        self.expressed = None  # (signal, until): the expression showing
+
+        # the letters
+        self.letters = None  # as the kernel last gave them; None before it has
+        self.reads = {}  # key_of(letter) -> {"data", "sent"}: opened on a face; the kernel has not yet said it is read
+        self.early = {}  # letter id -> when: opened on a face before the kernel's letters were known
+
         self.mind = Node(
             config.get("id", "pet"),
             inputs=[
@@ -257,36 +274,43 @@ class Pet:
                      "owner's language; a sentence or two, a short report or reminder. Not your working notes; "
                      "details go by mail or chat. Longer text is cut"),
                 Port("express", ["text/plain"], doc=express_doc(None)),
-                Port("letter", ["application/json"], doc='a letter to the owner, for what is longer than a bubble: '
-                     '{"title", "body"} (plain text; Markdown headings, lists, **bold** and `code` are shown as such), '
-                     '"id" optional (a letter with the id of one kept replaces it). The pet shows that a letter has '
-                     'come; the owner opens it when they like, and you hear it on `read`. Letters are kept, the newest '
-                     f'{LETTERS_KEPT}'),
+                Port("letters", ["application/json"], doc='the letters, all of them, as the kernel keeps them: '
+                     '{"letters": [{"id", "title", "body", "time", "read"}]}. Write a letter with '
+                     "`pb emit body letter '{\"title\", \"body\"}'`; the kernel keeps it and gives the letters here"),
+                Port("go", ["application/json"], doc='{"place": "mbp"}: be at another place of this body (one in '
+                     "`places`). Use `pb go @mbp`, which waits until you are there"),
             ],
             outputs=[
-                Port("text", ["text/plain"], doc="what the owner typed to the pet"),
-                Port("touch", ["application/json"], doc='the owner touched the pet: {"kind": "pet", "seconds": 2.4}'),
-                Port("faces", ["application/json"], retain=True, doc='the faces (the programs showing the pet) connected now: {"count": 1, "faces": ["pet-face"]}'),
+                Port("text", ["text/plain"], doc="what the owner typed to the pet, at the place where you are"),
+                Port("touch", ["application/json"], doc='the owner touched the pet, at the place where you are: {"kind": "pet", "seconds": 2.4}'),
+                Port("places", ["application/json"], retain=True, doc='where faces show you, and where you are: {"here": "mbp" | null, '
+                     '"places": [{"place", "since", "last_contact"?}]}; sent when it has stayed the same for a while, and at once when you go'),
+                Port("call", ["application/json"], doc='someone at a place where you are not asks you to come: {"place"}. Going is yours to decide'),
                 Port("read", ["application/json"], doc='the owner opened a letter for the first time: {"id", "title", "time"}'),
-                Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a letter that is not one"),
+                Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not"),
             ],
         )
-        self.mind.on_hello = lambda conn: conn.patch_same_name()
+        self.mind.on_hello = self.mind_hello
         self.mind.on_signal, self.mind.on_close = self.from_mind, self.mind_gone
+
+        self.away = [Port("presence", ["application/json"], retain=True, doc='where the mind is: {"here": place | null, "name"}')]
+        self.present = [
+            Port("state", ["application/json"], retain=True, doc='the mind\'s state with its "name"; {"status": "offline", "name"} without the mind'),
+            Port("say", ["text/plain"], doc="what the mind says"),
+            Port("express", ["text/plain"], doc="the expression to show, or `none`"),
+            Port("skin", ["application/json"], retain=True, doc='{"hash", "manifest", "files"}'),
+            Port("letters", ["application/json"], retain=True, doc='{"letters": [{"id", "title", "body", "time", "read"}, …]}, the oldest first'),
+            *self.away,
+        ]
         self.faces = Node(
             config.get("id", "pet"),
             inputs=[
                 Port("text", ["text/plain"], doc="what the owner typed"),
                 Port("touch", ["application/json"], doc='a gesture: {"kind": "pet", "seconds": 2.4}'),
                 Port("read", ["application/json"], doc='{"id"}: the owner opened a letter'),
+                Port("call", ["application/json"], doc="someone here asks the mind to come"),
             ],
-            outputs=[
-                Port("state", ["application/json"], retain=True, doc='the mind\'s state with its "name"; {"status": "offline", "name"} without the mind'),
-                Port("say", ["text/plain"], doc="what the mind says"),
-                Port("express", ["text/plain"], doc="the expression to show, or `none`"),
-                Port("skin", ["application/json"], retain=True, doc='{"hash", "manifest", "files"}'),
-                Port("letters", ["application/json"], retain=True, doc='{"letters": [{"id", "title", "body", "time", "read"}, …]}, the oldest first'),
-            ],
+            outputs=self.present,
         )
         self.faces.on_hello = self.face_hello
         self.faces.on_signal = self.from_face
@@ -300,32 +324,50 @@ class Pet:
         except (OSError, ValueError, KeyError, TypeError):
             return ""
 
-    # -- toward the faces
+    def later(self, seconds, fn, *args):
+        return asyncio.get_running_loop().call_later(seconds, fn, *args)
+
+    # -- from the Mindform
 
     def from_mind(self, conn, input_id, signal, meta):
-        data = signal.data
+        data, now = signal.data, time.time()
         if input_id == "state":
             if isinstance(data, dict) and isinstance(data.get("status"), str):
-                self.source, self.name = conn, conn.peer_id
+                self.source = conn
+                if conn.peer_id != self.name:
+                    self.name = conn.peer_id
+                    self.tell_presence()
                 self.faces.send("state", jsonsig({**data, "name": self.name}, time=signal.time, flush=True))
         elif input_id == "say":
             if isinstance(data, str) and data.strip():
                 data, limit = data.strip(), int(self.config.get("say_limit", 280))
                 if limit and len(data) > limit:
                     data = data[: limit - 1].rstrip() + "…"
-                self.faces.send("say", text(data, time=signal.time))
+                said = text(data, time=signal.time)
+                self.said = (said, now + reading_time(data))
+                self.faces.send("say", said)
         elif input_id == "express":
             name = data.strip() if isinstance(data, str) else None
             if name == "none" or (name and name in expressions(self.skin)):
-                self.faces.send("express", text(name, time=signal.time))
+                shown = text(name, time=signal.time)
+                seconds = expressions(self.skin).get(name, {}).get("seconds", 4)
+                self.expressed = None if name == "none" else (shown, now + seconds)
+                self.faces.send("express", shown)
             else:
                 has = ", ".join(expressions(self.skin))
                 self.error(
                     f"the skin has no expression {name!r}; " + (f"it has: {has}" if has else "it has no expressions"),
                     data if isinstance(data, str) else {"type": signal.type},
                 )
-        elif input_id == "letter":
-            self.receive_letter(data, signal)
+        elif input_id == "letters":
+            self.take_letters(data)
+        elif input_id == "go":
+            self.go(data)
+
+    def mind_hello(self, conn):
+        conn.patch_same_name()
+        for read in self.reads.values():  # what went to a connection that was closing may be lost: tell it again
+            read["sent"] = False
 
     def mind_gone(self, conn):
         if conn is self.source:
@@ -334,6 +376,12 @@ class Pet:
 
     def offline(self):
         self.faces.send("state", jsonsig({"status": "offline", "name": self.name}, time=time.time(), flush=True))
+
+    def error(self, message, request):
+        log.warning("%s", message)
+        return self.mind.send("error", jsonsig({"error": message, "request": request}, time=time.time()))
+
+    # -- the faces
 
     def admit(self, path):
         """Does a handshake carry the key? `path` is the path and query of its request."""
@@ -345,126 +393,220 @@ class Pet:
         form = hmac.compare_digest(urllib.parse.unquote_plus(given[0]).encode(), key)  # a `+` that stands for a space
         return plain or form
 
+    @staticmethod
+    def place_named(conn):
+        """The place of a face: the `x-place` of its hello when it is the name of a place, else its node ID."""
+        place = (getattr(conn, "peer_hello", None) or {}).get("x-place")
+        return place if isinstance(place, str) and NAME.match(place) else conn.peer_id
+
     def face_hello(self, conn):
-        if not conn.subscribed:
-            log.info("the face %s is connected; %d connected", conn.peer_id, len(self.faces.conns))
+        place, before = self.place_named(conn), self.place_of.get(conn)
+        self.place_of[conn] = place
+        if before is None:
+            log.info("a face (%s) is connected at %s; %d connected", conn.peer_id, place, len(self.faces.conns))
         conn.patch_same_name()
-        self.faces_changed()
+        self.arrive(place)
+        if before is not None and before != place:
+            log.info("a face (%s) moved from %s to %s", conn.peer_id, before, place)
+            self.vacated(before)
+        self.arrange()
 
     def face_gone(self, conn):
-        log.info("the face %s has gone; %d connected", conn.peer_id, len(self.faces.conns))
-        self.faces_changed()
+        place = self.place_of.pop(conn, None)
+        if place is None:
+            return
+        log.info("a face (%s) at %s has gone; %d connected", conn.peer_id, place, len(self.place_of))
+        self.vacated(place)
 
-    # -- toward the Mindform
+    def arrange(self):
+        """Describe to each face the outputs that are its own: all of them where the Mindform is, `presence` alone
+        elsewhere. A face that is offered `state` and the others again subscribes again and receives the retained
+        ones; a face that is no longer offered them has its subscriptions ended."""
+        for conn in list(self.faces.conns):
+            if conn.closed or conn not in self.place_of:
+                continue
+            wanted = self.present if self.place_of[conn] == self.here else self.away
+            if list(conn.outputs) != [port.id for port in wanted]:
+                conn.describe(outputs=wanted)
+        self.tell_presence()
 
-    def faces_changed(self):
-        """A face came or went. The Mindform hears of it once the faces have stayed the same for a moment: a face
-        that reconnects at once has not gone."""
-        if self.settling:
-            self.settling.cancel()
-        self.settling = asyncio.get_running_loop().call_later(self.config.get("settle_seconds", 2), self.tell_faces)
-
-    def tell_faces(self):
-        self.settling = None
-        present = sorted(conn.peer_id for conn in self.faces.conns if conn.peer_id)
-        if present != self.told:
-            self.told = present
-            self.mind.send("faces", jsonsig({"count": len(present), "faces": present}, time=time.time(), flush=True))
+    def tell_presence(self):
+        presence = {"here": self.here, "name": self.name}
+        last = self.faces.retained.get("presence")
+        if last is None or last.data != presence:
+            self.faces.send("presence", jsonsig(presence, time=time.time(), flush=True))
 
     def from_face(self, conn, input_id, signal, meta):
-        """Pass on what a face sends. It wakes the Mindform, so only what is well-formed goes on."""
-        data = signal.data
+        """Pass on what a face sends. It wakes the Mindform, so only what is well-formed goes on, and the words and
+        touches only of the place where the Mindform is: elsewhere the pet is not there to be touched."""
+        data, place, now = signal.data, self.place_of.get(conn), time.time()
+        if input_id == "read":
+            if isinstance(data, dict) and isinstance(data.get("id"), str):
+                return self.opened(data["id"], conn)
+            return log.warning("a malformed read from the face %s is dropped", conn.peer_id)
+        if input_id == "call":
+            if place is None or place == self.here:
+                return log.info("a call from %s, where the Mindform is, is dropped", place)
+            if now - self.called.get(place, 0) < CALL_GAP:
+                return log.info("a call from %s again within %ss is dropped", place, CALL_GAP)
+            self.called[place] = now
+            self.contact(place, now)
+            log.info("a call from %s", place)
+            if not self.mind.send("call", jsonsig({"place": place}, time=now)):
+                log.warning("the Mindform is not connected: a call from %s is lost", place)
+            return
+        if place is None or place != self.here:
+            return log.warning("a %s from %s, where the Mindform is not, is dropped", input_id, place)
         if input_id == "text" and isinstance(data, str) and data.strip():
             data = data.strip()
             if len(data) > TEXT_LIMIT:
                 data = data[:TEXT_LIMIT] + f"\n… (cut; the whole text has {len(data)} characters)"
-            passed = text(data, time=time.time())
+            passed = text(data, time=now)
         elif input_id == "touch" and isinstance(data, dict):
             kind, seconds = data.get("kind"), data.get("seconds")
             if not (isinstance(kind, str) and 0 < len(kind) <= 32 and number(seconds) and seconds >= 0):
                 return log.warning("a malformed touch from the face %s is dropped", conn.peer_id)
-            passed = jsonsig({"kind": kind, "seconds": seconds}, time=time.time())
-        elif input_id == "read" and isinstance(data, dict) and isinstance(data.get("id"), str):
-            return self.opened(data["id"], conn)
+            passed = jsonsig({"kind": kind, "seconds": seconds}, time=now)
         else:
             return log.warning("a malformed %s from the face %s is dropped", input_id, conn.peer_id)
+        self.contact(place, now)
         if not self.mind.send(input_id, passed):
             log.warning("the Mindform is not connected: a %s from the face %s is lost", input_id, conn.peer_id)
 
+    def contact(self, place, when):
+        if place in self.places:
+            self.places[place]["last_contact"] = when
+
+    # -- the places
+
+    def arrive(self, place):
+        """A face is at a place. A place that is new comes; where the Mindform is nowhere, it is here now."""
+        timer = self.leaving.pop(place, None)
+        if timer is not None:
+            timer.cancel()
+        changed = False
+        if place not in self.places:
+            self.places[place] = {"since": time.time()}
+            changed = True
+        if self.here is None:
+            self.here = place
+            log.info("the Mindform is at %s, the first place to come", place)
+            changed = True
+        if changed:
+            self.changed()
+
+    def vacated(self, place):
+        """A face left a place. When the place has had no face for settle_seconds, it goes."""
+        if place in self.place_of.values() or place in self.leaving:
+            return
+        self.leaving[place] = self.later(self.settle, self.gone, place)
+
+    def gone(self, place):
+        self.leaving.pop(place, None)
+        if place in self.place_of.values() or self.places.pop(place, None) is None:
+            return
+        log.info("the place %s has gone", place)
+        if self.here == place:
+            self.here = None
+            log.info("the Mindform is at no place")
+            self.arrange()
+        self.report()  # it has waited settle_seconds already
+
+    def go(self, data):
+        place = data.get("place") if isinstance(data, dict) else None
+        if not isinstance(place, str) or not NAME.match(place):
+            return self.error('`go` takes {"place": "<name of a place>"}', data if isinstance(data, (dict, str)) else {"type": type(data).__name__})
+        if place not in self.places:
+            there = ", ".join(sorted(self.places)) or "none"
+            return self.error(f"there is no place {place!r} (the places: {there})", data)
+        if place != self.here:
+            log.info("the Mindform goes from %s to %s", self.here, place)
+            self.here = place
+            self.arrange()
+            self.hand_over(place)
+        self.report(force=True)  # at once: the kernel waits for it
+
+    def hand_over(self, place):
+        """What was showing goes along: the last words while still in a bubble, the expression still on the face."""
+        now = time.time()
+        said = [self.said[0]] if self.said and self.said[1] > now else []
+        expressed = self.expressed[0] if self.expressed and self.expressed[1] > now else None
+        if said or expressed:
+            for conn, at in list(self.place_of.items()):
+                if at == place:
+                    asyncio.get_running_loop().create_task(self.hand_to(conn, said, expressed))
+
+    async def hand_to(self, conn, said, expressed):
+        for _ in range(int(HAND_OVER / 0.05)):  # the face subscribes again once it hears it is here
+            if conn.closed or self.place_of.get(conn) != self.here:
+                return
+            if conn.subscribers("say") and conn.subscribers("express"):
+                break
+            await asyncio.sleep(0.05)
+        for signal in said:
+            conn.send("say", signal)
+        if expressed:
+            conn.send("express", expressed)
+
+    def places_data(self):
+        listed = [{"place": place, **info} for place, info in sorted(self.places.items())]
+        return {"here": self.here, "places": listed}
+
+    def changed(self):
+        """The places or where the Mindform is changed because a face came. The Mindform hears of it once they have
+        stayed the same for settle_seconds: a face that comes for a moment (a Mac in DarkWake) does not wake it."""
+        if self.settling:
+            self.settling.cancel()
+        wait = self.settle if self.reported is not None else min(self.settle, FIRST_SETTLE)
+        self.settling = self.later(wait, self.report)
+
+    def report(self, force=False):
+        if self.settling:
+            self.settling.cancel()
+            self.settling = None
+        data = self.places_data()
+        bare = lambda d: (d["here"], [(p["place"], p["since"]) for p in d["places"]])  # noqa: E731  without last_contact
+        if not force and self.reported is not None and bare(data) == bare(self.reported):
+            return
+        self.reported = data
+        log.info("places: here %s; %s", data["here"], ", ".join(p["place"] for p in data["places"]) or "none")
+        self.mind.send("places", jsonsig(data, time=time.time(), flush=True))
+
     # -- the letters
 
-    def load_letters(self):
-        try:
-            letters = json.loads(self.letters_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return []
-        except (OSError, ValueError) as exc:
-            log.warning("the letters cannot be read from %s, none are kept: %s", self.letters_path, exc)
-            return []
-        if not isinstance(letters, list):
-            log.warning("%s is not a list of letters, none are kept", self.letters_path)
-            return []
-        good = [letter for letter in letters if isinstance(letter, dict) and kept(letter)]
-        if len(good) < len(letters):
-            log.warning("%d malformed letters in %s are left out", len(letters) - len(good), self.letters_path)
-        return good
+    def take_letters(self, data):
+        letters = shown_letters(data)
+        if letters is None:
+            return log.warning("letters that are not {letters: [...]} are dropped: %.200r", data)
+        self.letters = letters
+        unread = {key_of(letter) for letter in letters if letter["read"] is None}
+        self.reads = {key: read for key, read in self.reads.items() if key in unread}  # what the kernel has noted goes
+        self.faces.send("letters", jsonsig({"letters": letters}, time=time.time(), flush=True))
+        early, self.early = self.early, {}
+        for letter_id, when in early.items():
+            self.opened(letter_id, None, when)
 
-    def save_letters(self):
-        try:
-            tmp = self.letters_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.letters, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.letters_path)
-        except OSError as exc:
-            log.warning("the letters cannot be written to %s: %s", self.letters_path, exc)
-
-    def send_letters(self):
-        """The letters kept, whole, to every face (retained: a face that connects later receives them)."""
-        shown = [{key: letter[key] for key in ("id", "title", "body", "time", "read")} for letter in self.letters]
-        self.faces.send("letters", jsonsig({"letters": shown}, time=time.time(), flush=True))
-
-    def receive_letter(self, data, signal):
-        try:
-            letter, wanted = read_letter(data)
-        except ValueError as exc:
-            request = {key: data[key] for key in ("id", "title") if key in data} if isinstance(data, dict) else {"type": signal.type}
-            return self.error(f"the letter is not kept: {exc}", request)
-        ids = {other["id"] for other in self.letters}
-        while wanted is None or wanted in ids and data.get("id") is None:  # an id made up is new; one given may replace
-            wanted = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
-        letter = {"id": wanted, **letter, "time": time.time(), "read": None, "told": False}
-        self.letters = [other for other in self.letters if other["id"] != wanted] + [letter]  # the same id: replaced
-        while len(self.letters) > 1 and (len(self.letters) > LETTERS_KEPT or sum(map(letter_size, self.letters)) > LETTERS_LIMIT):
-            self.letters.pop(0)
-        log.info("a letter: %s (%s), %d characters; %d kept", letter["title"], wanted, len(letter["body"]), len(self.letters))
-        self.save_letters()
-        self.send_letters()
-
-    def opened(self, letter_id, conn):
-        """A face says the owner opened a letter. The first time counts; the Mindform hears of it once."""
+    def opened(self, letter_id, conn, when=None):
+        """A face says the owner opened a letter. The kernel is told once, for the first opening; it notes it and
+        tells the Mindform."""
+        when = when or time.time()
+        if self.letters is None:  # the kernel's letters are not here yet: the face had them from before
+            if len(self.early) < EARLY_READS:
+                self.early.setdefault(letter_id[:64], when)
+            return
         letter = next((letter for letter in self.letters if letter["id"] == letter_id), None)
         if letter is None:
-            return log.warning("the face %s opened a letter that is not kept: %r", conn.peer_id, letter_id[:64])
-        if letter["read"] is not None:
+            return log.warning("a face opened a letter that is not kept: %r", letter_id[:64])
+        if letter["read"] is not None or key_of(letter) in self.reads:
             return
-        letter["read"] = time.time()
-        self.save_letters()
-        self.send_letters()
+        self.reads[key_of(letter)] = {"data": {"id": letter["id"], "title": letter["title"], "time": when}, "sent": False}
         self.tell_reads()
 
     def tell_reads(self):
-        """Tell the Mindform which letters were read, as soon as it listens."""
-        told = False
-        for letter in self.letters:
-            if letter["read"] is not None and not letter["told"]:
-                if not self.mind.send("read", jsonsig({"id": letter["id"], "title": letter["title"], "time": letter["read"]}, time=time.time())):
-                    break
-                letter["told"] = told = True
-        if told:
-            self.save_letters()
-
-    def error(self, message, request):
-        log.warning("%s", message)
-        return self.mind.send("error", jsonsig({"error": message, "request": request}, time=time.time()))
+        """Tell the kernel which letters were opened, as soon as it listens."""
+        for read in self.reads.values():
+            if not read["sent"] and self.mind.send("read", jsonsig(read["data"], time=time.time())):
+                read["sent"] = True
 
     # -- the skin
 
@@ -522,8 +664,10 @@ class Pet:
             await asyncio.sleep(interval)
 
     async def run(self):
+        stopping = asyncio.Event()
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
         self.offline()
-        self.send_letters()
+        self.tell_presence()
         await self.mind.listen("127.0.0.1", self.port)
         if self.key:
             host, _, port = self.config.get("face_listen", "0.0.0.0:8716").rpartition(":")
@@ -531,7 +675,17 @@ class Pet:
             log.info("listening for faces on %s:%s", host, port)
         else:
             log.warning("the secret PET_KEY is not set: not listening for faces")
-        await self.watch()
+        watching = asyncio.create_task(self.watch())
+        await stopping.wait()
+        # Stopped (the Mindform went to another body, or the module restarts): the faces hear that the Mindform is
+        # at no place, and fade out instead of showing it offline.
+        watching.cancel()
+        log.info("stopping: the faces hear that the Mindform has left")
+        self.here = None
+        self.arrange()
+        await asyncio.sleep(0.3)
+        logging.shutdown()
+        os._exit(0)  # not through asyncio.run's end: it would wait for every open connection's closing handshake
 
 
 if __name__ == "__main__":

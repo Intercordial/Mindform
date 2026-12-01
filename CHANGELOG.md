@@ -29,6 +29,10 @@
   记在运行时状态里，重启后仍在，并写进每个回合的环境行。`pb go 身体[@位置]` 热插拔换身体（起不来就回到原来的）或在身体里换位置，
   主人用 `mindform go`；换完 Mindform 收到 `kernel/embodied`。`pb emit body ...` 发给当前身体。信归内核
   （`.mindform/letters.json`），跟着 Mindform 走；已读只告诉一次；pet 自己存的信第一次启动时接过来。设计见 `docs/Embodiment.md`。
+- 唯一具身（pet）：桌宠遵守身体的契约，并且“一处显示”。face 在 `hello` 里报自己的位置（`x-place`，App 默认取设备名），
+  只有 Mindform 所在那一处的 face 画出它、能摸它、能对它打字；别处的 face 淡出，菜单栏项写“Aki 在 phone”，有“叫她过来”
+  （`pet/call`）。没有一处“在”时最先连上的那处成为“在”。`go` 换一处，旧的淡出、新的淡入，还在气泡里的话和表情跟过去。
+  `places`（保留）代替了 `faces`。信只从内核来（输入 `letters`），pet 不再存信、没有 `letter` 输入；打开一封信只报一次 `read`。
 
 Claude Code 2.1.331。
 

@@ -84,8 +84,8 @@ MindKit 之前的本体（Aki）把形象放在 `modules/pet/skin/`。`mindform 
 - 身体被停下时淡出，不留残影。
 - 身体只提供线索（哪一处有人在叫、最近哪里有人碰过），不替 Mindform 决定去哪。
 
-pet 是第一个身体，契约的一部分还在路上：现在它自己存信、用 `letter` 收信，还没有 `go`、`places`、`call`
-（见 `docs/Embodiment.md` 的 “pet”）。
+pet 是第一个身体，遵守上面的契约（见 `pet/module/README.md`）：它的位置是连着的 face 各自报的位置，face 在 `hello` 里用
+`"x-place"` 报出；只有 Mindform 所在那一处的 face 画出它，别处的 face 写着它在哪里，可以叫它过来。
 
 ## 写一个新身体
 
