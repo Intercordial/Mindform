@@ -23,7 +23,7 @@ DEFAULTS = {
         "retry_seconds": 30,
     },
     "patchbay": {"listen": "127.0.0.1:8700", "peers": []},
-    "dream": {"window": "02:00-07:00", "min_awake_hours": 8, "max_awake_hours": 36, "context_tokens": 120000},
+    "dream": {"window": "02:00-07:00", "min_awake_hours": 8, "max_awake_hours": 36, "context_tokens": 0},
     "modules": {},
 }
 
