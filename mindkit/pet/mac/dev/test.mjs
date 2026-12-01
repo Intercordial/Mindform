@@ -73,6 +73,9 @@ function pixel([ix, iy], pg = page) {
   }, [ix, iy]);
 }
 
+/** A spot on the pet's body, outside its head: a click there opens the line to type in. */
+const at16 = (pg) => at(16, 24, pg);
+
 /** Where a pixel of the skin's cell is on the page. */
 async function at(ix, iy, pg = page) {
   const box = await pg.locator('#pet').boundingBox();
@@ -127,8 +130,11 @@ test('connects, subscribes and draws the skin, sharp', async () => {
   assert.equal(d.skin.name, 'Test');
   assert.equal(pet.faces, 1);
   assert.equal([...pet.conns][0].peer.id, 'pet-face');
-  assert.deepEqual([...[...pet.conns][0].peer.inputs].sort(), ['express', 'letters', 'say', 'skin', 'state']);
-  assert.deepEqual([...[...pet.conns][0].mine.values()].sort(), ['read', 'text', 'touch'], 'the module holds subscriptions to read, text and touch');
+  assert.deepEqual([...[...pet.conns][0].peer.inputs].sort(), ['express', 'letters', 'presence', 'say', 'skin', 'state']);
+  assert.deepEqual([...[...pet.conns][0].mine.values()].sort(), ['call', 'read', 'text', 'touch'], 'the module holds subscriptions to read, text, touch and call');
+  assert.equal(d.place, 'browser', 'in a browser the place is `browser`');
+  assert.equal([...pet.conns][0].place, 'browser', 'said in the hello');
+  assert.deepEqual([d.away, d.presence], [false, { here: 'browser', name: 'Aki' }], 'the first place to come: the Mindform is here');
   assert.deepEqual(await pixel(BODY_PIXEL), COLORS.idle);
   const canvas = await page.evaluate(() => {
     const c = document.getElementById('pet');
@@ -364,9 +370,75 @@ test('the menu, the conversation record, the settings', async () => {
   assert.equal(await settings.locator('[name=key]').getAttribute('type'), 'password');
   assert.match(await settings.locator('.state').innerText(), /已连接 Aki/);
   assert.equal(await settings.locator('.app-only:visible').count(), 0, 'what only the app can do is not offered in a browser');
+  assert.deepEqual([await settings.locator('[name=place]').inputValue(), await settings.locator('[name=place]').getAttribute('placeholder')], ['', 'browser'], 'the place: none set, the default shown');
   await shot('08-settings');
   await settings.locator('[data-do=cancel]').click();
   assert.equal(await settings.isHidden(), true);
+});
+
+test('one place at a time: elsewhere nothing is drawn, the page says where it is and calls it; it comes with what it was saying', async () => {
+  const [ctx, pg] = await open(`${address()}&place=phone`);
+  await until(() => window.pet.debug().presence !== null, null, pg);
+  let d = await debug(pg);
+  assert.deepEqual([d.place, d.away, d.presence], ['phone', true, { here: 'browser', name: 'Aki' }]);
+  assert.deepEqual(pet.places, ['browser', 'phone']);
+  const at = (place) => [...pet.conns].find((conn) => conn.place === place);
+  await sleep(200);
+  assert.deepEqual([...at('phone').theirs.values()], ['presence'], 'elsewhere the face is offered presence alone');
+  assert.equal(d.letters.count, 0);
+  await until(() => getComputedStyle(document.getElementById('pet')).opacity === '0', null, pg);
+  const away = pg.locator('#away');
+  await away.waitFor({ state: 'visible' });
+  assert.equal(await away.locator('.where').innerText(), 'Aki 在 browser');
+  assert.match(await pg.title(), /Aki 在 browser/);
+  await shot('14-elsewhere', pg);
+
+  // the owner calls it over; the module passes it on, and only the Mindform decides
+  const called = next('call');
+  await away.getByText('叫她过来').click();
+  assert.deepEqual((await called).data, {});
+  assert.equal(await away.locator('[data-do=call]').isDisabled(), true, 'not again at once');
+  assert.equal(await away.locator('[data-do=call]').innerText(), '叫过了');
+
+  // it goes to the phone: the first page fades, the phone's draws it, with what it was saying and its expression
+  pet.say('我到手机上来了');
+  pet.express('happy');
+  pet.go('phone');
+  await until(() => { const d = window.pet.debug(); return !d.away && d.online && d.status === 'idle' && d.skin.name === 'Test'; }, null, pg);
+  await until(() => !document.getElementById('bubble').hidden, null, pg);
+  assert.equal(await pg.locator('#bubble .lines').innerText(), '我到手机上来了');
+  await shows('happy', pg);
+  assert.equal(await away.isHidden(), true);
+  await until(() => getComputedStyle(document.getElementById('pet')).opacity === '1', null, pg);
+  await until(() => window.pet.debug().away, null, page);
+  assert.equal(await page.locator('#away .where').innerText(), 'Aki 在 phone');
+  assert.equal(await page.locator('#bubble').isHidden(), true, 'what is said goes with it');
+  assert.deepEqual([...at('browser').theirs.values()], ['presence']);
+  await shot('15-came-to-the-phone', pg);
+
+  // typed to where it is
+  const body = await at16(pg);
+  await pg.mouse.click(body.x, body.y);
+  await pg.locator('#ask input').fill('从手机说');
+  const heard = next('text');
+  await pg.locator('#ask input').press('Enter');
+  assert.equal((await heard).data, '从手机说');
+
+  // and back; the phone renames itself in its settings, and reconnects as that place
+  pet.go('browser');
+  await until(() => !window.pet.debug().away, null, page);
+  await settled(page);
+  await until(() => window.pet.debug().away, null, pg);
+  await away.locator('[data-do=settings]').click();
+  await pg.locator('#settings [name=place]').fill('a b');
+  assert.equal(await pg.locator('#settings [name=place]').evaluate((el) => el.validity.valid), false, 'not the name of a place');
+  await pg.locator('#settings [name=place]').fill('tablet');
+  await pg.locator('#settings button[type=submit]').click();
+  await until(() => window.pet.debug().place === 'tablet' && window.pet.debug().online, null, pg);
+  for (let i = 0; i < 100 && pet.places.join() !== 'browser,tablet'; i++) await sleep(50);
+  assert.deepEqual(pet.places, ['browser', 'tablet']);
+  assert.equal(await pg.locator('#away .where').innerText(), 'Aki 在 browser');
+  await ctx.close();
 });
 
 test('the record: kept across a restart, the newest 200, follows new words, cleared only on a second click', async () => {
@@ -789,6 +861,7 @@ function fakeInternals() {
         case 'plugin:event|listen': mock.listeners[wire.event] = wire.handler; return wire.handler;
         case 'plugin:autostart|is_enabled': return false;
         case 'cursor': return mock.cursor;
+        case 'hostname': return 'Test-Mac.local';
         default: return null;
       }
     },
@@ -806,7 +879,20 @@ test('in the app: what the page asks of the window, through the real Tauri scrip
   });
   const calls = (cmd) => pg.evaluate((c) => window.mock.calls.filter((call) => call.cmd === c).map((call) => call.args), cmd);
   const last = async (cmd) => (await calls(cmd)).at(-1);
+
+  // the place is the Mac's name; the Mindform is at the browser's: the menu-bar item says so and can call it
+  await until(() => window.pet.debug().presence !== null, null, pg);
+  assert.deepEqual([(await debug(pg)).place, (await debug(pg)).away], ['test-mac', true]);
+  await until(() => window.mock.calls.some((call) => call.cmd === 'set_presence' && call.args.line === 'Aki 在 browser' && call.args.call === true), null, pg);
+  await until(() => window.mock.calls.filter((call) => call.cmd === 'plugin:window|set_ignore_cursor_events').at(-1)?.args.value === true, null, pg);
+  const called = next('call');
+  await pg.evaluate(() => window.mock.emit('pet-menu', 'call'));
+  await called;
+  await until(() => window.mock.calls.filter((call) => call.cmd === 'set_presence').at(-1)?.args.call === false, null, pg);
+  pet.go('test-mac');
   await settled(pg);
+  await until(() => window.mock.calls.filter((call) => call.cmd === 'set_presence').at(-1)?.args.line === 'Aki 在这里', null, pg);
+  assert.equal((await last('set_presence')).call, false);
   assert.equal(await pg.evaluate(() => document.documentElement.classList.contains('browser')), false);
 
   // the window is sized from the skin (128 + room above), put in the corner of the work area, and shown
@@ -880,7 +966,7 @@ test('in the app: what the page asks of the window, through the real Tauri scrip
   // every command sent is one the capability file allows, and the key was in none of them
   const all = await pg.evaluate(() => window.mock.calls);
   const allowed = new Set(JSON.parse(fs.readFileSync(path.join(here, '..', 'src-tauri', 'capabilities', 'default.json'), 'utf8')).permissions);
-  const own = new Set(['cursor', 'set_title', 'quit']); // commands of src-tauri/src/main.rs need no permission
+  const own = new Set(['cursor', 'set_title', 'set_presence', 'hostname', 'quit']); // commands of src-tauri/src/main.rs need no permission
   const needed = new Set();
   for (const { cmd, args } of all) {
     assert.ok(!JSON.stringify(args).includes(KEY), `${cmd} carried the key`);
@@ -895,6 +981,7 @@ test('in the app: what the page asks of the window, through the real Tauri scrip
   const main = fs.readFileSync(path.join(here, '..', 'src-tauri', 'src', 'main.rs'), 'utf8');
   for (const name of own) assert.ok(main.includes(`fn ${name}(`) && new RegExp(`generate_handler!\\[[^\\]]*\\b${name}\\b`).test(main), `main.rs has the command ${name}`);
   await ctx.close();
+  pet.go('browser');
 });
 
 test('the key is never printed, and nothing went wrong in any page', () => {

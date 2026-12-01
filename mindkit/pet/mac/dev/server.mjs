@@ -17,6 +17,7 @@ import { FakePet, loadSkin } from './fakepet.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..');
+const web = path.join(root, '..', 'module', 'web'); // the page: the pet module serves it too, to a phone's browser
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.json': 'application/json' };
 
 /** The page's Content-Security-Policy in the app, so that a browser holds the page to the same rules. */
@@ -25,7 +26,7 @@ export function appCsp() {
   return conf.app.security.csp;
 }
 
-/** Serve mindkit/pet/mac/src. `control(line)` handles POST /control; `log(line)` receives what a page sends with ?log. */
+/** Serve the page, mindkit/pet/module/web. `control(line)` handles POST /control; `log(line)` receives what a page sends with ?log. */
 export function serve({ port = 0, host = '127.0.0.1', control = null, log = null } = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -43,8 +44,8 @@ export function serve({ port = 0, host = '127.0.0.1', control = null, log = null
       return res.end(`${answer}\n`);
     }
     const name = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
-    const file = path.join(root, 'src', path.normalize(name));
-    if (!file.startsWith(path.join(root, 'src') + path.sep)) return res.writeHead(403).end();
+    const file = path.join(web, path.normalize(name));
+    if (!file.startsWith(web + path.sep)) return res.writeHead(403).end();
     fs.readFile(file, (error, data) => {
       if (error) return res.writeHead(404).end('not found');
       res.writeHead(200, {
@@ -64,11 +65,13 @@ long                                      it says something long
 letter [TITLE]                            it leaves a letter (a long one, with headings, lists and code)
 letters                                   the letters and whether each is read
 express NAME|none                         an expression of the skin
+go PLACE|none                             the Mindform goes to another place (open a second page with &place=phone)
+places                                    the places of the faces connected, and where the Mindform is
 skin FOLDER                               send another skin (dev/skin, dev/skin-alt, …)
 drop                                      close the connections (the module restarted)
 down / up                                 stop / start listening (the server went away / came back)
 freeze / thaw                             stop / start answering, without closing (a connection that died silently)
-log                                       what arrived on text and touch`;
+log                                       what arrived on text, touch, read and call`;
 
 const LONG = `我刚才把今天的日志整理了一遍，有三件事想跟你说。
 
@@ -120,6 +123,8 @@ export async function command(pet, line, { petPort, host }) {
     case 'letter': return `letter ${pet.letter({ title: arg || '今天的三件事', body: LETTER }).id}`;
     case 'letters': return pet.letters.map((l) => `${l.id}  ${l.read ? 'read  ' : 'unread'}  ${l.title}`).join('\n') || '(no letters)';
     case 'express': pet.express(rest[0] || 'none'); return `express ${rest[0] || 'none'}`;
+    case 'go': pet.go(!rest[0] || rest[0] === 'none' ? null : rest[0]); return `here: ${pet.here ?? 'nowhere'}`;
+    case 'places': return `${pet.places.join(', ') || '(no faces)'}; here: ${pet.here ?? 'nowhere'}`;
     case 'skin': pet.setSkin(loadSkin(path.resolve(root, arg))); return `skin ${arg}`;
     case 'drop': pet.drop(); return 'dropped';
     case 'down': await pet.close(); return 'not listening';

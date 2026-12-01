@@ -14,6 +14,7 @@ import { serve } from './server.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const KEY = 'real+key/1';
 const FACE_PORT = 18816;
+const LOOK = JSON.parse(fs.readFileSync(path.join(here, '..', '..', '..', '..', 'body', 'look', 'skin.json'), 'utf8')); // the look of a new body
 const have = spawnSync('uv', ['--version']).status === 0 && fs.existsSync(path.join(here, '..', '..', 'module', 'node.py'));
 
 let mind, lines = [], server, browser, page;
@@ -53,7 +54,7 @@ after(async () => {
 test('the page with the real module and the real skin', { skip: !have && 'no uv, or no module' }, async () => {
   // the retained skin and state arrive; the Mindform's node is connected, so the state is its own
   tell('state idle');
-  await until(() => window.pet.debug().online && window.pet.debug().skin.name === 'Aki' && window.pet.debug().status === 'idle');
+  await until((name) => window.pet.debug().online && window.pet.debug().skin.name === name && window.pet.debug().status === 'idle', LOOK.name);
   let d = await debug();
   assert.deepEqual(d.skin.cell, [56, 56]);
   assert.equal(d.name, 'Aki', 'the module adds the name of the Mindform');
@@ -79,7 +80,8 @@ test('the page with the real module and the real skin', { skip: !have && 'no uv,
 
   // petting the head: touch reaches the Mindform
   const box = await page.locator('#pet').boundingBox();
-  const head = { x: box.x + 28 * 4, y: box.y + 20 * 4 }; // touch: [14, 8, 28, 25]
+  const [tx, ty, tw, th] = LOOK.touch;
+  const head = { x: box.x + (tx + tw / 2) * 4, y: box.y + (ty + th / 2) * 4 }; // the middle of the head
   await page.mouse.move(head.x, head.y);
   await page.mouse.down();
   for (let i = 0; i < 16; i++) {
@@ -99,7 +101,8 @@ test('the page with the real module and the real skin', { skip: !have && 'no uv,
   await page.locator('#ask input').press('Enter');
   assert.equal(JSON.parse((await heard(/^text /)).slice(5)), '你好，真的模块');
 
-  // a letter: the module keeps it and the envelope shows it; opening it tells the Mindform, once
+  // a letter: the kernel (here, real-mindform.py) keeps it, the module hands it on and the envelope shows it;
+  // opening it tells the kernel, once
   tell(`letter ${JSON.stringify({ title: '一封信', body: '# 标题\n\n正文，**粗体**。' })}`);
   await page.locator('#envelope').waitFor({ state: 'visible' });
   await page.locator('#envelope').click();
@@ -110,6 +113,34 @@ test('the page with the real module and the real skin', { skip: !have && 'no uv,
   await page.keyboard.press('Escape');
   await until(() => document.getElementById('envelope').hidden && window.pet.debug().letters.pending.length === 0);
   assert.equal(lines.filter((line) => line.startsWith('read ')).length, 1);
+
+  // the page is at its place, `browser`, the first to come: the Mindform is there, and hears so
+  const places = JSON.parse((await heard(/^places .*"here": "browser"/)).slice(7));
+  assert.deepEqual(places.places.map((p) => p.place), ['browser']);
+
+  // a second page, at the phone, as a phone's browser has it: served by the module itself, it connects back to it.
+  // Nothing drawn there; the kernel moves the Mindform; the first page fades
+  const phone = await (await browser.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true })).newPage();
+  phone.on('pageerror', (error) => lines.push(`pageerror ${error}`));
+  await phone.goto(`http://127.0.0.1:${FACE_PORT}/?key=${encodeURIComponent(KEY)}&place=phone`);
+  await phone.waitForFunction(() => window.pet?.debug().presence?.here === 'browser', null, { timeout: 8000 });
+  assert.equal(await phone.evaluate(() => window.pet.debug().away), true);
+  tell('say 我要去手机上');
+  tell('go phone');
+  await heard(/^places .*"here": "phone"/);
+  await phone.waitForFunction((name) => { const d = window.pet.debug(); return !d.away && d.skin.name === name && !document.getElementById('bubble').hidden; }, LOOK.name, { timeout: 8000 });
+  assert.equal(await phone.locator('#bubble .lines').innerText(), '我要去手机上', 'what it said goes along');
+  await until(() => window.pet.debug().away);
+  const tapped = await phone.locator('#pet').boundingBox(); // a tap on the body: the line to type in
+  await phone.tap('#pet', { position: { x: tapped.width / 2, y: tapped.height * 0.9 } });
+  await phone.locator('#ask input').fill('从手机');
+  await phone.locator('#ask input').press('Enter');
+  assert.equal(JSON.parse((await heard(/^text "从手机"/)).slice(5)), '从手机');
+  await page.screenshot({ path: path.join(here, 'shots', 'real-4c-elsewhere.png') });
+  await phone.screenshot({ path: path.join(here, 'shots', 'real-4d-at-the-phone.png') });
+  tell('go browser');
+  await until((name) => !window.pet.debug().away && window.pet.debug().skin.name === name, LOOK.name);
+  await phone.close();
 
   // a connection that only listens stays up: the liveness probe is answered by the real module
   await page.evaluate(() => window.pet.link.nudge());

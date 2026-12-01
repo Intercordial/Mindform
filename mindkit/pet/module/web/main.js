@@ -1,5 +1,8 @@
 // The Mindform desktop pet: a face of the pet module (mindkit/pet/module/README.md in the Mindform repository).
-// It receives `state`, `say`, `express`, `skin` and `letters`, and sends `text`, `touch` and `read`.
+// It says in its hello at which place it is; it receives `presence` (where the Mindform is), and where the Mindform
+// is here also `state`, `say`, `express`, `skin` and `letters`; it sends `text`, `touch`, `read` and `call`.
+// Where the Mindform is at another place, nothing of it is drawn: the window fades out and lets every click through,
+// and the menu-bar item (in a browser, a line on the page) says where it is and can call it here.
 
 import { Link } from './patchbay.js';
 import { buildSkin, loadCached, storeCached, placeholderSkin } from './skin.js';
@@ -8,12 +11,14 @@ import { Bubble, History } from './bubble.js';
 import { Letters, setupLetters, keyOf } from './letters.js';
 import { watchPet } from './gesture.js';
 import { createHost } from './host.js';
-import { loadSettings, saveSettings, endpoint } from './settings.js';
+import { loadSettings, saveSettings, endpoint, placeOf, defaultPlace } from './settings.js';
 import { setupAsk, setupMenu, setupSettings, setupHistory } from './ui.js';
 
 const AREA = 260; // room above the pet, in CSS pixels: for the bubble, the line to type in, the menu and the panels
 const MIN_WIDTH = 300; // of the window: a bubble narrower than this reads badly
 const STATUS = { idle: '空闲', awake: '醒着', dreaming: '在做梦', birth: '正在诞生', offline: '离线' };
+const AWAY_KEY = 'pet.away'; // whether the Mindform was at another place when last heard: the window starts so
+const CALL_PAUSE = 10000; // after a call, the next one can be made this much later (the module passes on no more)
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -29,7 +34,24 @@ const letters = new Letters();
 let skin = null;
 let state = null; // the last `state` signal on this connection; null while there is none
 let skinTurn = 0;
+let awaited = null; // an expression that came before a skin that has it: {name, until}
+let building = false; // a skin that arrived is being read
 let asked = new Set(); // the letters whose `read` went out on this connection
+let hostname = null; // the device's name, once the app has said it
+let presence = null; // the last `presence`: {here, name}, where the Mindform is
+let away = loadAway(); // the Mindform is at another place: nothing of it is drawn here
+let calledAt = -Infinity; // when this face last called the Mindform here
+
+/** The place this face is at. */
+const place = () => placeOf(settings, hostname);
+
+function loadAway() {
+  try {
+    return localStorage.getItem(AWAY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 // Development: with ?log the page's warnings and errors also go to the dev server (POST /log), which prints them.
 // For looking at the page where no console can be opened.
@@ -61,8 +83,8 @@ for (const [name, option] of [['quiet', 'quiet'], ['probe', 'probeWait'], ['nudg
 
 const link = new Link({
   id: 'pet-face',
-  inputs: { state: 'application/json', say: 'text/plain', express: 'text/plain', skin: 'application/json', letters: 'application/json' },
-  outputs: { text: 'text/plain', touch: 'application/json', read: 'application/json' },
+  inputs: { presence: 'application/json', skin: 'application/json', state: 'application/json', say: 'text/plain', express: 'text/plain', letters: 'application/json' },
+  outputs: { text: 'text/plain', touch: 'application/json', read: 'application/json', call: 'application/json' },
   timing,
   onStatus(online) {
     state = null;
@@ -79,7 +101,11 @@ const link = new Link({
     if (attempts === 3 && !settings.worked && !panelOpen()) settingsPanel.open();
   },
   onSignal(input, { data }) {
-    if (input === 'state') {
+    if (input === 'presence') {
+      if (!data || typeof data !== 'object' || !('here' in data)) return;
+      presence = data;
+      setAway(data.here !== place());
+    } else if (input === 'state') {
       if (!data || typeof data !== 'object' || typeof data.status !== 'string') return;
       state = data;
       refresh();
@@ -90,7 +116,11 @@ const link = new Link({
       bubble.say(data);
       if (player.reaction?.name !== 'petted') player.react('talk', Math.min(3, 0.8 + data.length * 0.04)); // petting goes on
     } else if (input === 'express') {
-      if (!player.express(data.trim())) console.warn('pet: the skin has no expression', JSON.stringify(data.slice(0, 64)));
+      awaited = null;
+      if (player.express(data.trim())) return;
+      // Come to a new place, the expression it had may arrive before the skin is drawn: it waits for the skin.
+      if (building || !skin?.hash) awaited = { name: data.trim(), until: Date.now() + 3000 };
+      else console.warn('pet: the skin has no expression', JSON.stringify(data.slice(0, 64)));
     } else if (input === 'skin') {
       receiveSkin(data);
     } else if (input === 'letters') {
@@ -112,19 +142,69 @@ function describe() {
   return '正在连接…';
 }
 
+/** Where the Mindform is, in a line: for the menu-bar item, and for the page when it is elsewhere. */
+function whereLine() {
+  const name = presence?.name || state?.name || 'Mindform';
+  if (!away) return `${name} 在这里`;
+  if (link.online && presence?.here) return `${name} 在 ${presence.here}`;
+  return link.online ? `${name} 现在哪里都不在` : `${name} 不在这里`;
+}
+
+let told = null; // what the menu-bar item was last told
 function refresh() {
   player.setStatus(status());
-  const name = (link.online && state?.name) || 'Mindform';
-  const title = `${name} · ${link.online ? STATUS[status()] || status() : '未连接'}`;
+  const name = (link.online && state?.name) || presence?.name || 'Mindform';
+  const where = whereLine();
+  const title = away ? `${where} · ${link.online ? '已连接' : '未连接'}` : `${name} · ${link.online ? STATUS[status()] || status() : '未连接'}`;
   if (title !== canvas.title) {
     canvas.title = title;
     host.setTitle(title);
   }
+  const canCall = away && link.online && Date.now() - calledAt >= CALL_PAUSE;
+  if (told !== `${where}\n${canCall}`) {
+    told = `${where}\n${canCall}`;
+    host.setPresence(where, canCall);
+  }
+  const card = $('away');
+  card.querySelector('.where').textContent = where;
+  const button = card.querySelector('[data-do=call]');
+  button.disabled = !canCall;
+  button.textContent = away && link.online && !canCall ? '叫过了' : '叫她过来';
+  card.hidden = !away || host.tauri;
   if (settingsPanel.isOpen) settingsPanel.refresh();
+}
+
+/** The Mindform is at another place (or here again): fade out (in). What is open here is put away. */
+function setAway(on) {
+  if (on !== away) {
+    away = on;
+    try {
+      localStorage.setItem(AWAY_KEY, on ? '1' : '0');
+    } catch {
+      /* then the window starts shown */
+    }
+    if (on) {
+      closePanels();
+      ask.close();
+      bubble.hide();
+    }
+    frame.classList.toggle('away', on);
+  }
+  refresh();
+}
+
+/** Ask the Mindform to come here. It decides; the module only passes the call on. */
+function call() {
+  if (!away || !link.online || Date.now() - calledAt < CALL_PAUSE) return;
+  if (!link.send('call', 'application/json', {})) return;
+  calledAt = Date.now();
+  refresh();
+  setTimeout(refresh, CALL_PAUSE + 50);
 }
 
 function connect() {
   state = null;
+  link.hello = { 'x-place': place() };
   link.connect(endpoint(settings));
   refresh();
 }
@@ -135,6 +215,7 @@ function connect() {
 async function applySkin(next) {
   skin = next;
   player.setSkin(skin, settings.scale || skin.scale);
+  if (awaited && Date.now() < awaited.until && player.express(awaited.name)) awaited = null;
   const [pw, ph] = player.size;
   const width = Math.max(MIN_WIDTH, Math.ceil(pw));
   const height = Math.ceil(ph) + AREA;
@@ -152,6 +233,7 @@ async function applySkin(next) {
 async function receiveSkin(payload) {
   if (payload && payload.hash && payload.hash === skin?.hash) return;
   const turn = ++skinTurn;
+  building = true;
   try {
     const next = await buildSkin(payload);
     if (turn !== skinTurn) return; // a newer skin arrived meanwhile
@@ -159,6 +241,8 @@ async function receiveSkin(payload) {
     storeCached(payload);
   } catch (error) {
     console.warn('pet: skin not used:', error.message);
+  } finally {
+    if (turn === skinTurn) building = false;
   }
 }
 
@@ -212,21 +296,23 @@ const settingsPanel = setupSettings($('settings'), {
   settings,
   host,
   describe,
+  place: () => defaultPlace(hostname) || 'browser',
   onSave(changes) {
     const moved = changes.url !== settings.url || changes.key !== settings.key;
+    const placed = changes.place !== settings.place;
     const resized = changes.scale !== settings.scale;
     Object.assign(settings, changes);
     if (moved) settings.worked = false;
     saveSettings(settings);
     if (resized && skin) applySkin(skin);
-    if (moved || !link.online) connect();
+    if (moved || placed || !link.online) connect();
   },
 });
 const mindName = () => (link.online && state?.name) || 'Mindform';
 const historyPanel = setupHistory($('history'), history, {
   name: mindName,
   openLetter(id) {
-    const letter = letters.find(id);
+    const letter = !away && letters.find(id);
     if (letter) letterPanels.read(letter);
     return Boolean(letter);
   },
@@ -260,8 +346,9 @@ const actions = {
     ask.close();
     historyPanel.open();
   },
-  letters: () => letterPanels.openList(),
+  letters: () => !away && letterPanels.openList(), // the letters are at the Mindform's feet, where it is
   reconnect: connect,
+  call,
 };
 if (host.quit) actions.quit = host.quit;
 
@@ -270,6 +357,8 @@ const menu = setupMenu($('menu'), frame, {
   describe: () => ({ name: mindName(), status: link.online ? STATUS[status()] || status() : '未连接' }),
 });
 host.onMenu((id) => actions[id]?.());
+$('away').querySelector('[data-do=call]').addEventListener('click', call);
+$('away').querySelector('[data-do=settings]').addEventListener('click', () => actions.settings());
 
 const gesture = watchPet(canvas, {
   inTouch(x, y) {
@@ -299,6 +388,7 @@ host.watchCursor({
   // Not while a panel, the menu or the line to type in is open: then the whole window takes the pointer, so that
   // the settings can always be reached (from the menu-bar item) to turn this off, should it ever misjudge.
   enabled: () => settings.clickThrough && !panelOpen() && !menu.isOpen && !ask.isOpen,
+  away: () => away && !panelOpen() && !menu.isOpen,
   busy: () => gesture.busy,
   solidAt(x, y) {
     const el = document.elementFromPoint(x, y);
@@ -321,6 +411,9 @@ window.pet = {
   link: { get online() { return link.online; }, get attempts() { return link.attempts; }, nudge: () => link.nudge() },
   debug: () => ({
     online: link.online,
+    place: place(),
+    away,
+    presence,
     status: status(),
     name: state?.name ?? null,
     skin: skin ? { hash: skin.hash, name: skin.name, cell: skin.cell, scale: player.scale } : null,
@@ -332,6 +425,8 @@ window.pet = {
 };
 
 (async function start() {
+  frame.classList.toggle('away', away);
+  hostname = await host.hostname();
   let cached = null;
   try {
     const payload = await loadCached();

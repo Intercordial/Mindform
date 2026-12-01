@@ -6,12 +6,14 @@
 //   host.dragStart/dragMove/dragEnd    the owner drags the pet: move the window
 //   host.watchCursor({…})              let clicks through the empty part of the window
 //   host.focus()                       take the keyboard, so the owner can type
-//   host.onMenu(fn)                    fn(id) for an entry of the menu-bar item: settings, history, letters, reconnect
+//   host.onMenu(fn)                    fn(id) for an entry of the menu-bar item: settings, history, letters, reconnect, call
 //   host.setTitle(text)                the Mindform's name and state, for the menu-bar item's tooltip
+//   host.setPresence(line, canCall)    the menu-bar item's first line ("Aki 在 phone"), and whether 叫她过来 is offered
+//   host.hostname()                    the device's name (a promise), for the default name of the place; null in a browser
 //   host.quit, host.autostart          null in a browser
 //   host.debug()                       what the window is doing, for dev/smoke-linux.sh
 //
-// In the app everything goes through `window.__TAURI__` (tauri.conf.json: withGlobalTauri) and three commands
+// In the app everything goes through `window.__TAURI__` (tauri.conf.json: withGlobalTauri) and five commands
 // of src-tauri/src/main.rs. Every window command used here must be allowed in src-tauri/capabilities/default.json.
 // Nothing here may break the pet: a call that fails is logged and the pet goes on without it.
 
@@ -47,6 +49,8 @@ function browserHost(frame) {
     setTitle(text) {
       document.title = text;
     },
+    setPresence() {},
+    hostname: async () => null,
     quit: null,
     autostart: null,
     debug: () => null,
@@ -178,8 +182,9 @@ function tauriHost(T) {
     // A transparent window still takes the clicks on its transparent parts. So: ask where the cursor is, a few
     // times a second, and while it is over a part of the window where nothing is shown, tell the window to ignore
     // the cursor. `solidAt(x, y)` says whether something is shown at a point; `busy()` whether a press is going on;
-    // `enabled()` whether the owner wants this at all. Whenever in doubt the window takes the clicks.
-    watchCursor({ solidAt, busy, enabled }) {
+    // `enabled()` whether the owner wants this at all. Whenever in doubt the window takes the clicks, except while
+    // `away()`: the Mindform is at another place, nothing is shown, and every click goes through.
+    watchCursor({ solidAt, busy, enabled, away = () => false }) {
       let ignoring = false;
       let warned = false;
       const set = (value) => {
@@ -189,6 +194,12 @@ function tauriHost(T) {
       };
       const step = async () => {
         let wait = 150;
+        if (away()) {
+          set(true);
+          seen.cursor = null;
+          setTimeout(step, 250);
+          return;
+        }
         try {
           const at = enabled() && !busy() && size ? await invoke('cursor') : null;
           seen.cursor = at;
@@ -219,6 +230,12 @@ function tauriHost(T) {
     },
     setTitle(text) {
       attempt('title', invoke('set_title', { text }));
+    },
+    setPresence(line, canCall) {
+      attempt('presence', invoke('set_presence', { line, call: canCall }));
+    },
+    async hostname() {
+      return (await attempt('hostname', invoke('hostname'))) || null;
     },
     quit() {
       attempt('quit', invoke('quit'));

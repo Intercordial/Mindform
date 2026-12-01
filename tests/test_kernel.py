@@ -439,14 +439,28 @@ class Life(unittest.TestCase):
             face.send("text", text("SAY: 听到你打的字了"))
             face.send("touch", jsonsig({"kind": "pet", "seconds": 1.5}))
             await wait(lambda: "听到你打的字了" in face.seen("say"), "the answer to what the owner typed")
+            # the letters are the kernel's: it hands them to the pet, which hands them to the face where the mind is;
+            # the face opens one, the pet tells the kernel, the kernel notes it and tells the mind
+            await asyncio.to_thread(self.say, 'RUN: pb emit body letter \'{"id": "l1", "title": "一封信", "body": "正文"}\'')
+            await wait(lambda: face.seen("letters") and face.seen("letters")[-1]["letters"], "the letter on the face")
+            (letter,) = face.seen("letters")[-1]["letters"]
+            self.assertEqual((letter["id"], letter["title"], letter["read"]), ("l1", "一封信", None))
+            face.send("read", jsonsig({"id": "l1"}))
+            face.send("read", jsonsig({"id": "l1"}))
+            await wait(lambda: face.seen("letters")[-1]["letters"][0]["read"], "the letter noted read")
+            self.assertEqual(json.loads((self.home / ".mindform" / "letters.json").read_text())[0]["read"], face.seen("letters")[-1]["letters"][0]["read"])
             await face.close()
 
         asyncio.run(owner())
+        self.until(lambda: any("── pet/places · " in call["prompt"] for call in self.calls()), what="where faces show the mind")
         self.until(lambda: not self.pb("status")["busy"], what="the end of the turns")
         prompts = "\n".join(call["prompt"] for call in self.calls())
         self.assertIn("── pet/text · ", prompts)
         self.assertRegex(prompts, r'── pet/touch · [^\n]*\n\{\s*"kind": "pet",\s*"seconds": 1.5\s*\}')
         self.assertIn("the skin has no expression 'angry'; it has: happy, shy", prompts)  # pet/error
+        self.assertEqual(prompts.count("── pet/read · "), 1)  # told once
+        self.assertRegex(prompts, r'── pet/places · [^\n]*\n\{\s*"here": "face",')  # a face that names no place is at its node ID
+        self.assertIn("在 pet@face", prompts)
 
     def test_heartbeat_wakes(self):
         self.set("modules.time.heartbeat_minutes", 0.03)

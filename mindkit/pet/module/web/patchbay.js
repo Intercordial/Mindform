@@ -5,6 +5,8 @@
 //   link.send('text', 'text/plain', 'hello');   // -> the number of subscriptions that carried it (0: nobody heard)
 //
 // `inputs` and `outputs` are {portId: mediaType}. Each input is subscribed to the peer's output of the same ID.
+// `link.hello` holds what else goes into this node's hello (attributes outside the specification start with `x-`);
+// it is read each time a connection is made.
 // onSignal(inputId, signal) is called for each signal; onStatus(online) when the peer's hello arrives and when
 // the connection is lost; onFail(attempts) each time a connection could not be made or was lost.
 //
@@ -81,8 +83,9 @@ function readSignal(obj) {
 // ------------------------------------------------------------------------------------------------------ link
 
 export class Link {
-  constructor({ id, inputs = {}, outputs = {}, onSignal, onStatus, onFail, timing = {} }) {
+  constructor({ id, inputs = {}, outputs = {}, hello = {}, onSignal, onStatus, onFail, timing = {} }) {
     this.id = id;
+    this.hello = hello;
     this.inputs = inputs;
     this.outputs = outputs;
     this.onSignal = onSignal || (() => {});
@@ -154,6 +157,7 @@ export class Link {
     conn.ws.onopen = () => {
       conn.heard = Date.now();
       this._write(conn, {
+        ...this.hello,
         op: 'hello',
         id: this.id,
         inputs: Object.entries(this.inputs).map(([id, type]) => ({ id, types: [type] })),

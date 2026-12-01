@@ -102,6 +102,39 @@ mindkit/
 - 信件不再由 pet 存（删掉 `letters.json` 的那套）：pet 只把内核交来的 `letters` 转给"在"的 face。
 - 位置的切换是轻的：旧 face 淡出，新 face 淡入；说到一半的话和当时的表情跟过去。
 
+### 实现时的取舍（pet，分支 C）
+
+实现见 `mindkit/pet/module/README.md` 和 Design.md 的 `pet` 一节。和上面不同或上面没说的：
+
+- face 在 `hello` 里用 `"x-place"` 报位置（不另设信号）；没报或名字不合规则（同内核：1 到 64 个 `A-Z a-z 0-9 . _ : -`）时
+  以节点 ID 为位置，所以旧的 face（`pet-face`）照样能用。几个 face 可以报同一个位置，那一处“在”时它们都画出 Mindform。
+- “只有在的 face 收到 state/say/express/skin/letters”靠 Patchbay 的按连接描述：别处的 face 只被提供 `presence`
+  （`{"here", "name"}`，保留，发给所有 face），换位置时模块重新 `hello`，face 重新订阅、收到保留的状态、形象和信。
+  “你不在这里”不是一个只给别处的信号，而是同一份 `presence`，face 拿它和自己的位置比。
+- 一处在最后一个 face 断开后再留 `settle_seconds`（不只是“在”的那处）；“在”的那处走了，`here` 为空，已经连着的别处不被选中
+  （只有之后最先连上的 face 会把 Mindform 带过去）。
+- `places` 的 settle：连上、断开引起的变化等 `settle_seconds`；`go` 之后立即发（内核等它 10 秒）；模块启动后的第一份至多等 2 秒
+  （否则向导的 300 秒让内核那一分钟的“带回记着的位置”落空）；只有 `last_contact` 变了不发。
+- `faces` 输出去掉了：`places` 是它的超集，两个一起发会多叫醒一次。手册模板、早报职责里的 `pet/faces` 改成了 `pet/places`。
+- `call` 同一处 10 秒内至多转一次；“在”的那处发来的 `call` 丢弃。别处的 `text`、`touch` 丢弃；`read` 哪一处来的都算
+  （face 可能打开了它以前留着的信）。
+- 跟过去的话和表情：最后说的那句话，还在气泡里时（按长短 3.5 到 40 秒，与 face 的气泡相同；模块不知道主人是否已经关了气泡），
+  和还在脸上的表情（皮肤里的 `seconds`），等新那处的 face 重新订阅后发给它们。
+- 模块被停下（SIGTERM：换了身体、重启）时先告诉所有 face“不在任何一处”，face 淡出而不是显示离线；面向 face 的连接随后断开。
+  face 断线时保持断线前的样子：原来不在的仍不画，原来在的显示离线。
+- 信：模块不存信，也不在内核交来之前给 face 发空的信件列表（否则 face 会以为信没了）。报 `read` 时按“同一 `id`、同一 `time`”
+  去重，直到内核的 `letters` 说已读；内核交来信之前打开的先记着，信来了再对。
+- 前端：设置里多了“位置”（默认取设备名：App 问 Rust 侧的 `hostname`，`Alices-MacBook-Pro.local` 变成
+  `alices-macbook-pro`；浏览器里是 `browser`；地址里的 `&place=` 优先）。不在时 App 的窗口里不画 Mindform，信封也不在（淡出），
+  窗口放过所有点击（不隐藏窗口，免得 WebView 被挂起、连接断掉；从菜单栏项打开设置、对话记录时窗口照常接点击），
+  菜单栏项第一行写“Aki 在 phone”，下面是“叫她过来”；浏览器里页面上写同样一行，带“叫她过来”和“设置…”。
+  不在时也不能打开信（信在 Mindform 的脚边）。从别处来到这里时，表情可能比形象先到，face 等形象到了再做出它。
+- 手机（可选的那一项，做了）：face 的页面从 `mindkit/pet/mac/src/` 挪到 `mindkit/pet/module/web/`，成了模块的一部分，
+  所以 `kit add`、`upgrade`、`repair`、镜像都带着它，不用另加机制；Mac App 的 `frontendDist` 指向它，`dev/` 的容器改为挂载
+  `mindkit/pet`。模块在 `face_listen` 上对不是 WebSocket 握手的请求回答 `web/` 里的文件（不要密钥，页面里没有秘密）；
+  页面以 `http(s)://…/?key=…&place=phone` 打开时连回同一个主机。触屏上点按是点击、按住头部移动是抚摸；没有右键菜单，
+  设置只在 Mindform 不在这一处时从页面底部那一行进入。手机要连得到，主人得把 `face_listen` 发布出去，最好在 TLS 后面。
+
 ## 不做的（这一轮）
 
 - 手机、手表的原生前端，Intercordial 身体，机器人。
