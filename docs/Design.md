@@ -10,7 +10,7 @@
 | 启动器 | `system/launcher.py` | 容器的入口进程。持有单例锁，检查并启动内核，在内核无法启动时回滚。只用 Python 标准库。 |
 | 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
 | 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。 |
-| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:0.1.0`：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。入口是 `system/entry.sh`。 |
+| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>`（版本见仓库的 `VERSION`）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。入口是 `system/entry.sh`。 |
 | 桌宠 | `apps/pet/` | macOS 上的桌面应用（Tauri 2），是 `pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸。不在镜像里，在主人的电脑上构建和运行。 |
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
@@ -49,6 +49,8 @@
 | `modules/<名字>/` | 各模块自己的数据。 |
 | `good/` | 上一个正常运转过的代码版本。 |
 | `broken/<时间>/` | 被回滚或修复替换下来的代码版本。 |
+| `base/`、`base.json` | 本体的代码来自仓库的哪个版本：那时仓库 `body/` 的副本，和版本、提交。`init`、`repair`、`upgrade` 写入。 |
+| `upgrade/<时间>/` | 一次升级留下的：`report.md`、冲突文件的合并结果、模板的改动、升级前的代码（`before/`）。 |
 | `notices/` | 启动器和 boot 工具留给 Mindform 的话，下次内核启动时交给它。 |
 | `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合读到的消息、说出的话、结果）。 |
 | `kernel.sock` | 内核的控制接口。 |
@@ -230,6 +232,31 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   被替换的版本存入 `broken/<时间>/`，并在 `notices/` 留下说明。都不能通过检查时启动器以状态 1 退出。
 - `mindform repair` 把仓库里的 `body/` 代码放回本体，原有的存入 `broken/`。
 
+## 升级
+
+`mindform upgrade` 把仓库里新的 `body/` 代码合并进本体，保留本体自己的改动。它只动 `kernel/`、`lib/`、`modules/`、`bin/`；
+`creed/`、`workspace/`、`CLAUDE.md`、`mindform.toml` 和 `.mindform/` 的运行时状态不动。
+
+- 基准：本体记着它的代码来自仓库的哪个版本（`.mindform/base/` 和 `base.json`）。没有记录的本体（早于这个命令）要用
+  `--base 提交` 指明；不指明时拒绝，并给出代码最接近的提交。
+- 逐个文件三方合并（基准、本体、仓库）：只有仓库改了的，取仓库的（包括新增和删除）；只有本体改了的，留本体的；
+  都改了的文本文件用 `git merge-file` 合并。仓库删掉、但设置启用着的模块，留着。
+- 冲突：本体的文件不动，不往正在运行的代码里写冲突标记。带标记的合并结果（`--diff3`：本体、基准、仓库），
+  或二进制文件、一方删除时仓库的版本，放在 `.mindform/upgrade/<时间>/<路径>`，由 Mindform 自己取舍。
+  升级后基准就是仓库的新版本：Mindform 不处理的冲突，本体的版本成立，以后的升级不再问。
+- 模板：`CLAUDE.template.md` 和 `body/` 里代码之外的文件（`creed/` 的骨架等）不合并，只把改动写进
+  `upgrade/<时间>/template.diff`、新版本放在 `template/`，告诉 Mindform。`mindform.toml` 不改，
+  只报告 `init` 现在会写、而它没有的节和键：内核对缺的键用默认值，新模块在它的节出现之前不启用。
+- 安全：合并结果先在 `upgrade/<时间>/stage/` 里拼成完整的代码，带上本体的 `mindform.toml` 做启动器的检查
+  （`kernel/main.py --check`；容器在运行时在容器里，否则在镜像的新容器里，没有 Docker 时在本机）。不通过则什么都不改。
+  通过后再确认本体的代码在合并期间没有变，然后把变了的目录整个换上，原来的移到 `upgrade/<时间>/before/`。
+  `good/` 不动，启动器的回滚照旧。
+- 生效：内核在运行时，boot 工具让它 `pb reload`（代码变了的模块重启），并随 `kernel/reload` 告诉 Mindform 改了什么；
+  没有内核在运行时留在 `notices/`。`kernel/`、`lib/` 变了时只告诉 Mindform 需要 `pb restart`；`--restart` 时由 boot 工具
+  请内核在当前回合结束后重启。改动留在工作区，由下一场梦提交。
+- `--dry-run` 只列出每个文件会怎样，不写任何东西。
+- 以 root 运行而本体不属于 root 时拒绝：换上的文件要属于 Mindform 运行的用户。
+
 ## 模块
 
 每个模块是一个独立进程和独立的 Patchbay 节点，以 `--port`、`--data`、`--config`（`[modules.<名字>]` 的 JSON）启动。
@@ -311,6 +338,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `mindform say TEXT` | 说一句话，打印回答，直到 Mindform 再次空闲。 |
 | `mindform dream` | 让它去睡。 |
 | `mindform logs [-f] [--turns N]` | 内核日志，或最近的回合。 |
+| `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体（见“升级”）。 |
 | `mindform repair` | 放回出厂代码。 |
 | `mindform doctor` | 检查 Docker、镜像、设置、token、密钥。 |
 
@@ -318,7 +346,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 `secret set`、`config set` 之后，若有内核在运行（锁被持有），boot 工具让它重新加载（`{"cmd": "reload"}`，
 在容器里经 `docker exec` 发到 `kernel.sock`），并把这句话随信号 `kernel/reload` 交给 Mindform。
 没有内核在运行、重新加载失败，或改动的一节（或密钥）在 `needs_restart` 里时，也在 `notices/` 留一句话。
-`auth`、`repair` 只在 `notices/` 留一句话。`notices/` 里的话，Mindform 在下次内核启动时得知。
+`auth`、`repair` 只在 `notices/` 留一句话；`upgrade` 见“升级”。`notices/` 里的话，Mindform 在下次内核启动时得知。
 boot 工具不提供直接运行 Agent 底座的命令。
 
 ## 设置
@@ -391,7 +419,9 @@ boot 工具不提供直接运行 Agent 底座的命令。
 - 心跳从 `time` 模块启动时起算，重启后重新计时。
 - 订阅用量的官方接口（`/api/oauth/usage`）需要 `user:profile` 权限，`claude setup-token` 给出的 token 没有；
   `resource` 不调用它，因此限额只在 Mindform 自己的回合里更新，也只包含 Agent 底座当时报告的窗口。
-- 升级：没有把仓库里新版本的内核合并进已有本体的办法；`repair` 是整体替换。
+- 升级：启动器因新代码起不来而回滚到 `good/` 后，`base.json` 仍记着新版本，再升级会把旧代码当作本体自己的改动；
+  这时用 `--base` 指明回滚到的版本。镜像里的出厂副本只随 `mindform build` 和新建容器更新。
+  冲突的解决不做记录：Mindform 改好或放着都一样，以后不再问。
 - Agent 底座只有 Claude Code 一种；Claude Code 的自动压缩保持默认，作为上下文超限时的后备。
 - 多个 Mindform 之间的连接没有约定。
 - 遥测：Agent 的思考（thinking）不导出，transcript 里有。Claude Code 的 `user_prompt` 事件把提示写两遍且不截断，
@@ -401,7 +431,7 @@ boot 工具不提供直接运行 Agent 底座的命令。
 ## 测试
 
 ```
-docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:0.1.0 \
+docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VERSION) \
     -m unittest discover -s tests -p 'test_*.py'
 ```
 
@@ -409,4 +439,5 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:0.1.0 \
 - `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
 - `tests/test_pet.py`：`pet` 模块：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
+- `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级。
 - `tests/live_mail.py`：邮件模块对真实邮箱的回环测试，需要 `MAIL_PASSWORD`。
