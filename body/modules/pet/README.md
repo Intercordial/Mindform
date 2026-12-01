@@ -138,6 +138,19 @@ The signal on `skin`:
 `files` holds every image the manifest names, and nothing else. `hash` changes when the manifest or an image changes;
 a face may keep a skin by its hash. A skin larger than 8 MiB in this form is refused (`error`).
 
+A skin for a Mindform other than Aki is drawn from a description of how it looks, by `skin-src/generate.py`:
+
+```
+python3 modules/pet/skin-src/generate.py --spec spec.json --out modules/pet/skin --preview preview.png
+python3 modules/pet/skin-src/generate.py --description "蓝色短发, maid outfit, メガネ" --print-spec
+```
+
+`--spec` is JSON or TOML (hair, eyes, skin, outfit, accessories, proportion, what it holds while awake);
+`--description` reads English, Chinese or Japanese words into one and `--print-spec` shows the whole spec it ends
+with; `--image` takes the colours from a PNG. The folder written has every state, expression and reaction of Aki's
+skin, and `spec.json`, the spec it was drawn from. The same spec gives the same bytes; exit status 2 means the input
+could not be used, with the reason on stderr. See `skin-src/README.md`.
+
 The module checks a skin before it sends it: `format`, `cell`, `scale` and the state `idle` are present; every image
 is a PNG inside the skin folder, `frames` × the cell width wide and the cell height high; no expression is named
 `none`. It looks at the folder every few seconds and reads it again when its files have changed. A skin that fails
