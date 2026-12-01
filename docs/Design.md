@@ -74,7 +74,8 @@
 - 发布到宿主机的端口在新建容器时确定：`patchbay.publish`（Mindform 的节点），以及 `pet` 模块启用时的 `modules.pet.publish`
   （它的 `face_listen`）。设置与现有容器发布的端口不一致时，`start` 给出提示；需要 `--recreate` 才生效。
 - 内核是常驻进程，是 Mindform 的 Patchbay 节点，监听 `patchbay.listen`。
-- 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它。
+- 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它（见“模块”）。
+  启动、停止、重启模块不影响 Agent 进程。
 - 内核退出状态 0 表示停止，75 表示请求重启，其他表示崩溃。
 
 ## 授权
@@ -138,7 +139,8 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 内核只了解 `creed/identity/`：信条文档的其他部分怎样组织、怎样找回，由 Agent 自己决定。
 内核不把任何记忆内容放进提示词。
 
-内核启动时向自己发一个信号 `kernel/boot`，带上 `notices/` 里的内容。
+内核启动时向自己发一个信号 `kernel/boot`，带上 `notices/` 里的内容。内核自己的信号还有 `kernel/module`
+（模块接连崩溃与恢复，见“模块”）和 `kernel/reload`（boot 工具触发的重新加载，见“boot 工具”）。
 
 ## 模板与环境事实
 
@@ -213,8 +215,16 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 ## 改变自己与回滚
 
-- Agent 修改 `kernel/`、`lib/`、`modules/`、`bin/`、`mindform.toml` 后运行 `pb restart`；内核在 Agent 空闲后以状态 75 退出，启动器重新启动它。
-- 启动器每次启动内核前运行 `kernel/main.py --check`：读取设置，导入内核，编译启用的模块。
+- `modules/` 和 `[modules.*]`、`[dream]`、`[owner]` 的改动由 `pb reload` 在内核运行时生效，回合中也可以：
+  内核先运行与启动器相同的检查（`main.py --check`，作用于磁盘上的代码和设置），不通过则什么都不改，回复错误。
+  通过则重新读取 `mindform.toml` 和 `secrets.env`，按模块的指纹（它的设置表、它列出的密钥的值、它的脚本所在文件夹里
+  `*.py` 的哈希）启动新启用的、停止删除或停用的、重启指纹变了的模块，并换上新的 `[dream]` 和 `[owner]`
+  （`[owner]` 在下一个 session 的系统提示里生效）。回复 `{"started", "stopped", "restarted", "unchanged", "applied",
+  "needs_restart"}`；`needs_restart` 列出内核启动以来变了、只有重启才加载的：`kernel/`、`lib/`、`[agent]`、`[patchbay]`、
+  `[mind]`，以及没有模块列出的密钥（`secret NAME`，可能是 Agent 的）。`bin/` 每次调用时读取，不需要重启。
+- 其余改动运行 `pb restart`；内核在 Agent 空闲后以状态 75 退出，启动器重新启动它。Agent 进程随之结束，它在后台留下的任务也结束。
+- 启动器每次启动内核前运行 `kernel/main.py --check`：读取设置，导入内核，编译启用的模块的脚本；
+  启用的模块端口不能重复，也不能等于 `patchbay.listen` 的端口。
 - 启动内核时，启动器把上述五项复制为候选版本；内核完成一个回合后，候选版本成为 `good/`。
 - 检查不通过，或内核连续两次在完成任何回合前崩溃时，启动器回滚：先试 `good/`，再试出厂副本（不含 `mindform.toml`）。
   被替换的版本存入 `broken/<时间>/`，并在 `notices/` 留下说明。都不能通过检查时启动器以状态 1 退出。
@@ -224,6 +234,15 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 每个模块是一个独立进程和独立的 Patchbay 节点，以 `--port`、`--data`、`--config`（`[modules.<名字>]` 的 JSON）启动。
 `secrets` 里列出的密钥以环境变量传入。端口和数据格式见各模块的 README。
+`command` 缺省时运行 `modules/<名字>/node.py`；给出时，它命名的第一个 `.py` 文件是模块的脚本（几个模块可以共用一份代码）。
+
+- 模块退出后，内核 1 秒后重新启动它；启动后 60 秒内就退出的，间隔从 2 秒起每次加倍，至多 60 秒。接连三次 60 秒内退出时，
+  内核在 `inbox/` 放一个信号 `kernel/module`：`{"module", "event": "failing", "status": 退出状态, "log": ".mindform/logs/<名字>.log"}`；
+  此后它连续运行 60 秒时再放一个 `{"module", "event": "recovered", "log"}`。只告诉 Mindform，不回滚模块。
+- 停止一个模块：先拒绝发给它的信号（`pb emit` 立即报错），等已排队发给它的信号发完（至多 2 秒），断开连接，
+  SIGTERM，5 秒后 SIGKILL，等它退出后才返回，新进程因此能用同一个端口。
+- `pb restart <模块>` 立即重启一个模块，用磁盘上的代码和正在生效的设置、密钥；不做检查。
+- `pb reload` 和 `pb restart <模块>` 等新启动的模块连上（至多 10 秒）后才回复。重启的 `pet` 会重新发 `faces`，可能多一个回合。
 
 | 模块 | 输出 | 输入 |
 |---|---|---|
@@ -265,7 +284,12 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `pb ports` | 已连接的节点、端口和用法。 |
 | `pb emit 节点 端口 [数据]` | 向某个节点的输入发一个信号。类型默认取端口的第一个具体类型。 |
 | `pb dream [缘由]` | 这个回合结束后做梦。 |
+| `pb modules` | 每个模块的状态（`up`、`starting`、`failing`、`stopped`）、PID、运行时间、重启次数。 |
+| `pb reload` | 立即应用模块、`[modules.*]`、`[dream]`、`[owner]` 的改动（见“改变自己与回滚”）。 |
 | `pb restart` | 这个回合结束后重启内核。 |
+| `pb restart 模块` | 立即重启一个模块。 |
+
+`pb status` 的 `modules` 是 `{名字: 进程是否在运行}`。
 
 ## boot 工具
 
@@ -286,7 +310,10 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `mindform doctor` | 检查 Docker、镜像、设置、token、密钥。 |
 
 除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体。
-`auth`、`secret set`、`config set`、`repair` 会在 `notices/` 留一句话，Mindform 在下次内核启动时得知。
+`secret set`、`config set` 之后，若有内核在运行（锁被持有），boot 工具让它重新加载（`{"cmd": "reload"}`，
+在容器里经 `docker exec` 发到 `kernel.sock`），并把这句话随信号 `kernel/reload` 交给 Mindform。
+没有内核在运行、重新加载失败，或改动的一节（或密钥）在 `needs_restart` 里时，也在 `notices/` 留一句话。
+`auth`、`repair` 只在 `notices/` 留一句话。`notices/` 里的话，Mindform 在下次内核启动时得知。
 boot 工具不提供直接运行 Agent 底座的命令。
 
 ## 设置
@@ -296,7 +323,7 @@ boot 工具不提供直接运行 Agent 底座的命令。
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）。
 `[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；`init` 写入时它是停用的。
-改动在内核重启后生效；`publish` 的改动在新建容器后生效。
+`[modules.*]`、`[dream]`、`[owner]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
 
 ## 未指定与未实现
 
@@ -306,6 +333,8 @@ boot 工具不提供直接运行 Agent 底座的命令。
 - `faces` 说的是 face 连着，不是主人在场：内核判断主人是否在场时不看它。
 - Mindform 的节点没有连着 `pet` 模块时，face 发来的 `text` 和 `touch` 丢弃，不补发。
 - 皮肤在 `modules/` 里：回滚和 `mindform repair` 把它连同模块的代码一起换掉，原有的留在 `broken/`。
+- `pb reload` 不更新 `good/`：它只在内核启动后完成第一个回合时更新。回滚换回的是那时的模块和设置，之后重新加载的改动留在 `broken/`。
+- 模块的指纹只含它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
 - 授予 `--host` 后，Agent 在宿主机上没有任何限制。信号的来源不经验证（邮件、Zulip 对所有人开放），
   因此能让 Agent 读到一段文字的人，都可能促使它在宿主机上以 root 行动；唯一的屏障是 Agent 自己的判断。
