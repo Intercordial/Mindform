@@ -39,6 +39,24 @@ mindform config set modules.gate.relays '["wss://relay.example.org"]'
 mindform config set modules.gate.enabled true
 ```
 
+机器上已经有反向代理占着 443（例如 nginx）时，只起中继：`docker compose up -d relay`，它在 `127.0.0.1:7447`；
+在已有的代理里给它一个域名：
+
+```
+server {
+    listen 443 ssl;
+    server_name relay.example.org;
+    # ssl_certificate ... 与其他站点相同
+    location / {
+        proxy_pass http://127.0.0.1:7447;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 1h;
+    }
+}
+```
+
 新的成员加进 `data/policy.json` 即可，不用重启。数据在 `data/relay.db`，备份它就够了。
 
 ## 两地都连得上

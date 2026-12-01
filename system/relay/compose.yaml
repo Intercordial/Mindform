@@ -11,8 +11,8 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/data
-    expose:
-      - "7447"
+    ports:
+      - "127.0.0.1:7447:7447"   # for a reverse proxy already on the machine, instead of the caddy service
   caddy:
     image: caddy:2
     restart: unless-stopped
