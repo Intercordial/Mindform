@@ -42,7 +42,8 @@
 | 路径 | 内容 |
 |---|---|
 | `lock`、`pid` | 单例锁，和持锁启动器的 PID、主机名、启动时间。 |
-| `state.json` | 是否已出生、当前 session（ID、回合数、上下文大小）、上次做梦的时间、梦的次数、当前状态。 |
+| `state.json` | 是否已出生、当前 session（ID、回合数、上下文大小）、上次做梦的时间、梦的次数、当前状态、所在之处（`where`：身体和位置）。 |
+| `letters.json` | Mindform 写给主人的信（见“身体”）。 |
 | `inbox/` | 已收到、尚未交给 Agent 的信号，每个一个文件。 |
 | `session/<ID>.md` | 当前 session 的身份层快照。 |
 | `claude/` | Claude Code 的状态目录（`CLAUDE_CONFIG_DIR`）：会话记录等。 |
@@ -68,7 +69,7 @@
                           ├── 模块 resource
                           ├── 模块 mail
                           ├── 模块 zulip
-                          ├── 模块 pet ── face（在桌面上画出桌宠的程序，在容器之外）
+                          ├── 模块 pet（身体）── face（在桌面上画出桌宠的程序，在容器之外）
                           └── 模块 gate ── Nostr 中继（在容器之外）
 ```
 
@@ -81,6 +82,7 @@
   （它的 `face_listen`）。设置与现有容器发布的端口不一致时，`start` 给出提示；需要 `--recreate` 才生效。
 - 内核是常驻进程，是 Mindform 的 Patchbay 节点，监听 `patchbay.listen`。
 - 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它（见“模块”）。
+  身体模块例外：同一时刻只运行 Mindform 所在的那一个（见“身体”）。
   启动、停止、重启模块不影响 Agent 进程。
 - 内核退出状态 0 表示停止，75 表示请求重启，其他表示崩溃。
 
@@ -146,7 +148,7 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 内核不把任何记忆内容放进提示词。
 
 内核启动时向自己发一个信号 `kernel/boot`，带上 `notices/` 里的内容。内核自己的信号还有 `kernel/module`
-（模块接连崩溃与恢复，见“模块”）和 `kernel/reload`（boot 工具触发的重新加载，见“boot 工具”）。
+（模块接连崩溃与恢复，见“模块”）、`kernel/embodied`（换了身体或位置，见“身体”）和 `kernel/reload`（boot 工具触发的重新加载，见“boot 工具”）。
 
 ## 模板与环境事实
 
@@ -172,6 +174,7 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 | `dreams` | 做过几场梦。 |
 | `context.used`、`context.limit` | session 的上下文大小和 `dream.context_tokens`，以千 token 计：`30k`。 |
 | `nodes` | 此刻连着的节点的 ID。 |
+| `where` | 所在之处：`在 pet@mbp`（身体@位置）、`在 pet`（身体没有报告位置），或 `不在任何身体里`。 |
 
 信号的数据：JSON 按原样排版，文本按原样，其他类型存到 `workspace/received/` 并给出路径。
 内核不标记信号来自谁、是否可信。
@@ -225,10 +228,10 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 ## 改变自己与回滚
 
-- `modules/` 和 `[modules.*]`、`[dream]`、`[owner]` 的改动由 `pb reload` 在内核运行时生效，回合中也可以：
+- `modules/` 和 `[modules.*]`、`[dream]`、`[owner]`、`[embodiment]` 的改动由 `pb reload` 在内核运行时生效，回合中也可以：
   内核先运行与启动器相同的检查（`main.py --check`，作用于磁盘上的代码和设置），不通过则什么都不改，回复错误。
   通过则重新读取 `mindform.toml` 和 `secrets.env`，按模块的指纹（它的设置表、它列出的密钥的值、它的脚本所在文件夹里
-  `*.py` 的哈希）启动新启用的、停止删除或停用的、重启指纹变了的模块，并换上新的 `[dream]` 和 `[owner]`
+  `*.py` 的哈希）启动新启用的、停止删除或停用的、重启指纹变了的模块（身体只算所在的那一个，见“身体”），并换上新的 `[dream]`、`[owner]` 和 `[embodiment]`
   （`[owner]` 在下一个 session 的系统提示里生效）。回复 `{"started", "stopped", "restarted", "unchanged", "applied",
   "needs_restart"}`；`needs_restart` 列出内核启动以来变了、只有重启才加载的：`kernel/`、`lib/`、`[agent]`、`[patchbay]`、
   `[mind]`，以及没有模块列出的密钥（`secret NAME`，可能是 Agent 的）。`bin/` 每次调用时读取，不需要重启。
@@ -281,6 +284,46 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - `pb restart <模块>` 立即重启一个模块，用磁盘上的代码和正在生效的设置、密钥；不做检查。
 - `pb reload` 和 `pb restart <模块>` 等新启动的模块连上（至多 10 秒）后才回复。重启的 `pet` 会重新发 `faces`，可能多一个回合。
 
+### 身体
+
+`[modules.<名字>]` 里 `embodiment = true` 的模块是**身体**：Mindform 被看见、被触碰、在某处行动的地方（设计见 `Embodiment.md`）。
+Mindform 同一时刻只在一个身体里：启用的身体模块中，内核只运行它所在的那一个，其余的启用着但不启动，`pb modules` 显示 `dormant`。
+邮件、Zulip、Gate 这样的通路不是身体，不受这条约束。
+
+- **所在之处**是身体加位置，写作 `pet@mbp`，记在 `state.json` 的 `where`（`{"body", "place"}`），重启后仍在。
+  启动时：记录的身体仍是启用的身体，就是它；否则 `[embodiment] start`；它也不是启用的身体时，按名字的第一个身体；
+  没有身体时不在任何身体里。Mindform 照样醒着、收信。
+- **位置**来自身体：身体在输出 `places`（保留，内核转给 Mindform 时加 `flush`）上报告
+  `{"here": 位置 | null, "places": [{"place", "since", "last_contact"?}]}`。内核记着当前身体最近的一份，用来回答 `pb go` 和填环境事实 `where`；
+  报告的 `here` 不为空时，记为所在的位置。身体启动后一分钟内，内核把它带到记着的位置：身体报告这个位置可去、而此刻不在那里时，
+  在身体的输入 `go` 上发一次 `{"place"}`。这一分钟里身体报告的别的位置不记下。
+- **`pb go 身体[@位置]`**（控制请求 `{"cmd": "go", "to", "by"}`）：
+  - 换身体是热插拔：停下旧的身体模块（按“停止一个模块”），启动新的，等它连上。新的 60 秒内没有连上，或接连三次早早退出，
+    就停下它、重新启动旧的，回复错误。给了位置时，新身体报告这个位置可去后内核在 `go` 上发它，至多等 10 秒它报告到了。
+  - 同一个身体里换位置（`@位置` 或 `身体@位置`）只在 `go` 上发 `{"place"}`，不重启；身体报告过位置而其中没有这一个时拒绝，
+    身体没有输入 `go` 时拒绝。10 秒内它报告到了才算换了，否则回复错误（它之后到了，`places` 会告诉 Mindform）。
+  - 换完，内核在 `inbox/` 放一个信号 `kernel/embodied`：`{"from": "pet@mbp", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
+    `by` 是请求里说的：`pb go` 说 `mind`，`mindform go` 说 `owner`。回到旧身体时是 `fallback`，`from` 是没能去成的身体，
+    另带 `error` 和 `log`（新身体的日志）。
+  - 不带参数：现在在哪，每个身体的状态，当前身体报告的位置。
+- **`body`** 是当前身体的别名：`pb emit body <端口>` 发给当前身体的节点。不在任何身体里，或当前身体还没连上时拒绝并说明。
+  按名字发给一个不在的身体（`dormant` 的）时拒绝，并提示 `pb go`。
+- **说出的话**和 `state` 是 Mindform 节点的输出，连着的节点照常订阅；只有当前身体在运行，所以只有它和控制台听得见。
+  换了身体，新的身体连上时订阅 `say`、`state`，并收到保留的 `state`。
+- **信**归内核：`pb emit body letter '{"id"?, "title", "body"}'`（发给身体的名字也一样）由内核收下，不管在不在身体里。
+  信的规则和上限沿用 `pet` 原来的：标题至多 200 字、正文至多 100000 字，`id` 缺省时内核给一个（`时间-4位十六进制`），
+  与留着的信相同时替换它、重新算未读；留最新的 100 封、整体不超过 4 MiB。格式不对时 `pb emit` 直接报错。
+  信存在 `.mindform/letters.json`（`[{"id", "title", "body", "time", "read"}]`，最早的在前），是唯一的记录。
+  内核把全部的信作为保留信号（带 `flush`）发到当前身体的输入 `letters`：`{"letters": [...]}`，来信或已读时重发；
+  换了身体，新的身体订阅 `letters` 时就收到全部。身体在 `read` 上报告主人第一次打开一封信（`{"id", "time"?}`）时，内核记下时间，
+  再作为 `<身体>/read` 的信号 `{"id", "title", "time"}` 交给 Mindform；同一封信只交一次。内核不认识的 `id` 原样转给 Mindform。
+- 兼容：没有输入 `letters`、但有旧的输入 `letter` 的身体（`pet` 在它不再自己存信之前），内核把新收下的一封信连同 `id` 发到 `letter`；
+  换到这样的身体时不补发。没有 `.mindform/letters.json` 时，内核启动时把 `.mindform/modules/*/letters.json`（`pet` 自己存的信）
+  接过来一次；其中打开过而 Mindform 还没听说的，作为 `<模块>/read` 交给它。
+- `pb reload` 按同样的规则重新选身体：所在的身体停用了或不再是身体时，换到 `start` 或第一个身体（回复里多一项
+  `embodied: {"from", "to"}`，不另发 `kernel/embodied`）；新增的身体是 `dormant`；不在任何身体里而有了身体时，进入它。
+  `[embodiment]` 的改动只在没有记录时起作用。
+
 | 模块 | 输出 | 输入 |
 |---|---|---|
 | `time` | `tick`（心跳）、`alarm`（到点的闹钟） | `set`（设置或取消闹钟） |
@@ -304,7 +347,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   `{"status": "offline", "name"}`；`say` 原样转发；`express` 只转发皮肤里有的表情名和 `none`，其余的以 `error` 回报 Mindform。
 - 给 Mindform：face 发来的 `text`（非空文本，超过 4000 字截断）和 `touch`（`{"kind", "seconds"}`，多余的键丢弃）转发，
   格式不对的丢弃。转发不限频率。
-- 信：Mindform 在 `letter` 上发 `{"id"?, "title", "body"}`（标题至多 200 字，正文至多 100000 字），格式不对的以 `error` 回报。
+- 信：（信现在归内核，Mindform 用 `pb emit body letter` 交给内核，见“身体”；内核把它收下的每封信连同 `id` 转到这里。）
+  Mindform 在 `letter` 上发 `{"id"?, "title", "body"}`（标题至多 200 字，正文至多 100000 字），格式不对的以 `error` 回报。
   没有 `id` 时模块给一个；`id` 与留着的信相同时替换它，重新算未读。模块把信存进数据目录的 `letters.json`，重启后仍在；
   留最新的 100 封，整体不超过 4 MiB，旧的先去。全部的信作为保留信号 `letters`（带 `flush`）发给 face：
   `{"letters": [{"id", "title", "body", "time", "read"}]}`，来信或已读时重发。face 在主人打开一封信时发 `read`（`{"id"}`）；
@@ -364,14 +408,15 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 |---|---|
 | `pb status` | 内核的状态。 |
 | `pb ports` | 已连接的节点、端口和用法。 |
-| `pb emit 节点 端口 [数据]` | 向某个节点的输入发一个信号。类型默认取端口的第一个具体类型。 |
+| `pb emit 节点 端口 [数据]` | 向某个节点的输入发一个信号。类型默认取端口的第一个具体类型。节点 `body` 是当前身体；`pb emit body letter` 把信交给内核（见“身体”）。 |
+| `pb go [身体[@位置] \| @位置]` | 换到另一个身体或当前身体的另一个位置；不带参数时说出在哪、还可以去哪（见“身体”）。 |
 | `pb dream [缘由]` | 这个回合结束后做梦。 |
-| `pb modules` | 每个模块的状态（`up`、`starting`、`failing`、`stopped`）、PID、运行时间、重启次数。 |
-| `pb reload` | 立即应用模块、`[modules.*]`、`[dream]`、`[owner]` 的改动（见“改变自己与回滚”）。 |
+| `pb modules` | 每个模块的状态（`up`、`starting`、`failing`、`stopped`，不在其中的身体是 `dormant`）、PID、运行时间、重启次数。 |
+| `pb reload` | 立即应用模块、`[modules.*]`、`[dream]`、`[owner]`、`[embodiment]` 的改动（见“改变自己与回滚”）。 |
 | `pb restart` | 这个回合结束后重启内核。 |
 | `pb restart 模块` | 立即重启一个模块。 |
 
-`pb status` 的 `modules` 是 `{名字: 进程是否在运行}`。
+`pb status` 的 `modules` 是 `{名字: 进程是否在运行}`，`here` 是所在之处。
 
 ## boot 工具
 
@@ -387,6 +432,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `mindform chat` | 在容器里运行控制台。 |
 | `mindform say TEXT` | 说一句话，打印回答，直到 Mindform 再次空闲。 |
 | `mindform dream` | 让它去睡。 |
+| `mindform go [身体[@位置]]` | 替它换身体或位置（`kernel/embodied` 的 `by` 是 `owner`）；不带参数时说出它在哪。 |
 | `mindform logs [-f] [--turns N]` | 内核日志，或最近的回合。 |
 | `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体（见“升级”）。 |
 | `mindform repair` | 放回出厂代码。 |
@@ -445,11 +491,12 @@ Ctrl-C 什么都不留下。
 `mindform.toml` 的各节：`[mind]`（`name`、`npub`）、`[owner]`（`name`、`timezone`、`addresses`、`npub`）、
 `[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
-`[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）、
+`[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`、`embodiment`，以及模块自己的设置）、
+`[embodiment]`（`start`：没有记录时所在的身体）、
 `[telemetry]`（`enabled`、`endpoint`、`token_env`、`claude_code`，见“遥测”）。
 `[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
 `[modules.gate]` 另有 `relays`、`digest_hours`、`stranger_hours`、`stranger_days`、`publish_timeout`；`init` 写入时它是停用的。
-`[modules.*]`、`[dream]`、`[owner]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
+`[modules.*]`、`[dream]`、`[owner]`、`[embodiment]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
 
 ## 遥测
 
@@ -498,6 +545,9 @@ Ctrl-C 什么都不留下。
 - Mindform 的节点没有连着 `pet` 模块时，face 发来的 `text` 和 `touch` 丢弃，不补发。
 - 皮肤在 `modules/` 里：启动器回滚到出厂副本时把它连同模块的代码一起换成出厂的史莱姆，原有的留在 `broken/`
   （回滚到 `good/` 换回的是它自己先前的皮肤；`mindform repair` 和 `upgrade` 不动本体的皮肤）。
+- 身体模块自己崩溃、被内核重新启动后，内核不把它带回记着的位置（只在内核启动、`pb go`、`pb reload` 之后的一分钟里带）；
+  它报告的 `here` 成为所在的位置。`pb reload` 换了身体时不发 `kernel/embodied`，只写在回复（和 `kernel/reload`）里。
+- 身体的 `call`（有人在一个不在的位置上叫 Mindform）照常作为信号交给 Mindform；内核不因它换位置。
 - `pb reload` 不更新 `good/`：它只在内核启动后完成第一个回合时更新。回滚换回的是那时的模块和设置，之后重新加载的改动留在 `broken/`。
 - 模块的指纹只含它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
@@ -534,7 +584,8 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VE
 ```
 
 - `tests/test_patchbay.py`：Patchbay 库对照规范。
-- `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent。
+- `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent，用 `tests/fake_body.py` 代替身体模块
+  （同时只运行一个身体、换身体与回退、换位置、`body`、信、重启后的所在之处、重新加载）。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
 - `tests/test_pet.py`：`pet` 模块：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
 - `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级；
