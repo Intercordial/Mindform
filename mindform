@@ -883,8 +883,8 @@ def cmd_config(args):
         value = json.loads(args.value)
     except ValueError:
         value = args.value
-    set_setting(path, section, key, value)
-    told = f"{args.key} = {toml_value(value)}"
+    told = write_setting(body, args.key, value)
+    section = args.key.rsplit(".", 1)[0]
     print(f"{told}. " + reload(body, f"The owner changed a setting with the boot tool: {told}", f"[{section.split('.')[0]}]"))
 
 
