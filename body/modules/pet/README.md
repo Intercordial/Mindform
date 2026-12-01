@@ -138,7 +138,12 @@ The signal on `skin`:
 `files` holds every image the manifest names, and nothing else. `hash` changes when the manifest or an image changes;
 a face may keep a skin by its hash. A skin larger than 8 MiB in this form is refused (`error`).
 
-A skin for a Mindform other than Aki is drawn from a description of how it looks, by `skin-src/generate.py`:
+The skin a body is born with is the default: a slime, a round mint jelly with two dot eyes, drawn by
+`skin-src/make.py` from `skin-src/slime.py`. The wizard of the boot tool replaces it with one drawn from the
+appearance the owner gave, when there is one. From then on the skin is the Mindform's own, like its identity:
+`mindform upgrade` never merges the repository's skin into a body, and `mindform repair` keeps the body's.
+
+A skin for a new Mindform is drawn from a description of how it looks, by `skin-src/generate.py`:
 
 ```
 python3 modules/pet/skin-src/generate.py --spec spec.json --out modules/pet/skin --preview preview.png
@@ -147,8 +152,8 @@ python3 modules/pet/skin-src/generate.py --description "蓝色短发, maid outfi
 
 `--spec` is JSON or TOML (hair, eyes, skin, outfit, accessories, proportion, what it holds while awake);
 `--description` reads English, Chinese or Japanese words into one and `--print-spec` shows the whole spec it ends
-with; `--image` takes the colours from a PNG. The folder written has every state, expression and reaction of Aki's
-skin, and `spec.json`, the spec it was drawn from. The same spec gives the same bytes; exit status 2 means the input
+with; `--image` takes the colours from a PNG. The folder written has every state, expression and reaction of the
+default skin, and `spec.json`, the spec it was drawn from. The same spec gives the same bytes; exit status 2 means the input
 could not be used, with the reason on stderr. See `skin-src/README.md`.
 
 The module checks a skin before it sends it: `format`, `cell`, `scale` and the state `idle` are present; every image

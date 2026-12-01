@@ -718,9 +718,9 @@ def make_skin(home, appearance, image, token):
     output replaces the default skin only when it succeeded and wrote a `skin.json`."""
     generator = home / "modules" / "pet" / "skin-src" / "generate.py"
     if not (appearance or image):
-        return "no appearance given: the pet keeps the default skin"
+        return "no appearance given: the pet keeps the default skin, a slime"
     if not generator.exists():
-        return "this body has no skin generator: the pet keeps the default skin"
+        return "this body has no skin generator: the pet keeps the default skin, a slime"
     print("Drawing its pet from the appearance…")
     out = Path(tempfile.mkdtemp(prefix="mindform-skin-"))
     argv = [sys.executable, str(generator), "--description", appearance, "--out", str(out)]
@@ -729,13 +729,13 @@ def make_skin(home, appearance, image, token):
     try:
         result = subprocess.run(argv, cwd=home, env=env, timeout=3600)
         if result.returncode != 0 or not (out / "skin.json").is_file():
-            return f"the skin generator failed (exit {result.returncode}): the pet keeps the default skin"
+            return f"the skin generator failed (exit {result.returncode}): the pet keeps the default skin, a slime"
         skin = home / "modules" / "pet" / "skin"
         shutil.rmtree(skin, ignore_errors=True)
         shutil.copytree(out, skin)
         return "the pet's skin was drawn from the appearance"
     except subprocess.TimeoutExpired:
-        return "the skin generator took over an hour: the pet keeps the default skin"
+        return "the skin generator took over an hour: the pet keeps the default skin, a slime"
     finally:
         shutil.rmtree(out, ignore_errors=True)
 

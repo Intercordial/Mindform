@@ -1,12 +1,12 @@
 """Every animation of the skin: its frames, made of poses and effects (effects.py), and its timing.
 
-`build(c)` gives them for a character `c`: chibi.py, or a figure.Figure drawn from a spec. A character has `draw(pose)`,
-`head_at(pose)`, `layer()` and `broom_hand_x(x)`; `WORK` (default "broom") names what it does while awake, and `LIFT`
-(default 0) how many pixels higher than Aki its head sits. `ALL` is Aki's, in the order of skin.json.
+`build(c)` gives them for a character `c`, in the order of skin.json: slime.py (the default skin), chibi.py, or a
+figure.Figure drawn from a spec. A character has `draw(pose)`, `head_at(pose)`, `layer()` and `broom_hand_x(x)`; `WORK`
+(default "broom") names what it does while awake, and `LIFT` (default 0) how many pixels higher than Aki its head sits
+(negative: lower).
 """
 
 import effects as fx
-import chibi
 from effects import Fx
 
 
@@ -34,7 +34,8 @@ def frame(c, pose=None, *effects):
 
 def lifted(c, effects, pose=None):
     """Effects of a character whose head stands higher than Aki's (longer legs) move up with it, but not out of
-    the cell; those on the ground, and those of a character sitting, stay."""
+    the cell, and those of a character whose top is lower (the slime) come down; those on the ground, and those of a
+    character sitting, stay."""
     lift = getattr(c, "LIFT", 0)
     if not lift or (pose or {}).get("sit"):
         return effects
@@ -373,6 +374,3 @@ MAKERS = [
 
 def build(c):
     return [make(c) for make in MAKERS]
-
-
-ALL = build(aki)

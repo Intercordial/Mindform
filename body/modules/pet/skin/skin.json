@@ -1,13 +1,13 @@
 {
   "format": 1,
-  "name": "Aki",
+  "name": "Slime",
   "cell": [56, 56],
   "scale": 4,
-  "touch": [14, 8, 28, 25],
-  "bubble": [28, 7],
+  "touch": [13, 26, 30, 16],
+  "bubble": [28, 25],
   "states": {
     "idle":     {"file": "idle.png", "frames": 9, "durations": [520, 280, 520, 280, 520, 280, 120, 400, 280]},
-    "awake":    {"file": "awake.png", "frames": 6, "durations": [160, 100, 110, 160, 130, 130]},
+    "awake":    {"file": "awake.png", "frames": 6, "fps": 6},
     "dreaming": {"file": "dreaming.png", "frames": 4, "fps": 2},
     "birth":    {"file": "birth.png", "frames": 9, "durations": [130, 130, 140, 140, 140, 240, 200, 700, 900], "loop": false},
     "offline":  {"file": "offline.png", "frames": 4, "durations": [700, 500, 500, 900]}

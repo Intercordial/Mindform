@@ -1,4 +1,5 @@
-"""The skin source: Aki's skin as make.py draws it, and skins drawn by generate.py from a spec, words or a picture."""
+"""The skin source: the default skin (the slime) and Aki's as make.py draws them, and skins drawn by generate.py from
+a spec, words or a picture."""
 
 import json
 import shutil
@@ -19,6 +20,8 @@ import anims  # noqa: E402
 import generate  # noqa: E402
 import make  # noqa: E402
 import picture  # noqa: E402
+import chibi  # noqa: E402
+import slime  # noqa: E402
 import spec as specs  # noqa: E402
 from figure import Figure  # noqa: E402
 from pix import Canvas, rgb, scaled, write_png  # noqa: E402
@@ -41,17 +44,80 @@ class Case(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
 
-class Aki(Case):
-    def test_make_draws_the_skin_in_the_body_byte_for_byte(self):
+class Make(Case):
+    def test_make_draws_the_default_skin_in_the_body_byte_for_byte(self):
         subprocess.run([sys.executable, str(SRC / "make.py"), str(self.tmp)], check=True, capture_output=True)
         self.assertEqual(files(self.tmp), files(SKIN))
+        self.assertEqual(json.loads((SKIN / "skin.json").read_text())["name"], "Slime")
+
+    def test_rem_is_drawn_when_asked_for_with_everything_the_default_has(self):
+        subprocess.run([sys.executable, str(SRC / "make.py"), "--character", "aki", str(self.tmp)], check=True,
+                       capture_output=True)
+        pet = load("pet")
+        ours, default = pet.read_skin(self.tmp)["manifest"], pet.read_skin(SKIN)["manifest"]
+        self.assertEqual(ours["name"], "Aki")
+        self.assertNotEqual(files(self.tmp)["idle.png"], files(SKIN)["idle.png"])
+        self.assertEqual(ours["cell"], default["cell"])
+        for group in ("states", "expressions", "reactions"):
+            self.assertEqual(list(ours[group]), list(default[group]), group)
+            for name, anim in default[group].items():
+                self.assertEqual(ours[group][name]["frames"], anim["frames"], name)
+                self.assertEqual(ours[group][name].get("doc"), anim.get("doc"), name)
+
+    def test_an_unknown_character_is_refused(self):
+        done = subprocess.run([sys.executable, str(SRC / "make.py"), "--character", "dragon", str(self.tmp)],
+                              capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("slime, aki", done.stderr)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+
+class Slime(unittest.TestCase):
+    def test_it_squashes_and_stretches(self):
+        def size(pose):
+            x0, y0, x1, y1 = slime.draw(pose).bounds()
+            return x1 - x0, y1 - y0
+
+        rest, squashed, stretched = size({}), size({"bob": 1, "head": (0, 1)}), size({"head": (0, -2)})
+        asleep = size({"sit": True})
+        self.assertLess(squashed[1], rest[1])
+        self.assertGreater(squashed[0], rest[0])
+        self.assertGreater(stretched[1], rest[1])
+        self.assertLess(asleep[1], squashed[1])
+        self.assertGreater(asleep[0], squashed[0])
+
+    def test_it_rests_on_the_ground_as_rem_does(self):
+        for pose in ({}, {"bob": 1}, {"sit": True}, {"head": (1, -2)}):
+            self.assertEqual(slime.draw(pose).bounds()[3], chibi.GROUND + 1, pose)  # the outline under the base
+
+    def test_every_expression_changes_the_face(self):
+        faces = {}
+        for anim in anims.build(slime):
+            if anim.group == "expressions":
+                faces[anim.name] = anim.frames[min(2, len(anim.frames) - 1)].px
+        idle = slime.draw({}).px
+        for name, px in faces.items():
+            self.assertNotEqual(px, idle, name)
+
+    def test_the_touch_rectangle_holds_its_top(self):
+        x, y, w, h = make.CHARACTERS["slime"]["touch"]
+        x0, y0, x1, _ = slime.draw({}).bounds()
+        self.assertTrue(x <= x0 + 2 and x1 - 2 <= x + w and y <= y0 + 1 < y + h)
+
+    def test_it_neither_sweeps_nor_holds_what_it_cannot(self):
+        with self.assertRaises(ValueError):
+            slime.draw({"broom": 16})
+        with self.assertRaises(ValueError):
+            slime.draw({"prop": ("book", 0)})
+        with self.assertRaises(KeyError):
+            slime.draw({"tail": True})
 
 
 class Generated(Case):
     @classmethod
     def setUpClass(cls):
         cls.pet = load("pet")
-        cls.aki = cls.pet.read_skin(SKIN)["manifest"]
+        cls.default = cls.pet.read_skin(SKIN)["manifest"]    # the slime: what every skin has
 
     def generated(self, look_spec, folder=None):
         folder = folder or self.tmp / "skin"
@@ -60,17 +126,17 @@ class Generated(Case):
         make.write(str(folder), animations, manifest)
         return folder
 
-    def test_every_example_is_a_skin_the_pet_module_accepts_with_everything_rem_has(self):
+    def test_every_example_is_a_skin_the_pet_module_accepts_with_everything_the_default_has(self):
         self.assertEqual(len(EXAMPLES), 3)
         for path in EXAMPLES:
             with self.subTest(path.name):
                 folder = self.generated(json.loads(path.read_text()), self.tmp / path.stem)
                 manifest = self.pet.read_skin(folder)["manifest"]
-                self.assertEqual(manifest["cell"], self.aki["cell"])
-                self.assertEqual(manifest["scale"], self.aki["scale"])
+                self.assertEqual(manifest["cell"], self.default["cell"])
+                self.assertEqual(manifest["scale"], self.default["scale"])
                 for group in ("states", "expressions", "reactions"):
-                    self.assertEqual(list(manifest[group]), list(self.aki[group]), group)
-                for name, anim in self.aki["expressions"].items():
+                    self.assertEqual(list(manifest[group]), list(self.default[group]), group)
+                for name, anim in self.default["expressions"].items():
                     self.assertEqual(manifest["expressions"][name]["frames"], anim["frames"], name)
                     self.assertEqual(manifest["expressions"][name]["doc"], anim["doc"], name)
                 x, y, w, h = manifest["touch"]
@@ -104,7 +170,7 @@ class Generated(Case):
             with self.subTest(look):
                 animations, manifest = generate.skin_of(specs.normalize(look))
                 json.loads(manifest)
-                self.assertEqual(len(animations), len(anims.ALL))
+                self.assertEqual(len(animations), len(anims.MAKERS))
 
     def test_the_awake_animation_follows_the_work(self):
         for work in ("broom", "book", "laptop"):

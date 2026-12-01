@@ -238,12 +238,14 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - 启动内核时，启动器把上述五项复制为候选版本；内核完成一个回合后，候选版本成为 `good/`。
 - 检查不通过，或内核连续两次在完成任何回合前崩溃时，启动器回滚：先试 `good/`，再试出厂副本（不含 `mindform.toml`）。
   被替换的版本存入 `broken/<时间>/`，并在 `notices/` 留下说明。都不能通过检查时启动器以状态 1 退出。
-- `mindform repair` 把仓库里的 `body/` 代码放回本体，原有的存入 `broken/`。
+- `mindform repair` 把仓库里的 `body/` 代码放回本体，原有的存入 `broken/`；本体自己的皮肤（`OWN`）放回原处。
 
 ## 升级
 
 `mindform upgrade` 把仓库里新的 `body/` 代码合并进本体，保留本体自己的改动。它只动 `kernel/`、`lib/`、`modules/`、`bin/`；
 `creed/`、`workspace/`、`CLAUDE.md`、`mindform.toml` 和 `.mindform/` 的运行时状态不动。
+代码里属于 Mindform 自己的文件夹（`mindform` 的 `OWN`，现在只有皮肤 `modules/pet/skin/`）也不动：它们像身份层一样是它自己的，
+不合并、不报告，基准里有什么都一样；所以出厂的皮肤换了（比如默认成了史莱姆），已有的本体照旧是原来的样子。
 
 - 基准：本体记着它的代码来自仓库的哪个版本（`.mindform/base/` 和 `base.json`）。没有记录的本体（早于这个命令）要用
   `--base 提交` 指明；不指明时拒绝，并给出代码最接近的提交。
@@ -429,7 +431,8 @@ Ctrl-C 什么都不留下。
     python3 modules/pet/skin-src/generate.py --description 文字 [--image 图] --out 空目录
 
 （工作目录是本体，环境里有 `CLAUDE_CODE_OAUTH_TOKEN`，限时一小时）。它以 0 退出并在目录里写下 `skin.json`
-（及其图片，格式见 `modules/pet/README.md`）时，这个目录替换 `modules/pet/skin/`；否则保留出厂的皮肤。
+（及其图片，格式见 `modules/pet/README.md`）时，这个目录替换 `modules/pet/skin/`；否则保留出厂的皮肤：一只史莱姆
+（`skin-src/slime.py`，`skin-src/make.py` 画出）。Aki 的样子（`skin-src/chibi.py`）不再是出厂皮肤，用 `make.py --character slime` 画。
 
 ## 职责的梯子
 
@@ -493,7 +496,8 @@ Ctrl-C 什么都不留下。
   持有密钥的 face 都能向 Mindform 发 `text`，Mindform 无从区分一条 `text` 来自哪个 face。
 - `faces` 说的是 face 连着，不是主人在场：内核判断主人是否在场时不看它。
 - Mindform 的节点没有连着 `pet` 模块时，face 发来的 `text` 和 `touch` 丢弃，不补发。
-- 皮肤在 `modules/` 里：回滚和 `mindform repair` 把它连同模块的代码一起换掉，原有的留在 `broken/`。
+- 皮肤在 `modules/` 里：启动器回滚到出厂副本时把它连同模块的代码一起换成出厂的史莱姆，原有的留在 `broken/`
+  （回滚到 `good/` 换回的是它自己先前的皮肤；`mindform repair` 和 `upgrade` 不动本体的皮肤）。
 - `pb reload` 不更新 `good/`：它只在内核启动后完成第一个回合时更新。回滚换回的是那时的模块和设置，之后重新加载的改动留在 `broken/`。
 - 模块的指纹只含它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
@@ -533,7 +537,8 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VE
 - `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
 - `tests/test_pet.py`：`pet` 模块：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
-- `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级。
+- `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级；
+  升级和 `repair` 都不动本体的皮肤。
 - `tests/test_init.py`：向导：答案文件、命令行、终端里的问答；测连接（替换掉的和对着假服务器的）；形象钩子。
 - `tests/test_gate.py`：BIP-340 和 NIP-44 的官方向量（`tests/fixtures/`）、NIP-19、礼物包装、证书（过期、吊销、
   别的主人、伪造）、`mindform identity`、中继的规则，以及两个 gate 进程经过中继：回执、去重、分级、证书、换钥、
