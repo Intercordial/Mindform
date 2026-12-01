@@ -358,6 +358,7 @@ def cmd_init(args):
             heartbeat=args.heartbeat,
         )
     )
+    (home / "creed" / "identity").mkdir(parents=True, exist_ok=True)  # git keeps no empty folder
     (home / "creed" / "identity" / "seed.md").write_text(description.strip() + "\n")
     body = Body(home)
     if args.oauth_token_file:
