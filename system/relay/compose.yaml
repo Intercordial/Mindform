@@ -1,0 +1,28 @@
+# The relay and a TLS front for it. Before `docker compose up -d`:
+#   - set RELAY_HOST (a DNS name pointing at this machine) in .env beside this file;
+#   - copy policy.example.json to data/policy.json and list the members.
+name: mindform-relay
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: system/relay/Dockerfile
+    image: mindform-relay:0.1.0
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:7447:7447"   # for a reverse proxy already on the machine, instead of the caddy service
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "443:443"
+      - "80:80"          # for the ACME challenge only
+    environment:
+      RELAY_HOST: ${RELAY_HOST:?set RELAY_HOST in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+volumes:
+  caddy-data:

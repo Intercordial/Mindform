@@ -20,6 +20,8 @@ Mindform, and it does not expose the agent underneath.
     mindform logs [-f] [--turns [N]]                         the kernel's log, or the last turns
     mindform upgrade [--dry-run] [--base COMMIT] [--restart] merge this repository's code into the body, keeping its changes
     mindform repair                                          put the factory code back into the body
+    mindform identity init | show | delegate | revoke | rotate   the Mindform's Nostr key and the owner's certificate
+        (the owner's key stays on this machine: --owner-key FILE, $MINDFORM_OWNER_KEY, ~/.config/mindform/owner.nsec)
     mindform doctor                                          check that everything needed is in place
 
 Every command but `init` and `build` acts on the body in -C DIR, else $MINDFORM_HOME, else the current directory.
@@ -53,6 +55,7 @@ IMAGE = f"mindform:{VERSION}"
 TEMPLATE = REPO / "body"
 CODE = ("kernel", "lib", "modules", "bin")
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SCOPES = "chat"
 FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
 # one request on the kernel's control socket: `python3 -c CONTROL SOCKET REQUEST`. It does not depend on the `pb`
 # of the image or of the body, which may be older than the kernel
@@ -137,6 +140,12 @@ face_listen = "0.0.0.0:8716"   # where the faces of the desktop pet connect, ins
 publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8716"; empty: not published
 skin = "modules/pet/skin"      # the look of the pet, a folder of the body
 secrets = ["PET_KEY"]          # the key a face connects with; without it the module does not listen for faces
+
+[modules.gate]
+enabled = false                # messages over Nostr; needs an identity first (`mindform identity init`)
+port = 8717
+relays = []                    # e.g. ["wss://relay.example.org"]: where it reads its messages and publishes
+secrets = ["MINDFORM_NSEC", "MINDFORM_NSEC_PREVIOUS"]
 
 [telemetry]
 enabled = false                # record everything going in and out, and send it to the owner's OpenTelemetry endpoint
@@ -860,7 +869,6 @@ def cmd_secret(args):
 
 def cmd_config(args):
     body = find_body(args)
-    path = body.home / "mindform.toml"
     if args.action == "get":
         value = body.config
         for part in (args.key or "").split(".") if args.key else []:
@@ -871,7 +879,6 @@ def cmd_config(args):
         return
     if not args.key or args.value is None or "." not in args.key:
         die("config set SECTION.KEY VALUE")
-    section, key = args.key.rsplit(".", 1)
     try:
         value = json.loads(args.value)
     except ValueError:
@@ -910,6 +917,13 @@ def set_setting(path, section, key, value):
     except tomllib.TOMLDecodeError as exc:
         path.write_text(old)
         die(f"that would break mindform.toml ({exc}); nothing changed")
+
+
+def write_setting(body, dotted, value):
+    """Set SECTION.KEY in a body's mindform.toml. -> "SECTION.KEY = VALUE"."""
+    section, key = dotted.rsplit(".", 1)
+    set_setting(body.home / "mindform.toml", section, key, value)
+    return f"{dotted} = {toml_value(value)}"
 
 
 def cmd_build(args):
@@ -1487,6 +1501,150 @@ class ShowVersion(argparse.Action):
         parser.exit(message=f"mindform {describe(repo_version())}\n")
 
 
+# ------------------------------------------------------------------------------------------------- identity
+
+
+def nostr_lib():
+    sys.path.insert(0, str(TEMPLATE / "lib"))
+    import nostr
+
+    return nostr
+
+
+def owner_key_path(args):
+    return Path(args.owner_key or os.environ.get("MINDFORM_OWNER_KEY") or Path.home() / ".config" / "mindform" / "owner.nsec")
+
+
+def owner_key(args, nostr, create=False):
+    """The owner's secret key, from its file on this machine; made (or imported with --import-owner) when asked to."""
+    path = owner_key_path(args)
+    if path.exists():
+        return nostr.decode_nsec(path.read_text().strip()).hex()
+    if not create:
+        die(f"no owner key in {path}; `mindform identity init` makes one, or give --owner-key FILE")
+    if args.import_owner:
+        given = getpass.getpass("the owner's nsec: ") if sys.stdin.isatty() else sys.stdin.read()
+        try:
+            sk = nostr.decode_nsec(given.strip()).hex()
+        except ValueError:
+            die("that is not an nsec")
+    else:
+        sk = nostr.generate_key()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as out:
+        out.write(nostr.nsec(sk) + "\n")
+    print(f"The owner's key is in {path} ({'imported' if args.import_owner else 'new'}). Keep a copy somewhere safe; it never goes into a body.")
+    return sk
+
+
+def identity_dir(body):
+    folder = body.runtime / "identity"
+    (folder / "publish").mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def write_event(path, event):
+    path.write_text(json.dumps(event, ensure_ascii=False, indent=1) + "\n")
+
+
+def mind_key(body, nostr):
+    found = body.secrets().get("MINDFORM_NSEC")
+    return nostr.decode_nsec(found).hex() if found else None
+
+
+def delegate(body, nostr, owner_sk, mind_pk, scopes, days):
+    cert = nostr.delegation(owner_sk, mind_pk, scopes, days)
+    folder = identity_dir(body)
+    write_event(folder / "delegation.json", cert)
+    write_event(folder / "publish" / f"delegation-{mind_pk[:12]}-{cert['created_at']}.json", cert)
+    return json.loads(cert["content"])
+
+
+def ensure_gate_settings(body):
+    if "gate" not in body.config.get("modules", {}):
+        for key, value in (("enabled", False), ("port", 8717), ("relays", []), ("secrets", ["MINDFORM_NSEC", "MINDFORM_NSEC_PREVIOUS"])):
+            write_setting(body, f"modules.gate.{key}", value)
+
+
+def cmd_identity(args):
+    body, nostr = find_body(args), nostr_lib()
+    scopes = [s.strip() for s in args.scopes.split(",") if s.strip()]
+    if args.action == "init":
+        if mind_key(body, nostr):
+            die("this Mindform has a key already; `mindform identity rotate` replaces it")
+        owner_sk = owner_key(args, nostr, create=True)
+        sk = nostr.generate_key()
+        mind_pk, owner_pk = nostr.public_key(sk), nostr.public_key(owner_sk)
+        body.set_secret("MINDFORM_NSEC", nostr.nsec(sk))
+        body.set_secret("MINDFORM_NSEC_PREVIOUS", "")  # listed by the gate; filled at the first rotation
+        write_setting(body, "mind.npub", nostr.npub(mind_pk))
+        write_setting(body, "owner.npub", nostr.npub(owner_pk))
+        ensure_gate_settings(body)
+        cert = delegate(body, nostr, owner_sk, mind_pk, scopes, args.days)
+        print(f"{body.name} is {cert['mindform']}, the Mindform of {cert['owner']} until {time.strftime('%Y-%m-%d', time.localtime(cert['expires']))}.")
+        notice = (f"The owner gave you a key of your own: on Nostr you are {cert['mindform']}, and the owner is {cert['owner']}. "
+                  f"The owner signed a certificate that you are their Mindform (scopes: {', '.join(scopes)}).")  # fmt: skip
+        print(reload(body, notice, "[mind]"))
+    elif args.action == "show":
+        config, sk = body.config, mind_key(body, nostr)
+        print(f"mindform  {config.get('mind', {}).get('npub') or '-'}" + ("" if sk else "  (no key: `mindform identity init`)"))
+        print(f"owner     {config.get('owner', {}).get('npub') or '-'}  (key file {owner_key_path(args)}: {'present' if owner_key_path(args).exists() else 'absent'})")
+        folder = body.runtime / "identity"
+        published = [json.loads(p.read_text()) for p in sorted((folder / "publish").glob("*.json"))] if folder.exists() else []
+        if (folder / "delegation.json").exists():
+            cert = json.loads((folder / "delegation.json").read_text())
+            try:
+                info = nostr.check_delegation(cert, nostr.public_key(sk) if sk else None, revocations=published)
+                print(f"certificate valid: scopes {', '.join(info['scopes'])}; until {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['expires']))}")
+            except nostr.Invalid as exc:
+                print(f"certificate NOT valid: {exc}")
+        else:
+            print("certificate none")
+        for event in published:
+            if event.get("kind") == nostr.KIND_REVOCATION:
+                print(f"revoked   {json.loads(event['content'])['mindform']} at {time.strftime('%Y-%m-%d %H:%M', time.localtime(event['created_at']))}")
+            elif event.get("kind") == nostr.KIND_SUCCESSION:
+                body_ = json.loads(event["content"])
+                print(f"rotated   {body_['old']} -> {body_['new']}")
+    elif args.action == "delegate":
+        sk = mind_key(body, nostr) or die("no key yet: `mindform identity init`")
+        cert = delegate(body, nostr, owner_key(args, nostr), nostr.public_key(sk), scopes, args.days)
+        print(f"{cert['mindform']} is certified as the Mindform of {cert['owner']} (scopes: {', '.join(scopes)}) until {time.strftime('%Y-%m-%d', time.localtime(cert['expires']))}.")
+        body.notice(f"The owner renewed your certificate: scopes {', '.join(scopes)}, until {time.strftime('%Y-%m-%d', time.localtime(cert['expires']))}.")
+    elif args.action == "revoke":
+        owner_sk = owner_key(args, nostr)
+        target = nostr.pubkey_hex(args.npub) if args.npub else nostr.public_key(mind_key(body, nostr) or die("no key to revoke"))
+        event = nostr.revocation(owner_sk, target, args.reason)
+        path = identity_dir(body) / "publish" / f"revocation-{target[:12]}-{event['created_at']}.json"
+        write_event(path, event)
+        print(f"Revoked {nostr.npub(target)}. The gate publishes it on its relays; any Nostr tool can publish the event too:\n  {path}")
+        if not args.npub:
+            print("The Mindform's own key is revoked: `mindform identity rotate` gives it a new one.")
+            body.notice(f"The owner revoked your key {nostr.npub(target)}: your certificate is void ({args.reason or 'no reason given'}).")
+    elif args.action == "rotate":
+        old = mind_key(body, nostr) or die("no key to rotate: `mindform identity init`")
+        owner_sk = owner_key(args, nostr)
+        folder = identity_dir(body)
+        if (folder / "delegation.json").exists() and args.scopes == SCOPES:  # keep the scopes the owner gave
+            scopes = json.loads(json.loads((folder / "delegation.json").read_text())["content"]).get("scopes", scopes)
+        sk = nostr.generate_key()
+        new_pk, old_pk = nostr.public_key(sk), nostr.public_key(old)
+        succession = nostr.succession(old, new_pk)
+        write_event(folder / "succession.json", succession)
+        write_event(folder / "publish" / f"succession-{old_pk[:12]}-{succession['created_at']}.json", succession)
+        cert = delegate(body, nostr, owner_sk, new_pk, scopes, args.days)
+        revoked = nostr.revocation(owner_sk, old_pk, "rotated")
+        write_event(folder / "publish" / f"revocation-{old_pk[:12]}-{revoked['created_at']}.json", revoked)
+        body.set_secret("MINDFORM_NSEC_PREVIOUS", nostr.nsec(old))
+        body.set_secret("MINDFORM_NSEC", nostr.nsec(sk))
+        write_setting(body, "mind.npub", nostr.npub(new_pk))
+        print(f"{body.name} is now {cert['mindform']} (was {nostr.npub(old_pk)}); the old key is revoked and names the new one.")
+        notice = (f"The owner gave you a new key: you are {cert['mindform']} now, no longer {nostr.npub(old_pk)}. "
+                  "Your contacts learn it from your next message to them; what is sent to the old key still reaches you.")  # fmt: skip
+        print(reload(body, notice, "[mind]"))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="mindform", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("-C", metavar="DIR", help="the body to act on")
@@ -1534,6 +1692,14 @@ def main():
     upgrade.add_argument("--base", metavar="COMMIT", help="the commit of this repository the body's code came from (for a body that does not record it)")
     upgrade.add_argument("--restart", action="store_true", help="restart a running kernel when kernel/ or lib/ changed")
     sub.add_parser("repair")
+    identity = sub.add_parser("identity")
+    identity.add_argument("action", choices=["init", "show", "delegate", "revoke", "rotate"])
+    identity.add_argument("npub", nargs="?", help="revoke: the key to revoke (default: the Mindform's)")
+    identity.add_argument("--owner-key", metavar="FILE", help="the owner's nsec (default: $MINDFORM_OWNER_KEY or ~/.config/mindform/owner.nsec)")
+    identity.add_argument("--import-owner", action="store_true", help="init: read the owner's existing nsec instead of making a key")
+    identity.add_argument("--scopes", default=SCOPES, help="what the certificate allows, comma-separated")
+    identity.add_argument("--days", type=float, default=365, help="how long the certificate holds")
+    identity.add_argument("--reason", default="", help="revoke: why")
 
     args = parser.parse_args()
     globals()[f"cmd_{args.cmd}"](args)

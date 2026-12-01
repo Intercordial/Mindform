@@ -11,6 +11,7 @@
 | 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
 | 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。 |
 | 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>`（版本见仓库的 `VERSION`）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`）。入口是 `system/entry.sh`。 |
+| 中继 | `system/relay/` | 自建的 Nostr 中继（`relay.py`）和它的部署（Docker Compose，Caddy 做 TLS）。Gate 的测试也用它。不在镜像里，部署在主人和 Mindform 都连得上的地方。 |
 | 桌宠 | `apps/pet/` | macOS 上的桌面应用（Tauri 2），是 `pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸。不在镜像里，在主人的电脑上构建和运行。 |
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
@@ -67,7 +68,8 @@
                           ├── 模块 resource
                           ├── 模块 mail
                           ├── 模块 zulip
-                          └── 模块 pet ── face（在桌面上画出桌宠的程序，在容器之外）
+                          ├── 模块 pet ── face（在桌面上画出桌宠的程序，在容器之外）
+                          └── 模块 gate ── Nostr 中继（在容器之外）
 ```
 
 - 容器名是 `mindform-<名字>`，重启策略 `unless-stopped`。入口 `entry.sh` 以 root 启动，为调用者的 uid/gid 准备好用户，
@@ -284,6 +286,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
 | `zulip` | `message`（消息）、`error` | `send` |
 | `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`faces`（此刻连着的 face）、`read`（主人打开了一封信）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情）、`letter`（给主人的信） |
+| `gate` | `message`、`digest`、`strangers`、`ack`、`invite`、`contacts`、`error`（见“身份与 Gate”） | `send`、`contact`、`invite`、`look`、`state`（Mindform 节点的同名输出） |
 
 `resource` 只知道 Mindform 节点在 `agent` 上报告的内容：订阅限额以最近一次报告它的回合为准。`init` 设两个初始告警：
 `five_hour` 和 `seven_day` 窗口的占用达到 0.8。
@@ -311,6 +314,45 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   带内容的 `hash`。模块每 `poll_seconds` 秒查看文件夹；文件变了并稳定一个间隔后重新读取，内容变了就重发，
   并更新 `express` 的 `x-doc`：它列出皮肤里的表情，Mindform 在 `pb ports` 里看到。
   检查不通过时 face 保留原有的皮肤，Mindform 收到 `error`；同一个错误只报一次。
+
+## 身份与 Gate
+
+格式见 `MindformSpec.md` 的“身份”。密码学（secp256k1、BIP-340、NIP-19、NIP-01、NIP-44 v2、NIP-59）在 `lib/nostr.py`，
+只用标准库，对照 BIP-340 和 NIP-44 的官方测试向量。
+
+- **密钥**。Mindform 的私钥是密钥 `MINDFORM_NSEC`（nsec），公钥写在 `[mind] npub`；主人的公钥在 `[owner] npub`。
+  主人的私钥只在宿主机上：`--owner-key FILE`、`$MINDFORM_OWNER_KEY` 或 `~/.config/mindform/owner.nsec`（0600），
+  不进本体，Mindform 读不到，所以它不能给自己签证书。
+- **身份事件**在 `.mindform/identity/`：`delegation.json`（当前的证书）、`succession.json`（换钥后旧密钥签的指向）、
+  `publish/*.json`（证书、吊销、换钥，gate 连上每个中继时发布，文件变了也发布）。它们都是签了名的 Nostr 事件，
+  任何 Nostr 工具都能验证、发布。
+- **boot 工具**：
+
+  | 命令 | 作用 |
+  |---|---|
+  | `mindform identity init [--import-owner]` | 为 Mindform 生成密钥；主人没有密钥时生成一把（或从终端、标准输入读入 nsec）；写 `[mind] npub`、`[owner] npub`，没有 `[modules.gate]` 时加上（停用）；签一张证书。 |
+  | `mindform identity show` | 两个公钥、证书是否有效（范围、期限）、吊销和换钥。不显示私钥。 |
+  | `mindform identity delegate [--scopes a,b] [--days N]` | 主人重新签一张证书（默认 `chat`、365 天）。 |
+  | `mindform identity revoke [NPUB] [--reason R]` | 主人吊销一个密钥（默认 Mindform 当前的）。 |
+  | `mindform identity rotate` | 新密钥；旧密钥签一个指向新密钥的 `succession`；主人为新密钥签证书（沿用原来的范围），并吊销旧密钥（`rotated`）。旧私钥移到 `MINDFORM_NSEC_PREVIOUS`，gate 仍读寄给它的信。 |
+
+  `init` 和 `rotate` 之后，boot 工具让运行中的内核重新加载（gate 因密钥变了而重启）并告诉 Mindform；
+  `[mind] npub` 在内核重启后的下一个 session 进入提示词。`delegate`、`revoke` 只改身份事件：gate 一分钟内发现并发布，
+  Mindform 在下次内核启动时得知。
+- **gate 模块**（`modules/gate/`，说明在它的 README）。对内是 Patchbay 节点，对外是 NIP-17 私信：envelope v1
+  （与 eidopsyche 的 MindGate 相同）、回执（✓ 中继收下，✓✓ 对方存下）、按礼物包装和 rumor 的 ID 去重、
+  MindGate 格式的邀请令牌、多个中继（NIP-42 AUTH）。没有用 MindGate 的 Go 守护进程作为后端：它带着自己的 SQLite、
+  联系人和唤醒机制，要 Go 工具链才能构建；纯 Python 的实现能和其他模块一样测试，并与 `eidos gate` 互通（见“测试”）。
+- **分级**决定一条消息怎样到来：`blocked` 丢掉；陌生人存下，至多每 `stranger_hours`（24）小时一份名单；
+  `acquaintance` 攒成 `digest`；`friend` 立即；`master`（主人）立即，并且只有它的 `command` 送达。
+  名单、`digest` 和回执是“安静”的：gate 订阅 Mindform 的 `state`，不是 `awake` 时它们等着，因此不单独开启回合；
+  `digest` 最迟 `digest_hours`（12）小时后送出。出示了同一个主人的有效证书的 Mindform 按 `friend` 对待。
+- **证书的验证**：签名、自洽（内容的 `owner` 是签名者，`mindform` 等于 `d` 和 `p`，`issued` 等于 `created_at`）、
+  未过期、不早于现在（容许时钟快 600 秒）、没有被吊销。gate 向连着的中继查吊销，每个密钥至多一小时一次。
+- **中继**（`system/relay/`）：只为成员服务。礼物包装只收寄给成员的，只给 AUTH 过的收件人读；其他 kind 只收成员签名的，
+  公开可读。部署说明和“中国与欧洲都连得上”的选择在它的 README。
+- **遥测**：Gate 的每条进出都是内核的信号或 `pb emit`，所以都被记录（`mindform.signal`、`mindform.emit`）；gate 的日志
+  经 `otlp.attach()` 送出。私钥、会话密钥都不进信号，也不进日志；nsec 作为 `secrets.env` 的值，在送出前被抹掉。
 
 ## Agent 的命令
 
@@ -347,6 +389,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体（见“升级”）。 |
 | `mindform repair` | 放回出厂代码。 |
 | `mindform doctor` | 检查 Docker、镜像、设置、token、密钥。 |
+| `mindform identity init\|show\|delegate\|revoke\|rotate` | Mindform 的 Nostr 密钥和主人的证书（见“身份与 Gate”）。 |
 
 除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体。
 `secret set`、`config set` 之后，若有内核在运行（锁被持有），boot 工具让它重新加载（`{"cmd": "reload"}`，
@@ -396,12 +439,13 @@ Ctrl-C 什么都不留下。
 
 ## 设置
 
-`mindform.toml` 的各节：`[mind]`（`name`）、`[owner]`（`name`、`timezone`、`addresses`）、
+`mindform.toml` 的各节：`[mind]`（`name`、`npub`）、`[owner]`（`name`、`timezone`、`addresses`、`npub`）、
 `[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）、
 `[telemetry]`（`enabled`、`endpoint`、`token_env`、`claude_code`，见“遥测”）。
 `[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
+`[modules.gate]` 另有 `relays`、`digest_hours`、`stranger_hours`、`stranger_days`、`publish_timeout`；`init` 写入时它是停用的。
 `[modules.*]`、`[dream]`、`[owner]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
 
 ## 遥测
@@ -456,6 +500,7 @@ Ctrl-C 什么都不留下。
 - 授予 `--host` 后，Agent 在宿主机上没有任何限制。信号的来源不经验证（邮件、Zulip 对所有人开放），
   因此能让 Agent 读到一段文字的人，都可能促使它在宿主机上以 root 行动；唯一的屏障是 Agent 自己的判断。
 - 谁是主人只作为环境事实告诉 Agent（`owner.name`、`owner.addresses`）；一条消息是否来自主人由 Agent 判断，没有机制保证。
+  例外是 Gate：主人的公钥签的消息是主人的，只要主人的私钥没有泄露。但 `[owner] npub` 也在本体里，Agent 能改它。
   `mindform.toml` 在本体内，Agent 可以修改其中任何一项，包括 `[owner]` 和邮件的收发名单。
 - 邮件的发件人取自 `From` 头，模块不验证；自动邮件（退信、订阅、自动回复）与其他来信一样唤醒一个回合。
 - 邮件附件不下载；Zulip 的上传文件不下载。
@@ -468,7 +513,11 @@ Ctrl-C 什么都不留下。
   这时用 `--base` 指明回滚到的版本。镜像里的出厂副本只随 `mindform build` 和新建容器更新。
   冲突的解决不做记录：Mindform 改好或放着都一样，以后不再问。
 - Agent 底座只有 Claude Code 一种；Claude Code 的自动压缩保持默认，作为上下文超限时的后备。
-- 多个 Mindform 之间的连接没有约定。
+- 多个 Mindform 之间通过 Gate 通信；Patchbay 层面的连接没有约定。
+- Gate：不查对方的 kind 10050（发给外人时用自己的中继和联系人记着的中继）；不做文件消息、群聊、自抄送；
+  证书的 `scopes` 是自由的字符串，第三方按自己的理解对待；boot 工具不联网，吊销要等 gate 连上中继才发布
+  （密钥失窃、gate 不可信时，用任何 Nostr 工具发布 `publish/` 里的事件）。邀请令牌是一种凭据，它出现在信号里，也就进了遥测。
+  纯 Python 的椭圆曲线运算不是常数时间的。中继不限速。
 - 遥测：Agent 的思考（thinking）不导出，transcript 里有。Claude Code 的 `user_prompt` 事件把提示写两遍且不截断，
   很长的提示超过 Loki 的元数据上限时那一条被拒；内核的 `mindform.prompt` 有全文。
   密钥对 Agent 可读，遥测 token 也一样；Agent 能改 `[telemetry]`，也能关掉它。
@@ -486,4 +535,8 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VE
 - `tests/test_pet.py`：`pet` 模块：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
 - `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级。
 - `tests/test_init.py`：向导：答案文件、命令行、终端里的问答；测连接（替换掉的和对着假服务器的）；形象钩子。
+- `tests/test_gate.py`：BIP-340 和 NIP-44 的官方向量（`tests/fixtures/`）、NIP-19、礼物包装、证书（过期、吊销、
+  别的主人、伪造）、`mindform identity`、中继的规则，以及两个 gate 进程经过中继：回执、去重、分级、证书、换钥、
+  邀请、普通 NIP-17 客户端。设了 `MINDFORM_EIDOS`（`eidos` 的路径）时，还和 eidopsyche 的 `eidos gate` 互相邀请、
+  收发、回执。
 - `tests/live_mail.py`：邮件模块对真实邮箱的回环测试，需要 `MAIL_PASSWORD`。

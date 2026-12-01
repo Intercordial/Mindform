@@ -341,6 +341,73 @@ class Life(unittest.TestCase):
         self.assertIn('"status": "allowed_warning"', alerts)
         self.assertNotIn('"id": "five-hour"', alerts)
 
+    def test_the_gate_module_between_the_mind_and_a_relay(self):
+        """The owner and the mind talk over Nostr: through the kernel, so everything is recorded, and no key shows."""
+        import asyncio
+        import threading
+
+        import fake_otlp
+        import nostr
+        import test_gate
+
+        loop = asyncio.new_event_loop()
+        threading.Thread(target=loop.run_forever, daemon=True).start()
+        self.addCleanup(loop.call_soon_threadsafe, loop.stop)
+        on_loop = lambda coroutine: asyncio.run_coroutine_threadsafe(coroutine, loop).result(15)  # noqa: E731
+
+        async def make_relay():
+            relay = test_gate.relay_mod.Relay()  # in the loop's thread, where its database lives
+            return relay, await relay.listen()
+
+        relay, relay_port = on_loop(make_relay())
+        url = f"ws://127.0.0.1:{relay_port}"
+        collector = fake_otlp.Collector(token="tele-token-0123456789")
+        self.addCleanup(collector.close)
+        self.set("telemetry.enabled", True)
+        self.set("telemetry.endpoint", collector.url)
+        with open(self.home / ".mindform" / "secrets.env", "a") as out:
+            out.write("TELEMETRY_TOKEN=tele-token-0123456789\n")
+        self.env["MINDFORM_OWNER_KEY"] = str(self.tmp / "owner.nsec")
+        self.boot("-C", str(self.home), "identity", "init")
+        self.set("modules.gate.enabled", True)
+        self.set("modules.gate.port", self.port + 5)
+        self.set("modules.gate.relays", [url])
+        owner = nostr.decode_nsec((self.tmp / "owner.nsec").read_text().strip()).hex()
+        mind = nostr.decode_nsec(store.load_secrets(self.home)["MINDFORM_NSEC"]).hex()
+        self.born()
+        self.until(lambda: "gate" in self.pb("ports") and any(c["subs"] for c in on_loop(asyncio.sleep(0, relay.clients)).values()), what="the gate")
+
+        request = json.dumps({"to": nostr.npub(nostr.public_key(owner)), "text": "主人，我在 Nostr 上了"}, ensure_ascii=False)
+        self.say(f"RUN: pb emit gate send '{request}'")
+
+        async def for_owner():
+            return [nostr.unwrap(owner, g)["content"] for g in relay.store.query({"kinds": [1059], "#p": [nostr.public_key(owner)]})]
+
+        self.until(lambda: on_loop(for_owner()), what="the message on the relay")
+        self.assertEqual(json.loads(on_loop(for_owner())[0])["text"], "主人，我在 Nostr 上了")
+        self.assertEqual(json.loads(on_loop(for_owner())[0])["cert"]["pubkey"], nostr.public_key(owner))  # it shows its certificate
+
+        async def owner_says(text):
+            client = await test_gate.Client.connect(url)
+            inner = nostr.rumor(nostr.public_key(owner), 14, json.dumps({"v": 1, "type": "chat", "text": text}), [["p", nostr.public_key(mind)]])
+            await client.ask(["EVENT", nostr.wrap(owner, nostr.public_key(mind), inner)])
+            await client.ws.close()
+
+        on_loop(owner_says("早，Testa"))
+        self.until(lambda: any("gate/message" in call["prompt"] and "早，Testa" in call["prompt"] for call in self.calls()), what="the owner's message")
+        message = next(call["prompt"] for call in self.calls() if "gate/message" in call["prompt"])
+        self.assertIn('"tier": "master"', message)
+        self.until(lambda: any("gate/ack" in call["prompt"] for call in self.calls()), what="the ack")
+        self.until(lambda: any(r["attrs"].get("signal.node") == "gate" for r in collector.events("mindform.signal")) and collector.events("mindform.emit"), what="the records")
+        heard = [r["body"] for r in collector.events("mindform.signal") if r["attrs"]["signal.node"] == "gate"]
+        self.assertTrue(any("早，Testa" in body for body in heard))
+        emitted = [r for r in collector.events("mindform.emit") if r["attrs"]["emit.node"] == "gate"]
+        self.assertIn("主人，我在 Nostr 上了", emitted[0]["body"])
+        everything = json.dumps([r for _, _, r in collector.requests], ensure_ascii=False) + json.dumps(self.calls(), ensure_ascii=False)
+        for key in (owner, mind):
+            self.assertNotIn(key, everything)
+            self.assertNotIn(nostr.nsec(key), everything)
+
     def test_the_pet_module_between_the_mind_and_a_face(self):
         import asyncio
 
