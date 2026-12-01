@@ -21,7 +21,7 @@
 
 | 路径 | 进 git | 内容 |
 |---|---|---|
-| `creed/identity/` | 是 | 身份层。建立时只有 `seed.md`（初始描述）；之后由 Mindform 写和整理。 |
+| `creed/identity/` | 是 | 身份层。建立时只有 `seed.md`（初始描述，主人的话）和主人给的图 `appearance.*`；之后由 Mindform 写和整理。 |
 | `creed/semantic/` | 是 | 语义记忆。 |
 | `creed/procedural/` | 是 | 程序记忆。 |
 | `creed/episodic/` | 是 | 情景记忆，每个 session 一页。 |
@@ -32,6 +32,7 @@
 | `modules/<名字>/node.py` | 是 | 模块。 |
 | `lib/patchbay.py` | 是 | Patchbay v1 的实现，内核与模块共用。 |
 | `bin/pb` | 是 | Agent 操作内核的命令。 |
+| `templates/duties/` | 是 | 职责的梯子的样板（见“职责的梯子”）。 |
 | `workspace/` | 否 | 工作区。 |
 | `.mindform/` | 否 | 运行时状态，见下。 |
 
@@ -69,6 +70,7 @@
 
 - 容器名是 `mindform-<名字>`，重启策略 `unless-stopped`。入口 `entry.sh` 以 root 启动，为调用者的 uid/gid 准备好用户，
   按授权写入 sudo 规则，然后降为该用户运行启动器。启动器、内核、模块和 Agent 都以该用户运行。
+  调用者是 root 时用本体属主的 uid/gid（Agent 拒绝以 root 运行）；本体属于 root 时 `start` 拒绝。
 - `mindform stop` 只停止容器，不删除它；下次 `start` 原样启动同一个容器，容器内的改动（安装的软件等）保留。
   授权有变化或给出 `--recreate` 时才新建容器，此时容器内的改动丢失。重新构建镜像后需要 `--recreate` 才会用上新镜像。
 - 发布到宿主机的端口在新建容器时确定：`patchbay.publish`（Mindform 的节点），以及 `pet` 模块启用时的 `modules.pet.publish`
@@ -195,7 +197,11 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 ## 出生
 
 本体尚未出生时，内核先运行出生回合，此时不处理任何信号：身份层只有 `seed.md`，
-提示词要求 Agent 写出自己的身份层、把已知的事实记进语义记忆、把出生记进时间线并提交。
+提示词要求 Agent 用第一人称写出自己的身份层（`core.md` 你是谁、`voice.md` 怎么说话、`appearance.md` 样子）、
+把已知的事实记进语义记忆、把出生记进时间线并提交。
+向导只写 `seed.md`，不替 Mindform 写身份层：身份层的每一句都由 Mindform 自己写下，主人的原话留在 `seed.md`
+（和 genesis 提交）里。`seed.md` 按身份层的分法分节（你是谁、你怎么说话、你的样子、主人希望你先帮忙的事、
+你和主人在哪里说话），出生时一节对应一个文件。
 回合成功后内核结束 Agent 进程，提交剩余改动（`birth: <名字>`），标记已出生，更换 session。
 
 ## 做梦
@@ -300,7 +306,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 | 命令 | 作用 |
 |---|---|
-| `mindform init DIR --name N --description FILE` | 建立本体：复制模板，写设置、初始描述和 token，`git init` 并提交。可选：`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file`。缺少必需项且在终端时逐项询问。 |
+| `mindform init DIR` | 向导，建立本体（见“向导”）。`--answers FILE` 和 `--name`、`--description`、`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file` 给出答案；`--no-test` 不测连接。 |
 | `mindform auth` | 设置 Agent 底座的 OAuth token。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
@@ -321,6 +327,45 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 `auth`、`repair` 只在 `notices/` 留一句话。`notices/` 里的话，Mindform 在下次内核启动时得知。
 boot 工具不提供直接运行 Agent 底座的命令。
 
+### 向导
+
+`mindform init` 依次问五件事：Claude Code 的长期 token（`claude setup-token`；这种 token 读不到订阅的用量接口，
+资源模块只从回合里记账）→ 人格（名字、称呼、性格、语言、怎样称呼主人和自己、样子的描述和图、希望先帮忙的事）→
+主人（名字、时区、地址）→ 通道（Zulip、邮件、桌宠；控制台总在）→ 遥测。答案文件（TOML，路径相对于它自己）和
+命令行给出的不再问；缺的在终端里问，不在终端时取默认值，必需的缺了就报错。最后一个答案之前什么都不写；
+Ctrl-C 什么都不留下。
+
+| 答案文件的节 | 键 | 写到 |
+|---|---|---|
+| `[mind]` | `name` | `[mind]` |
+| `[persona]` | `called`、`character`、`description_file`、`language`、`address_owner`、`self_reference`、`appearance`、`image`、`hopes` | `creed/identity/seed.md`、`appearance.*` |
+| `[owner]` | `name`、`timezone`、`addresses` | `[owner]` |
+| `[auth]` | `token` 或 `token_file` | 密钥 `CLAUDE_CODE_OAUTH_TOKEN` |
+| `[zulip]` | `site`、`email`、`key`/`key_file`，可选 `deliver`、`presence`、`mark_read` | `[modules.zulip]`，密钥 `ZULIP_API_KEY` |
+| `[mail]` | `address`、`imap_host`、`smtp_host`、`smtp_port`、`password`/`password_file`，可选 `user`、`smtp_user`、`imap_port`、`name` | `[modules.mail]`，密钥 `MAIL_PASSWORD` |
+| `[pet]` | `publish`，可选 `settle_seconds`（300） | `[modules.pet]`，生成密钥 `PET_KEY` |
+| `[telemetry]` | `endpoint`、`token`/`token_file`，可选 `claude_code` | `[telemetry]`，密钥 `TELEMETRY_TOKEN` |
+| `[agent]` | `model`、`effort`、`heartbeat_minutes` | `[agent]`、`[modules.time]` |
+
+通道和遥测的节写了 `enabled = false`，或者不在终端时没写，就不设。
+
+**测连接**：Zulip 以 `GET /api/v1/users/me` 登录；邮件像邮件模块一样登录 IMAP（TLS）和 SMTP（STARTTLS）；
+遥测向 `/v1/logs` 送一批空的记录。失败时在终端里可以重填、照样保留或跳过；不在终端时报错退出，什么都不写。
+三个测试是 `mindform` 里的 `probe_zulip`、`probe_mail`、`probe_telemetry`，测试里替换它们。
+
+**形象钩子**：给了样子（描述或图）且本体里有 `modules/pet/skin-src/generate.py` 时，向导运行
+
+    python3 modules/pet/skin-src/generate.py --description 文字 [--image 图] --out 空目录
+
+（工作目录是本体，环境里有 `CLAUDE_CODE_OAUTH_TOKEN`，限时一小时）。它以 0 退出并在目录里写下 `skin.json`
+（及其图片，格式见 `modules/pet/README.md`）时，这个目录替换 `modules/pet/skin/`；否则保留出厂的皮肤。
+
+## 职责的梯子
+
+本体带着 `templates/duties/`：早报、邮件分拣、日历与事务台账、运维与开发，每一级一份程序记忆的样板，
+写明要打开什么，以及信任的三步：只看 → 起草给主人看 → 自己做、事后告诉主人。手册的“职责”告诉 Mindform
+怎样开始一级（先问主人，把样板抄进 `creed/procedural/` 再改）、什么时候向主人提议下一步。
+
 ## 设置
 
 `mindform.toml` 的各节：`[mind]`（`name`）、`[owner]`（`name`、`timezone`、`addresses`）、
@@ -328,7 +373,7 @@ boot 工具不提供直接运行 Agent 底座的命令。
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`，以及模块自己的设置）、
 `[telemetry]`（`enabled`、`endpoint`、`token_env`、`claude_code`，见“遥测”）。
-`[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；`init` 写入时它是停用的。
+`[modules.pet]` 另有 `face_listen`、`publish`、`skin`、`poll_seconds`、`settle_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
 `[modules.*]`、`[dream]`、`[owner]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
 
 ## 遥测
@@ -409,4 +454,5 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:0.1.0 \
 - `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
 - `tests/test_pet.py`：`pet` 模块：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
+- `tests/test_init.py`：向导：答案文件、命令行、终端里的问答；测连接（替换掉的和对着假服务器的）；形象钩子。
 - `tests/live_mail.py`：邮件模块对真实邮箱的回环测试，需要 `MAIL_PASSWORD`。
