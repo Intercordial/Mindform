@@ -3,8 +3,9 @@
 
     uv run --with websockets dev/real-mindform.py [--face-port 8716] [--key dev] [--name Aki]
 
-Lines on standard input are sent to the module as the Mindform would: `state awake`, `say 你好`, `express happy`.
-What the module passes on from a face is printed: `text …`, `touch {…}`, `error {…}`. For dev/test-real.mjs, and
+Lines on standard input are sent to the module as the Mindform would: `state awake`, `say 你好`, `express happy`,
+`letter {"title": …, "body": …}`. What the module passes on from a face is printed: `text …`, `touch {…}`,
+`read {…}`, `error {…}`. For dev/test-real.mjs, and
 for trying the page against the real module by hand:
 
     http://127.0.0.1:8715/?url=ws://127.0.0.1:8716/&key=dev     (with `npm run dev -- --pet-port 0` serving the page)
@@ -68,6 +69,8 @@ async def main():
                 mind.send("state", jsonsig({"status": rest or "idle", "since": 0, "heard": 0, "pending": 0}))
             elif verb in ("say", "express"):
                 mind.send(verb, text(rest.replace("\\n", "\n")))
+            elif verb == "letter":
+                mind.send("letter", jsonsig(json.loads(rest)))
             elif verb == "leave":  # the Mindform's node goes away: the module tells its faces `offline`
                 await mind.close()
     finally:

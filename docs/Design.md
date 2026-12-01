@@ -250,7 +250,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `resource` | `usage`（限额与自身消耗）、`alert`（告警） | `agent`（Mindform 节点的同名输出）、`ask`（查询）、`set`（设置或取消告警） |
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
 | `zulip` | `message`（消息）、`error` | `send` |
-| `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`faces`（此刻连着的 face）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情） |
+| `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`faces`（此刻连着的 face）、`read`（主人打开了一封信）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情）、`letter`（给主人的信） |
 
 `resource` 只知道 Mindform 节点在 `agent` 上报告的内容：订阅限额以最近一次报告它的回合为准。`init` 设两个初始告警：
 `five_hour` 和 `seven_day` 窗口的占用达到 0.8。
@@ -266,6 +266,11 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   `{"status": "offline", "name"}`；`say` 原样转发；`express` 只转发皮肤里有的表情名和 `none`，其余的以 `error` 回报 Mindform。
 - 给 Mindform：face 发来的 `text`（非空文本，超过 4000 字截断）和 `touch`（`{"kind", "seconds"}`，多余的键丢弃）转发，
   格式不对的丢弃。转发不限频率。
+- 信：Mindform 在 `letter` 上发 `{"id"?, "title", "body"}`（标题至多 200 字，正文至多 100000 字），格式不对的以 `error` 回报。
+  没有 `id` 时模块给一个；`id` 与留着的信相同时替换它，重新算未读。模块把信存进数据目录的 `letters.json`，重启后仍在；
+  留最新的 100 封，整体不超过 4 MiB，旧的先去。全部的信作为保留信号 `letters`（带 `flush`）发给 face：
+  `{"letters": [{"id", "title", "body", "time", "read"}]}`，来信或已读时重发。face 在主人打开一封信时发 `read`（`{"id"}`）；
+  第一次打开时模块记下时间，并在 `read` 上告诉 Mindform `{"id", "title", "time"}`，每封信只说一次，Mindform 的节点不在时等它连上再说。
 - 给 Mindform：`faces`（保留，带 `flush`）是此刻连着的 face：`{"count", "faces": [节点 ID]}`。face 连上或断开，
   并且这个集合保持 `settle_seconds` 秒（默认 2）不变后发出：立刻重连的 face 不算离开。第一个 face 连上之前不发。
 - 皮肤是本体里的一个文件夹（`skin`，默认 `modules/pet/skin/`）：`skin.json` 和它列出的 PNG。模块读取并检查它

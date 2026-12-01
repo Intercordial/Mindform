@@ -14,7 +14,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright-core';
 import { FakePet, loadSkin } from './fakepet.mjs';
-import { serve } from './server.mjs';
+import { serve, LETTER } from './server.mjs';
 import { BODY_PIXEL, COLORS } from './make-skin.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -127,8 +127,8 @@ test('connects, subscribes and draws the skin, sharp', async () => {
   assert.equal(d.skin.name, 'Test');
   assert.equal(pet.faces, 1);
   assert.equal([...pet.conns][0].peer.id, 'pet-face');
-  assert.deepEqual([...[...pet.conns][0].peer.inputs].sort(), ['express', 'say', 'skin', 'state']);
-  assert.deepEqual([...[...pet.conns][0].mine.values()].sort(), ['text', 'touch'], 'the module holds subscriptions to text and touch');
+  assert.deepEqual([...[...pet.conns][0].peer.inputs].sort(), ['express', 'letters', 'say', 'skin', 'state']);
+  assert.deepEqual([...[...pet.conns][0].mine.values()].sort(), ['read', 'text', 'touch'], 'the module holds subscriptions to read, text and touch');
   assert.deepEqual(await pixel(BODY_PIXEL), COLORS.idle);
   const canvas = await page.evaluate(() => {
     const c = document.getElementById('pet');
@@ -341,7 +341,7 @@ test('the menu, the conversation record, the settings', async () => {
   const menu = page.locator('#menu');
   await menu.waitFor({ state: 'visible' });
   assert.match(await menu.locator('.head').innerText(), /Aki.*空闲/);
-  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '对话记录', '重新连接'], 'no "quit" in a browser');
+  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '对话记录', '信件', '重新连接'], 'no "quit" in a browser');
   await shot('06-menu');
 
   await menu.getByText('对话记录').click();
@@ -427,6 +427,128 @@ test('the record: kept across a restart, the newest 200, follows new words, clea
   assert.equal(await pg.evaluate(() => localStorage.getItem('pet.history')), null);
   await history.locator('[data-do=close]').click();
   await ctx.close();
+});
+
+test('a letter: an envelope by the pet, nothing interrupts; opened, read once, opened again from the list and the record', async () => {
+  const envelope = page.locator('#envelope');
+  const reader = page.locator('#letter');
+  const reads = () => pet.received.filter((item) => item.port === 'read').map((item) => item.data);
+  if (await page.locator('#bubble').isVisible()) {
+    await page.locator('#bubble .box').hover(); // what the last test said
+    await page.locator('#bubble .close').click();
+    await page.mouse.move(5, 5);
+  }
+  assert.equal(await envelope.isHidden(), true, 'no letters, no envelope');
+  assert.deepEqual((await debug()).letters, { count: 0, unread: 0, pending: [], reading: null });
+
+  const first = pet.letter({ title: '今天的三件事', body: LETTER });
+  await envelope.waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#bubble').isHidden(), true, 'no bubble');
+  assert.equal(await page.locator('.panel:visible, #menu:visible, #ask:visible').count(), 0, 'nothing opens by itself');
+  assert.equal(await envelope.locator('.count').innerText(), '', 'one letter: no number');
+  const [box, cell] = [await envelope.boundingBox(), await page.locator('#pet').boundingBox()];
+  const win = await page.locator('#win').boundingBox();
+  assert.ok(box.x > cell.x && box.x + box.width <= win.x + win.width && Math.abs(box.y + box.height - (cell.y + cell.height - 6)) < 2, 'by the pet, at its feet, in the window');
+  await shot('08b-envelope');
+  const second = pet.letter({ title: '第二封', body: '短的。' });
+  await until(() => document.querySelector('#envelope .count').textContent === '2');
+
+  await envelope.click(); // the oldest unread one
+  await reader.waitFor({ state: 'visible' });
+  assert.equal(await reader.locator('.title').innerText(), '今天的三件事');
+  assert.match(await reader.locator('.meta').innerText(), /^Aki · \d/);
+  const body = reader.locator('.body');
+  assert.deepEqual(await body.locator('h2, h3').allInnerTexts(), ['备份', '那个仓库']);
+  assert.deepEqual(await body.locator('ul li').allInnerTexts(), ['新的对话记录', '两张照片', '一份 notes.md']);
+  assert.deepEqual(await body.locator('ol li').count(), 2);
+  assert.equal(await body.locator('strong').innerText(), '1.2 GB');
+  assert.equal(await body.locator('pre code').innerText(), '- timeout = 10\n+ timeout = 30');
+  assert.equal(await body.locator('blockquote').innerText(), '我觉得可以合并，等你说一声。');
+  assert.equal(await body.locator('hr').count(), 1);
+  assert.equal(await body.locator('b, img, script').count(), 0, 'markup in a letter is text');
+  assert.match(await body.innerText(), /<b>不是标记<\/b>，只是文字/);
+  assert.ok(await body.evaluate((el) => el.scrollHeight > el.clientHeight + 100 && el.getBoundingClientRect().bottom <= document.getElementById('win').getBoundingClientRect().bottom), 'a long letter scrolls inside the window');
+  await shot('08c-letter');
+  await until((n) => window.pet.debug().letters.pending.length === 0 && window.pet.debug().letters.unread === n, 1); // the module has it read
+  assert.deepEqual(reads(), [{ id: first.id }]);
+  assert.equal(await envelope.locator('.count').innerText(), '');
+
+  await reader.locator('[data-do=back]').click(); // the list, the newest first
+  const list = page.locator('#letters');
+  await list.waitFor({ state: 'visible' });
+  assert.deepEqual(await list.locator('li b').allInnerTexts(), ['第二封', '今天的三件事']);
+  assert.deepEqual(await list.locator('li button.unread b').allInnerTexts(), ['第二封']);
+  await shot('08d-letters');
+  await list.getByText('第二封').click();
+  await until(() => document.querySelector('#letter .body').textContent === '短的。');
+  await envelope.waitFor({ state: 'hidden' });
+  await until(() => window.pet.debug().letters.pending.length === 0);
+  await reader.locator('[data-do=close]').click();
+
+  // from the menu, and from the record: opening again sends nothing
+  const spot = await at(16, 24);
+  await page.mouse.click(spot.x, spot.y, { button: 'right' });
+  await page.locator('#menu').getByText('信件').click();
+  await list.getByText('今天的三件事').click();
+  await until(() => window.pet.debug().letters.reading !== null);
+  await page.keyboard.press('Escape'); // the letter covers the pet while it is read
+  await page.mouse.click(spot.x, spot.y, { button: 'right' });
+  await page.locator('#menu').getByText('对话记录').click();
+  const record = page.locator('#history');
+  await record.waitFor({ state: 'visible' });
+  assert.deepEqual(await record.locator('li p.letter').allInnerTexts(), ['信 今天的三件事', '信 第二封'], 'each letter that came is in the record');
+  await record.locator('li p.letter', { hasText: '第二封' }).click();
+  await until(() => window.pet.debug().letters.reading !== null && document.querySelector('#letter .title').textContent === '第二封');
+  assert.equal(await record.isHidden(), true, 'one panel at a time');
+  await sleep(300);
+  assert.deepEqual(reads(), [{ id: first.id }, { id: second.id }], 'read once each');
+
+  // the same id again: the letter is replaced, unread again, and the reader that shows it follows
+  pet.letter({ id: second.id, title: '第二封（改）', body: '改过了。' });
+  await until(() => document.querySelector('#letter .title').textContent === '第二封（改）');
+  await until(() => window.pet.debug().letters.pending.length === 0 && window.pet.debug().letters.unread === 0);
+  assert.equal(reads().length, 3);
+  await page.keyboard.press('Escape');
+  await reader.waitFor({ state: 'hidden' });
+  pet.setLetters([]); // the other tests have none
+  await until(() => window.pet.debug().letters.count === 0);
+});
+
+test('a letter opened while there is no connection is told when there is one; letters are kept for the next launch', async () => {
+  const other = new FakePet({ key: KEY, name: 'Aki', skin: SKIN });
+  const port = await other.listen(0);
+  const [ctx, pg] = await open(`?url=${encodeURIComponent(`ws://127.0.0.1:${port}/`)}&key=${encodeURIComponent(KEY)}&backoff=300`);
+  await settled(pg);
+  const letter = other.letter({ title: '出门前', body: '回来再看。' });
+  await pg.locator('#envelope').waitFor({ state: 'visible' });
+
+  await other.close();
+  await until(() => !window.pet.debug().online, null, pg);
+  await pg.locator('#envelope').click();
+  await until(() => window.pet.debug().letters.reading !== null, null, pg);
+  assert.equal(await pg.locator('#letter .body').innerText(), '回来再看。');
+  assert.deepEqual((await debug(pg)).letters.pending, [letter.id], 'remembered');
+  assert.equal(await pg.locator('#envelope').isHidden(), true);
+  await pg.keyboard.press('Escape');
+
+  await pg.reload(); // the app restarts with no connection: the letter is still there, still waiting to be told
+  await pg.waitForFunction(() => window.pet?.ready);
+  assert.deepEqual((await debug(pg)).letters, { count: 1, unread: 0, pending: [letter.id], reading: null });
+  await other.listen(port);
+  await settled(pg, 8000);
+  await until(() => window.pet.debug().letters.pending.length === 0, null, pg);
+  assert.deepEqual(other.received.filter((item) => item.port === 'read').map((item) => item.data), [{ id: letter.id }]);
+
+  // what is not a list of letters changes nothing; a letter that is not one is left out
+  for (const data of [null, 'letters', { letters: 'none' }, { letters: [{ id: 5 }, { id: 'x', title: 't', body: 'b', time: 'now', read: null }] }])
+    other.send('letters', { type: 'application/json', data });
+  await sleep(300);
+  assert.equal((await debug(pg)).letters.count, 0, 'the last one was a list, without a letter in it');
+  other.send('letters', { type: 'application/json', data: { letters: [{ id: 'ok', title: '好', body: '好的', time: 1, read: null }, { title: '没有 id' }] } });
+  await until(() => window.pet.debug().letters.count === 1 && window.pet.debug().letters.unread === 1, null, pg);
+  assert.equal((await debug(pg)).online, true);
+  await ctx.close();
+  await other.close();
 });
 
 test('a new skin replaces the old one live; what it leaves out falls back', async () => {

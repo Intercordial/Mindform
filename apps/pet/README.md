@@ -1,7 +1,7 @@
 # The Mindform desktop pet
 
 A small transparent window on the macOS desktop that shows a Mindform: its state, what it says, the expressions it
-makes. You can type to it and pet it. It is a *face* of the pet module; the contract between the two is
+makes, the letters it leaves you. You can type to it and pet it. It is a *face* of the pet module; the contract between the two is
 `body/modules/pet/README.md`.
 
 The app is a Tauri 2 shell (`src-tauri/`) around a plain web page (`src/`: no framework, no build step). The page
@@ -14,6 +14,8 @@ src/          the pet: index.html, style.css and ES modules
   skin.js       reads the `skin` signal; keeps the last skin (IndexedDB)
   sprite.js     draws: state, expression, reaction; frames, timing, sharp pixels
   bubble.js     the speech bubble; the conversation record (what was said and typed, kept in local storage)
+  letters.js    the letters: the envelope, the list, the letter being read; what was opened
+  store.js      what is kept in IndexedDB: the skin, the letters
   gesture.js    click, petting, dragging, the menu button
   ui.js         the line to type in, the menu, the settings, the record's panel
   settings.js   address, key, scale (local storage; the query string in a browser)
@@ -64,8 +66,9 @@ three failures with an address that has never worked, the settings open and say 
 | Click the pet | a line to type in; Enter sends it, Escape puts it away |
 | Press on the head and rub | petting; one `touch` goes out when you stop |
 | Press elsewhere on the pet and move | moves the pet; the place is remembered |
-| Right-click the pet, or the menu-bar item | settings, the conversation record (对话记录), reconnect, quit |
+| Right-click the pet, or the menu-bar item | settings, the conversation record (对话记录), the letters (信件), reconnect, quit |
 | Pointer on the bubble | it stays; × closes it; long speech scrolls |
+| Click the envelope by the pet | the oldest letter not yet read; ‹ goes to all the letters, × or Escape puts it away |
 
 ## In a browser, against the fake module
 
@@ -76,8 +79,8 @@ npm run dev
 ```
 
 Type commands at the terminal (or `curl -d 'say 你好' http://127.0.0.1:8715/control`): `state awake`,
-`say TEXT`, `long`, `express happy`, `skin dev/skin-alt`, `drop`, `down`, `up`, `freeze`, `thaw`, `log`; `help`
-lists them. `npm run dev -- --skin ../../body/modules/pet/skin` shows the real art.
+`say TEXT`, `long`, `letter TITLE`, `letters`, `express happy`, `skin dev/skin-alt`, `drop`, `down`, `up`, `freeze`,
+`thaw`, `log`; `help` lists them. `npm run dev -- --skin ../../body/modules/pet/skin` shows the real art.
 In the address: `&bg=%23223344` sets the backdrop, `&scale=3` the size, `&log` sends the page's warnings to the
 terminal. The dashed outline is where the app's window would end.
 
@@ -85,7 +88,7 @@ terminal. The dashed outline is where the app's window would end.
 
 | Command | What it does |
 |---|---|
-| `npm test` | The page in headless Chrome against the fake module: 21 tests of everything the pet does, and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
+| `npm test` | The page in headless Chrome against the fake module: 23 tests of everything the pet does, and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
 | `npm run test:webkit` | The same in WebKit, the engine of the app's webview, in Playwright's container. |
 | `npm run test:real` | The page against the real module `body/modules/pet/node.py` with the real skin (needs `uv`). |
 | `npm run check` | `cargo check` in a container, for Linux and for `aarch64-apple-darwin`: the second type-checks the macOS-only code without a Mac. It also validates `tauri.conf.json` and the capability file. |
@@ -120,6 +123,14 @@ icon, black on transparent).
   added while it is open. The newest 200 are kept in the webview's local storage, next to the settings, and survive a
   restart. 清空 empties it after a second click. The record is this app's own: it holds only what arrived while the
   app was running (the module keeps no history), and another face, or `npm run app`, has its own.
+- **Letters** are for what is longer than a bubble. The module keeps them and sends them all, with which are read;
+  while one is not read, an envelope stands by the pet's feet (it hops when a letter comes, and nothing else
+  happens: no bubble, no panel, no focus taken). Clicking it opens the oldest unread letter in a panel that may take
+  the whole window and scrolls; ‹ lists all the letters, the newest first, and any can be opened again. Each letter
+  that comes is also an entry in the conversation record (信 and its title), which opens it. Opening a letter sends
+  `read`; one opened while there is no connection is remembered and told when the module is back. The last list of
+  letters is kept (IndexedDB), so they can be read offline and on the next launch. The body is shown with
+  Markdown's headings, lists, quotes, code and bold, made into elements here; nothing in it is taken as markup.
 - **What the Mindform says is text**, never markup: it only becomes text nodes. The app's Content-Security-Policy
   (in `tauri.conf.json`; the dev server sends the same one) allows scripts from the app only.
 - While the Mindform is offline (no connection, or the module says so), what you type stays in the line with a

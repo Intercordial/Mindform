@@ -153,8 +153,9 @@ export function setupSettings(root, { settings, host, onSave, describe }) {
 
 // -------------------------------------------------------------------------------------------------- the record
 
-/** `name()` gives the Mindform's name, for what it said before names were kept. */
-export function setupHistory(root, history, { name = () => 'Mindform' } = {}) {
+/** `name()` gives the Mindform's name, for what it said before names were kept; `openLetter(id)` opens a letter
+ *  of the record and returns false when it is no longer kept. */
+export function setupHistory(root, history, { name = () => 'Mindform', openLetter = () => false } = {}) {
   const list = root.querySelector('ol');
   const clear = root.querySelector('[data-do=clear]');
   const clock = new Intl.DateTimeFormat(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -194,6 +195,19 @@ export function setupHistory(root, history, { name = () => 'Mindform' } = {}) {
           head.append(who, ' · ', time);
           const text = document.createElement('p');
           text.textContent = item.text; // text only: what the Mindform says is not trusted as markup
+          if (item.letter) {
+            // a letter: its title, to open it by
+            const tag = document.createElement('span');
+            tag.className = 'tag';
+            tag.textContent = '信';
+            text.prepend(tag, ' ');
+            text.className = 'letter';
+            text.tabIndex = 0;
+            text.title = '打开这封信';
+            const open = () => openLetter(item.letter) || ((text.title = '这封信已经不在了'), text.classList.add('gone'));
+            text.addEventListener('click', open);
+            text.addEventListener('keydown', (event) => event.key === 'Enter' && open());
+          }
           row.append(head, text);
           return row;
         }),
