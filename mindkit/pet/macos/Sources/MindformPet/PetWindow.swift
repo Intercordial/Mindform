@@ -64,10 +64,6 @@ final class RoundButton: NSButton {
         toolTip = tip
     }
 
-    func warn(_ on: Bool) {
-        layer?.backgroundColor = (on ? NSColor(calibratedRed: 1, green: 0.86, blue: 0.84, alpha: 0.97) : NSColor(white: 1, alpha: 0.94)).cgColor
-    }
-
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     @objc private func clicked() { run?() }
 }
@@ -170,7 +166,7 @@ final class PetView: NSView {
         self.scale = scale
         let pw = CGFloat(cell.w) * scale
         let ph = CGFloat(cell.h) * scale
-        let column = CGFloat(4 * 30 + 3 * 8)
+        let column = CGFloat(5 * 30 + 4 * 8) // the buttons, one above the other
         let size = NSSize(width: pw + 2 * PetView.side, height: max(ph, column) + PetView.top)
         let feet = window.map { $0.frame.origin.x + petRect.minX } ?? 0
         let ground = window?.frame.origin.y ?? 0

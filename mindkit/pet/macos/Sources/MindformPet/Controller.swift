@@ -44,7 +44,6 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     var whereTimer: Timer?
     var asked: Set<String> = [] // letters whose `read` went out on this connection
     var awaited: (name: String, until: Date)? // an expression that came before a skin that has it
-    var sendOffArmed: Timer?
     var looking = 0 // pictures being taken
     var walking: (from: CGRect, to: CGRect, start: Date, time: Double, left: Bool, timer: Timer, then: () -> Void)?
     enum Tuck: String { case out, tucking, tucked, popping }
@@ -91,8 +90,9 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         view.buttons = [
             "say": RoundButton(symbol: "text.bubble.fill", tip: "说话") { [weak self] in self?.talk() },
             "letters": RoundButton(symbol: "envelope", tip: "信") { [weak self] in self?.letters.open() },
+            "history": RoundButton(symbol: "clock.arrow.circlepath", tip: "记录") { [weak self] in self?.historyWindow.open() },
             "call": RoundButton(symbol: "hand.wave.fill", tip: "呼唤") { [weak self] in self?.caller.call() },
-            "sendOff": RoundButton(symbol: "door.left.hand.open", tip: "送走") { [weak self] in self?.sendOffTapped() },
+            "sendOff": RoundButton(symbol: "door.left.hand.open", tip: "送走") { [weak self] in self?.sendOff() },
             "settings": RoundButton(symbol: "gearshape.fill", tip: "设置") { [weak self] in self?.settingsWindow.open() },
         ]
 
@@ -379,7 +379,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         view.note.isHidden = !figure
         view.setNote(Presence.awayNote(presence?["here"] as? String), call: caller.label, canCall: canCall)
         view.ring(caller.phase == .calling && figure)
-        view.setButtons(away ? (gone ? [] : ["call", "settings"]) : ["say", "letters", "sendOff", "settings"])
+        view.setButtons(away ? (gone ? [] : ["call", "settings"]) : ["say", "letters", "history", "sendOff", "settings"])
         if let call = view.buttons["call"] {
             call.toolTip = caller.label
             call.isEnabled = canCall
@@ -445,26 +445,6 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     func sendOff() {
         guard !away, link.online else { return }
         link.send("send_off", "application/json", [String: Any]())
-    }
-
-    /// 送走 beside the pet asks once more before it sends the Mindform away: no stray click does.
-    func sendOffTapped() {
-        note("sendOff tapped")
-        guard let button = view.buttons["sendOff"] else { return }
-        if sendOffArmed != nil {
-            sendOffArmed?.invalidate()
-            sendOffArmed = nil
-            button.warn(false)
-            button.toolTip = "送走"
-            return sendOff()
-        }
-        button.warn(true)
-        button.toolTip = "再点一次送走她"
-        sendOffArmed = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
-            self?.sendOffArmed = nil
-            button.warn(false)
-            button.toolTip = "送走"
-        }
     }
 
     func talk() {
