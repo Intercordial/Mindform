@@ -21,7 +21,8 @@ mindkit/
   README.md          这份说明
   pet/               桌宠
     module/          本体一侧：Patchbay 节点 pet（node.py、README.md、defaults.toml，画皮肤的 skin-src/，face 的页面 web/）
-    mac/             设备一侧：macOS 桌宠（Tauri 2），见 mac/README.md
+    macos/           设备一侧：macOS 桌宠（Swift、AppKit），见 macos/README.md
+    mac/             设备一侧：较早的 macOS 桌宠（Tauri 2，显示 module/web/ 的页面），见 mac/README.md
   （以后）phone/ watch/ intercordial/ robot/
 ```
 
@@ -80,15 +81,24 @@ MindKit 之前的本体（Aki）把形象放在 `modules/pet/skin/`。`mindform 
 | `sent_off` | 输出，可选 | `{"place": "mbp", "by": "owner"}`：有人在 Mindform 所在的那一处把它送走了；此后 `here` 为空，那一处不自己把它带回去。内核把它作为 `kernel/embodied`（`by: owner`，`sent_off: true`）交给 Mindform |
 | `read` | 输出 | `{"id","title","time"}`：主人第一次打开一封信 |
 | `text`、`touch` | 输出 | 主人打的字；主人的触碰 `{"kind", "seconds"}` |
+| `where` | 输出，retain，可选 | `{"place", "x", "y", "w", "h", "screen", "screens", "by"}`：Mindform 在屏幕上的哪里（点，从主屏左上角算起，向下） |
+| `move` | 输入，可选 | `{"x", "y"}`、`{"dx", "dy"}` 或 `{"to": "left" \| "right" \| "center" \| "bottom"}`：走过去（不是瞬移），留在屏幕的可见范围里；到了以后报告 `where` |
+| `look`、`see` | 输入，可选 | `{}`：看一眼所在的屏幕 / 从摄像头看一眼。只在主人在那一处打开了开关（「允许看桌面」「允许看摄像头」，默认都关）时；否则在 `error` 上回答 |
+| `sight` | 输出，可选 | `{"kind": "screen" \| "camera", "path", "w", "h", "at", "place"}`：看到的图存成模块数据目录里的文件，信号里只有路径 |
 
 - 形象从设置 `skin` 指的本体文件夹读（默认 `look`），不放在模块里。
 - 身体被停下时淡出，不留残影。
 - 身体只提供线索（哪一处有人在叫、最近哪里有人碰过），不替 Mindform 决定去哪。
+- 可选的端口：做不到的身体（或身体里做不到的那一处，比如手机的页面）在 `error` 上回答，而不是不作声。
+  看（`look`、`see`）只在主人允许时、只在请求时看一次，从不连续；看的时候身体让人看得见（桌宠头上亮一只眼睛）。
+  图不经内核：身体把它存成文件，信号里是路径。遥测开着时，Mindform 读这张图也会被记录。
 
 pet 是第一个身体，遵守上面的契约（见 `pet/module/README.md`）：它的位置是连着的 face 各自报的位置，face 在 `hello` 里用
 `"x-place"` 报出；只有 Mindform 所在那一处的 face 画出它，别处的 face 画出它不在时的样子（形象的 `away`），写着它在哪里，
-可以呼唤它；它来去时两处各自演 `arrive`、`leave`。所在那一处可以送走它（`sent_off`）。face 的页面在模块里（`pet/module/web/`），
-Mac App 显示它，模块也在 `face_listen` 上把它发给手机的浏览器，所以手机打开 `…/?key=…&place=phone` 就是一处位置。
+可以呼唤它；它来去时两处各自演 `arrive`、`leave`。所在那一处可以送走它（`sent_off`）。Mac 上的 face 是原生的 Swift App
+（`pet/macos/`）：主人拎起它、放下它，它自己在屏幕上走（`move`、`where`），主人允许时看一眼屏幕或摄像头（`look`、`see`、
+`sight`）。face 的页面在模块里（`pet/module/web/`），较早的 Tauri App 显示它，模块也在 `face_listen` 上把它发给手机的浏览器，
+所以手机打开 `…/?key=…&place=phone` 就是一处位置；页面不走、不看，Mindform 让它走或看时得到 `error`。
 
 ## 写一个新身体
 

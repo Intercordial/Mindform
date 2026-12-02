@@ -53,6 +53,17 @@
   “叫她过来”改名“呼唤”（页面、菜单栏项、右键菜单、文档）：点了以后写“呼唤中…”，椅子周围一圈圈回声，直到她来了这一处；
   60 秒没来，短暂地写“她没有回应”再复原，其间再点不发信号（`web/presence.js` 的 `Caller`，`dev/unit.mjs` 测它）。
   她在的那一处，右键菜单和菜单栏项里有“送走”。Tauri 的 `set_presence` 多了 `call_text`、`send_off`，菜单栏项多了“送走”。
+- **原生的 Mac 桌宠**（`mindkit/pet/macos/`，Swift、AppKit，SwiftPM，用 Command Line Tools 构建，不要 Xcode；
+  `scripts/bundle.sh` 拼出 `Mindform Pet.app`，ad hoc 签名）：取代 Mac 上的 Tauri App（它留在 `mindkit/pet/mac/`），手机照旧用页面。
+  和 Tauri 版功能相同（地址、密钥、位置，形象的状态、表情、帧，最近邻放大，气泡，脚边的信，打字，别处的椅子和“在 X 那边”，
+  来去，呼唤与回声，送走，菜单栏项，登录时启动，设置，断线重连），另外：单击是摸，按住拖动是拎起（`lifted`、放下时 `land`），
+  按当前帧的 alpha 让点击穿过透明处；鼠标靠近时旁边淡入圆按钮（说话、信、呼唤或送走、设置）；不抢焦点的面板。
+- pet 的新端口：输出 `where`（保留：在屏幕上的哪里，节流 `where_seconds`）、输入 `move`（走过去，`walk`，向左镜像，留在屏幕里），
+  输入 `look`、`see`（一张截图、一张摄像头照片，只在主人打开了「允许看桌面」「允许看摄像头」时，默认都关；看时头上亮一只眼睛）
+  和输出 `sight`（图存在模块数据目录的 `sight/`，留最新的 `sight_keep` 张，信号里只有路径）。做不到的 face（手机的页面）不订阅，
+  Mindform 在 `error` 上得知。face 一侧多了输出 `move`、`look`、`see` 和输入 `where`、`sight`。
+- 形象可以有三个可选的状态 `lifted`（从背后拎着衣领，脚悬空、轻轻晃）、`land`（放下，不循环）、`walk`（向右走）；`skin-src`
+  给史莱姆、Aki 和生成的形象都画出它们，出厂的 `body/look/` 重新生成。
 
 Claude Code 2.1.331。
 

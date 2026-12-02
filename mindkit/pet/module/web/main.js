@@ -5,6 +5,9 @@
 // says where it is and calls it here (呼唤); it plays `leave` as it goes and `arrive` as it comes. A skin without them:
 // nothing of it is drawn, the window fades out and lets every click through, and the menu-bar item (in a browser, a
 // line on the page) says where it is and can call it here. Where it is, the menu can send it away (送走).
+//
+// The page does not walk the pet or take pictures: it does not take the module's `move`, `look` and `see` (only the Mac
+// app does), and the module answers the Mindform with an error that no face here can.
 
 import { Link } from './patchbay.js';
 import { buildSkin, loadCached, storeCached, placeholderSkin } from './skin.js';

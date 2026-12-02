@@ -13,7 +13,7 @@
 | MindKit | `mindkit/` | Mindform 的身体的集合（见 `mindkit/README.md`、`docs/Embodiment.md`）。每个身体是本体一侧的模块 `mindkit/<名字>/module/`（`mindform kit add` 装进本体的 `modules/<名字>/`）和设备一侧的前端。现在只有桌宠 `pet`。 |
 | 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>`（版本见仓库的 `VERSION`）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`，和身体的模块 `/opt/mindform/mindkit/<名字>/module`）。入口是 `system/entry.sh`。 |
 | 中继 | `system/relay/` | 自建的 Nostr 中继（`relay.py`）和它的部署（Docker Compose，Caddy 做 TLS）。Gate 的测试也用它。不在镜像里，部署在主人和 Mindform 都连得上的地方。 |
-| 桌宠 | `mindkit/pet/mac/` | macOS 上的桌面应用（Tauri 2），桌宠这个身体在设备一侧的前端，`pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸。不在镜像里，在主人的电脑上构建和运行。 |
+| 桌宠 | `mindkit/pet/macos/` | macOS 上的桌面应用（Swift、AppKit，用 Command Line Tools 构建，不要 Xcode），桌宠这个身体在设备一侧的前端，`pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸；报告她在屏幕上的哪里、让她走过去，主人允许时看一眼屏幕或摄像头。不在镜像里，在主人的电脑上构建和运行。较早的 Tauri 版在 `mindkit/pet/mac/`。 |
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
 
@@ -347,7 +347,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `resource` | `usage`（限额与自身消耗）、`alert`（告警） | `agent`（Mindform 节点的同名输出）、`ask`（查询）、`set`（设置或取消告警） |
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
 | `zulip` | `message`（消息）、`error` | `send` |
-| `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`places`（有哪几处、在哪一处）、`call`（别处有人呼唤）、`sent_off`（在的那处被送走，内核变成 `kernel/embodied`）、`read`（主人打开了一封信）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情）、`letters`（内核的信）、`go`（换一处） |
+| `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`places`（有哪几处、在哪一处）、`call`（别处有人呼唤）、`sent_off`（在的那处被送走，内核变成 `kernel/embodied`）、`read`（主人打开了一封信）、`where`（在屏幕上的哪里）、`sight`（看到的图，文件路径）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情）、`letters`（内核的信）、`go`（换一处）、`move`（走过去）、`look`、`see`（看一眼屏幕、摄像头） |
 | `gate` | `message`、`digest`、`strangers`、`ack`、`invite`、`contacts`、`error`（见“身份与 Gate”） | `send`、`contact`、`invite`、`look`、`state`（Mindform 节点的同名输出） |
 
 `resource` 只知道 Mindform 节点在 `agent` 上报告的内容：订阅限额以最近一次报告它的回合为准。`init` 设两个初始告警：
@@ -391,6 +391,16 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   每封信（同一个 `id` 被替换算另一封）模块在 `read` 上报给内核一次 `{"id", "title", "time"}`，直到内核的 `letters` 说它已读；
   内核没连着时等它连上，内核还没交来信时等信来了再对。旧的 pet 自己存的 `letters.json` 留在原处，由内核接管。
 - 模块被停下（换了身体、重启）时，先告诉所有 face Mindform 不在任何一处，face 演 `leave`（或淡出），而不是显示离线。
+- **屏幕与眼睛**：所在那处的 face 还被提供 `move`、`look`、`see`，能做到的 face（Mac App）订阅它们，做不到的（手机的页面）不订阅。
+  Mindform 的 `move`（`{"x", "y"}`、`{"dx", "dy"}` 或 `{"to": "left" | "right" | "center" | "bottom"}`，格式不对的以 `error` 回报）
+  转给所在那处订阅了的 face；没有这样的 face（或不在任何一处）时以 `error` 回报。face 走过去，到了报告 `where`。
+  所在那处的 face 发来的 `where`（`{"x", "y", "w", "h", "screen"?, "screens"?, "by"?}`，点，从主屏左上角算起）加上 `place`，
+  作为保留信号（带 `flush`）转给 Mindform：和上一份（不算 `by`）一样的不转，至多每 `where_seconds`（默认 5）秒一份，
+  等着的最新一份到时发出。别处来的、格式不对的丢弃。
+  `look`、`see`：模块给一个 `id`，在同名输出上问所在那处订阅了的 face，至多同时等四张；face 在 `sight` 上回答
+  `{"id", "kind", "jpeg", "w", "h"}` 或 `{"id", "kind", "error"}`，第一份算数。图（以 JPEG 开头、至多 12 MiB）存进模块数据目录的
+  `sight/<kind>-<时间>.jpg`，只留最新的 `sight_keep`（默认 20）张，路径在 `sight` 上告诉 Mindform；`error` 原样回报；
+  `sight_wait_seconds`（默认 90）秒没有回答也以 `error` 回报。开关（允许看桌面、允许看摄像头）在 face 上，由主人开关，默认都关。
 - face 的页面是模块的一部分（`web/`，Mac App 的窗口显示的也是它）。`face_listen` 上不是 WebSocket 握手的请求，模块以
   `web/` 里的文件回答（`/` 是 `index.html`；只有文件夹里、页面会有的类型、不隐藏的文件，其余 404；带 CSP），不要密钥；
   页面以 `?key=…&place=…` 打开、没有给地址时，连回它来的地方。手机的浏览器因此也是一处位置。

@@ -1,5 +1,9 @@
 # The Mindform desktop pet
 
+> On the Mac this app is replaced by the native one in `../macos/` (Swift and AppKit, built with the Command Line
+> Tools), which also walks the pet, lets the owner pick it up, and can look at the screen or through the camera when
+> the owner allows it. This one is kept for reference and still works; its page is the phone's face.
+
 A small transparent window on the macOS desktop that shows a Mindform: its state, what it says, the expressions it
 makes, the letters it leaves you. You can type to it and pet it. It is a *face* of the pet module; the contract between the two is
 `mindkit/pet/module/README.md`.
