@@ -59,16 +59,18 @@ def write_skin(folder, spec=None, **files):
 
 
 FACE_INPUTS = ("state", "say", "express", "skin", "letters", "presence")
+ABLE_INPUTS = ("move", "look", "see")  # what a face that can walk and look (the Mac app) takes besides
 AWAY = ["presence", "skin"]  # what a face where the Mindform is not is offered: where it is, and its look
+FACE_OUTPUTS = ("text", "touch", "read", "call", "send_off", "where", "sight")
 
 
-def face_node(name="face", place=None):
-    """A face: a node with the ports README.md gives it, at `place` (none said: its node ID is its place). What it
-    receives is in `node.got`, as (input, data)."""
+def face_node(name="face", place=None, able=False):
+    """A face: a node with the ports README.md gives it, at `place` (none said: its node ID is its place); `able`:
+    one that can also walk and take pictures (move, look, see). What it receives is in `node.got`, as (input, data)."""
     node = Node(
         name,
-        inputs=[Port(port, ["text/plain" if port in ("say", "express") else "application/json"]) for port in FACE_INPUTS],
-        outputs=[Port(port, ["text/plain" if port == "text" else "application/json"]) for port in ("text", "touch", "read", "call", "send_off")],
+        inputs=[Port(port, ["text/plain" if port in ("say", "express") else "application/json"]) for port in FACE_INPUTS + (ABLE_INPUTS if able else ())],
+        outputs=[Port(port, ["text/plain" if port == "text" else "application/json"]) for port in FACE_OUTPUTS],
         hello_extra={"x-place": place} if place is not None else None,
     )
     node.got = []
@@ -259,10 +261,10 @@ class PetCase(ModuleCase):
             await node.close()
         await super().asyncTearDown()
 
-    async def face(self, url=None, name="face", place=None, here=True):
+    async def face(self, url=None, name="face", place=None, here=True, able=False):
         """Connect a face, and wait until it is patched in both directions: where the Mindform is, it holds a
         subscription to every output of the module; elsewhere, to `presence` alone."""
-        node = face_node(name, place)
+        node = face_node(name, place, able)
         node.dial(url or self.url())
         self.open_faces.append(node)
 
@@ -270,7 +272,8 @@ class PetCase(ModuleCase):
             conn = next(iter(node.conns), None)
             if conn is None or not all(conn.subscribers(port) for port in ("text", "touch", "read", "call")):
                 return False
-            return bool(node.seen("presence")) and held(node) == (sorted(FACE_INPUTS) if here else AWAY)
+            inputs = FACE_INPUTS + (ABLE_INPUTS if able else ())
+            return bool(node.seen("presence")) and held(node) == (sorted(inputs) if here else AWAY)
 
         await self.until(patched)
         return node
@@ -327,14 +330,17 @@ class Pet(PetCase):
         face = await self.face(place="mbp")
         toward_face = next(iter(face.conns))
         self.assertEqual(toward_face.peer_id, "pet")
-        self.assertEqual((sorted(toward_face.peer_inputs), sorted(toward_face.peer_outputs)), (["call", "read", "send_off", "text", "touch"], sorted(FACE_INPUTS)))
+        self.assertEqual((sorted(toward_face.peer_inputs), sorted(toward_face.peer_outputs)), (sorted(FACE_OUTPUTS), sorted(FACE_INPUTS + ABLE_INPUTS)))
         self.assertEqual({name for name, port in toward_face.peer_outputs.items() if port.retain}, {"letters", "presence", "skin", "state"})
         elsewhere = await self.face(place="phone", here=False)  # the Mindform is at mbp: the phone is offered presence and the look
         self.assertEqual(offered(elsewhere), AWAY)
         toward_mind = next(iter(self.peer.conns))
         self.assertEqual(toward_mind.peer_id, "pet")
-        self.assertEqual((sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)), (["express", "go", "letters", "say", "state"], ["call", "error", "places", "read", "sent_off", "text", "touch"]))
-        self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"places"})
+        self.assertEqual(
+            (sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)),
+            (["express", "go", "letters", "look", "move", "say", "see", "state"], ["call", "error", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
+        )
+        self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"places", "where"})
 
     async def test_a_face_receives_the_retained_skin_and_state(self):
         early = await self.face()
@@ -782,6 +788,118 @@ class Letters(PetCase):
         await self.until(lambda: self.of("read"))
         await asyncio.sleep(0.4)
         self.assertEqual([read["id"] for read in self.of("read")], ["l1"])
+
+
+JPEG_BLOB = b"\xff\xd8\xff\xe0" + b"\0" * 60 + b"\xff\xd9"  # enough of a JPEG for the module, which only looks at its start
+
+
+class Screen(PetCase):
+    """Where the pet is on the screen, walking there, and the pictures the owner allows: the Mac app can, a phone's
+    page cannot; the module passes requests to the faces where the Mindform is and keeps what comes back."""
+
+    config = {"where_seconds": 0.5, "sight_wait_seconds": 1, "sight_keep": 2}
+    SCREEN = {"id": "1", "name": "Built-in", "frame": {"x": 0, "y": 0, "w": 1512, "h": 982}, "visible": {"x": 0, "y": 38, "w": 1512, "h": 944}}
+
+    def where(self, x, y, by="drag"):
+        return {"x": x, "y": y, "w": 224, "h": 224, "screen": self.SCREEN, "screens": [self.SCREEN], "by": by}
+
+    async def test_move_goes_to_a_face_that_can_and_where_comes_back(self):
+        desk = await self.face(place="mbp", able=True)
+        for request in ({"x": 10, "y": 20.5}, {"dx": -40, "dy": 0}, {"to": "left"}):
+            self.peer.send("move", jsonsig(request))
+        await self.until(lambda: len(desk.seen("move")) == 3)
+        self.assertEqual(desk.seen("move"), [{"x": 10, "y": 20.5}, {"dx": -40, "dy": 0}, {"to": "left"}])
+        for bad in ({"to": "up"}, {"x": 1}, {"x": "1", "y": 2}, {"x": 1, "y": 2, "dx": 3}, {"x": True, "y": 0}, "left", None):
+            self.peer.send("move", jsonsig(bad))
+        await self.until(lambda: len(self.of("error")) == 7)
+        self.assertTrue(all("`move` takes" in error["error"] for error in self.of("error")))
+        self.assertEqual(len(desk.seen("move")), 3)
+
+        desk.send("where", jsonsig(self.where(10, 20.5, by="move")))
+        await self.until(lambda: self.of("where"))
+        self.assertEqual(self.of("where"), [{"place": "mbp", **self.where(10, 20.5, by="move")}])
+        self.assertTrue([signal for name, signal in self.got if name == "where"][0].flush)  # a state: only the latest counts
+        desk.send("where", jsonsig(self.where(10, 20.5, by="screens")))  # the same place: nothing to tell
+        desk.send("where", jsonsig(self.where(300, 400)))  # too soon after the last: it waits, and the newest goes
+        desk.send("where", jsonsig(self.where(310, 410)))
+        desk.send("where", jsonsig({"x": 1, "y": 2}))  # malformed: dropped
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(self.of("where")), 1)
+        await self.until(lambda: len(self.of("where")) == 2)
+        await asyncio.sleep(0.6)
+        self.assertEqual([(w["x"], w["by"]) for w in self.of("where")], [(10, "move"), (310, "drag")])
+
+    async def test_a_face_that_cannot_and_a_place_that_is_not_here(self):
+        phone = await self.face(place="phone")  # a phone's page: it takes no move, look or see
+        desk = await self.face(place="mbp", here=False, able=True)
+        self.peer.send("move", jsonsig({"to": "center"}))
+        self.peer.send("look", jsonsig({}))
+        self.peer.send("see", jsonsig({}))
+        await self.until(lambda: len(self.of("error")) == 3)
+        self.assertEqual([e["error"] for e in self.of("error")], [
+            "no face at phone can move you (a phone's page cannot)",
+            "no face at phone can look at the screen (a phone's page cannot)",
+            "no face at phone can see through a camera (a phone's page cannot)",
+        ])  # fmt: skip
+        self.assertEqual([e["request"] for e in self.of("error")[1:]], [{"look": {}}, {"see": {}}])
+        self.assertEqual((desk.seen("move"), desk.seen("look")), ([], []))  # elsewhere: not there to walk or look
+        desk.send("where", jsonsig(self.where(1, 2)))  # nor to be told of
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.of("where"), [])
+
+        phone.send("send_off", jsonsig({}))
+        await self.until(lambda: self.places() and self.places()[-1]["here"] is None)
+        self.peer.send("look", jsonsig({}))
+        await self.until(lambda: len(self.of("error")) == 4)
+        self.assertIn("you are at no place", self.of("error")[3]["error"])
+
+    def places(self):
+        return self.of("places")
+
+    async def test_look_and_see_are_answered_with_a_file_or_the_reason(self):
+        desk = await self.face(place="mbp", able=True)
+        self.peer.send("look", jsonsig({}))
+        await self.until(lambda: desk.seen("look"))
+        asked = desk.seen("look")[0]
+        self.assertRegex(asked["id"], r"^look\d+$")
+        desk.send("sight", jsonsig({"id": asked["id"], "kind": "screen", "jpeg": base64.b64encode(JPEG_BLOB).decode(), "w": 1600, "h": 1000}))
+        await self.until(lambda: self.of("sight"))
+        sight = self.of("sight")[0]
+        self.assertEqual((sight["kind"], sight["w"], sight["h"], sight["place"]), ("screen", 1600, 1000, "mbp"))
+        self.assertTrue(0 < sight["at"] <= time.time())
+        path = Path(sight["path"])
+        self.assertEqual((path.parent, path.suffix, path.read_bytes()), (Path(self.data) / "sight", ".jpg", JPEG_BLOB))
+
+        # the owner has not allowed the camera: the face says so, and the Mindform hears it
+        self.peer.send("see", jsonsig({}))
+        await self.until(lambda: desk.seen("see"))
+        desk.send("sight", jsonsig({"id": desk.seen("see")[0]["id"], "kind": "camera", "error": "the owner has not allowed the camera (允许看摄像头 is off)"}))
+        await self.until(lambda: self.of("error"))
+        self.assertEqual(self.of("error")[0], {"error": "the owner has not allowed the camera (允许看摄像头 is off)", "request": {"see": {}}})
+
+        # an answer nobody asked for, one that is not a JPEG, and no answer at all
+        desk.send("sight", jsonsig({"id": asked["id"], "kind": "screen", "jpeg": base64.b64encode(JPEG_BLOB).decode(), "w": 1, "h": 1}))
+        self.peer.send("look", jsonsig({}))
+        await self.until(lambda: len(desk.seen("look")) == 2)
+        desk.send("sight", jsonsig({"id": desk.seen("look")[1]["id"], "jpeg": base64.b64encode(b"GIF89a").decode(), "w": 1, "h": 1}))
+        await self.until(lambda: len(self.of("error")) == 2)
+        self.assertEqual(self.of("error")[1]["error"], "the face sent a picture that is not a JPEG of its size")
+        self.peer.send("look", jsonsig({}))
+        await self.until(lambda: len(self.of("error")) == 3, seconds=3)  # sight_wait_seconds: 1
+        self.assertEqual(self.of("error")[2], {"error": "no picture came from the face at mbp within 1 seconds", "request": {"look": {}}})
+        self.assertEqual(len(self.of("sight")), 1)
+
+        # only the newest `sight_keep` pictures are kept
+        for _ in range(3):
+            self.peer.send("see", jsonsig({}))
+            await self.until(lambda: len(desk.seen("see")) == 2 + _)
+            desk.send("sight", jsonsig({"id": desk.seen("see")[-1]["id"], "kind": "camera", "jpeg": base64.b64encode(JPEG_BLOB).decode(), "w": 1280, "h": 720}))
+            await self.until(lambda: len(self.of("sight")) == 2 + _)
+            await asyncio.sleep(0.01)
+        kept = sorted(p.name for p in (Path(self.data) / "sight").iterdir())
+        self.assertEqual(len(kept), 2)
+        self.assertTrue(all(name.startswith("camera-") for name in kept))
+        self.assertEqual({Path(s["path"]).name for s in self.of("sight")[-2:]}, set(kept))
 
 
 class PetWithoutKey(PetCase):

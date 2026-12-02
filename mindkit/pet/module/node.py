@@ -12,12 +12,17 @@ Toward the Mindform, on 127.0.0.1:<port>:
     in  express   text/plain         the name of an expression of the skin, or `none`
     in  letters   application/json   the kernel's letters, all of them: {"letters": [{"id", "title", "body", "time", "read"}]}
     in  go        application/json   {"place"}: be at another place of this body
+    in  move      application/json   {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}: walk there
+    in  look      application/json   {}: one picture of the screen the pet is on, if the owner allows it
+    in  see       application/json   {}: one picture from the camera, if the owner allows it
     out text      text/plain         what the owner typed to the pet, where the Mindform is
     out touch     application/json   the owner touched the pet, where the Mindform is: {"kind": "pet", "seconds": 2.4}
     out places    application/json   retained: {"here", "places": [{"place", "since", "last_contact"?}]}
     out call      application/json   someone at a place where the Mindform is not asks it to come: {"place"}
     out sent_off  application/json   the owner sent the Mindform away from the place where it was: {"place", "by": "owner"}
     out read      application/json   the owner opened a letter for the first time: {"id", "title", "time"}
+    out where     application/json   retained: where the pet is on the screen: {"place", "screen", "x", "y", "w", "h", "screens", "by"}
+    out sight     application/json   a picture taken for `look` or `see`, kept in the data folder: {"kind", "path", "w", "h", "at", "place"}
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
 Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key. A face
@@ -30,16 +35,27 @@ names its place in its hello (`"x-place"`); without one, its node ID is its plac
     out say       text/plain         what the Mindform says
     out express   text/plain         a name the skin has, or `none`
     out letters   application/json   retained: {"letters": [...]}, as the kernel gave them
+    out move      application/json   where to walk: as the Mindform's `move`
+    out look      application/json   {"id"}: take one picture of the screen (a face may refuse: the owner's switch)
+    out see       application/json   {"id"}: take one picture from the camera (likewise)
     in  text      text/plain         passed on to the Mindform, from the place where it is
     in  touch     application/json   passed on to the Mindform, from the place where it is
     in  read      application/json   {"id"}: the owner opened a letter
     in  call      application/json   anything: "come here", from a place where the Mindform is not
     in  send_off  application/json   anything: "go away from here", from the place where the Mindform is
+    in  where     application/json   where the pet is on the screen, from the place where the Mindform is
+    in  sight     application/json   the answer to `look` or `see`: {"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}
 
-Only the faces at the place where the Mindform is are offered state, say, express and letters: each face is
+Only the faces at the place where the Mindform is are offered state, say, express, letters, move, look and see: each face is
 described to with the outputs that are its own (Patchbay lets a node describe itself per connection), and a face
 that is somewhere else has `presence` and `skin` alone (the skin draws what is there while the Mindform is not:
 its state `away`, and `arrive` and `leave` as it comes and goes).
+
+A face that can (the Mac app) subscribes to `move`, `look` and `see`; one that cannot (a phone's browser) does not,
+and the Mindform hears so on `error`. Looking at the screen and through the camera are the owner's to allow, on the
+face, and off until allowed: the face answers a request it may not carry out with an error. A picture comes to the
+module once, on request, never as a stream; the module keeps it as a file in its data folder (`sight/`, the newest
+`sight_keep`) and tells the Mindform its path: the image never goes through the kernel as a signal.
 
 A place the owner sent the Mindform away from (`send_off`) is not where the first face to come brings it: it comes
 back there when it goes there itself. The module keeps that place in its data folder, across a restart.
@@ -54,6 +70,7 @@ the kernel's: the module keeps nothing of them on disk.
 """
 
 import argparse
+import datetime
 import asyncio
 import base64
 import hashlib
@@ -86,6 +103,13 @@ HAND_OVER = 5  # seconds the faces of a new place have to subscribe again before
 SENT_FROM = "sent-off.json"  # in the data folder: the place the Mindform was sent away from, while it is at no place
 EARLY_READS = 100  # letters opened before the kernel's letters are known, kept until they are
 PNG = b"\x89PNG\r\n\x1a\n"
+JPEG = b"\xff\xd8\xff"
+SIGHT_LIMIT = 12 * 1024 * 1024  # bytes of one picture from a face
+SIGHT_WAIT = 90  # seconds a face has to answer `look` or `see` (the first time, the system asks the owner for permission)
+SIGHTS = "sight"  # in the data folder: the pictures taken for the Mindform
+WHERE_GAP = 5  # seconds: `where` is passed on at most this often (the last one always arrives)
+TOWARD = ("left", "right", "center", "bottom")  # where `move` can walk to by name
+SIGHT_KINDS = {"look": "screen", "see": "camera"}
 WEB = Path(__file__).resolve().parent / "web"  # the page of a face, served to a browser on face_listen
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
 WEB_CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:"  # the app's, without Tauri's
@@ -240,6 +264,57 @@ def reading_time(said):
     return min(40.0, max(3.5, 1.5 + 0.13 * len(said)))
 
 
+# ---------------------------------------------------------------------------------------- the screen and the eyes
+
+
+def move_request(data):
+    """The Mindform's `move` as it goes to a face: {"x", "y"}, {"dx", "dy"} or {"to"}. None when it is none of them."""
+    if not isinstance(data, dict):
+        return None
+    if set(data) == {"to"} and data["to"] in TOWARD:
+        return {"to": data["to"]}
+    for keys in (("x", "y"), ("dx", "dy")):
+        if set(data) == set(keys) and all(number(data[k]) and abs(data[k]) <= 100000 for k in keys):
+            return {k: data[k] for k in keys}
+    return None
+
+
+def rect(value):
+    """A rectangle as a face says it: {"x", "y", "w", "h"}, numbers."""
+    return isinstance(value, dict) and all(number(value.get(k)) for k in ("x", "y", "w", "h"))
+
+
+def where_of(data):
+    """A face's `where`, checked: the pet's rectangle on the screen and the screens there are. None when malformed."""
+    if not isinstance(data, dict) or not all(number(data.get(k)) for k in ("x", "y", "w", "h")):
+        return None
+    screens = data.get("screens", [])
+    good = lambda screen: isinstance(screen, dict) and rect(screen.get("frame"))  # noqa: E731
+    if not isinstance(screens, list) or len(screens) > 16 or not all(good(screen) for screen in screens):
+        return None
+    if "screen" in data and not good(data["screen"]):
+        return None
+    shown = {k: data[k] for k in ("x", "y", "w", "h")}
+    for key in ("screen", "screens"):
+        if key in data:
+            shown[key] = data[key]
+    if isinstance(data.get("by"), str) and len(data["by"]) <= 16:
+        shown["by"] = data["by"]
+    return shown
+
+
+def save_sight(folder, kind, blob, keep, when):
+    """Keep a picture in `folder` and the newest `keep` of them; the path of the new one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.fromtimestamp(when).strftime("%Y%m%d-%H%M%S")
+    path = folder / f"{kind}-{stamp}-{int(when * 1000) % 1000:03d}.jpg"
+    path.write_bytes(blob)
+    pictures = sorted(folder.glob("*.jpg"), key=lambda p: (p.stat().st_mtime, p.name))
+    for old in pictures[: max(0, len(pictures) - max(1, keep))]:
+        old.unlink(missing_ok=True)
+    return path
+
+
 # ------------------------------------------------------------------------------------------------- the letters
 
 
@@ -302,6 +377,13 @@ class Pet:
         self.reads = {}  # key_of(letter) -> {"data", "sent"}: opened on a face; the kernel has not yet said it is read
         self.early = {}  # letter id -> when: opened on a face before the kernel's letters were known
 
+        # the screen and the eyes
+        self.asked = {}  # request id -> {"kind", "request", "place", "timer"}: a `look` or `see` a face has to answer
+        self.asks = 0
+        self.where = None  # (data, when): the last `where` passed on to the Mindform
+        self.where_next = None  # the `where` that waits for WHERE_GAP, and its timer
+        self.sights = self.data / SIGHTS
+
         self.mind = Node(
             config.get("id", "pet"),
             inputs=[
@@ -316,6 +398,15 @@ class Pet:
                      "`pb emit body letter '{\"title\", \"body\"}'`; the kernel keeps it and gives the letters here"),
                 Port("go", ["application/json"], doc='{"place": "mbp"}: be at another place of this body (one in '
                      "`places`). Use `pb go @mbp`, which waits until you are there"),
+                Port("move", ["application/json"], doc='walk on the screen where you are: {"x", "y"} (your top left, in points from the '
+                     'top left of the main screen, as in `where`), {"dx", "dy"}, or {"to": "left" | "right" | "center" | "bottom"} '
+                     "of the screen you are on. You walk there, kept inside the screen; `where` tells you where you ended. "
+                     "Only where a face can (the Mac app), else `error`"),
+                Port("look", ["application/json"], doc="{}: one picture of the screen you are on, as `sight` (a file to read). Only if "
+                     "the owner has turned on 允许看桌面 on that face (off by default), else `error`. Once per request, never a stream; "
+                     "the owner sees an eye above your head while it is taken"),
+                Port("see", ["application/json"], doc="{}: one picture from the camera of the face you are at, as `sight`. Only if the "
+                     "owner has turned on 允许看摄像头 (off by default), else `error`"),
             ],
             outputs=[
                 Port("text", ["text/plain"], doc="what the owner typed to the pet, at the place where you are"),
@@ -326,7 +417,13 @@ class Pet:
                 Port("sent_off", ["application/json"], doc='the owner sent you away from the place where you were (送走): {"place", "by": "owner"}. '
                      "You are at no place now; you come back there when you go there"),
                 Port("read", ["application/json"], doc='the owner opened a letter for the first time: {"id", "title", "time"}'),
-                Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not"),
+                Port("where", ["application/json"], retain=True, doc='where you are on the screen, in points from the top left of the '
+                     'main screen: {"place", "x", "y", "w", "h", "screen": {"id", "name", "frame", "visible"}, "screens": [...], "by": '
+                     '"connect" | "move" | "drag" | "screens"}; after you walked (`move`), after the owner carried you (a drag), at most every few seconds'),
+                Port("sight", ["application/json"], doc='a picture you asked for with `look` or `see`: {"kind": "screen" | "camera", "path", '
+                     '"w", "h", "at", "place"}; read the JPEG at `path`. The newest few are kept'),
+                Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not; "
+                     "a move, look or see that could not be done (not allowed by the owner, no face that can)"),
             ],
         )
         self.mind.on_hello = self.mind_hello
@@ -341,6 +438,9 @@ class Pet:
             Port("say", ["text/plain"], doc="what the mind says"),
             Port("express", ["text/plain"], doc="the expression to show, or `none`"),
             Port("letters", ["application/json"], retain=True, doc='{"letters": [{"id", "title", "body", "time", "read"}, …]}, the oldest first'),
+            Port("move", ["application/json"], doc='walk there: {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}'),
+            Port("look", ["application/json"], doc='{"id"}: one picture of the screen, answered on `sight`, if the owner allows it'),
+            Port("see", ["application/json"], doc='{"id"}: one picture from the camera, answered on `sight`, if the owner allows it'),
             *self.away,
         ]
         self.faces = Node(
@@ -351,6 +451,8 @@ class Pet:
                 Port("read", ["application/json"], doc='{"id"}: the owner opened a letter'),
                 Port("call", ["application/json"], doc="someone here asks the mind to come"),
                 Port("send_off", ["application/json"], doc="someone here sends the mind away from here"),
+                Port("where", ["application/json"], doc='where the pet is: {"x", "y", "w", "h", "screen", "screens", "by"}'),
+                Port("sight", ["application/json"], doc='{"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}: the answer to look or see'),
             ],
             outputs=self.present,
         )
@@ -405,6 +507,10 @@ class Pet:
             self.take_letters(data)
         elif input_id == "go":
             self.go(data)
+        elif input_id == "move":
+            self.move(data)
+        elif input_id in SIGHT_KINDS:
+            self.ask_sight(input_id, data)
 
     def mind_hello(self, conn):
         conn.patch_same_name()
@@ -503,6 +609,15 @@ class Pet:
             if place is None or place != self.here:
                 return log.info("a send-off from %s, where the Mindform is not, is dropped", place)
             return self.send_off(place, now)
+        if input_id == "sight":
+            return self.took_sight(data, place, now)
+        if input_id == "where":
+            if place is None or place != self.here:
+                return
+            shown = where_of(data)
+            if shown is None:
+                return log.warning("a malformed where from the face %s is dropped", conn.peer_id)
+            return self.tell_where({"place": place, **shown}, now)
         if place is None or place != self.here:
             return log.warning("a %s from %s, where the Mindform is not, is dropped", input_id, place)
         if input_id == "text" and isinstance(data, str) and data.strip():
@@ -656,6 +771,98 @@ class Pet:
         self.reported = data
         log.info("places: here %s; %s", data["here"], ", ".join(p["place"] for p in data["places"]) or "none")
         self.mind.send("places", jsonsig(data, time=time.time(), flush=True))
+
+    # -- the screen and the eyes
+
+    def able(self, output):
+        """The faces where the Mindform is that can carry out `output` (move, look, see): those subscribed to it."""
+        return [conn for conn, at in self.place_of.items() if at == self.here and not conn.closed and conn.subscribers(output)]
+
+    def move(self, data):
+        """Walk on the screen: the faces where the Mindform is do it, and say `where` when it has got there."""
+        request = move_request(data)
+        if request is None:
+            shown = data if isinstance(data, (dict, str)) else {"type": type(data).__name__}
+            return self.error('`move` takes {"x", "y"}, {"dx", "dy"} or {"to": "left" | "right" | "center" | "bottom"}', shown)
+        if self.here is None:
+            return self.error("you are at no place: there is nowhere to walk", data)
+        faces = self.able("move")
+        if not faces:
+            return self.error(f"no face at {self.here} can move you (a phone's page cannot)", data)
+        for conn in faces:
+            conn.send("move", jsonsig(request, time=time.time()))
+
+    def ask_sight(self, port, data):
+        """`look` or `see`: ask the faces where the Mindform is for one picture. The first answer counts; a face
+        whose owner has not allowed it answers with the reason."""
+        what = "look at the screen" if port == "look" else "see through a camera"
+        request = {port: data if isinstance(data, dict) else {}}
+        if data is not None and not isinstance(data, dict):
+            return self.error(f"`{port}` takes {{}}", request)
+        if self.here is None:
+            return self.error(f"you are at no place: there is nothing to {what} with", request)
+        faces = self.able(port)
+        if not faces:
+            return self.error(f"no face at {self.here} can {what} (a phone's page cannot)", request)
+        if len(self.asked) >= 4:
+            return self.error(f"still waiting for {len(self.asked)} pictures; ask again when they have come", request)
+        self.asks += 1
+        rid, now = f"{port}{self.asks}", time.time()
+        wait = float(self.config.get("sight_wait_seconds", SIGHT_WAIT))
+        self.asked[rid] = {"port": port, "request": request, "place": self.here, "timer": self.later(wait, self.unanswered, rid, wait)}
+        for conn in faces:
+            conn.send(port, jsonsig({"id": rid}, time=now))
+
+    def unanswered(self, rid, wait):
+        asked = self.asked.pop(rid, None)
+        if asked:
+            self.error(f"no picture came from the face at {asked['place']} within {wait:g} seconds", asked["request"])
+
+    def took_sight(self, data, place, now):
+        """A face's answer to `look` or `see`: the picture goes into the data folder, its path to the Mindform."""
+        asked = self.asked.pop(data.get("id"), None) if isinstance(data, dict) and isinstance(data.get("id"), str) else None
+        if asked is None:
+            return log.info("a picture nobody waits for (from %s) is dropped", place)
+        asked["timer"].cancel()
+        if isinstance(data.get("error"), str):
+            return self.error(data["error"].strip()[:500] or "the face did not take the picture", asked["request"])
+        width, height = data.get("w"), data.get("h")
+        try:
+            blob = base64.b64decode(data.get("jpeg", ""), validate=True) if isinstance(data.get("jpeg"), str) else b""
+        except ValueError:
+            blob = b""
+        if not blob.startswith(JPEG) or len(blob) > SIGHT_LIMIT or not (positive(width, True) and positive(height, True)):
+            return self.error("the face sent a picture that is not a JPEG of its size", asked["request"])
+        kind = SIGHT_KINDS[asked["port"]]
+        try:
+            path = save_sight(self.sights, kind, blob, int(self.config.get("sight_keep", 20)), now)
+        except OSError as exc:
+            return self.error(f"the picture could not be kept: {exc}", asked["request"])
+        log.info("a picture (%s, %dx%d, %d bytes) from %s: %s", kind, width, height, len(blob), place, path)
+        sight = {"kind": kind, "path": str(path), "w": width, "h": height, "at": now, "place": asked["place"]}
+        if not self.mind.send("sight", jsonsig(sight, time=now)):
+            log.warning("the Mindform is not connected: the picture %s is kept, unannounced", path)
+
+    def tell_where(self, shown, now):
+        """Pass on where the pet is: when it differs from what the Mindform was last told (`by` aside), at most once
+        in `where_seconds`; the last one always arrives."""
+        if self.where_next:
+            self.where_next.cancel()
+            self.where_next = None
+        bare = lambda d: {k: v for k, v in d.items() if k != "by"}  # noqa: E731
+        if self.where and bare(self.where[0]) == bare(shown):
+            return
+        gap = float(self.config.get("where_seconds", WHERE_GAP))
+        wait = self.where[1] + gap - now if self.where else 0
+        if wait <= 0:
+            self.pass_where(shown)
+        else:
+            self.where_next = self.later(wait, self.pass_where, shown)
+
+    def pass_where(self, shown):
+        self.where_next = None
+        self.where = (shown, time.time())
+        self.mind.send("where", jsonsig(shown, time=time.time(), flush=True))
 
     # -- the letters
 
