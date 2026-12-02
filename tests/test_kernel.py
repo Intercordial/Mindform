@@ -936,6 +936,19 @@ class Life(unittest.TestCase):
         self.assertEqual(self.received("a", "go"), [{"place": "phone"}, {"place": "attic"}])
         self.assertEqual(self.told("a/error"), [])  # the refusal answered `pb go`; it is not told again
 
+    def test_a_place_in_the_pocket_is_said_so(self):
+        self.add_body("a", 5, places=["mbp", "phone"])
+        self.born()
+        self.until(lambda: self.here() == "a@mbp", what="the body")
+        self.body_sends("a", "places", {"here": "phone", "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
+        self.until(lambda: self.here() == "a@phone", what="the places")
+        self.say("SAY: 你好")
+        self.assertIn("· 在 a@phone（揣着） · 连着的节点：", self.calls()[-1]["prompt"])
+        self.body_sends("a", "places", {"here": "mbp", "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
+        self.until(lambda: self.here() == "a@mbp", what="the places")
+        self.say("SAY: 好")
+        self.assertIn("· 在 a@mbp · 连着的节点：", self.calls()[-1]["prompt"])
+
     def test_a_place_the_body_has_not_reported_yet_can_be_gone_to(self):
         # A face that has just come (after a rename, say) and called: the body has it, but reports its places only
         # once they have stayed the same for a while. The kernel asks the body, and the body knows.
