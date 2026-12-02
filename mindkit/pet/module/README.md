@@ -128,9 +128,11 @@ the Mindform is are asked, and only their `where` is passed on.
   skin's `walk`, mirrored when it goes left. Being picked up by the owner stops the walk.
 - **Tucked in at an edge** (`move` `{"peek": "left" | "right" | "top"}`): the face walks the pet to that edge of the
   visible part of its screen (below the menu bar for `top`) and tucks it in: only the skin's `peek` shows, half its
-  head and two hands gripping the edge, flush with it (mirrored for the right edge; `peek_top` for the top). When the
-  pointer comes near, it pops out (`pop`, `pop_top`) and is the pet as usual; a few seconds after the pointer has
-  gone, it slips back in. The owner tucks it in by carrying it against an edge and letting go there, and takes it
+  head and two hands gripping the edge, flush with it (mirrored for the right edge; `peek_top` for the top). It hides
+  there only while the Mindform rests (`idle`, `dreaming`, offline): when the Mindform works (`awake`, `birth`) or
+  speaks (`say`), or the pointer comes near, it pops out (`pop`, `pop_top`) and is the pet as usual; a few seconds
+  after the Mindform rests again, the bubble has gone and the pointer has gone, it slips back in. `where` keeps
+  saying the edge it lives at while it is out. The owner tucks it in by carrying it against an edge and letting go there, and takes it
   out by carrying it away. `{"peek": false}`, or any other `move`, brings it out to stay. It stays tucked in across a
   restart of the face. A skin without `peek` is tucked in as its `idle`, mostly off the screen.
 - **`look`** and **`see`**: the module asks the faces where the Mindform is with `{"id"}` on the output of the same

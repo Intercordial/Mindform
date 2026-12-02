@@ -9,9 +9,10 @@
 //
 // Tucked in at an edge of the screen (peek): the pet lives at an edge (`peekEdge`, kept in the settings), set down
 // against it by the owner or sent there by `move` {"peek"}. Tucked in, only the skin's `peek` shows, flush with the
-// edge; when the pointer comes near it pops out (`pop`) to where it stands out there, and is the pet as usual; a few
-// seconds after the pointer has gone it tucks itself in again (`pop` backwards). Carried away, or any other `move`,
-// it lives at no edge.
+// edge. It hides there only while the Mindform rests (idle, dreaming, offline): when it works (awake, birth) or
+// speaks (the bubble), and when the pointer comes near, it pops out (`pop`) to where it stands out there, and is the
+// pet as usual; a few seconds after all of that is over it tucks itself in again (`pop` backwards). Carried away, or
+// any other `move`, it lives at no edge.
 
 import AppKit
 import PetCore
@@ -48,12 +49,12 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     var walking: (from: CGRect, to: CGRect, start: Date, time: Double, left: Bool, timer: Timer, then: () -> Void)?
     enum Tuck: String { case out, tucking, tucked, popping }
     var tuck = Tuck.out
-    var peekEdge: Edge? // the edge it lives at, tucked in while the pointer is not near
+    var peekEdge: Edge? // the edge it lives at, tucked in while the Mindform rests and the pointer is not near
     var tuckedAt: (edge: Edge, out: CGRect)? // the edge it is tucked in at (or going in, or coming out), and where it is out there
     var slide: (from: CGRect, to: CGRect, start: Date, time: Double, timer: Timer, done: () -> Void)?
     var tuckTimer: Timer?
     var popArmed = true // the pointer has been away since it tucked in: coming near pops it out
-    static let tuckAfter = 3.0 // seconds after the pointer has gone, it tucks itself in again
+    static let tuckAfter = 3.0 // seconds after the pointer has gone (and the Mindform rests), it tucks itself in again
     var gone = false
     var events: [String] = [] // for development (PET_DEBUG): what the owner did, the newest last
 
@@ -108,6 +109,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
 
         bubble.anchor = { [weak self] in self?.anchorOnScreen() }
         bubble.above = { [weak self] in (self?.ask.isOpen ?? false) ? 40 : 0 }
+        bubble.onHidden = { [weak self] in self?.followEngagement() }
         ask.anchor = { [weak self] in self?.anchorOnScreen() }
         ask.send = { [weak self] words in self?.typed(words) }
         ask.onClose = { [weak self] in self?.bubble.place() }
@@ -256,6 +258,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
             bubble.say(words)
             if animator.reaction != "petted" { animator.react("talk", seconds: min(3, 0.8 + Double(words.count) * 0.04)) }
             draw()
+            followEngagement()
         case "express":
             guard let name = (data as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             awaited = nil
@@ -401,6 +404,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         view.toolTip = nil
         if settingsWindow?.isOpen == true { settingsWindow.refresh() }
         draw()
+        followEngagement()
     }
 
     /// Draw what is due now, and wake when the picture changes next.
@@ -472,7 +476,8 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         if panel.ignoresMouseEvents == solid { panel.ignoresMouseEvents = !solid }
         if tuck == .tucked || tuck == .tucking {
             let near = !gone && !view.pressing && view.near(local)
-            if near && popArmed { popOut() } else if !near { popArmed = true }
+            if !near { popArmed = true }
+            if engaged || (near && popArmed) { popOut() }
             return
         }
         if tuck == .popping { return }
@@ -535,6 +540,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         if !away, let edge = edgeOfDrop() { // set down against an edge: tucked in there
             popArmed = false // till the pointer has gone away once
             setPet(outRect(edge))
+            if engaged { animator.pass("land") } // working or speaking: it stands there, and tucks in once it rests
             tuckIn(edge, animated: true)
             return tellWhere("drag", after: 1)
         }
@@ -821,6 +827,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     }
 
     /// Tuck in at `edge`, from where the pet stands out there (`pop` backwards while it slides in), or at once.
+    /// While the Mindform works or speaks it only takes its place out there, and tucks in once it rests (considerTuck).
     func tuckIn(_ edge: Edge, animated: Bool, then done: (() -> Void)? = nil) {
         stopSlide()
         tuckTimer?.invalidate()
@@ -829,6 +836,14 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         peekEdge = edge
         settings.peek = edge
         settings.spot = out.origin
+        if animated && engaged && tuck == .out {
+            note("at \(edge.rawValue), out while busy")
+            setPet(out)
+            draw()
+            done?()
+            considerTuck(near: view.near(pointerInView()))
+            return
+        }
         tuckedAt = (edge, out)
         view.hover(false)
         note("tuck in \(edge.rawValue)")
@@ -909,7 +924,8 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         tellWhere("move")
     }
 
-    /// Out at the edge it lives at: tuck in again once the pointer has been away for a while and nothing is going on.
+    /// Out at the edge it lives at: tuck in again once the pointer has been away for a while and nothing is going on
+    /// (the Mindform rests, nothing is said).
     func considerTuck(near: Bool) {
         guard let edge = peekEdge, tuck == .out, !busy(near: near) else {
             tuckTimer?.invalidate()
@@ -926,7 +942,22 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     }
 
     func busy(near: Bool) -> Bool {
-        near || view.hovering || view.pressing || view.dragging || walking != nil || away || gone || ask.isOpen || animator.passing != nil
+        near || engaged || view.hovering || view.pressing || view.dragging || walking != nil || away || gone || ask.isOpen || animator.passing != nil
+    }
+
+    /// The Mindform is here and working (`awake`, `birth`) or speaking (the bubble, the `talk` reaction): the pet does
+    /// not hide at its edge. It rests in `idle`, `dreaming` and `offline`.
+    var engaged: Bool {
+        guard !away else { return false }
+        let status = currentStatus()
+        return status == "awake" || status == "birth" || bubble.visible || animator.reaction == "talk"
+    }
+
+    /// It began to work or to speak, or it rests again: out at its edge at once, or tucked in after `tuckAfter`.
+    func followEngagement() {
+        guard view != nil, peekEdge != nil else { return }
+        if engaged && (tuck == .tucked || tuck == .tucking) { return popOut() }
+        if tuck == .out { considerTuck(near: !gone && view.near(pointerInView())) }
     }
 
     func glide(from: CGRect, to: CGRect, time: Double, done: @escaping () -> Void) {

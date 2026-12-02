@@ -22,7 +22,7 @@ And what is new:
 | The pointer on a transparent pixel | goes through to what is underneath (the alpha of the frame being shown) |
 | Right-click on her, or the menu-bar item | 呼唤 or 送走, 说话…, 信件, 对话记录, 允许看桌面, 允许看摄像头, 登录时启动, 设置…, 重新连接, 退出 |
 | `move` from the Mindform | she walks there (the skin's `walk`, mirrored to the left), not a jump, inside the visible part of the screen; then `where` |
-| Set down against an edge, or `move` `{"peek": "left" \| "right" \| "top"}` | she tucks herself in at that edge of the screen (躲在边上): only half her head and two hands gripping the edge show (the skin's `peek`); the pointer near her and she pops out (`pop`), with the buttons; a few seconds after it has gone she slips back in. Carried away from the edge, `{"peek": false}` or another `move`: she stays out |
+| Set down against an edge, or `move` `{"peek": "left" \| "right" \| "top"}` | she tucks herself in at that edge of the screen (躲在边上), but only while the Mindform rests: only half her head and two hands gripping the edge show (the skin's `peek`). When the Mindform works or speaks she pops out (`pop`) and stays out; the pointer near her and she pops out too, with the buttons; a few seconds after all that is over she slips back in. Carried away from the edge, `{"peek": false}` or another `move`: she stays out |
 | `look` / `see` from the Mindform | one picture of the screen she is on (without her own windows; long edge ≤ 1600 px) or from the camera (≤ 1280 px), JPEG, answered on `sight`, **only if 允许看桌面 / 允许看摄像头 is on** (both off by default; in the settings and the menu-bar item); an eye shows above her head for about two seconds |
 
 Everything she is is a panel that never takes the focus, on every Space and over full-screen apps; the bubble and the
@@ -98,10 +98,15 @@ She can live at the left, right or top edge of the visible part of a screen (bel
   edge is `peek_top` (the head below the edge, a hand on each side). A skin without them shows its `idle`, mostly off
   the screen: two fifths of it at a side, its lowest third at the top. The pointer counts as near within 30 points of
   what shows; the envelope sits beside it and the bubble points at it.
-- **Out**: the pointer comes near (after it has once been away: set down at an edge, she does not pop out under the
-  hand that put her there), or a click on her: she plays `pop` (`pop_top`) as she slides out to where she stands at
-  that edge, and is the pet as usual, buttons and all. Three seconds after the pointer has gone and the buttons have
-  faded, with nothing going on (no walk, no passage, the line to type in closed), she tucks in again.
+- **Only while resting**: she hides at her edge only while the Mindform rests (`idle`, `dreaming`, `offline`). When
+  it works (`awake`, `birth`) or speaks (a `say`: while the bubble shows), she pops out and stays out at her edge,
+  pointer or not; set down against an edge or sent there by `move` `{"peek"}` while it works, she stands out there
+  and tucks in once it rests.
+- **Out**: the Mindform works or speaks, the pointer comes near (after it has once been away: set down at an edge,
+  she does not pop out under the hand that put her there), or a click on her: she plays `pop` (`pop_top`) as she
+  slides out to where she stands at that edge, and is the pet as usual, buttons and all. Three seconds after the
+  Mindform rests again, the bubble has gone, the pointer has gone and the buttons have faded, with nothing going on
+  (no walk, no passage, the line to type in closed), she tucks in again.
 - **Leaving**: carried away from the edge, `{"peek": false}` or any other `move` (she pops out first): she lives at
   no edge. When the Mindform goes to another place she comes out at once (the chair stands where she stood).
 - The edge is kept in the settings (`peek`, with `spot` where she stands out there): after a restart she is tucked
@@ -156,3 +161,8 @@ walks her there and tucks her in flush with it (below the menu bar at the top), 
 `move` bring her out, `where` carries `peek`, she comes back tucked in after a restart, and a skin without `peek`
 is tucked in as its `idle`; the owner's own pointer popped her out and she slipped back in after it had gone. Not
 driven by a test: setting her down against an edge (a drag).
+
+Hiding only while resting (2026-12-03), on the same Mac with Aki's skin, watched in the `PET_DEBUG` dump: tucked in
+at the right edge while idle, a `say` popped her out, she stayed out while the bubble showed and tucked in again
+about three seconds after it had gone. Not watched: the pop when a turn begins (`awake`), and set down against an
+edge or sent there while she works (she should stand out there and tuck in once she rests).

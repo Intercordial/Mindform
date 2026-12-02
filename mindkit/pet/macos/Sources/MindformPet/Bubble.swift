@@ -69,6 +69,7 @@ final class Bubble {
     private var turn = 0 // a hide that is overtaken by new words does not take the window away
     var anchor: () -> NSPoint? = { nil } // the point above the head, on the screen
     var above: () -> CGFloat = { 0 } // room taken above the anchor (the line to type in)
+    var onHidden: () -> Void = {} // it has gone (faded out and put away)
     var visible: Bool { window.isVisible }
 
     init() {
@@ -120,6 +121,7 @@ final class Bubble {
             guard let self, self.turn == mine else { return }
             self.window.orderOut(nil)
             self.lines = []
+            self.onHidden()
         }
     }
 
