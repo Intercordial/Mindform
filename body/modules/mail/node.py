@@ -159,14 +159,22 @@ class Mail:
         os.replace(tmp, self.state_path)
 
     async def poll(self):
+        """Check the mailbox every poll_seconds. After failures, wait longer and longer (up to 30 minutes):
+        a server that refuses logins (QQ's risk control, Zoho's limits) only gets stricter when hammered."""
+        period = float(self.config.get("poll_seconds", 30))
+        failures = 0
         while True:
             try:
                 for uid, payload in await asyncio.to_thread(self.fetch):
                     self.pending.append((uid, payload))
                     self.fetched = uid
+                if failures:
+                    log.info("checking the mailbox works again after %d failures", failures)
+                failures = 0
             except Exception as exc:
-                log.warning("checking the mailbox failed: %s", exc)
-            await asyncio.sleep(float(self.config.get("poll_seconds", 30)))
+                failures += 1
+                log.warning("checking the mailbox failed (%d in a row): %s", failures, exc)
+            await asyncio.sleep(min(period * 2 ** min(failures, 10), max(period, 1800.0)))
 
     async def deliver(self):
         """Hand over what arrived as soon as somebody subscribes to `mail`. A message counts as seen only then."""
