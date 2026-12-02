@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Mindform Pet</string>
+  <key>CFBundleDisplayName</key><string>Mindform Pet</string>
+  <key>CFBundleIdentifier</key><string>org.intercordial.mindform.pet.swift</string>
+  <key>CFBundleExecutable</key><string>MindformPet</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <!-- An accessory: no Dock icon, no menu bar of its own; the item in the menu bar is the pet's. -->
+  <key>LSUIElement</key><true/>
+  <!-- What macOS shows when it asks the owner, the first time the Mindform asks to see. -->
+  <key>NSCameraUsageDescription</key><string>当你在设置里打开「允许看摄像头」，她请求时拍一张照片给她看；从不连续拍。</string>
+  <key>NSScreenCaptureUsageDescription</key><string>当你在设置里打开「允许看桌面」，她请求时截一张她所在屏幕的图给她看；从不连续录。</string>
+  <!-- ws:// to a host name on a private network (App Transport Security would refuse it; IP addresses are exempt). -->
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+</dict>
+</plist>

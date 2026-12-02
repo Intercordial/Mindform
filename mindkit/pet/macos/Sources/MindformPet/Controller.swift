@@ -1,0 +1,737 @@
+// The pet: a face of the pet module (mindkit/pet/module/README.md in the Mindform repository), as `web/main.js` is
+// in a browser. It says in its hello at which place it is; it receives `presence` and `skin`, and where the Mindform
+// is here also `state`, `say`, `express`, `letters`, `move`, `look` and `see`; it sends `text`, `touch`, `read`,
+// `call`, `send_off`, `where` and `sight`.
+//
+// Where the Mindform is at another place, the skin's `away` is drawn (its empty chair) with a note that says where
+// it is and calls it (呼唤); it plays `leave` as it goes and `arrive` as it comes. A skin without them: nothing is
+// drawn, the window lets every click through, and the menu-bar item says where it is and can call it.
+
+import AppKit
+import PetCore
+
+let STATUS = ["idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生", "offline": "离线"]
+
+final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenuDelegate {
+    let settings = Settings()
+    let history = History()
+    let book: Letters
+    var link: Link!
+    var skin = Skin.placeholder()
+    var animator: Animator
+    var state: [String: Any]? // the last `state` on this connection
+    var presence: [String: Any]? // the last `presence`: where the Mindform is
+    var away: Bool
+    let panel = PetPanel()
+    var view: PetView!
+    let bubble = Bubble()
+    let ask = Ask()
+    var letters: LettersWindow!
+    var historyWindow: HistoryWindow!
+    var settingsWindow: SettingsWindow!
+    var caller: Caller!
+    var statusItem: NSStatusItem!
+    let hostname = ProcessInfo.processInfo.hostName
+    var frameTimer: Timer?
+    var pointerTimer: Timer?
+    var hoverOut: Timer?
+    var whereTimer: Timer?
+    var asked: Set<String> = [] // letters whose `read` went out on this connection
+    var awaited: (name: String, until: Date)? // an expression that came before a skin that has it
+    var sendOffArmed: Timer?
+    var looking = 0 // pictures being taken
+    var walking: (from: CGRect, to: CGRect, start: Date, time: Double, left: Bool, timer: Timer)?
+    var gone = false
+    var events: [String] = [] // for development (PET_DEBUG): what the owner did, the newest last
+
+    func note(_ event: String) {
+        events.append("\(Int(Date().timeIntervalSince1970) % 100000) \(event)")
+        events = Array(events.suffix(30))
+    }
+
+    var place: String { Address.place(set: settings.place, hostname: hostname) }
+
+    override init() {
+        let stored = (Files.read("letters.json") as? [Any] ?? []).compactMap(Letter.init)
+        let opened = Set(Files.read("opened.json") as? [String] ?? [])
+        book = Letters(items: stored, opened: opened)
+        away = UserDefaults.standard.bool(forKey: "away")
+        animator = Animator(skin: skin)
+        super.init()
+    }
+
+    // ------------------------------------------------------------------------------------------------- starting
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        caller = Caller(send: { [weak self] in
+            guard let self, self.away, self.link.online else { return false }
+            return self.link.send("call", "application/json", [String: Any]()) > 0
+        }, onChange: { [weak self] _ in self?.refresh() })
+
+        let envelope = RoundButton(symbol: "envelope.fill", tip: "信", size: 26) { [weak self] in self?.letters.open() }
+        view = PetView(envelope: envelope)
+        view.delegate = self
+        panel.contentView = view
+        view.noteCall.target = self
+        view.noteCall.action = #selector(callHere)
+        view.buttons = [
+            "say": RoundButton(symbol: "text.bubble.fill", tip: "说话") { [weak self] in self?.talk() },
+            "letters": RoundButton(symbol: "envelope", tip: "信") { [weak self] in self?.letters.open() },
+            "call": RoundButton(symbol: "hand.wave.fill", tip: "呼唤") { [weak self] in self?.caller.call() },
+            "sendOff": RoundButton(symbol: "door.left.hand.open", tip: "送走") { [weak self] in self?.sendOffTapped() },
+            "settings": RoundButton(symbol: "gearshape.fill", tip: "设置") { [weak self] in self?.settingsWindow.open() },
+        ]
+
+        letters = LettersWindow(book: book)
+        letters.name = { [weak self] in self?.mindName ?? "Mindform" }
+        letters.onOpen = { [weak self] letter in self?.opened(letter) }
+        historyWindow = HistoryWindow(history: history)
+        historyWindow.name = { [weak self] in self?.mindName ?? "Mindform" }
+        settingsWindow = SettingsWindow(settings: settings)
+        settingsWindow.describe = { [weak self] in self?.describe() ?? "" }
+        settingsWindow.defaultPlace = { [weak self] in Address.defaultPlace(self?.hostname) ?? "mac" }
+        settingsWindow.onSave = { [weak self] in self?.saved() }
+
+        bubble.anchor = { [weak self] in self?.anchorOnScreen() }
+        bubble.above = { [weak self] in (self?.ask.isOpen ?? false) ? 40 : 0 }
+        ask.anchor = { [weak self] in self?.anchorOnScreen() }
+        ask.send = { [weak self] words in self?.typed(words) }
+        ask.onClose = { [weak self] in self?.bubble.place() }
+
+        if let payload = Files.read("skin.json"), let cached = try? Skin.build(payload) { skin = cached }
+        apply(skin)
+        putDown()
+        panel.addChildWindow(bubble.window, ordered: .above)
+        panel.addChildWindow(ask.window, ordered: .above)
+        bubble.window.orderOut(nil)
+        ask.window.orderOut(nil)
+        panel.orderFrontRegardless()
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: "Mindform")
+        statusItem.button?.image?.isTemplate = true
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        link = Link(
+            id: "pet-face",
+            inputs: [("presence", "application/json"), ("skin", "application/json"), ("state", "application/json"), ("say", "text/plain"),
+                     ("express", "text/plain"), ("letters", "application/json"), ("move", "application/json"), ("look", "application/json"),
+                     ("see", "application/json")],
+            outputs: [("text", "text/plain"), ("touch", "application/json"), ("read", "application/json"), ("call", "application/json"),
+                      ("send_off", "application/json"), ("where", "application/json"), ("sight", "application/json")]
+        )
+        link.onStatus = { [weak self] online in self?.status(online) }
+        link.onFail = { [weak self] attempts in
+            guard let self else { return }
+            self.refresh()
+            // three failures in a row with an address that has never worked: most likely the address or the key
+            if attempts == 3 && !self.settings.worked && !self.settingsWindow.isOpen { self.settingsWindow.open() }
+        }
+        link.onSignal = { [weak self] input, signal in self?.signal(input, signal) }
+
+        NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] _ in self?.pointer() }
+        NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            self?.pointer()
+            return event
+        }
+        pointerTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.pointer() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.link.nudge() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.keepOnScreen()
+            self?.tellWhere("screens", after: 1)
+        }
+
+        refresh()
+        if settings.endpoint != nil { connect() } else { settingsWindow.open() }
+        if let path = ProcessInfo.processInfo.environment["PET_DEBUG"] {
+            Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                self?.dump(to: path)
+                self?.snap()
+            }
+        }
+    }
+
+    /// For development: draw a window into a PNG without showing it (/tmp/pet-snap-<name>.png), when the file
+    /// /tmp/pet-debug-do names it: settings, letters, history, ask.
+    func snap() {
+        let request = "/tmp/pet-debug-do"
+        guard let what = try? String(contentsOfFile: request, encoding: .utf8) else { return }
+        try? FileManager.default.removeItem(atPath: request)
+        for name in what.split(whereSeparator: \.isWhitespace).map(String.init) {
+            var target: NSView?
+            switch name {
+            case "settings": settingsWindow.load(); target = settingsWindow.window.contentView
+            case "letters": letters.refresh(); if let l = book.items.last { letters.read(l) }; target = letters.window.contentView
+            case "history": historyWindow.refresh(); target = historyWindow.window.contentView
+            case "ask": ask.place(); target = ask.window.contentView
+            case "bubble": target = bubble.window.contentView
+            default: continue
+            }
+            guard let view = target else { continue }
+            view.layoutSubtreeIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/pet-snap-\(name).png"))
+        }
+    }
+
+    /// For development: what the pet is doing, written to a file every second (PET_DEBUG=<path>). Never the key.
+    func dump(to path: String) {
+        let r = { (r: CGRect) in [r.minX, r.minY, r.width, r.height].map { Double($0) } }
+        let (shown, _, _) = animator.current()
+        let info: [String: Any] = [
+            "online": link.online, "place": place, "away": away, "gone": gone, "status": currentStatus(),
+            "presence": presence ?? [:], "skin": ["name": skin.name, "hash": String(skin.hash.prefix(12)), "cell": [skin.cell.w, skin.cell.h], "states": Array(skin.states.keys).sorted()],
+            "shown": ["layer": shown.layer, "name": shown.name, "frame": shown.frame], "panel": r(panel.frame), "view": r(view.frame),
+            "pet": r(view.petRect), "sprite": [Double(view.sprite.position.x), Double(view.sprite.position.y), Double(view.sprite.bounds.width), Double(view.sprite.bounds.height)],
+            "alpha": Double(view.alphaValue), "ignoresMouse": panel.ignoresMouseEvents, "hovering": view.hovering,
+            "buttons": view.order.map { id in [id, view.buttons[id]!.isHidden ? "hidden" : "shown", Double(view.buttons[id]!.alphaValue)] as [Any] },
+            "envelope": !view.envelope.isHidden, "note": view.note.isHidden ? "" : view.noteLabel.stringValue, "eye": Double(view.eye.alphaValue),
+            "bubble": bubble.visible, "ask": ask.isOpen, "walking": walking != nil, "unread": book.unread.count, "letters": book.items.count,
+            "caller": caller.phase.rawValue, "events": events,
+            "solidAtHead": view.solid(at: NSPoint(x: view.petRect.midX, y: view.petRect.maxY - 70), wholePet: false),
+            "solidAtCorner": view.solid(at: NSPoint(x: view.petRect.minX + 3, y: view.petRect.maxY - 3), wholePet: false), "mouse": [Double(NSEvent.mouseLocation.x), Double(NSEvent.mouseLocation.y)],
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: URL(fileURLWithPath: path)) }
+    }
+
+    func connect() {
+        state = nil
+        link.hello = ["x-place": place]
+        link.connect(settings.endpoint)
+        refresh()
+    }
+
+    func saved() {
+        let endpoint = settings.endpoint
+        apply(skin)
+        if endpoint != nil { connect() }
+        refresh()
+    }
+
+    // ------------------------------------------------------------------------------------------------ the signals
+
+    func status(_ online: Bool) {
+        state = nil
+        asked = []
+        if online {
+            settings.worked = true
+            sendReads()
+            if !away { tellWhere("connect", after: 1.5) }
+        }
+        refresh()
+    }
+
+    func signal(_ input: String, _ signal: Signal) {
+        let data = signal.data
+        switch input {
+        case "presence":
+            guard let d = data as? [String: Any], d.keys.contains("here") else { return }
+            presence = d
+            setAway((d["here"] as? String) != place)
+        case "state":
+            guard let d = data as? [String: Any], d["status"] is String else { return }
+            state = d
+            refresh()
+        case "say":
+            guard let words = data as? String, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            history.add("pet", words, name: state?["name"] as? String)
+            bubble.say(words)
+            if animator.reaction != "petted" { animator.react("talk", seconds: min(3, 0.8 + Double(words.count) * 0.04)) }
+            draw()
+        case "express":
+            guard let name = (data as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            awaited = nil
+            if animator.express(name) { return draw() }
+            if skin.hash.isEmpty { awaited = (name, Date().addingTimeInterval(3)) } // come to a new place before its skin
+        case "skin":
+            receiveSkin(data)
+        case "letters":
+            receiveLetters(data)
+        case "move":
+            guard !away, let request = data as? [String: Any] else { return }
+            move(request)
+        case "look", "see":
+            guard let id = (data as? [String: Any])?["id"] as? String else { return }
+            picture(input, id: id)
+        default:
+            break
+        }
+    }
+
+    func receiveSkin(_ payload: Any) {
+        guard let d = payload as? [String: Any] else { return }
+        if let hash = d["hash"] as? String, !hash.isEmpty, hash == skin.hash { return }
+        do {
+            let next = try Skin.build(payload)
+            next.warnings.forEach { NSLog("pet: skin: %@", $0) }
+            apply(next)
+            Files.write("skin.json", payload)
+        } catch {
+            NSLog("pet: skin not used: %@", "\(error)")
+        }
+    }
+
+    func apply(_ next: Skin) {
+        skin = next
+        animator.setSkin(next)
+        if let awaited, awaited.until > Date(), animator.express(awaited.name) { self.awaited = nil }
+        view.noteAt = CGPoint(x: next.note[0], y: next.note[1])
+        view.bubbleAt = CGPoint(x: next.bubble[0], y: next.bubble[1])
+        view.fit(cell: next.cell, scale: CGFloat(settings.scale > 0 ? settings.scale : next.scale))
+        bubble.place()
+        ask.place()
+        refresh()
+    }
+
+    func receiveLetters(_ data: Any) {
+        guard let fresh = book.receive(data) else { return NSLog("pet: not letters") }
+        Files.write("letters.json", book.items.map(\.json))
+        Files.write("opened.json", Array(book.opened))
+        var came = false
+        for letter in fresh where !book.isRead(letter) {
+            history.add("pet", letter.title, name: state?["name"] as? String, letter: letter.id, time: Date(timeIntervalSince1970: letter.time))
+            came = true
+        }
+        if came { view.hop(view.envelope) }
+        letters.refresh()
+        sendReads()
+        refresh()
+    }
+
+    func opened(_ letter: Letter) {
+        book.open(letter)
+        Files.write("opened.json", Array(book.opened))
+        sendReads()
+        refresh()
+    }
+
+    /// Tell the module which letters the owner has opened here: once on each connection, until it says it knows.
+    func sendReads() {
+        guard link?.online == true else { return }
+        for letter in book.pending where !asked.contains(letter.key) {
+            if link.send("read", "application/json", ["id": letter.id]) > 0 { asked.insert(letter.key) }
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------- what it shows
+
+    /// What the pet shows: the Mindform's state, or `offline` while there is no connection or no state yet.
+    func currentStatus() -> String {
+        link?.online == true ? (state?["status"] as? String ?? "offline") : "offline"
+    }
+
+    var mindName: String { (link?.online == true ? state?["name"] as? String : nil) ?? presence?["name"] as? String ?? "Mindform" }
+
+    func describe() -> String {
+        if settings.endpoint == nil { return settings.url.isEmpty ? "还没有填地址" : "这个地址用不了，应是 ws://主机:端口/" }
+        if link.online {
+            guard let state else { return "已连接 · 位置 \(place)" }
+            let status = state["status"] as? String ?? ""
+            return "已连接 \(state["name"] as? String ?? link.peerId ?? "") · \(STATUS[status] ?? status) · 位置 \(place)"
+        }
+        if link.attempts >= 3 { return "连不上（试了 \(link.attempts) 次）：请检查地址和密钥，以及对面是否在运行" }
+        return "正在连接…"
+    }
+
+    /// Where the Mindform is, in a line: for the menus.
+    func whereLine() -> String {
+        let name = (presence?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (state?["name"] as? String) ?? "Mindform"
+        if !away { return "\(name) 在这里" }
+        if link?.online == true, let here = presence?["here"] as? String { return "\(name) 在 \(here)" }
+        return link?.online == true ? "\(name) 现在哪里都不在" : "\(name) 不在这里"
+    }
+
+    var hasAway: Bool { skin.states["away"] != nil }
+
+    func refresh() {
+        guard view != nil else { return }
+        animator.setStatus(away && hasAway ? "away" : currentStatus())
+        let figure = away && hasAway && animator.passing == nil
+        let nowGone = away && !figure && animator.passing == nil
+        if nowGone != gone {
+            gone = nowGone
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.6
+                view.animator().alphaValue = nowGone ? 0 : 1
+            }
+        }
+        view.dim(!away && currentStatus() == "offline" && skin.states["offline"] == nil)
+        let canCall = away && link?.online == true && caller.phase == .idle
+        view.note.isHidden = !figure
+        view.setNote(Presence.awayNote(presence?["here"] as? String), call: caller.label, canCall: canCall)
+        view.ring(caller.phase == .calling && figure)
+        view.setButtons(away ? (gone ? [] : ["call", "settings"]) : ["say", "letters", "sendOff", "settings"])
+        if let call = view.buttons["call"] {
+            call.toolTip = caller.label
+            call.isEnabled = canCall
+        }
+        let showEnvelope = !away && !book.unread.isEmpty
+        if showEnvelope == view.envelope.isHidden {
+            view.envelope.isHidden = false
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.3
+                view.envelope.animator().alphaValue = showEnvelope ? 1 : 0
+            } completionHandler: { [weak self] in
+                guard let self else { return }
+                self.view.envelope.isHidden = !(!self.away && !self.book.unread.isEmpty)
+            }
+        }
+        let title = away ? "\(whereLine()) · \(link?.online == true ? "已连接" : "未连接")"
+            : "\(mindName) · \(link?.online == true ? STATUS[currentStatus()] ?? currentStatus() : "未连接")"
+        statusItem?.button?.toolTip = title
+        view.toolTip = nil
+        if settingsWindow?.isOpen == true { settingsWindow.refresh() }
+        draw()
+    }
+
+    /// Draw what is due now, and wake when the picture changes next.
+    func draw() {
+        frameTimer?.invalidate()
+        let (shown, anim, next) = animator.current()
+        let mirror = shown.layer == "walking" && (walking?.left ?? false)
+        view.show(anim, frame: shown.frame, mirror: mirror)
+        if let next { frameTimer = Timer.scheduledTimer(withTimeInterval: max(0.004, next), repeats: false) { [weak self] _ in self?.draw() } }
+    }
+
+    /// The Mindform is at another place (or here again): `leave` (`arrive`) when the skin has it, then `away` (its
+    /// state); without them it fades out (in). What is open here is put away.
+    func setAway(_ on: Bool) {
+        if on != away {
+            let played = Presence.passage(has: { self.skin.states[$0] != nil }, wasAway: away, isAway: on)
+            away = on
+            settings.away = on
+            if on {
+                letters.close()
+                ask.close()
+                bubble.hide()
+                animator.express("none")
+                animator.stopReaction("petted")
+                animator.stopReaction("talk")
+                stopWalking()
+            } else {
+                caller.arrived()
+                tellWhere("arrive", after: 1.5)
+            }
+            if let played { animator.pass(played) { [weak self] in self?.refresh() } }
+        }
+        refresh()
+    }
+
+    @objc func callHere() { caller.call() }
+
+    func sendOff() {
+        guard !away, link.online else { return }
+        link.send("send_off", "application/json", [String: Any]())
+    }
+
+    /// 送走 beside the pet asks once more before it sends the Mindform away: no stray click does.
+    func sendOffTapped() {
+        note("sendOff tapped")
+        guard let button = view.buttons["sendOff"] else { return }
+        if sendOffArmed != nil {
+            sendOffArmed?.invalidate()
+            sendOffArmed = nil
+            button.warn(false)
+            button.toolTip = "送走"
+            return sendOff()
+        }
+        button.warn(true)
+        button.toolTip = "再点一次送走她"
+        sendOffArmed = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+            self?.sendOffArmed = nil
+            button.warn(false)
+            button.toolTip = "送走"
+        }
+    }
+
+    func talk() {
+        note("talk")
+        if away { return }
+        ask.toggle(name: mindName)
+        bubble.place()
+    }
+
+    func typed(_ words: String) -> String? {
+        // the module drops what arrives while the Mindform is not connected to it: better to keep the text here
+        if currentStatus() == "offline" { return link.online ? "她现在不在线，先留在这里" : "还没连上，先留在这里" }
+        if link.send("text", "text/plain", words) == 0 { return "发不出去，稍后再试" }
+        history.add("me", words)
+        return nil
+    }
+
+    // ----------------------------------------------------------------------------------------------- the pointer
+
+    /// Let the pointer through where nothing is drawn; show the buttons when it comes near.
+    func pointer() {
+        guard view != nil, panel.isVisible else { return }
+        let local = view.convert(panel.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let solid = view.solid(at: local, wholePet: !settings.clickThrough)
+        if panel.ignoresMouseEvents == solid { panel.ignoresMouseEvents = !solid }
+        let near = !gone && !view.dragging && walking == nil && view.near(local)
+        if near {
+            hoverOut?.invalidate()
+            hoverOut = nil
+            if !view.hovering {
+                let screen = panel.screen?.visibleFrame ?? .zero
+                view.buttonsLeft = panel.frame.minX + view.petRect.maxX + 50 > screen.maxX
+                view.layoutControls()
+                view.hover(true)
+                note("hover in")
+            }
+        } else if view.hovering && hoverOut == nil {
+            hoverOut = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
+                self?.hoverOut = nil
+                self?.view.hover(false)
+                self?.note("hover out")
+            }
+        }
+    }
+
+    func pressed(onPet: Bool) {
+        note("press onPet=\(onPet)")
+        guard !away, onPet else { return }
+        animator.react("petted") // at once, without asking anyone
+        draw()
+    }
+
+    /// A click on the pet is petting it: one `touch` with how long the press lasted.
+    func clicked(seconds: Double, onPet: Bool) {
+        note("click \(seconds)s onPet=\(onPet)")
+        animator.stopReaction("petted")
+        guard !away, onPet else { return draw() }
+        animator.react("petted", seconds: 0.9)
+        draw()
+        if currentStatus() != "offline" { link.send("touch", "application/json", ["kind": "pet", "seconds": seconds]) }
+    }
+
+    func dragBegan() {
+        note("drag began")
+        stopWalking()
+        animator.stopReaction("petted")
+        if !away { animator.carry(true) }
+        view.hover(false)
+        draw()
+    }
+
+    func dragMoved() {}
+
+    func dragEnded() {
+        note("drag ended")
+        animator.carry(false)
+        if !away { animator.pass("land") }
+        keepOnScreen()
+        settings.spot = petOnScreen().origin
+        draw()
+        tellWhere("drag", after: 0.8)
+    }
+
+    func menu() -> NSMenu {
+        let menu = NSMenu()
+        fill(menu)
+        return menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        fill(menu)
+    }
+
+    func fill(_ menu: NSMenu) {
+        let line = NSMenuItem(title: whereLine(), action: nil, keyEquivalent: "")
+        line.isEnabled = false
+        menu.addItem(line)
+        menu.autoenablesItems = false
+        if away {
+            let call = item(caller.label, #selector(callHere))
+            call.isEnabled = link.online && caller.phase == .idle
+            menu.addItem(call)
+        } else {
+            let off = item("送走", #selector(menuSendOff))
+            off.isEnabled = link.online
+            menu.addItem(off)
+        }
+        menu.addItem(.separator())
+        if !away {
+            menu.addItem(item("说话…", #selector(menuTalk)))
+            menu.addItem(item("信件", #selector(menuLetters)))
+        }
+        menu.addItem(item("对话记录", #selector(menuHistory)))
+        menu.addItem(.separator())
+        menu.addItem(item("允许看桌面", #selector(toggleScreen), on: settings.allowScreen))
+        menu.addItem(item("允许看摄像头", #selector(toggleCamera), on: settings.allowCamera))
+        menu.addItem(item("登录时启动", #selector(toggleLogin), on: LoginItem.on))
+        menu.addItem(item("设置…", #selector(menuSettings)))
+        menu.addItem(item("重新连接", #selector(menuReconnect)))
+        menu.addItem(.separator())
+        menu.addItem(item("退出", #selector(menuQuit)))
+    }
+
+    func item(_ title: String, _ action: Selector, on: Bool? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        if let on { item.state = on ? .on : .off }
+        return item
+    }
+
+    @objc func menuSendOff() { sendOff() }
+    @objc func menuTalk() { talk() }
+    @objc func menuLetters() { letters.open() }
+    @objc func menuHistory() { historyWindow.open() }
+    @objc func menuSettings() { settingsWindow.open() }
+    @objc func menuReconnect() { connect() }
+    @objc func menuQuit() { NSApp.terminate(nil) }
+    @objc func toggleScreen() {
+        settings.allowScreen.toggle()
+        settingsWindow.refresh()
+    }
+    @objc func toggleCamera() {
+        settings.allowCamera.toggle()
+        settingsWindow.refresh()
+    }
+    @objc func toggleLogin() {
+        if let problem = LoginItem.set(!LoginItem.on) {
+            let alert = NSAlert()
+            alert.messageText = "登录时启动没有设上"
+            alert.informativeText = problem
+            activate()
+            alert.runModal()
+        }
+    }
+
+    // ----------------------------------------------------------------------------------- where it is on the screen
+
+    var screens: [ScreenInfo] {
+        NSScreen.screens.map { s in
+            let number = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.stringValue ?? "?"
+            return ScreenInfo(id: number, name: s.localizedName, frame: s.frame, visible: s.visibleFrame, scale: Double(s.backingScaleFactor))
+        }
+    }
+
+    var top: CGFloat { NSScreen.screens.first?.frame.maxY ?? 0 }
+
+    /// The pet's picture on the screen, in AppKit's coordinates.
+    func petOnScreen() -> CGRect {
+        view.petRect.offsetBy(dx: panel.frame.minX, dy: panel.frame.minY)
+    }
+
+    func setPet(_ r: CGRect) {
+        panel.setFrameOrigin(NSPoint(x: r.minX - view.petRect.minX, y: r.minY - view.petRect.minY))
+    }
+
+    func anchorOnScreen() -> NSPoint? {
+        guard view != nil else { return nil }
+        let a = view.anchorPoint()
+        return NSPoint(x: a.x + panel.frame.minX, y: a.y + panel.frame.minY)
+    }
+
+    /// Where the pet stood last time, or the bottom right of the main screen.
+    func putDown() {
+        let size = view.petRect.size
+        var r: CGRect
+        if let spot = settings.spot {
+            r = CGRect(origin: spot, size: size)
+        } else {
+            let v = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 800, height: 600)
+            r = CGRect(x: v.maxX - size.width - 60, y: v.minY, width: size.width, height: size.height)
+        }
+        if let screen = Geometry.screen(of: r, among: screens) { r = Geometry.clamp(r, into: screen.visible) }
+        setPet(r)
+    }
+
+    func keepOnScreen() {
+        let r = petOnScreen()
+        guard let screen = Geometry.screen(of: r, among: screens) else { return }
+        let kept = Geometry.clamp(r, into: screen.visible)
+        if kept != r { setPet(kept) }
+    }
+
+    /// Tell the module where the pet is (it passes it on when it changed, at most every few seconds).
+    func tellWhere(_ by: String, after: Double = 0) {
+        whereTimer?.invalidate()
+        whereTimer = Timer.scheduledTimer(withTimeInterval: after, repeats: false) { [weak self] _ in
+            guard let self, self.link.online, !self.away else { return }
+            let r = self.petOnScreen()
+            var data = Geometry.json(r, top: self.top)
+            if let screen = Geometry.screen(of: r, among: self.screens) { data["screen"] = Geometry.json(screen, top: self.top) }
+            data["screens"] = self.screens.map { Geometry.json($0, top: self.top) }
+            data["by"] = by
+            self.link.send("where", "application/json", data)
+        }
+    }
+
+    /// `move`: walk there, playing `walk` (mirrored to go left), kept inside the screen.
+    func move(_ request: [String: Any]) {
+        let from = petOnScreen()
+        guard let to = Geometry.target(of: request, pet: from, screens: screens, top: top) else { return NSLog("pet: a move that is not one") }
+        stopWalking()
+        let time = Geometry.walkTime(from: from, to: to)
+        if time == 0 { return tellWhere("move") }
+        view.hover(false)
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(timer, forMode: .common)
+        walking = (from, to, Date(), time, to.minX < from.minX - 0.5, timer)
+        animator.walk(true)
+        draw()
+    }
+
+    func step() {
+        guard let w = walking else { return }
+        let t = min(1, Date().timeIntervalSince(w.start) / w.time)
+        let x = w.from.minX + (w.to.minX - w.from.minX) * t
+        let y = w.from.minY + (w.to.minY - w.from.minY) * t
+        setPet(CGRect(x: x, y: y, width: w.from.width, height: w.from.height))
+        if t >= 1 {
+            stopWalking()
+            settings.spot = petOnScreen().origin
+            tellWhere("move")
+        }
+    }
+
+    func stopWalking() {
+        guard let w = walking else { return }
+        w.timer.invalidate()
+        walking = nil
+        animator.walk(false)
+        draw()
+    }
+
+    // ------------------------------------------------------------------------------------------- the pictures
+
+    /// `look` or `see`: one picture, if the owner allows it, with the eye above the head while it is taken.
+    func picture(_ input: String, id: String) {
+        let kind = input == "look" ? "screen" : "camera"
+        let allowed = input == "look" ? settings.allowScreen : settings.allowCamera
+        guard allowed else {
+            let why = input == "look"
+                ? "the owner has not allowed looking at the desktop (允许看桌面 is off on the pet at \(place))"
+                : "the owner has not allowed the camera (允许看摄像头 is off on the pet at \(place))"
+            link.send("sight", "application/json", ["id": id, "kind": kind, "error": why])
+            return
+        }
+        looking += 1
+        view.showEye(input == "look" ? "eye.fill" : "camera.fill")
+        let began = Date()
+        let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens[0]
+        Task { @MainActor in
+            var answer: [String: Any] = ["id": id, "kind": kind]
+            do {
+                let picture = input == "look" ? try await Capture.screen(screen) : try await Capture.camera()
+                answer["jpeg"] = picture.jpeg.base64EncodedString()
+                answer["w"] = picture.width
+                answer["h"] = picture.height
+            } catch {
+                answer["error"] = "\(error)"
+            }
+            self.link.send("sight", "application/json", answer)
+            let shown = Date().timeIntervalSince(began)
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, 2 - shown)) { [weak self] in
+                guard let self else { return }
+                self.looking -= 1
+                if self.looking == 0 { self.view.showEye(nil) }
+            }
+        }
+    }
+}
