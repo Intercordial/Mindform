@@ -14,7 +14,7 @@ from pathlib import Path
 
 import websockets
 
-from test_modules import ModuleCase, load
+from test_modules import ModuleCase, load, settings
 
 from patchbay import Node, Port, jsonsig, text
 
@@ -631,6 +631,24 @@ class Places(PetCase):
         contact = {p["place"]: p.get("last_contact") for p in self.places()[-1]["places"]}
         self.assertTrue(0 < contact["phone"] <= contact["mbp"] <= time.time())
 
+    @settings(config={"settle_seconds": 1})
+    async def test_a_place_that_comes_and_goes_before_it_settles_is_never_told_of(self):
+        desk = await self.face(place="mbp")
+        await self.until(lambda: self.places())
+        reports = len(self.places())
+        blink = await self.face(place="mbp-darkwake", here=False)  # a Mac that wakes in the dark, for less than settle_seconds
+        await blink.close()
+        await asyncio.sleep(2.5)  # past both the settle of its coming and that of its going
+        self.assertEqual(len(self.places()), reports)  # neither "here" nor "gone": it never woke the Mindform
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mbp"])
+        self.peer.send("go", jsonsig({"place": "mbp-darkwake"}))  # and it is no place to go to
+        await self.until(lambda: self.of("error"))
+        self.assertEqual(self.of("error")[0]["places"], ["mbp"])
+        phone = await self.face(place="phone", here=False)  # a place that stays is told of as ever
+        await self.until(lambda: len(self.places()) == reports + 1, seconds=3)
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mbp", "phone"])
+        self.assertTrue(desk.conns and phone.conns)
+
     async def test_a_place_that_has_just_come_can_be_gone_to_and_one_that_calls_is_reported_at_once(self):
         self.config = {**self.config, "settle_seconds": 3}
         await self.stop_module()
@@ -828,6 +846,20 @@ class Screen(PetCase):
         await self.until(lambda: len(self.of("where")) == 2)
         await asyncio.sleep(0.6)
         self.assertEqual([(w["x"], w["by"]) for w in self.of("where")], [(10, "move"), (310, "drag")])
+
+    async def test_where_does_not_wake_the_mindform_for_the_menu_bar(self):
+        desk = await self.face(place="mbp", able=True)
+        desk.send("where", jsonsig(self.where(10, 20, by="connect")))
+        await self.until(lambda: self.of("where"))
+        await asyncio.sleep(0.6)  # past where_seconds
+        flicker = {**self.SCREEN, "visible": {**self.SCREEN["visible"], "h": 945}}  # a waking Mac: the menu bar shows and hides
+        desk.send("where", jsonsig({**self.where(10, 20, by="screens"), "screen": flicker, "screens": [flicker]}))
+        await asyncio.sleep(0.8)
+        self.assertEqual(len(self.of("where")), 1)  # neither `by` nor the visible area is a change
+        moved = {**self.SCREEN, "frame": {**self.SCREEN["frame"], "w": 1920}}  # another screen size is
+        desk.send("where", jsonsig({**self.where(10, 20, by="screens"), "screen": moved, "screens": [moved]}))
+        await self.until(lambda: len(self.of("where")) == 2)
+        self.assertEqual(self.of("where")[1]["screen"]["frame"]["w"], 1920)
 
     async def test_tucking_in_at_an_edge_is_a_move_and_where_says_where(self):
         desk = await self.face(place="mbp", able=True)

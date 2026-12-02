@@ -290,6 +290,18 @@ def rect(value):
     return isinstance(value, dict) and all(number(value.get(k)) for k in ("x", "y", "w", "h"))
 
 
+def where_bare(shown):
+    """A `where` as the Mindform compares it: `by` aside, and the screens without their visible areas, which change
+    by a point when the menu bar or the Dock shows or hides (a Mac waking in the dark)."""
+    plain = lambda screen: {k: v for k, v in screen.items() if k != "visible"} if isinstance(screen, dict) else screen  # noqa: E731
+    bare = {k: v for k, v in shown.items() if k != "by"}
+    if "screen" in bare:
+        bare["screen"] = plain(bare["screen"])
+    if isinstance(bare.get("screens"), list):
+        bare["screens"] = [plain(screen) for screen in bare["screens"]]
+    return bare
+
+
 def where_of(data):
     """A face's `where`, checked: the pet's rectangle on the screen and the screens there are. None when malformed."""
     if not isinstance(data, dict) or not all(number(data.get(k)) for k in ("x", "y", "w", "h")):
@@ -674,6 +686,16 @@ class Pet:
         """A face left a place. When the place has had no face for settle_seconds, it goes."""
         if place in self.place_of.values() or place in self.leaving:
             return
+        if self.settling and self.reported is not None and place not in [p["place"] for p in self.reported["places"]]:
+            # It came and went before the Mindform heard of it (a Mac in DarkWake): it goes at once, quietly, and the
+            # pending report waits settle_seconds again, so it does not tell of a place that is no longer there.
+            self.places.pop(place, None)
+            log.info("the place %s came and went before it settled", place)
+            if self.here == place:
+                self.here = None
+                self.arrange()
+            self.changed()
+            return
         self.leaving[place] = self.later(self.settle, self.gone, place)
 
     def gone(self, place):
@@ -862,8 +884,7 @@ class Pet:
         if self.where_next:
             self.where_next.cancel()
             self.where_next = None
-        bare = lambda d: {k: v for k, v in d.items() if k != "by"}  # noqa: E731
-        if self.where and bare(self.where[0]) == bare(shown):
+        if self.where and where_bare(self.where[0]) == where_bare(shown):
             return
         gap = float(self.config.get("where_seconds", WHERE_GAP))
         wait = self.where[1] + gap - now if self.where else 0
