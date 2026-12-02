@@ -16,6 +16,7 @@ CELL = chibi.CELL
 GROUND = chibi.GROUND        # the row it rests on
 SIT = chibi.SIT              # how much lower it is when it melts (asleep)
 WORK = "laptop"            # what it does while awake (anims.awake)
+GAIT = "scoot"             # how it walks (anims.walk): no legs, it scoots
 LIFT = -8                  # its top is lower than Aki's head: the marks around it come down by as much
 
 # --- colours: a fresh mint, apart from Aki's blue -------------------------------------------------------------------
@@ -52,11 +53,17 @@ ROUND = 2.3                # how square its shoulders are (2: an ellipse; more: 
 MELT_WIDTH = 4             # how much wider it is asleep
 
 
+HANG_WIDTH = 4              # how much narrower it is held up: it stretches down under its own weight
+HANG_HEIGHT = 6            # and how much taller
+
+
 def shape(p):
     """(half width, height, lean) of the body for a pose."""
     dx, dy = p["head"]
     bob = p["bob"]
     width, height = WIDTH + bob, HEIGHT - bob - dy
+    if p["lift"]:
+        width, height = width - HANG_WIDTH, height + HANG_HEIGHT
     if dy >= 2:
         width += 1                         # pressed down far, it bulges
     if dy <= -2:
@@ -66,16 +73,28 @@ def shape(p):
     return width, height, dx
 
 
-def rows(width, height, lean):
+def hanging(u):
+    """The outline of a slime held up by a pinch of its top, 0 at the bottom .. 1 at the top: the jelly sags into a
+    round bottom and narrows up to the little tuft that is held, like a bag held by its neck."""
+    belly, neck, pinch = 0.32, 0.86, 0.2
+    if u < belly:
+        return max(0.0, 1 - ((belly - u) / belly) ** 2) ** 0.5
+    if u < neck:
+        t = (u - belly) / (neck - belly)
+        return 1 - (1 - pinch) * t * t * (3 - 2 * t)
+    return pinch * max(0.0, 1 - ((u - neck) / (1 - neck)) ** 2) ** 0.5 + 0.05
+
+
+def rows(width, height, lean, hang=False):
     """{y: (x0, x1)} of the body, both ends included."""
     out = {}
     for i in range(height):
         y = GROUND - i
         u = (i + 0.5) / height             # 0 at the ground, 1 at the top
-        half = width * max(0.0, 1 - u ** ROUND) ** 0.5
+        half = width * (hanging(u) if hang else max(0.0, 1 - u ** ROUND) ** 0.5)
         if i == 0:
             half -= 1.2                    # the base curls under
-        mid = CX + lean * u
+        mid = CX + lean * (u - 1 if hang else u)   # held, it swings from its top; standing, it leans from its base
         x0, x1 = round(mid - half), round(mid + half) - 1
         if x1 >= x0:
             out[y] = (x0, x1)
@@ -139,6 +158,7 @@ NUBS = {
     "front": None,
     "hold_low": None,
     "hold_high": None,
+    "swing": None,
     "up": (S("""
         hh.....
         hJJ....
@@ -168,6 +188,13 @@ NUBS = {
         JJJJJ
         .JJJJ
     """), 12),
+    "dangle": (S("""
+        ...JJ
+        ..JJJ
+        .JJJ.
+        .JJ..
+        .Jj..
+    """), 17),
 }
 
 
@@ -370,8 +397,11 @@ def pose_of(pose):
 
 def head_at(pose=None):
     """The corner its face is placed from, as Aki's head: effects that belong to the face are placed from it."""
-    _, height, lean = shape(pose_of(pose))
-    return 16 + round(lean * 0.6), GROUND - round(height * 0.48) - EYE_R_AT[1]
+    p = pose_of(pose)
+    _, height, lean = shape(p)
+    # Where the body is at the height of the face: leaning from its base, or held up and swinging from its top.
+    by = -0.5 * lean if p["lift"] else 0.6 * lean
+    return 16 + round(by) + p["shift"], GROUND - round(height * 0.48) - EYE_R_AT[1] - p["lift"]
 
 
 def broom_hand_x(foot_x, y=40):
@@ -383,28 +413,29 @@ def draw(pose=None):
     p = pose_of(pose)
     width, height, lean = shape(p)
     top = GROUND - height + 1
-    span = rows(width, height, lean)
+    span = rows(width, height, lean, hang=bool(p["lift"]))
 
     body = jelly(span, top)
     gleam(body, span, top)
     nubs(p, span, top, body)
     frame = layer().stamp(body.outline(OUTLINE))
 
-    hx, hy = head_at(p)
+    hx, hy = head_at(dict(p, lift=0, shift=0))
     face = layer()
+    ex, ey = hx + p["face"][0], hy + p["face"][1]
     if p["blush"]:
         art, xl, xr, y = BLUSHES[p["blush"]]
-        face.stamp(art, hx + xl, hy + y)
-        face.stamp(art, hx + xr, hy + y)
+        face.stamp(art, ex + xl, ey + y)
+        face.stamp(art, ex + xr, ey + y)
     eyes = p["eyes"] if isinstance(p["eyes"], tuple) else (p["eyes"], p["eyes"])
     for name, at, side in ((eyes[0], EYE_L_AT, 0), (eyes[1], EYE_R_AT, 1)):
         art = EYES[name]
         if isinstance(art, tuple):
             art = art[side]
         sx, sy = EYE_SHIFT[(art.w, art.h)]
-        face.stamp(art, hx + at[0] + sx, hy + at[1] + sy)
+        face.stamp(art, ex + at[0] + sx, ey + at[1] + sy)
     art, x, y = MOUTHS[p["mouth"]]
-    face.stamp(art, hx + x, hy + y)
+    face.stamp(art, ex + x, ey + y)
     frame.stamp(face)
 
     if p["prop"] is not None:
@@ -413,7 +444,7 @@ def draw(pose=None):
             raise ValueError(f"the slime holds a laptop, not a {kind}")
         frame.stamp(layer().stamp(LAPTOP, *LAPTOP_AT).outline(OUTLINE))
         frame.stamp(paws(p["arm_l_by"][1], p["arm_r_by"][1]).outline(OUTLINE))
-    return frame
+    return chibi.placed(frame, p)
 
 
 def paws(dl, dr):

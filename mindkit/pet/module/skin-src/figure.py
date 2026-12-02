@@ -959,7 +959,8 @@ class Figure:
         p = dict(chibi.DEFAULT, **(pose or {}))
         drop = self.SIT if p["sit"] else 0
         lift = 0 if p["sit"] else self.LIFT          # sitting, the length of the legs does not count
-        return chibi.HEAD_AT[0] + p["head"][0], chibi.HEAD_AT[1] + p["bob"] + p["head"][1] + drop - lift
+        return (chibi.HEAD_AT[0] + p["head"][0] + p["shift"],
+                chibi.HEAD_AT[1] + p["bob"] + p["head"][1] + drop - lift - p["lift"])
 
     def broom_hand_x(self, foot_x, y=40):
         return chibi.broom_hand_x(foot_x, y)
@@ -973,14 +974,14 @@ class Figure:
         bob = p["bob"]
         lift = 0 if p["sit"] else self.LIFT
         drop = self.SIT if p["sit"] else 0
-        hx, hy = self.head_at(p)
+        hx, hy = self.head_at(dict(p, lift=0, shift=0))
         frame = self.layer()
 
         frame.stamp(self.layer().stamp(self.back, hx - PAD, hy - PAD).outline(L["o"]))
         frame.stamp(self.layer().stamp(self.ears, hx - PAD, hy - PAD).outline(L["o"]))
 
         if not p["sit"]:
-            frame.stamp(self.layer().stamp(self.legs, LEGS_AT[0], chibi.GROUND + 1 - self.legs.h).outline(L["o"]))
+            frame.stamp(chibi.legs(self.legs, LEGS_AT[0], chibi.GROUND + 1 - self.legs.h, p["legs"], L["o"]))
             body = self.layer().stamp(self.body, 16, 32 + bob - lift)
         else:
             body = self.layer().stamp(self.sit_body, 14, 32 + drop)
@@ -1021,22 +1022,23 @@ class Figure:
             frame.stamp(self.layer().stamp(art, x, y + bob - lift).outline(L["o"]))
 
         head = self.layer().stamp(self.head_base, hx - PAD, hy - PAD)
+        ex, ey = hx + p["face"][0], hy + p["face"][1]
         if p["blush"]:
             art, xl, xr, y = self.blush[p["blush"]]
-            head.stamp(art, hx + xl, hy + y, only_on=self.face)
-            head.stamp(art, hx + xr, hy + y, only_on=self.face)
+            head.stamp(art, ex + xl, ey + y, only_on=self.face)
+            head.stamp(art, ex + xr, ey + y, only_on=self.face)
         eyes = p["eyes"] if isinstance(p["eyes"], tuple) else (p["eyes"], p["eyes"])
         for name, at, side in ((eyes[0], chibi.EYE_L_AT, 0), (eyes[1], chibi.EYE_R_AT, 1)):
             art = self.eyes[name]
             if isinstance(art, tuple):
                 art = art[side]
-            head.stamp(art, hx + at[0], hy + at[1], only_on=self.face)
+            head.stamp(art, ex + at[0], ey + at[1], only_on=self.face)
         art, x, y = chibi.MOUTHS[p["mouth"]]
-        head.stamp(art, hx + x, hy + y, only_on=self.face)
+        head.stamp(art, ex + x, ey + y, only_on=self.face)
         if self.glasses is not None:
-            head.stamp(self.glasses, hx + GLASSES_AT[0], hy + GLASSES_AT[1], only_on=self.face_marks)
+            head.stamp(self.glasses, ex + GLASSES_AT[0], ey + GLASSES_AT[1], only_on=self.face_marks)
         head.stamp(self.front, hx - PAD, hy - PAD)
         frame.stamp(head.outline(L["o"]))
 
         frame.stamp(arms(True))
-        return frame
+        return chibi.placed(frame, p)

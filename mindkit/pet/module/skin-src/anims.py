@@ -1,12 +1,13 @@
 """Every animation of the skin: its frames, made of poses and effects (effects.py), and its timing.
 
 The states `away`, `arrive` and `leave` are what a face draws at a place where the Mindform is not, and as it comes
-and goes: its empty chair, with what it works with left by it (`WORK`), and its coming and going in sparkles.
+and goes: its empty chair, with what it works with left by it (`WORK`), and its coming and going in sparkles. The
+states `lifted`, `land` and `walk` are what a face plays as it is moved: picked up and dragged, put down, walking.
 
 `build(c)` gives them for a character `c`, in the order of skin.json: slime.py (the default skin), chibi.py, or a
-figure.Figure drawn from a spec. A character has `draw(pose)`, `head_at(pose)`, `layer()` and `broom_hand_x(x)`; `WORK`
-(default "broom") names what it does while awake, and `LIFT` (default 0) how many pixels higher than Aki its head sits
-(negative: lower).
+figure.Figure drawn from a spec. A character has `draw(pose)`, `head_at(pose)`, `layer()`, `broom_hand_x(x)` and
+`GROUND`; `WORK` (default "broom") names what it does while awake, `GAIT` (default "step"; the slime "scoot") how it
+walks, and `LIFT` (default 0) how many pixels higher than Aki its head sits (negative: lower).
 """
 
 import effects as fx
@@ -288,6 +289,96 @@ def leave(c):
     return Anim("states", "leave", frames, durations=[200, 200, 200, 420, 130, 130, 150, 220], loop=False)
 
 
+# --- picked up, put down, walking ----------------------------------------------------------------------------------
+
+HANG = 8       # how high a character held up by the collar hangs, as far as the cell lets it
+
+
+def hang_height(c, pose):
+    """HANG, or less for a character whose head (with what is on it) leaves less room above it in the cell."""
+    return max(1, min(HANG, c.draw(dict(pose, lift=1)).bounds()[1]))
+
+
+def shadow(width):
+    """Its shadow on the ground, while it is off it: a soft dark oval, `width` wide, on rows 52..53."""
+    out = Canvas(width, 2)
+    out.rect(1, 0, width - 2, 2, pal.OUTLINE).rect(0, 1, width, 1, pal.OUTLINE)
+    return fx.faded(out, 0.3)
+
+
+def held(c):
+    # Picked up from behind by the collar: the shoulders come up round the head, the arms and legs hang, and it
+    # swings a little under the hand, its feet kicking one after the other. The head stays where it is held.
+    pose = dict(eyes="tight", mouth="wavy", blush=1, arm_l="dangle", arm_r="dangle", head=(0, 2))
+    up = hang_height(c, pose)
+    swing = [0, 1, 1, 0, -1, -1]
+    low = max(0, min(2, up - 4))     # how far a kicking foot drops: the soles stay 4 pixels above the ground
+    kick = [((0, low), (0, max(0, low - 1))), ((0, max(0, low - 1)), (0, low))]
+    drop = fx.DROP.flipped()
+    sweat = [[Fx(drop, 12, 9)], [Fx(drop, 11, 10)], [Fx(drop, 11, 11, alpha=0.6)], [], [], []]
+    frames = []
+    for i, s in enumerate(swing):
+        (lx, ly), (rx, ry) = kick[i % 2]
+        p = dict(pose, lift=up, shift=s, head=(-s, 2), legs=((lx + s, ly), (rx + s, ry)))
+        under = Fx(shadow(18), 19 + s, c.GROUND - 1, outline=False)
+        frames.append(frame(c, p, under, *sweat[i]))
+    return Anim("states", "lifted", frames, durations=[240, 200, 240, 240, 200, 240])
+
+
+def land(c):
+    # Put down: it lands with its knees giving (a squash), dust puffs at its feet, and it stands up again.
+    squash = dict(bob=2, head=(0, 1), eyes="tight", mouth="wavy", arm_l="dangle", arm_r="dangle")
+    frames = [
+        frame(c, squash, Fx(fx.PUFF_SMALL, 17, 51, outline=False), Fx(fx.PUFF_SMALL, 36, 51, outline=False)),
+        frame(c, dict(bob=1, eyes="closed", head=(0, 1)), Fx(fx.PUFF, 12, 49, outline=False),
+              Fx(fx.PUFF, 39, 49, outline=False)),
+        frame(c, dict(head=(0, -1), eyes="half"), Fx(fx.PUFF_SMALL, 9, 48, alpha=0.5, outline=False),
+              Fx(fx.PUFF_SMALL, 44, 48, alpha=0.5, outline=False)),
+        frame(c, {}),
+    ]
+    return Anim("states", "land", frames, durations=[90, 130, 150, 260], loop=False)
+
+
+def walk(c):
+    """Walking to the right of the picture (a face mirrors it to walk left), on the spot: the face goes along."""
+    return {"step": stepping, "scoot": scooting}[getattr(c, "GAIT", "step")](c)
+
+
+def stepping(c):
+    # A step with each foot: the foot lifts and goes forward (to the right), the body rises over it and leans the
+    # way it goes, the other arm swings forward; dust behind the foot that pushes off. The head turned that way.
+    def step(legs=((0, 0), (0, 0)), **more):
+        (lx, ly), (rx, ry) = legs
+        return dict(dict(head=(1, 0), face=(2, 0), shift=1, legs=((lx - 1, ly), (rx - 1, ry))), **more)
+
+    left = dict(arm_l_by=(-1, 0), arm_r="swing")       # the left foot forward, the right arm
+    right = dict(arm_l="swing", arm_r_by=(1, 0))       # and the other way about
+    down = step(bob=1)
+    frames = [
+        frame(c, down),
+        frame(c, step(((1, -2), (-1, 0)), **left), Fx(fx.PUFF_SMALL, 16, 51, outline=False)),
+        frame(c, step(((1, -1), (-1, 0)), **left), Fx(fx.PUFF_SMALL, 14, 50, alpha=0.5, outline=False)),
+        frame(c, down),
+        frame(c, step(((-1, 0), (1, -2)), **right), Fx(fx.PUFF_SMALL, 16, 51, outline=False)),
+        frame(c, step(((-1, 0), (1, -1)), **right), Fx(fx.PUFF_SMALL, 14, 50, alpha=0.5, outline=False)),
+    ]
+    return Anim("states", "walk", frames, durations=[130, 140, 120, 130, 140, 120])
+
+
+def scooting(c):
+    # No legs: it gathers itself to the right, stretches forward, and its back end follows; dust behind it.
+    ahead = dict(face=(3, 0))
+    frames = [
+        frame(c, dict(ahead, head=(1, 0))),
+        frame(c, dict(ahead, bob=1, head=(2, 1))),
+        frame(c, dict(ahead, bob=1, head=(3, 1))),
+        frame(c, dict(ahead, head=(3, -2)), Fx(fx.PUFF_SMALL, 11, 51, outline=False)),
+        frame(c, dict(ahead, head=(2, -1)), Fx(fx.PUFF, 7, 49, alpha=0.6, outline=False)),
+        frame(c, dict(ahead, head=(1, 0))),
+    ]
+    return Anim("states", "walk", frames, durations=[130, 120, 120, 150, 140, 130])
+
+
 # --- expressions -----------------------------------------------------------------------------------------------------
 
 def happy(c):
@@ -475,7 +566,7 @@ def talk_dreaming(c):
 
 
 MAKERS = [
-    idle, awake, dreaming, birth, offline, away, arrive, leave,
+    idle, awake, dreaming, birth, offline, away, arrive, leave, held, land, walk,
     happy, shy, sad, angry, surprised, thinking, love, sleepy, proud, wave,
     petted, petted_awake, petted_dreaming, petted_offline, talk, talk_awake, talk_dreaming,
 ]

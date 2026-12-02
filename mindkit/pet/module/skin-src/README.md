@@ -29,7 +29,7 @@ it, so a Mindform that looks like Aki, or like anything else, keeps its look. A 
 | `slime.py` | The slime: its body drawn from its shape (squashed, stretched, leaning or melted by the pose), its gleam, the nubs its arms become, its faces and the laptop it types on, and `draw(pose)`. |
 | `chibi.py` | Aki's parts as sprites written in text (head, eyes, mouths, blush, body, legs, arms, bow, clip, broom), and `draw(pose)`, which makes one frame from them. |
 | `effects.py` | The marks around a character (hearts, sparkles, Z, `!`, `?`, drops, dust) and treatments of a whole frame (`ghost` for offline, `glow` and `dither` for birth). |
-| `anims.py` | Every animation: a list of poses with effects, and its timing, `seconds` and `doc`. `build(c)` gives them for a character (`slime`, `aki`, or a `Figure`). Also the empty chair (`chair`, `left_by`): the state `away`, what a face draws where the Mindform is not, with what it works with left by the chair (the broom leaning on it, the book or the laptop on the seat); and `arrive` and `leave`, its coming and going in sparkles, which fade the chair out and in. |
+| `anims.py` | Every animation: a list of poses with effects, and its timing, `seconds` and `doc`. `build(c)` gives them for a character (`slime`, `aki`, or a `Figure`). Also the empty chair (`chair`, `left_by`): the state `away`, what a face draws where the Mindform is not, with what it works with left by the chair (the broom leaning on it, the book or the laptop on the seat); and `arrive` and `leave`, its coming and going in sparkles, which fade the chair out and in. And what a face plays as it is moved: `lifted` (picked up by the collar and dragged: it hangs off the ground over its shadow, limp, swinging a little, its feet kicking), `land` (put down: it squashes and stands up again, once) and `walk` (walking to the right on the spot; a face mirrors it to walk left: a step with each foot, the head turned that way; the slime scoots). |
 | `make.py` | Writes the files. The characters it draws, with the name of each skin, `touch`, `bubble` and `note` (above the chair: where a face pins "在 … 那边"), are at its top (`CHARACTERS`). |
 | `sheet.py` | The contact sheet. |
 | `pix.py` | The canvas, text to sprite, and the PNG encoder (`zlib` and `struct`). |
@@ -40,14 +40,17 @@ it, so a Mindform that looks like Aki, or like anything else, keeps its look. A 
 | `examples/` | Three specs. |
 
 A frame is never drawn by hand. A **pose** is a dictionary (`chibi.DEFAULT` lists the keys): how far the body has sunk
-with the breath, where the head is, which eyes, mouth, blush and arms, whether she sits, whether she holds the broom.
+with the breath, where the head is, which eyes, mouth, blush and arms, whether she sits, whether she holds the broom,
+where each foot is (`legs`: a step, a kick), how far the face is turned in the head (`face`), and how far the whole
+figure is held up off the ground (`lift`) or moved to a side (`shift`).
 `draw` stamps the parts into layers from back to front: legs, body, broom, arms, head, then arms that are in front of
 the head. Each layer gets its own dark outline. Eyes, mouth and blush land only on bare face, which is how the long
 lock hides most of her right eye in every expression without a second set of sprites.
 
 The slime is drawn from the same poses, with no sprite for its body: `slime.draw` computes the jelly row by row from
 its half width and height, and the pose changes them. `bob` spreads its base, `head` lowers (squash) or raises
-(stretch) its top and leans it, `sit` melts it into a lower, wider puddle (asleep); the arms of a pose become nubs
+(stretch) its top and leans it, `sit` melts it into a lower, wider puddle (asleep), `lift` hangs it up by a pinch of
+its top (`hanging`: it sags into a round bottom and swings from where it is held); the arms of a pose become nubs
 that grow out of its sides (`NUBS`), and its eyes and mouths are its own (`EYES`, `MOUTHS`), placed from
 `head_at(pose)` as Aki's are, so a tear placed on a face runs from its eye. Its marks come lower than Aki's (`LIFT`),
 since its top is lower than her head. While awake it types on a laptop.
@@ -68,7 +71,8 @@ since its top is lower than her head. While awake it types on a laptop.
   doc="…")`, added to `MAKERS`; every character then needs what its poses ask for (a slime nub for a new arm). The `doc` is what the Mindform reads to choose it.
 - **A variant of a reaction for one state**: name it `petted@dreaming`; the file becomes `petted-dreaming.png`.
 
-What must stay as it is, because faces rely on it: the soles (the slime's base) on row 53 (`chibi.GROUND`), the head
+What must stay as it is, because faces rely on it: the soles (the slime's base) on row 53 (`chibi.GROUND`) in every
+pose but `lifted`, where they are above it (`anims.HANG`, less when a tall hat leaves less room), the head
 (the slime's top) of the standing poses in the `touch` rectangle, and at least one clear pixel around everything.
 
 Look at the result after a change: the sheet on a grey, a light (`--bg f4f4f4`) and a dark (`--bg 1c1c22`)

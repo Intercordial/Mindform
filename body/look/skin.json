@@ -14,7 +14,10 @@
     "offline":  {"file": "offline.png", "frames": 4, "durations": [700, 500, 500, 900]},
     "away":     {"file": "away.png", "frames": 4, "durations": [2400, 400, 400, 400]},
     "arrive":   {"file": "arrive.png", "frames": 7, "durations": [150, 150, 140, 140, 220, 460, 560], "loop": false},
-    "leave":    {"file": "leave.png", "frames": 8, "durations": [200, 200, 200, 420, 130, 130, 150, 220], "loop": false}
+    "leave":    {"file": "leave.png", "frames": 8, "durations": [200, 200, 200, 420, 130, 130, 150, 220], "loop": false},
+    "lifted":   {"file": "lifted.png", "frames": 6, "durations": [240, 200, 240, 240, 200, 240]},
+    "land":     {"file": "land.png", "frames": 4, "durations": [90, 130, 150, 260], "loop": false},
+    "walk":     {"file": "walk.png", "frames": 6, "durations": [130, 120, 120, 150, 140, 130]}
   },
   "expressions": {
     "happy":     {"file": "happy.png", "frames": 4, "fps": 7, "seconds": 3, "doc": "开心、事情顺利的时候"},

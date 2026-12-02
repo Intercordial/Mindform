@@ -112,6 +112,16 @@ class Slime(unittest.TestCase):
         x0, y0, x1, _ = slime.draw({}).bounds()
         self.assertTrue(x <= x0 + 2 and x1 - 2 <= x + w and y <= y0 + 1 < y + h)
 
+    def test_held_up_it_hangs_from_its_top(self):
+        rest, held = slime.draw({}).bounds(), slime.draw({"lift": 6}).bounds()
+        self.assertEqual(held[3], chibi.GROUND + 1 - 6)
+        self.assertGreater(held[3] - held[1], rest[3] - rest[1])     # stretched
+        self.assertLess(held[2] - held[0], rest[2] - rest[0])        # and thinner
+        top = slime.draw({"lift": 6})
+        first = min(y for y, row in enumerate(top.px) if any(c[3] for c in row))
+        widths = [sum(1 for c in top.px[y] if c[3]) for y in range(first, held[3] + 1)]
+        self.assertLess(widths[3], max(widths) / 2)                  # held by a narrow pinch at the top
+
     def test_it_neither_sweeps_nor_holds_what_it_cannot(self):
         with self.assertRaises(ValueError):
             slime.draw({"broom": 16})
@@ -119,6 +129,68 @@ class Slime(unittest.TestCase):
             slime.draw({"prop": ("book", 0)})
         with self.assertRaises(KeyError):
             slime.draw({"tail": True})
+
+
+class Moved(unittest.TestCase):
+    """lifted, land and walk: what a face plays while it is dragged, as it is put down, and as it walks."""
+
+    @classmethod
+    def setUpClass(cls):
+        examples = [Figure(specs.normalize(json.loads(p.read_text()))) for p in EXAMPLES]
+        cls.characters = {"slime": slime, "aki": aki, **{p.stem: f for p, f in zip(EXAMPLES, examples)}}
+        cls.anims = {name: {a.name: a for a in anims.build(c)} for name, c in cls.characters.items()}
+
+    @staticmethod
+    def lowest_solid_row(frame):
+        """The lowest row with an opaque pixel: the character, not its see-through shadow or dust."""
+        return max(y for y, row in enumerate(frame.px) if any(c[3] == 255 for c in row))
+
+    def test_every_character_has_them_as_states_inside_the_cell(self):
+        for name, found in self.anims.items():
+            for state, loop in (("lifted", True), ("land", False), ("walk", True)):
+                with self.subTest(name, state=state):
+                    anim = found[state]
+                    self.assertEqual(anim.group, "states")
+                    self.assertEqual(anim.loop, loop)
+                    self.assertGreaterEqual(len(anim.frames), 3)
+                    make.check(anim)  # a clear pixel all around
+                    if state == "walk":
+                        self.assertTrue(all(100 <= d <= 180 for d in anim.durations), anim.durations)
+
+    def test_lifted_hangs_off_the_ground_over_its_shadow(self):
+        for name, found in self.anims.items():
+            for i, frame in enumerate(found["lifted"].frames):
+                with self.subTest(name, frame=i):
+                    self.assertTrue(all(c[3] == 0 for c in frame.px[chibi.GROUND - 2]))     # air under its feet
+                    self.assertTrue(any(0 < c[3] < 255 for c in frame.px[chibi.GROUND]))    # its shadow
+                    self.assertLess(self.lowest_solid_row(frame), chibi.GROUND - 2)
+                    if name in ("slime", "aki"):
+                        self.assertLessEqual(self.lowest_solid_row(frame), chibi.GROUND - 5)
+        sway = {frame.bounds()[0] for frame in self.anims["aki"]["lifted"].frames}
+        self.assertGreater(len(sway), 1)  # it swings
+
+    def test_land_squashes_and_ends_standing_as_in_idle(self):
+        for name, found in self.anims.items():
+            with self.subTest(name):
+                land, idle = found["land"].frames, found["idle"].frames
+                self.assertEqual(land[-1].px, idle[0].px)
+                self.assertGreater(land[0].bounds()[1], idle[0].bounds()[1])  # lower: squashed
+                for frame in land:
+                    self.assertEqual(frame.bounds()[3], chibi.GROUND + 1)
+
+    def test_walk_keeps_its_soles_on_the_ground_and_faces_right(self):
+        def middle(frame, rows):
+            xs = [x for y in rows for x, c in enumerate(frame.px[y]) if c[3] == 255]
+            return sum(xs) / len(xs)
+
+        for name, found in self.anims.items():
+            with self.subTest(name):
+                walk, idle = found["walk"].frames, found["idle"].frames[0]
+                self.assertGreaterEqual(len({tuple(map(tuple, f.px)) for f in walk}), 4)
+                top = range(0, chibi.GROUND - 18)
+                for frame in walk:
+                    self.assertEqual(self.lowest_solid_row(frame), chibi.GROUND + 1)  # the outline under the soles
+                    self.assertGreater(middle(frame, top), middle(idle, top))        # leaning, turned to the right
 
 
 class Generated(Case):
