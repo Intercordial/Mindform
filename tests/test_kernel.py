@@ -151,7 +151,7 @@ class Life(unittest.TestCase):
         self.assertEqual(config["owner"]["addresses"], ["owner@example.org"])
         self.assertEqual((config["modules"]["mail"]["accept_from"], config["modules"]["mail"]["allow_to"]), (["*"], ["*"]))
         self.assertEqual(config["modules"]["time"]["port"], self.port + 1)
-        pet = {"enabled": False, "embodiment": True, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "look", "secrets": ["PET_KEY"]}
+        pet = {"enabled": False, "embodiment": True, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "look", "pocket_seconds": 43200, "secrets": ["PET_KEY"]}
         self.assertEqual(config["modules"]["pet"], pet)
         self.assertIn("Testa", (self.home / "creed" / "identity" / "seed.md").read_text())
         self.assertIn("testa 的手册", (self.home / "CLAUDE.md").read_text())
