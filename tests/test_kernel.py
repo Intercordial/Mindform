@@ -931,9 +931,21 @@ class Life(unittest.TestCase):
         self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a@phone", "by": "mind"}])
         self.assertEqual(self.state()["where"], {"body": "a", "place": "phone"})
         self.assertEqual(self.pb("go", "a@phone").strip(), "you are in a@phone already")
-        self.assertIn("a has no place 'attic' now (it has: mbp, phone)", self.pb_fails("go", "@attic"))
+        self.assertIn("a has no place 'attic' now (it has: mbp, phone)", self.pb_fails("go", "@attic"))  # the body says so
         self.assertIn("'nothing' is not a body (the bodies: a)", self.pb_fails("go", "nothing"))
-        self.assertEqual(self.received("a", "go"), [{"place": "phone"}])
+        self.assertEqual(self.received("a", "go"), [{"place": "phone"}, {"place": "attic"}])
+        self.assertEqual(self.told("a/error"), [])  # the refusal answered `pb go`; it is not told again
+
+    def test_a_place_the_body_has_not_reported_yet_can_be_gone_to(self):
+        # A face that has just come (after a rename, say) and called: the body has it, but reports its places only
+        # once they have stayed the same for a while. The kernel asks the body, and the body knows.
+        self.add_body("a", 5, places=["mbp"], unsettled=["MBP"])
+        self.born()
+        self.until(lambda: self.here() == "a@mbp", what="the body")
+        self.assertEqual(self.pb("go", "@MBP").strip(), "you are in a@MBP")
+        self.until(lambda: self.told("kernel/embodied"), what="the mind told of the move")
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a@MBP", "by": "mind"}])
+        self.assertEqual(self.state()["where"], {"body": "a", "place": "MBP"})
 
     def test_the_letters_go_with_the_mind(self):
         self.add_body("a", 5)

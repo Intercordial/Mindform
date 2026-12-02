@@ -405,9 +405,9 @@ class Pet:
     def offline(self):
         self.faces.send("state", jsonsig({"status": "offline", "name": self.name}, time=time.time(), flush=True))
 
-    def error(self, message, request):
+    def error(self, message, request, **more):
         log.warning("%s", message)
-        return self.mind.send("error", jsonsig({"error": message, "request": request}, time=time.time()))
+        return self.mind.send("error", jsonsig({"error": message, "request": request, **more}, time=time.time()))
 
     # -- the faces
 
@@ -480,6 +480,8 @@ class Pet:
             self.called[place] = now
             self.contact(place, now)
             log.info("a call from %s", place)
+            if self.reported is not None and place not in [p["place"] for p in self.reported["places"]]:
+                self.report()  # a place that calls can be gone to at once: the Mindform hears of it with the call
             if not self.mind.send("call", jsonsig({"place": place}, time=now)):
                 log.warning("the Mindform is not connected: a call from %s is lost", place)
             return
@@ -546,7 +548,7 @@ class Pet:
             return self.error('`go` takes {"place": "<name of a place>"}', data if isinstance(data, (dict, str)) else {"type": type(data).__name__})
         if place not in self.places:
             there = ", ".join(sorted(self.places)) or "none"
-            return self.error(f"there is no place {place!r} (the places: {there})", data)
+            return self.error(f"there is no place {place!r} (the places: {there})", data, places=sorted(self.places))
         if place != self.here:
             log.info("the Mindform goes from %s to %s", self.here, place)
             self.here = place

@@ -564,7 +564,7 @@ class Places(PetCase):
         for bad in ({"place": "watch"}, {"place": "a b"}, {}, "phone"):
             self.peer.send("go", jsonsig(bad))
         await self.until(lambda: len(self.of("error")) == 4)
-        self.assertEqual(self.of("error")[0], {"error": "there is no place 'watch' (the places: mbp, phone)", "request": {"place": "watch"}})
+        self.assertEqual(self.of("error")[0], {"error": "there is no place 'watch' (the places: mbp, phone)", "request": {"place": "watch"}, "places": ["mbp", "phone"]})
         self.assertTrue(all("go" in error["error"] for error in self.of("error")[1:]))
         await asyncio.sleep(0.3)
         self.assertEqual(len(self.places()), reports + 2)
@@ -615,6 +615,26 @@ class Places(PetCase):
         await self.until(lambda: self.places()[-1]["here"] == "phone")
         contact = {p["place"]: p.get("last_contact") for p in self.places()[-1]["places"]}
         self.assertTrue(0 < contact["phone"] <= contact["mbp"] <= time.time())
+
+    async def test_a_place_that_has_just_come_can_be_gone_to_and_one_that_calls_is_reported_at_once(self):
+        self.config = {**self.config, "settle_seconds": 3}
+        await self.stop_module()
+        self.got.clear()
+        await self.start_module()
+        desk = await self.face(place="pet-face")
+        await self.until(lambda: self.places())  # the first report waits 2 seconds at most
+        renamed = await self.face(place="MBP", here=False)  # the owner renamed the place: a new face, and settle_seconds to wait
+        await asyncio.sleep(0.3)
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["pet-face"])
+        renamed.send("call", jsonsig({}))
+        await self.until(lambda: self.of("call"))
+        self.assertEqual(self.of("call"), [{"place": "MBP"}])
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["MBP", "pet-face"])  # with the call, not 3 s later
+        await desk.close()  # the old name: gone after settle_seconds, as ever
+        self.peer.send("go", jsonsig({"place": "MBP"}))
+        await self.until(lambda: self.places()[-1]["here"] == "MBP")
+        await self.until(lambda: [p["place"] for p in self.places()[-1]["places"]] == ["MBP"], seconds=6)
+        self.assertEqual(self.of("error"), [])
 
     async def test_a_module_that_stops_tells_the_faces_the_mindform_has_left(self):
         face = await self.face(place="mbp")

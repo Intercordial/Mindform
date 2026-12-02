@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """A stand-in for a body module in the kernel tests: a Patchbay node that keeps the body's contract.
 
-    in  state, say, express, go         noted; `go` {"place"} moves it to a place it offers, and it reports `places`
+    in  state, say, express, go         noted; `go` {"place"} moves it to a place it has, and it reports `places`;
+                                        to a place it has not, it answers on `error`, as the pet does
     in  letters                         noted (or `letter`, the single letter of old, with `"legacy": true`)
-    out places (retained), read, call, text, touch
+    out places (retained), read, call, text, touch, error
 
-Its settings (`--config`): "places" (the places it offers, ["mbp"] by default), "here" (where it starts, the first
-place by default), "legacy", and "crash" (it exits at once, as a body that cannot start).
+Its settings (`--config`): "places" (the places it offers, ["mbp"] by default), "unsettled" (places it has but has
+not reported yet, as the pet has a face that has just come), "here" (where it starts, the first place by default),
+"legacy", and "crash" (it exits at once, as a body that cannot start).
 
 What it receives is appended to `received.jsonl` in its data directory. A test makes it send something by writing
 `{"output", "data"}` as a file `send-*.json` there.
@@ -32,6 +34,7 @@ if config.get("crash"):
     sys.exit(3)
 
 offered = config.get("places", ["mbp"])
+unsettled = config.get("unsettled", [])
 here = config.get("here", offered[0] if offered else None)
 since = time.time()
 
@@ -49,9 +52,15 @@ def report():
 def on_signal(conn, input_id, signal, meta):
     global here
     note(input_id, signal.data)
-    if input_id == "go" and isinstance(signal.data, dict) and signal.data.get("place") in offered:
+    if input_id == "go" and isinstance(signal.data, dict) and signal.data.get("place") in offered + unsettled:
         here = signal.data["place"]
+        if here not in offered:
+            offered.append(here)
         report()
+    elif input_id == "go":
+        there = sorted(offered + unsettled)
+        error = {"error": f"there is no place {signal.data.get('place')!r}", "request": signal.data, "places": there}
+        node.send("error", jsonsig(error, time=time.time()))
 
 
 inputs = [Port("state", ["application/json"]), Port("say", ["text/plain"]), Port("express", ["text/plain"], doc="happy, shy")]
@@ -64,6 +73,7 @@ outputs = [
     Port("call", ["application/json"]),
     Port("text", ["text/plain"]),
     Port("touch", ["application/json"]),
+    Port("error", ["application/json"]),
 ]
 node = Node(config.get("id", data.name), inputs=inputs, outputs=outputs)
 node.on_hello = lambda conn: conn.patch_same_name()

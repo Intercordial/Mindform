@@ -32,13 +32,13 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `say` | input | `text/plain` | What the Mindform says (its output of the same name). Shown in a speech bubble; text longer than `say_limit` is cut. |
 | `express` | input | `text/plain` | The name of an expression of the skin: the pet shows it for a few seconds. `none` ends the one showing. The port's `x-doc` lists the names the skin has. |
 | `letters` | input | `application/json` | The letters, all of them, from the kernel, which keeps them: `{"letters": [{"id", "title", "body", "time", "read"}]}`, the oldest first. See [Letters](#letters). |
-| `go` | input | `application/json` | `{"place": "mbp"}`: be at another place of this body, one of those in `places`. A place there is not is an `error`. See [Places](#places). |
+| `go` | input | `application/json` | `{"place": "mbp"}`: be at another place of this body: one with a face, or left less than `settle_seconds` ago, whether `places` has told of it yet or not. A place there is not is an `error` with the places there are. See [Places](#places). |
 | `text` | output | `text/plain` | What the owner typed to the pet, at the place where the Mindform is. |
 | `touch` | output | `application/json` | The owner touched the pet, at the place where the Mindform is: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. |
 | `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?}]}`. See [Places](#places). |
 | `call` | output | `application/json` | `{"place": "phone"}`: someone at a place where the Mindform is not asked it to come (叫她过来 on the face). The module does not move it. |
 | `read` | output | `application/json` | The owner opened a letter for the first time: `{"id", "title", "time"}`, `time` when it was opened. |
-| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not). |
+| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it). |
 
 The kernel sends `letters` and `go`, and takes `places` and `read` (see the kernel's "身体" in `docs/Design.md`):
 the Mindform writes a letter with `pb emit body letter`, and moves with `pb go @phone`.
@@ -66,7 +66,9 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
   place where it was has been without a face for `settle_seconds`), the first face that connects brings it there,
   so that someone sees it. After that the module never moves it by itself: a place where it was that goes away
   leaves it at no place (`here` is `null`), even with faces elsewhere; the Mindform decides where to go.
-- **`go`** `{"place"}` moves it to another place there is. The faces where it was fade out; those of the new place
+- **`go`** `{"place"}` moves it to another place there is: one with a face, or one left less than `settle_seconds`
+  ago, whether `places` has told of it yet or not (a face that has just come, after its place was renamed, can be
+  gone to at once; the kernel asks the module rather than its last `places`). The faces where it was fade out; those of the new place
   fade in and receive the state, the skin and the letters, and what was showing goes along: the last words said,
   while a bubble would still show them (3.5 to 40 seconds by their length, as a face does), and the expression
   still on the face.
@@ -79,7 +81,8 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
   waited `settle_seconds` already. `last_contact` alone changing sends nothing; it is as it was when `places` was
   sent. Nothing is sent before the first face connects.
 - **`call`**: a face where the Mindform is not can ask it to come. The module passes it on, at most once in 10
-  seconds from one place, and nothing from the place where it is.
+  seconds from one place, and nothing from the place where it is. A call from a place `places` has not told of yet
+  sends `places` at once, before the call, so that the Mindform knows the place it is called to.
 - Only the faces where the Mindform is are offered `state`, `say`, `express`, `skin` and `letters`, and only their
   `text` and `touch` are passed on: elsewhere it is not there to be seen or touched. `read` counts from any face (a
   face may have opened a letter it kept from before).

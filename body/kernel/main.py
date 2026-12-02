@@ -175,6 +175,7 @@ class Mind:
         self.node.retained["letters"] = self.letters_signal()  # for the body, when it subscribes
         self.places = {}  # body -> the last `places` it reported while it ran
         self.seeking = None  # (place, until): the place the mind is to be at in its body, once the body offers it
+        self.refused = {}  # place -> a future: the body's answer when it cannot go there, while `pb go` waits
         self.wake = asyncio.Event()
         self.exit_code = None
         self.sent = {}  # tag -> a message written to the agent and not settled: {"paths", "text", "read"}
@@ -248,6 +249,8 @@ class Mind:
         if body is not None and output == "places":
             self.took_places(body, signal.data)
             wire["flush"] = True  # only the latest counts
+        if body is not None and output == "error" and self.took_refusal(signal.data):
+            return
         self.inbox.put(conn.peer_id, output, wire)
         self.record_signal(conn.peer_id, output, wire)
         self.heard += 1
@@ -454,6 +457,17 @@ class Mind:
         if isinstance(here, str) and here and not sought and here != self.state["where"].get("place"):
             self.state.update(where={"body": body, "place": here})
 
+    def took_refusal(self, data):
+        """The body's `error` for a `go` the kernel sent and still waits for: it answers `pb go`, and is not
+        passed on as well."""
+        request = data.get("request") if isinstance(data, dict) else None
+        place = request.get("place") if isinstance(request, dict) else None
+        waiting = self.refused.get(place) if isinstance(place, str) else None
+        if waiting is None or waiting.done():
+            return False
+        waiting.set_result(data)
+        return True
+
     def offered(self, body):
         """The places a body has reported, by name."""
         data = self.places.get(body) or {}
@@ -529,15 +543,26 @@ class Mind:
             return {"error": f"the body {body} is not up"}
         if "go" not in conn.peer_inputs:
             return {"error": f"the body {body} has no input `go`: it has no places to go to"}
-        offered = self.offered(body)
-        if body in self.places and place not in offered:
-            return {"error": f"{body} has no place {place!r} now (it has: {', '.join(offered) or 'none'})"}
         if (self.places.get(body) or {}).get("here") == place:
             return {"ok": True, "here": before, "moved": False}
+        # The body is asked even for a place it has not reported: its `places` waits until they have stayed the same
+        # for a while, and a face that has just come (and called) can be gone to at once. The body says when not.
         self.seeking = None
-        if not conn.send("go", patchbay.jsonsig({"place": place}, time=time.time())):
-            return {"error": f"the body {body} has not subscribed to `go` yet"}
-        if not await self.arrived(body, place):
+        refused = self.refused[place] = asyncio.get_running_loop().create_future()
+        try:
+            if not conn.send("go", patchbay.jsonsig({"place": place}, time=time.time())):
+                return {"error": f"the body {body} has not subscribed to `go` yet"}
+            arrived = asyncio.ensure_future(self.arrived(body, place))
+            await asyncio.wait([arrived, refused], return_when=asyncio.FIRST_COMPLETED)
+            arrived.cancel()
+        finally:
+            self.refused.pop(place, None)
+        if refused.done() and not (self.places.get(body) or {}).get("here") == place:
+            answer = refused.result()
+            known = answer.get("places") if isinstance(answer.get("places"), list) else self.offered(body)
+            known = ", ".join(p for p in known if isinstance(p, str)) or "none"
+            return {"error": f"{body} has no place {place!r} now (it has: {known})"}
+        if not (self.places.get(body) or {}).get("here") == place:
             return {"error": f"{body} was asked to go to {place} and has not reported being there within {ARRIVE}s; {body}/places tells you when it is"}
         self.state.update(where={"body": body, "place": place})
         moved = {"from": before, "to": self.here(), "by": by}

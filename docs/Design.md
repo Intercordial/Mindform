@@ -311,8 +311,11 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 - **`pb go 身体[@位置]`**（控制请求 `{"cmd": "go", "to", "by"}`）：
   - 换身体是热插拔：停下旧的身体模块（按“停止一个模块”），启动新的，等它连上。新的 60 秒内没有连上，或接连三次早早退出，
     就停下它、重新启动旧的，回复错误。给了位置时，新身体报告这个位置可去后内核在 `go` 上发它，至多等 10 秒它报告到了。
-  - 同一个身体里换位置（`@位置` 或 `身体@位置`）只在 `go` 上发 `{"place"}`，不重启；身体报告过位置而其中没有这一个时拒绝，
-    身体没有输入 `go` 时拒绝。10 秒内它报告到了才算换了，否则回复错误（它之后到了，`places` 会告诉 Mindform）。
+  - 同一个身体里换位置（`@位置` 或 `身体@位置`）只在 `go` 上发 `{"place"}`，不重启；身体没有输入 `go` 时拒绝。
+    还没出现在 `places` 里的位置也发：身体的 `places` 要等位置稳定才报告，刚连上（比如刚改了名字、叫过 Mindform）的那处
+    身体已经有了。身体在 `error` 上回答它没有这一处（`{"error", "request": {"place"}, "places"?}`）时，内核以
+    “没有这一处”拒绝（列出身体回答里的 `places`，没有时是报告过的），这个 `error` 不再交给 Mindform。
+    10 秒内它报告到了才算换了，否则回复错误（它之后到了，`places` 会告诉 Mindform）。
   - 换完，内核在 `inbox/` 放一个信号 `kernel/embodied`：`{"from": "pet@mbp", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
     `by` 是请求里说的：`pb go` 说 `mind`，`mindform go` 说 `owner`。回到旧身体时是 `fallback`，`from` 是没能去成的身体，
     另带 `error` 和 `log`（新身体的日志）。
@@ -359,7 +362,8 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   断开后再留 `settle_seconds` 秒（默认 2）：立刻重连的 face 不算离开。几个 face 可以在同一处。
 - **在**：同一时刻只有一处是 Mindform 所在（`here`）。没有一处是“在”的时候（刚启动、所在的那处走了），最先连上的 face
   所在的那处成为“在”；此后模块不自己换。所在的那处走了，`here` 为空，已经连着的别处不会被选中，由 Mindform 决定。
-  `go`（`{"place"}`）换到一处现有的位置，不存在的位置以 `error` 回报；换的时候，最后说的那句话（还在气泡里时：按长短 3.5 到 40 秒）
+  `go`（`{"place"}`）换到一处现有的位置（有 face 连着的，或最后一个 face 离开还不到 `settle_seconds` 的，不论 `places`
+  报告过没有），不存在的位置以 `error` 回报（`{"error", "request", "places"}`，`places` 是模块此刻有的位置）；换的时候，最后说的那句话（还在气泡里时：按长短 3.5 到 40 秒）
   和还在脸上的表情跟过去。
 - 模块对每个 face 按连接描述自己的输出：所在那处的 face 有 `state`、`say`、`express`、`skin`、`letters` 和 `presence`，
   别处的只有 `presence`。“在”换了，模块对 face 重新 `hello`：新得到这些输出的 face 重新订阅，收到保留的那几个；失去它们的，
@@ -368,7 +372,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   `{"status": "offline", "name"}`；`say` 原样转发；`express` 只转发皮肤里有的表情名和 `none`，其余的以 `error` 回报 Mindform。
 - 给 Mindform：所在那处的 face 发来的 `text`（非空文本，超过 4000 字截断）和 `touch`（`{"kind", "seconds"}`，多余的键丢弃）转发，
   格式不对的、别处来的丢弃。转发不限频率。别处的 face 发来 `call`，模块以 `call` `{"place"}` 转给 Mindform，同一处 10 秒内至多一次；
-  模块不因它换位置。
+  模块不因它换位置。叫的那处还没报告过时，模块先当即发出 `places`（不等 `settle_seconds`），Mindform 和 `call` 一起知道它。
 - `places`（保留，带 `flush`）：`{"here", "places": [{"place", "since", "last_contact"?}]}`，`last_contact` 是那处最近一次
   有人摸、打字或叫的时间。位置或 `here` 变了、并保持 `settle_seconds` 不变后发出；`go` 之后立即发（换到所在之处也发，内核在等）；
   模块启动后的第一份至多等 2 秒（内核要在一分钟内把 Mindform 带回记着的位置）；位置走了、`here` 为空时当即发出（已经等过了）。

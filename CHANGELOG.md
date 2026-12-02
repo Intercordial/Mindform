@@ -35,6 +35,10 @@
   `places`（保留）代替了 `faces`。信只从内核来（输入 `letters`），pet 不再存信、没有 `letter` 输入；打开一封信只报一次 `read`。
 - 手机的浏览器也是一处位置：face 的页面挪进模块（`mindkit/pet/module/web/`，Mac App 显示同一个页面），pet 在 `face_listen`
   上把它发给浏览器；`http(s)://…/?key=…&place=phone` 打开就连回模块。
+- 修复：刚连上的位置（比如主人把 pet-face 改名成 MBP）叫了 Mindform，`pb go @MBP` 却要等 `settle_seconds`（5 分钟）才去得了
+  （“pet has no place 'MBP' now”）：内核只认身体报告过的位置。现在内核把 `go` 发给身体，由身体判断；身体在 `error` 上回答
+  没有这一处时（`{"error", "request", "places"}`）`pb go` 照旧拒绝，并列出身体此刻有的位置。pet 在一处还没报告过的位置叫
+  Mindform 时，先当即发出 `places`。改了名的旧位置照旧在 `settle_seconds` 后消失。
 
 Claude Code 2.1.331。
 
