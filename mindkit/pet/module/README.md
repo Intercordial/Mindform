@@ -119,7 +119,7 @@ the Mindform is are asked, and only their `where` is passed on.
   the top left of the main screen, downwards; a screen's `frame` and `visible` (without the menu bar and the Dock)
   are `{"x", "y", "w", "h"}` the same way. `by` says why it was sent: `connect`, `arrive`, `move` (the answer to a
   `move`, once it has got there), `drag` (the owner carried it), `screens` (the screens changed). The module passes
-  it on when it differs from the last one passed on (`by` aside), at most once in `where_seconds` (default 5); the
+  it on when it differs from the last one passed on (`by` aside), at most once in `where_seconds` (default 300; one that follows the Mindform's own `move` is passed on at once); the
   newest one waiting is sent when that time is up. Each one wakes the Mindform, as `places` does.
 - **`move`**: the face computes where that is, keeps the pet inside the visible part of the screen it ends on (a
   point on another screen goes there), and walks it there at a steady pace (at most 8 seconds), drawn with the

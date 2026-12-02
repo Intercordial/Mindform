@@ -107,7 +107,7 @@ JPEG = b"\xff\xd8\xff"
 SIGHT_LIMIT = 12 * 1024 * 1024  # bytes of one picture from a face
 SIGHT_WAIT = 90  # seconds a face has to answer `look` or `see` (the first time, the system asks the owner for permission)
 SIGHTS = "sight"  # in the data folder: the pictures taken for the Mindform
-WHERE_GAP = 5  # seconds: `where` is passed on at most this often (the last one always arrives)
+WHERE_GAP = 300.0  # a drag by the owner or a change of screen: at most one wake-up in five minutes
 TOWARD = ("left", "right", "center", "bottom")  # where `move` can walk to by name
 SIGHT_KINDS = {"look": "screen", "see": "camera"}
 WEB = Path(__file__).resolve().parent / "web"  # the page of a face, served to a browser on face_listen
@@ -854,6 +854,8 @@ class Pet:
             return
         gap = float(self.config.get("where_seconds", WHERE_GAP))
         wait = self.where[1] + gap - now if self.where else 0
+        if shown.get("by") == "move":
+            wait = 0  # the Mindform asked to walk: it hears where it got to at once
         if wait <= 0:
             self.pass_where(shown)
         else:

@@ -395,7 +395,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   Mindform 的 `move`（`{"x", "y"}`、`{"dx", "dy"}` 或 `{"to": "left" | "right" | "center" | "bottom"}`，格式不对的以 `error` 回报）
   转给所在那处订阅了的 face；没有这样的 face（或不在任何一处）时以 `error` 回报。face 走过去，到了报告 `where`。
   所在那处的 face 发来的 `where`（`{"x", "y", "w", "h", "screen"?, "screens"?, "by"?}`，点，从主屏左上角算起）加上 `place`，
-  作为保留信号（带 `flush`）转给 Mindform：和上一份（不算 `by`）一样的不转，至多每 `where_seconds`（默认 5）秒一份，
+  作为保留信号（带 `flush`）转给 Mindform：和上一份（不算 `by`）一样的不转，至多每 `where_seconds`（默认 300）秒一份（Mindform 自己 `move` 走到的立刻转），
   等着的最新一份到时发出。别处来的、格式不对的丢弃。
   `look`、`see`：模块给一个 `id`，在同名输出上问所在那处订阅了的 face，至多同时等四张；face 在 `sight` 上回答
   `{"id", "kind", "jpeg", "w", "h"}` 或 `{"id", "kind", "error"}`，第一份算数。图（以 JPEG 开头、至多 12 MiB）存进模块数据目录的
