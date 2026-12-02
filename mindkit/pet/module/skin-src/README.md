@@ -29,8 +29,8 @@ it, so a Mindform that looks like Aki, or like anything else, keeps its look. A 
 | `slime.py` | The slime: its body drawn from its shape (squashed, stretched, leaning or melted by the pose), its gleam, the nubs its arms become, its faces and the laptop it types on, and `draw(pose)`. |
 | `chibi.py` | Aki's parts as sprites written in text (head, eyes, mouths, blush, body, legs, arms, bow, clip, broom), and `draw(pose)`, which makes one frame from them. |
 | `effects.py` | The marks around a character (hearts, sparkles, Z, `!`, `?`, drops, dust) and treatments of a whole frame (`ghost` for offline, `glow` and `dither` for birth). |
-| `anims.py` | Every animation: a list of poses with effects, and its timing, `seconds` and `doc`. `build(c)` gives them for a character (`slime`, `aki`, or a `Figure`). |
-| `make.py` | Writes the files. The characters it draws, with the name of each skin, `touch` and `bubble`, are at its top (`CHARACTERS`). |
+| `anims.py` | Every animation: a list of poses with effects, and its timing, `seconds` and `doc`. `build(c)` gives them for a character (`slime`, `aki`, or a `Figure`). Also the empty chair (`chair`, `left_by`): the state `away`, what a face draws where the Mindform is not, with what it works with left by the chair (the broom leaning on it, the book or the laptop on the seat); and `arrive` and `leave`, its coming and going in sparkles, which fade the chair out and in. |
+| `make.py` | Writes the files. The characters it draws, with the name of each skin, `touch`, `bubble` and `note` (above the chair: where a face pins "在 … 那边"), are at its top (`CHARACTERS`). |
 | `sheet.py` | The contact sheet. |
 | `pix.py` | The canvas, text to sprite, and the PNG encoder (`zlib` and `struct`). |
 | `figure.py` | A character drawn from a spec, on Aki's skeleton: hair, face, outfit, accessories, the book or laptop it holds. |

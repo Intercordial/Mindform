@@ -5,12 +5,16 @@
   "scale": 4,
   "touch": [13, 26, 30, 16],
   "bubble": [28, 25],
+  "note": [28, 19],
   "states": {
     "idle":     {"file": "idle.png", "frames": 9, "durations": [520, 280, 520, 280, 520, 280, 120, 400, 280]},
     "awake":    {"file": "awake.png", "frames": 6, "fps": 6},
     "dreaming": {"file": "dreaming.png", "frames": 4, "fps": 2},
     "birth":    {"file": "birth.png", "frames": 9, "durations": [130, 130, 140, 140, 140, 240, 200, 700, 900], "loop": false},
-    "offline":  {"file": "offline.png", "frames": 4, "durations": [700, 500, 500, 900]}
+    "offline":  {"file": "offline.png", "frames": 4, "durations": [700, 500, 500, 900]},
+    "away":     {"file": "away.png", "frames": 4, "durations": [2400, 400, 400, 400]},
+    "arrive":   {"file": "arrive.png", "frames": 7, "durations": [150, 150, 140, 140, 220, 460, 560], "loop": false},
+    "leave":    {"file": "leave.png", "frames": 8, "durations": [200, 200, 200, 420, 130, 130, 150, 220], "loop": false}
   },
   "expressions": {
     "happy":     {"file": "happy.png", "frames": 4, "fps": 7, "seconds": 3, "doc": "开心、事情顺利的时候"},

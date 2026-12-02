@@ -81,7 +81,7 @@ def skin_of(look):
     touch = [hx - 1, hy - 1, 28, 25]
     bubble = [figure.CELL[0] // 2, max(1, box[1] - 1)]
     manifest = make.manifest_text(animations, name=look["name"], cell=figure.CELL, scale=look["scale"],
-                                  touch=touch, bubble=bubble)
+                                  touch=touch, bubble=bubble, note=list(anims.CHAIR_NOTE))
     return animations, manifest
 
 

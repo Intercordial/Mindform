@@ -44,6 +44,10 @@
   `{"from": "pet@mbp", "to": "pet", "by": "owner", "sent_off": true}`，并清空记着的位置（重启后不带回去）。被送走的那一处
   （记在模块的数据目录里）连上的 face 不再把她带回去，别处的照旧；她自己 `go` 过去才回去。
 - pet 把 `skin` 也发给 Mindform 不在的那些 face（它们现在有 `presence` 和 `skin`）：别处要画她不在时的样子。
+- 形象可以有三个可选的状态：`away`（她不在这一处时画的：一把空椅子，扫帚靠在旁边，或书、合上的电脑放在座位上）、
+  `arrive`、`leave`（来去时各演一遍，不循环），和可选的 `note`（`[x, y]`：页面把“在 … 那边”贴在哪里，默认同 `bubble`）。
+  没有它们的形象照旧：别处什么都不画，来去淡入淡出。`skin-src` 给史莱姆、Aki 和生成的形象都画出它们（`anims.py`），
+  出厂的 `body/look/` 重新生成。已有的本体不会因此换样子：Aki 的 `look/` 由她自己用 `make.py --character slime` 重画。
 
 Claude Code 2.1.331。
 

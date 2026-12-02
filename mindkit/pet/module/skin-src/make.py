@@ -24,10 +24,11 @@ from pix import png_bytes, strip  # noqa: E402
 
 SCALE = 4
 # The characters make.py draws: the module that draws it, the name of its skin, where stroking counts as petting
-# (x, y, width, height: the head, or the top of the slime) and the point the speech bubble points at.
+# (x, y, width, height: the head, or the top of the slime), the point the speech bubble points at, and the point a face
+# pins the line that says where it is to while it is not there (above its empty chair).
 CHARACTERS = {
-    "slime": {"module": slime, "name": "Slime", "touch": [13, 26, 30, 16], "bubble": [28, 25]},
-    "aki": {"module": aki, "name": "Aki", "touch": [14, 8, 28, 25], "bubble": [28, 7]},
+    "slime": {"module": slime, "name": "Slime", "touch": [13, 26, 30, 16], "bubble": [28, 25], "note": list(anims.CHAIR_NOTE)},
+    "aki": {"module": aki, "name": "Aki", "touch": [14, 8, 28, 25], "bubble": [28, 7], "note": list(anims.CHAIR_NOTE)},
 }
 DEFAULT = "slime"
 
@@ -47,7 +48,7 @@ def entry(anim):
     return out
 
 
-def manifest_text(animations, name, cell=chibi.CELL, scale=SCALE, touch=None, bubble=None):
+def manifest_text(animations, name, cell=chibi.CELL, scale=SCALE, touch=None, bubble=None, note=None):
     """skin.json, one animation per line."""
     def js(value):
         return json.dumps(value, ensure_ascii=False)
@@ -63,6 +64,8 @@ def manifest_text(animations, name, cell=chibi.CELL, scale=SCALE, touch=None, bu
         lines.append(f'  "touch": {js(list(touch))},')
     if bubble is not None:
         lines.append(f'  "bubble": {js(list(bubble))},')
+    if note is not None:
+        lines.append(f'  "note": {js(list(note))},')
     groups = ["states", "expressions", "reactions"]
     for g, group in enumerate(groups):
         members = [a for a in animations if a.group == group]
@@ -125,7 +128,7 @@ def skin(character=DEFAULT):
     """The animations and skin.json of a character of CHARACTERS."""
     c = CHARACTERS[character]
     animations = anims.build(c["module"])
-    return animations, manifest_text(animations, c["name"], c["module"].CELL, SCALE, c["touch"], c["bubble"])
+    return animations, manifest_text(animations, c["name"], c["module"].CELL, SCALE, c["touch"], c["bubble"], c.get("note"))
 
 
 def default_out():

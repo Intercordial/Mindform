@@ -1,5 +1,8 @@
 """Every animation of the skin: its frames, made of poses and effects (effects.py), and its timing.
 
+The states `away`, `arrive` and `leave` are what a face draws at a place where the Mindform is not, and as it comes
+and goes: its empty chair, with what it works with left by it (`WORK`), and its coming and going in sparkles.
+
 `build(c)` gives them for a character `c`, in the order of skin.json: slime.py (the default skin), chibi.py, or a
 figure.Figure drawn from a spec. A character has `draw(pose)`, `head_at(pose)`, `layer()` and `broom_hand_x(x)`; `WORK`
 (default "broom") names what it does while awake, and `LIFT` (default 0) how many pixels higher than Aki its head sits
@@ -7,7 +10,9 @@ figure.Figure drawn from a spec. A character has `draw(pose)`, `head_at(pose)`, 
 """
 
 import effects as fx
+import palette as pal
 from effects import Fx
+from pix import Canvas
 
 
 class Anim:
@@ -177,6 +182,110 @@ def waiting_dots(count):
 def offline(c):
     frames = [fx.add(fx.ghost(c.draw(GONE)), waiting_dots(n)) for n in (0, 1, 2, 3)]
     return Anim("states", "offline", frames, durations=[700, 500, 500, 900])
+
+
+# --- where it is not, and coming and going -------------------------------------------------------------------------
+
+CELL = (56, 56)
+CHAIR_NOTE = (28, 19)   # above the chair's crest: where a face pins the line that says where it is (skin.json `note`)
+
+
+def chair():
+    """Its chair, empty: a small wooden ladder-back chair with a lilac cushion, standing on the ground."""
+    wood, dark = pal.WOOD, pal.WOOD_DARK
+    out = Canvas(*CELL)
+    out.rect(20, 41, 1, 8, dark).rect(35, 41, 1, 8, dark)  # the back legs, behind
+    # the backrest: two posts, a crest a little arched, two rails
+    out.rect(19, 22, 2, 19, wood).rect(20, 22, 1, 19, dark)
+    out.rect(35, 22, 2, 19, wood).rect(36, 22, 1, 19, dark)
+    out.rect(19, 21, 18, 3, wood).rect(22, 20, 12, 1, wood).rect(21, 23, 14, 1, dark)
+    for y in (27, 31):
+        out.rect(21, y, 14, 2, wood).rect(21, y + 1, 14, 1, dark)
+    # the seat, its front edge in shade, and the cushion on it
+    out.rect(16, 39, 24, 2, wood).rect(16, 41, 24, 1, dark)
+    out.rect(20, 35, 16, 1, pal.LILAC).rect(19, 36, 18, 2, pal.LILAC).rect(19, 38, 18, 1, pal.LILAC_DARK)
+    out.put(28, 36, pal.LILAC_DARK)  # its button
+    # the front legs, and the rung between them
+    out.rect(17, 42, 2, 12, wood).rect(18, 42, 1, 12, dark)
+    out.rect(37, 42, 2, 12, wood).rect(38, 42, 1, 12, dark)
+    out.rect(19, 48, 18, 1, dark)
+    return out.outline(pal.OUTLINE)
+
+
+def left_by(c):
+    """What it works with, left by its chair: the broom leaning on it, the book or the laptop on the seat."""
+    out = Canvas(*CELL)
+    what = work(c)
+    if what == "broom":
+        import chibi
+        out.line(44, 47, 40, 17, pal.WOOD)
+        out.stamp(chibi.BROOM_HEAD, 40, 47)
+    elif what == "book":
+        out.rect(23, 33, 10, 3, pal.PINK).rect(23, 35, 10, 1, pal.PINK_DARK).rect(24, 34, 8, 1, pal.WHITE)
+    else:  # a laptop, shut
+        out.rect(21, 33, 14, 2, pal.GREY).rect(21, 33, 14, 1, pal.WHITE_SHADE).rect(27, 34, 2, 1, pal.LILAC)
+    return out.outline(pal.OUTLINE)
+
+
+def empty_chair(c, alpha=1.0):
+    scene = Canvas(*CELL).stamp(chair()).stamp(left_by(c))
+    return fx.faded(scene, alpha) if alpha < 1 else scene
+
+
+def away(c):
+    # Its chair, still; a mote of dust drifts in the light now and then.
+    motes = [[], [Fx(fx.DOT_SMALL, 41, 12, alpha=0.7)], [Fx(fx.DOT_SMALL, 43, 10, alpha=0.5)], [Fx(fx.DOT_SMALL, 45, 9, alpha=0.3)]]
+    frames = [fx.add(empty_chair(c), m) for m in motes]
+    return Anim("states", "away", frames, durations=[2400, 400, 400, 400])
+
+
+def spark(art, x, y, alpha=1.0):
+    return Fx(art, x - art.w // 2, y - art.h // 2, alpha)
+
+
+def gathering(step, cx=28, cy=30):
+    """Sparkles at the place it comes to or goes from: wide apart (0), closer (1), at its heart (2)."""
+    if step == 0:
+        return [spark(fx.SPARK_TINY, cx - 18, cy - 14), spark(fx.SPARK_DOT, cx + 17, cy - 18), spark(fx.SPARK_TINY, cx + 19, cy + 8),
+                spark(fx.SPARK_DOT, cx - 20, cy + 10)]
+    if step == 1:
+        return [spark(fx.SPARK_SMALL, cx - 10, cy - 8), spark(fx.SPARK_TINY, cx + 10, cy - 11), spark(fx.SPARK_TINY, cx + 11, cy + 6),
+                spark(fx.SPARK_DOT, cx - 12, cy + 7)]
+    return [spark(fx.SPARK, cx, cy), spark(fx.SPARK_DOT, cx - 7, cy - 6), spark(fx.SPARK_DOT, cx + 7, cy + 7)]
+
+
+def arrive(c):
+    # Where its chair stood, sparkles gather; it appears in light, takes its colours, bows a little, and smiles.
+    bow = dict(eyes="closed", mouth="smile", head=(0, 2), bob=1, arm_l="front", arm_r="front")
+    light = fx.glow(c.draw())
+    frames = [
+        fx.add(empty_chair(c, 0.6), gathering(0)),
+        fx.add(empty_chair(c, 0.25), gathering(1)),
+        fx.add(fx.faded(light.copy(), 0.5), gathering(2)),
+        fx.add(fx.dither(light, c.draw(dict(eyes="closed"))), gathering(1)),
+        frame(c, dict(eyes="half"), *gathering(0)[:2]),
+        frame(c, bow),
+        frame(c, dict(eyes="happy", mouth="grin", blush=1)),
+    ]
+    return Anim("states", "arrive", frames, durations=[150, 150, 140, 140, 220, 460, 560], loop=False)
+
+
+def leave(c):
+    # It waves, bows a little, and goes up in light and sparkles; its chair is there again where it stood.
+    bye = dict(eyes="happy", mouth="open", blush=1)
+    bow = dict(eyes="closed", mouth="smile", head=(0, 2), bob=1, arm_l="front", arm_r="front")
+    light = fx.glow(c.draw(bow))
+    frames = [
+        frame(c, dict(bye, arm_r="up")),
+        frame(c, dict(bye, arm_r="up2", bob=1)),
+        frame(c, dict(bye, arm_r="up")),
+        frame(c, bow),
+        fx.add(fx.dither(c.draw(bow), light), gathering(0)[:2]),
+        fx.add(fx.faded(light, 0.45), gathering(1)),
+        fx.add(empty_chair(c, 0.35), gathering(2)),
+        fx.add(empty_chair(c, 0.75), gathering(0)),
+    ]
+    return Anim("states", "leave", frames, durations=[200, 200, 200, 420, 130, 130, 150, 220], loop=False)
 
 
 # --- expressions -----------------------------------------------------------------------------------------------------
@@ -366,7 +475,7 @@ def talk_dreaming(c):
 
 
 MAKERS = [
-    idle, awake, dreaming, birth, offline,
+    idle, awake, dreaming, birth, offline, away, arrive, leave,
     happy, shy, sad, angry, surprised, thinking, love, sleepy, proud, wave,
     petted, petted_awake, petted_dreaming, petted_offline, talk, talk_awake, talk_dreaming,
 ]

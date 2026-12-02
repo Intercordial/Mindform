@@ -191,11 +191,15 @@ frames of the same size, with transparency.
   "scale": 4,
   "touch": [10, 2, 28, 20],
   "bubble": [24, 0],
+  "note": [24, 18],
   "states": {
     "idle":     {"file": "idle.png", "frames": 8, "fps": 6},
     "awake":    {"file": "awake.png", "frames": 6, "fps": 8},
     "dreaming": {"file": "dreaming.png", "frames": 4, "fps": 2},
-    "offline":  {"file": "offline.png", "frames": 1}
+    "offline":  {"file": "offline.png", "frames": 1},
+    "away":     {"file": "away.png", "frames": 4, "fps": 2},
+    "arrive":   {"file": "arrive.png", "frames": 7, "fps": 6, "loop": false},
+    "leave":    {"file": "leave.png", "frames": 8, "fps": 6, "loop": false}
   },
   "expressions": {
     "happy": {"file": "happy.png", "frames": 4, "fps": 8, "seconds": 4, "doc": "开心"}
@@ -216,7 +220,8 @@ frames of the same size, with transparency.
 | `scale` | The suggested size of an image pixel on the screen, an integer. Faces scale without smoothing. |
 | `touch` | `[x, y, w, h]` in image pixels: where stroking counts as petting (the head). Optional; default: the whole cell. |
 | `bubble` | `[x, y]` in image pixels: the point the speech bubble points at. Optional; default: top centre. |
-| `states` | An animation for each state: `idle`, `awake`, `dreaming`, `birth`, `offline`. `idle` is required; a state that is missing is drawn as `idle`. |
+| `note` | `[x, y]` in image pixels: where a face, at a place where the Mindform is not, pins the line that says where it is (在 mbp 那边; 不在), the bottom centre of the line. Optional; default: `bubble`. |
+| `states` | An animation for each state: `idle`, `awake`, `dreaming`, `birth`, `offline`. `idle` is required; a state that is missing is drawn as `idle`. And, all optional, what a face draws at a place where the Mindform is not and as it comes and goes: `away` (what is there while it is not: an empty chair), `arrive` (played once when it comes to this place, then its state) and `leave` (played once when it goes, then `away`); give `arrive` and `leave` `"loop": false`. A skin without `away` shows nothing where the Mindform is not; one without `arrive` or `leave` fades in or out instead. |
 | `expressions` | An animation for each expression the Mindform can make. Its `seconds` (default 4) is how long it shows before the pet returns to its state; its `doc` is a few words for the Mindform about when it fits. |
 | `reactions` | What the face plays by itself, without the Mindform: `petted` while the owner is stroking, `talk` for a moment when the Mindform says something. `name@status` is the variant for one state and is preferred over `name` in that state. All optional. |
 
