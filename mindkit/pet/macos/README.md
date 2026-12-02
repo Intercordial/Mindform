@@ -63,6 +63,11 @@ Tauri app kept it in its webview's storage. The last skin, the letters and the r
 `~/Library/Application Support/Mindform Pet (Swift)/`, so she appears at once on launch and the letters can be read
 offline.
 
+The skin and the letters are fetched only when the module's `digest` (`{"skin", "letters"}`) says they are not the
+ones kept: a reconnection does not bring the whole skin again (the log says `the skin is the one kept (…); not
+fetched again`). The module's `said` (what the Mindform said here lately) fills in the record with what was said
+while the app was not connected. A module without `digest` and `said` is served as before.
+
 ## The screen and the eyes
 
 - `where` goes to the module after connecting, after she arrives, after a walk, after she is set down, and when the
@@ -131,7 +136,10 @@ scripts/                bundle.sh, test.sh, Info.plist, entitlements.plist
                         backwards), walking, peeking (peek, peek_top), reaction, expression, state
     Geometry.swift      coordinates for the Mindform (top left, downwards), where `move` ends, how long a walk takes
                         and how fast (`walkPace`), where she is tucked in at an edge
-  Tests/PetCoreTests/   Swift Testing
+    Glance.swift        the module over HTTP for what keeps no WebSocket (the Watch, widgets): `GET /glance` (and
+                        its long poll), `GET /skin`, `POST /act`, async, the key in an `Authorization` header
+    Cache.swift         what a face keeps: the skin, the letters, `said`, the last `presence`, the outbox
+  Tests/PetCoreTests/   Swift Testing (the HTTP against a stubbed URLProtocol)
 ```
 
 Click-through: the panel's `ignoresMouseEvents` follows the pointer (a global and a local mouse monitor, and a

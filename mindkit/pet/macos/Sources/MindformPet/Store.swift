@@ -1,5 +1,6 @@
-// What the app keeps: the settings in the user defaults (org.intercordial.mindform.pet.swift), and the last skin,
-// the letters and the conversation record in ~/Library/Application Support/Mindform Pet (Swift)/.
+// What the app keeps: the settings in the user defaults (org.intercordial.mindform.pet.swift), and in
+// ~/Library/Application Support/Mindform Pet (Swift)/ the conversation record (here) and what PetCore's `Cache` keeps:
+// the last skin, the letters, `said`, the digest of both.
 //
 // The key is a secret: nothing prints it, or the address that contains it.
 
@@ -110,8 +111,11 @@ final class History {
         }
     }
 
+    /// Add a line at its time: after every line that is not later (one said while this face was not listening, from
+    /// `said`, goes where it belongs).
     func add(_ who: String, _ text: String, name: String? = nil, letter: String? = nil, time: Date = Date()) {
-        items.append(Item(who: who, text: String(text.prefix(8000)), time: time, name: name, letter: letter))
+        let at = items.lastIndex { $0.time <= time }.map { $0 + 1 } ?? 0
+        items.insert(Item(who: who, text: String(text.prefix(8000)), time: time, name: name, letter: letter), at: at)
         items = Array(items.suffix(200))
         save()
         onChange?()
