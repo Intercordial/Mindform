@@ -829,6 +829,27 @@ class Screen(PetCase):
         await asyncio.sleep(0.6)
         self.assertEqual([(w["x"], w["by"]) for w in self.of("where")], [(10, "move"), (310, "drag")])
 
+    async def test_tucking_in_at_an_edge_is_a_move_and_where_says_where(self):
+        desk = await self.face(place="mbp", able=True)
+        for request in ({"peek": "left"}, {"peek": "right"}, {"peek": "top"}, {"peek": False}):
+            self.peer.send("move", jsonsig(request))
+        await self.until(lambda: len(desk.seen("move")) == 4)
+        self.assertEqual(desk.seen("move"), [{"peek": "left"}, {"peek": "right"}, {"peek": "top"}, {"peek": False}])
+        for bad in ({"peek": "bottom"}, {"peek": True}, {"peek": None}, {"peek": "left", "to": "left"}, {"peek": 1}):
+            self.peer.send("move", jsonsig(bad))
+        await self.until(lambda: len(self.of("error")) == 5)
+        self.assertTrue(all("{\"peek\": \"left\" | \"right\" | \"top\" | false}" in e["error"] for e in self.of("error")))
+        self.assertEqual(len(desk.seen("move")), 4)
+
+        tucked = dict(self.where(-40, 300, by="move"), peek="left")
+        desk.send("where", jsonsig(tucked))
+        await self.until(lambda: self.of("where"))
+        self.assertEqual(self.of("where"), [{"place": "mbp", **tucked}])  # its own move: at once
+        desk.send("where", jsonsig(dict(tucked, peek="sideways")))  # malformed: dropped
+        desk.send("where", jsonsig(dict(tucked, peek=None, by="drag")))  # out at the same place: a change, in its time
+        await self.until(lambda: len(self.of("where")) == 2)
+        self.assertEqual([(w["peek"], w["by"]) for w in self.of("where")], [("left", "move"), (None, "drag")])
+
     async def test_a_face_that_cannot_and_a_place_that_is_not_here(self):
         phone = await self.face(place="phone")  # a phone's page: it takes no move, look or see
         desk = await self.face(place="mbp", here=False, able=True)

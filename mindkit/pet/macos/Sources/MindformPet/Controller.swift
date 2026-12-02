@@ -6,6 +6,12 @@
 // Where the Mindform is at another place, the skin's `away` is drawn (its empty chair) with a note that says where
 // it is and calls it (呼唤); it plays `leave` as it goes and `arrive` as it comes. A skin without them: nothing is
 // drawn, the window lets every click through, and the menu-bar item says where it is and can call it.
+//
+// Tucked in at an edge of the screen (peek): the pet lives at an edge (`peekEdge`, kept in the settings), set down
+// against it by the owner or sent there by `move` {"peek"}. Tucked in, only the skin's `peek` shows, flush with the
+// edge; when the pointer comes near it pops out (`pop`) to where it stands out there, and is the pet as usual; a few
+// seconds after the pointer has gone it tucks itself in again (`pop` backwards). Carried away, or any other `move`,
+// it lives at no edge.
 
 import AppKit
 import PetCore
@@ -40,7 +46,15 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     var awaited: (name: String, until: Date)? // an expression that came before a skin that has it
     var sendOffArmed: Timer?
     var looking = 0 // pictures being taken
-    var walking: (from: CGRect, to: CGRect, start: Date, time: Double, left: Bool, timer: Timer)?
+    var walking: (from: CGRect, to: CGRect, start: Date, time: Double, left: Bool, timer: Timer, then: () -> Void)?
+    enum Tuck: String { case out, tucking, tucked, popping }
+    var tuck = Tuck.out
+    var peekEdge: Edge? // the edge it lives at, tucked in while the pointer is not near
+    var tuckedAt: (edge: Edge, out: CGRect)? // the edge it is tucked in at (or going in, or coming out), and where it is out there
+    var slide: (from: CGRect, to: CGRect, start: Date, time: Double, timer: Timer, done: () -> Void)?
+    var tuckTimer: Timer?
+    var popArmed = true // the pointer has been away since it tucked in: coming near pops it out
+    static let tuckAfter = 3.0 // seconds after the pointer has gone, it tucks itself in again
     var gone = false
     var events: [String] = [] // for development (PET_DEBUG): what the owner did, the newest last
 
@@ -190,7 +204,8 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
             "buttons": view.order.map { id in [id, view.buttons[id]!.isHidden ? "hidden" : "shown", Double(view.buttons[id]!.alphaValue)] as [Any] },
             "envelope": !view.envelope.isHidden, "note": view.note.isHidden ? "" : view.noteLabel.stringValue, "eye": Double(view.eye.alphaValue),
             "bubble": bubble.visible, "ask": ask.isOpen, "walking": walking != nil, "unread": book.unread.count, "letters": book.items.count,
-            "caller": caller.phase.rawValue, "events": events,
+            "caller": caller.phase.rawValue, "events": events, "tuck": tuck.rawValue, "peek": peekEdge?.rawValue ?? "",
+            "tuckShown": view.shown.map(r) ?? [], "clip": view.clip.map(r) ?? [], "popArmed": popArmed,
             "solidAtHead": view.solid(at: NSPoint(x: view.petRect.midX, y: view.petRect.maxY - 70), wholePet: false),
             "solidAtCorner": view.solid(at: NSPoint(x: view.petRect.minX + 3, y: view.petRect.maxY - 3), wholePet: false), "mouse": [Double(NSEvent.mouseLocation.x), Double(NSEvent.mouseLocation.y)],
         ]
@@ -281,6 +296,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         view.noteAt = CGPoint(x: next.note[0], y: next.note[1])
         view.bubbleAt = CGPoint(x: next.bubble[0], y: next.bubble[1])
         view.fit(cell: next.cell, scale: CGFloat(settings.scale > 0 ? settings.scale : next.scale))
+        if view.window != nil, panel.isVisible { keepOnScreen() } // a larger cell stays on the screen; tucked in, as this skin is
         bubble.place()
         ask.place()
         refresh()
@@ -391,7 +407,10 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     func draw() {
         frameTimer?.invalidate()
         let (shown, anim, next) = animator.current()
-        let mirror = shown.layer == "walking" && (walking?.left ?? false)
+        var mirror = shown.layer == "walking" && (walking?.left ?? false)
+        if let t = tuckedAt, t.edge.mirrored, shown.layer == "peeking" || shown.layer == "passage" && shown.name == t.edge.pop && shown.frame < anim.frames.count - 1 {
+            mirror = true // the skin draws the left edge; at the right one, till it stands as in idle
+        }
         view.show(anim, frame: shown.frame, mirror: mirror)
         if let next { frameTimer = Timer.scheduledTimer(withTimeInterval: max(0.004, next), repeats: false) { [weak self] _ in self?.draw() } }
     }
@@ -411,6 +430,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
                 animator.stopReaction("petted")
                 animator.stopReaction("talk")
                 stopWalking()
+                outAtOnce()
             } else {
                 caller.arrived()
                 tellWhere("arrive", after: 1.5)
@@ -467,10 +487,17 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     /// Let the pointer through where nothing is drawn; show the buttons when it comes near.
     func pointer() {
         guard view != nil, panel.isVisible else { return }
-        let local = view.convert(panel.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let local = pointerInView()
         let solid = view.solid(at: local, wholePet: !settings.clickThrough)
         if panel.ignoresMouseEvents == solid { panel.ignoresMouseEvents = !solid }
+        if tuck == .tucked || tuck == .tucking {
+            let near = !gone && !view.pressing && view.near(local)
+            if near && popArmed { popOut() } else if !near { popArmed = true }
+            return
+        }
+        if tuck == .popping { return }
         let near = !gone && !view.dragging && walking == nil && view.near(local)
+        defer { considerTuck(near: near) }
         if near {
             hoverOut?.invalidate()
             hoverOut = nil
@@ -492,7 +519,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
 
     func pressed(onPet: Bool) {
         note("press onPet=\(onPet)")
-        guard !away, onPet else { return }
+        guard !away, onPet, tuck == .out else { return }
         animator.react("petted") // at once, without asking anyone
         draw()
     }
@@ -501,6 +528,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     func clicked(seconds: Double, onPet: Bool) {
         note("click \(seconds)s onPet=\(onPet)")
         animator.stopReaction("petted")
+        if tuck != .out { return onPet ? popOut() : draw() } // a click on it tucked in brings it out
         guard !away, onPet else { return draw() }
         animator.react("petted", seconds: 0.9)
         draw()
@@ -510,6 +538,9 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     func dragBegan() {
         note("drag began")
         stopWalking()
+        outAtOnce(stay: true)
+        tuckTimer?.invalidate()
+        tuckTimer = nil
         animator.stopReaction("petted")
         if !away { animator.carry(true) }
         view.hover(false)
@@ -521,6 +552,14 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     func dragEnded() {
         note("drag ended")
         animator.carry(false)
+        if !away, let edge = edgeOfDrop() { // set down against an edge: tucked in there
+            popArmed = false // till the pointer has gone away once
+            setPet(outRect(edge))
+            tuckIn(edge, animated: true)
+            return tellWhere("drag", after: 1)
+        }
+        peekEdge = nil // carried away from an edge: out
+        settings.peek = nil
         if !away { animator.pass("land") }
         keepOnScreen()
         settings.spot = petOnScreen().origin
@@ -619,6 +658,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
 
     func setPet(_ r: CGRect) {
         panel.setFrameOrigin(NSPoint(x: r.minX - view.petRect.minX, y: r.minY - view.petRect.minY))
+        updateClip()
     }
 
     func anchorOnScreen() -> NSPoint? {
@@ -639,9 +679,24 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         }
         if let screen = Geometry.screen(of: r, among: screens) { r = Geometry.clamp(r, into: screen.visible) }
         setPet(r)
+        peekEdge = settings.peek
+        if let edge = peekEdge, !away { // it was tucked in: it is again
+            setPet(outRect(edge))
+            tuckIn(edge, animated: false)
+        }
     }
 
     func keepOnScreen() {
+        if let t = tuckedAt { // tucked in: at the same edge of the screen it is on now, and as this skin shows
+            stopSlide()
+            animator.endPassage()
+            let out = outRect(t.edge, from: CGRect(origin: t.out.origin, size: view.petRect.size))
+            tuckedAt = (t.edge, out)
+            tuck = .tucked
+            animator.peek(skin.states[t.edge.peek] != nil ? t.edge.peek : nil)
+            setPet(tuckedRect(t.edge, out: out))
+            return draw()
+        }
         let r = petOnScreen()
         guard let screen = Geometry.screen(of: r, among: screens) else { return }
         let kept = Geometry.clamp(r, into: screen.visible)
@@ -653,26 +708,43 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         whereTimer?.invalidate()
         whereTimer = Timer.scheduledTimer(withTimeInterval: after, repeats: false) { [weak self] _ in
             guard let self, self.link.online, !self.away else { return }
-            let r = self.petOnScreen()
+            let (r, out) = self.home()
             var data = Geometry.json(r, top: self.top)
-            if let screen = Geometry.screen(of: r, among: self.screens) { data["screen"] = Geometry.json(screen, top: self.top) }
+            if let screen = Geometry.screen(of: out, among: self.screens) { data["screen"] = Geometry.json(screen, top: self.top) }
             data["screens"] = self.screens.map { Geometry.json($0, top: self.top) }
+            data["peek"] = self.peekEdge?.rawValue ?? NSNull()
             data["by"] = by
             self.link.send("where", "application/json", data)
         }
     }
 
-    /// `move`: walk there, playing `walk` (mirrored to go left), kept inside the screen.
+    /// `move`: walk there, playing `walk` (mirrored to go left), kept inside the screen; {"peek": edge}: walk to
+    /// that edge and tuck in there; {"peek": false}: come out and stay out. Tucked in, any other move comes out first.
     func move(_ request: [String: Any]) {
+        if let wanted = request["peek"] {
+            if let name = wanted as? String, let edge = Edge(rawValue: name) { return peek(at: edge) }
+            if let no = wanted as? NSNumber, CFGetTypeID(no) == CFBooleanGetTypeID(), !no.boolValue { return comeOut() }
+            return NSLog("pet: a peek that is not one")
+        }
         let from = petOnScreen()
-        guard let to = Geometry.target(of: request, pet: from, screens: screens, top: top) else { return NSLog("pet: a move that is not one") }
+        guard Geometry.target(of: request, pet: from, screens: screens, top: top) != nil else { return NSLog("pet: a move that is not one") }
+        peekEdge = nil
+        settings.peek = nil
+        if tuck != .out { return popOut { [weak self] in self?.move(request) } }
+        guard let to = Geometry.target(of: request, pet: from, screens: screens, top: top) else { return }
+        walk(to: to) { [weak self] in self?.tellWhere("move") }
+    }
+
+    /// Walk to `to`, then `then` (not when the walk is stopped on the way).
+    func walk(to: CGRect, then: @escaping () -> Void) {
+        let from = petOnScreen()
         stopWalking()
         let time = Geometry.walkTime(from: from, to: to)
-        if time == 0 { return tellWhere("move") }
+        if time == 0 { return then() }
         view.hover(false)
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
         RunLoop.main.add(timer, forMode: .common)
-        walking = (from, to, Date(), time, to.minX < from.minX - 0.5, timer)
+        walking = (from, to, Date(), time, to.minX < from.minX - 0.5, timer, then)
         animator.walk(true)
         draw()
     }
@@ -686,7 +758,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         if t >= 1 {
             stopWalking()
             settings.spot = petOnScreen().origin
-            tellWhere("move")
+            w.then()
         }
     }
 
@@ -696,6 +768,211 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         walking = nil
         animator.walk(false)
         draw()
+    }
+
+    // ------------------------------------------------------------------------------- tucked in at an edge (peek)
+
+    var cellSize: CGSize { CGSize(width: skin.cell.w, height: skin.cell.h) }
+
+    /// What shows of the pet tucked in at `edge`, in pixels of the cell as drawn for the left edge: the skin's peek,
+    /// or a part of its idle.
+    func shownCell(_ edge: Edge) -> CGRect {
+        if let peek = skin.states[edge.peek], let drawn = peek.drawn { return drawn }
+        let body = skin.states["idle"]?.drawn ?? CGRect(origin: .zero, size: cellSize)
+        return Geometry.shownWithout(edge, body: body)
+    }
+
+    /// Where the pet stands out at `edge` of the screen it is on (from `r`, or where it is).
+    func outRect(_ edge: Edge, from r: CGRect? = nil) -> CGRect {
+        let r = r ?? petOnScreen()
+        guard let screen = Geometry.screen(of: r, among: screens) else { return r }
+        return Geometry.outside(edge, pet: r, visible: screen.visible)
+    }
+
+    func tuckedRect(_ edge: Edge, out: CGRect) -> CGRect {
+        guard let screen = Geometry.screen(of: out, among: screens) else { return out }
+        return Geometry.tucked(edge, out: out, shown: shownCell(edge), cell: cellSize, visible: screen.visible)
+    }
+
+    /// Where the pet lives, for `where`: tucked in at its edge even while it is out for the pointer; and where it is
+    /// out (on the screen, which a tucked-in rectangle may not be).
+    func home() -> (CGRect, CGRect) {
+        if let t = tuckedAt { return (tuckedRect(t.edge, out: t.out), t.out) }
+        if let edge = peekEdge, walking == nil {
+            let out = outRect(edge)
+            return (tuckedRect(edge, out: out), out)
+        }
+        return (petOnScreen(), petOnScreen())
+    }
+
+    /// The edge the pet was set down against, if any.
+    func edgeOfDrop() -> Edge? {
+        let r = petOnScreen()
+        guard let screen = Geometry.screen(of: r, among: screens) else { return nil }
+        let body = skin.states["idle"]?.drawn ?? CGRect(origin: .zero, size: cellSize)
+        return Geometry.edge(at: r, body: body, cell: cellSize, visible: screen.visible)
+    }
+
+    func pointerInView() -> NSPoint {
+        view.convert(panel.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+    }
+
+    /// Tucked in, the pet is clipped to the screen it is on, and what shows of it is where the pointer is near.
+    func updateClip() {
+        guard view != nil else { return }
+        guard let t = tuckedAt, let screen = Geometry.screen(of: t.out, among: screens) else {
+            if view.clip != nil || view.shown != nil {
+                view.tuck(clip: nil, shown: nil)
+                bubble.place()
+            }
+            return
+        }
+        let o = panel.frame.origin
+        var c = shownCell(t.edge)
+        if t.edge.mirrored { c.origin.x = cellSize.width - c.maxX }
+        let k = view.petRect.width / max(1, cellSize.width)
+        let shown = CGRect(x: view.petRect.minX + c.minX * k, y: view.petRect.maxY - c.maxY * k, width: c.width * k, height: c.height * k)
+        let was = view.shown
+        view.tuck(clip: screen.visible.offsetBy(dx: -o.x, dy: -o.y), shown: tuck == .tucked ? shown : nil)
+        if (was == nil) != (view.shown == nil) {
+            bubble.place()
+            ask.place()
+        }
+    }
+
+    /// Tuck in at `edge`, from where the pet stands out there (`pop` backwards while it slides in), or at once.
+    func tuckIn(_ edge: Edge, animated: Bool, then done: (() -> Void)? = nil) {
+        stopSlide()
+        tuckTimer?.invalidate()
+        tuckTimer = nil
+        let out = outRect(edge)
+        peekEdge = edge
+        settings.peek = edge
+        settings.spot = out.origin
+        tuckedAt = (edge, out)
+        view.hover(false)
+        note("tuck in \(edge.rawValue)")
+        animator.peek(skin.states[edge.peek] != nil ? edge.peek : nil)
+        let into = tuckedRect(edge, out: out)
+        guard animated else {
+            tuck = .tucked
+            setPet(into)
+            draw()
+            done?()
+            return
+        }
+        tuck = .tucking
+        setPet(out)
+        let time = animator.pass(edge.pop, backwards: true) ? skin.states[edge.pop]!.total : 0.3
+        glide(from: out, to: into, time: time) { [weak self] in
+            guard let self else { return }
+            self.tuck = .tucked
+            self.updateClip()
+            self.draw()
+            done?()
+        }
+        draw()
+    }
+
+    /// Out from the edge it is tucked in at: `pop` while it slides out to where it stands out there.
+    func popOut(then done: (() -> Void)? = nil) {
+        guard let t = tuckedAt, tuck != .out else {
+            done?()
+            return
+        }
+        note("pop out")
+        stopSlide()
+        tuck = .popping
+        updateClip()
+        let time = animator.pass(t.edge.pop) ? skin.states[t.edge.pop]!.total : 0.25
+        glide(from: petOnScreen(), to: t.out, time: time) { [weak self] in
+            guard let self else { return }
+            self.outAtOnce()
+            done?()
+        }
+        draw()
+    }
+
+    /// Out where it stands at its edge, at once (the Mindform goes away, the owner picks it up). `stay`: where it
+    /// is, not where it stands out there.
+    func outAtOnce(stay: Bool = false) {
+        guard let t = tuckedAt else { return }
+        stopSlide()
+        if tuck != .popping || stay { animator.endPassage() }
+        tuck = .out
+        tuckedAt = nil
+        animator.peek(nil)
+        if stay { updateClip() } else { setPet(t.out) }
+        draw()
+    }
+
+    /// `move` {"peek": edge}: walk to that edge and tuck in there; `where` once it is in.
+    func peek(at edge: Edge) {
+        if tuck != .out {
+            if tuckedAt?.edge == edge && tuck == .tucked { return tellWhere("move") }
+            return popOut { [weak self] in self?.peek(at: edge) }
+        }
+        peekEdge = nil // until it is there
+        walk(to: outRect(edge)) { [weak self] in
+            self?.popArmed = true
+            self?.tuckIn(edge, animated: true) { self?.tellWhere("move") }
+        }
+    }
+
+    /// `move` {"peek": false}: out, and it lives at no edge.
+    func comeOut() {
+        peekEdge = nil
+        settings.peek = nil
+        tuckTimer?.invalidate()
+        tuckTimer = nil
+        if tuck != .out { return popOut { [weak self] in self?.tellWhere("move") } }
+        tellWhere("move")
+    }
+
+    /// Out at the edge it lives at: tuck in again once the pointer has been away for a while and nothing is going on.
+    func considerTuck(near: Bool) {
+        guard let edge = peekEdge, tuck == .out, !busy(near: near) else {
+            tuckTimer?.invalidate()
+            tuckTimer = nil
+            return
+        }
+        guard tuckTimer == nil else { return }
+        tuckTimer = Timer.scheduledTimer(withTimeInterval: Controller.tuckAfter, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.tuckTimer = nil
+            guard self.peekEdge == edge, self.tuck == .out, !self.busy(near: self.view.near(self.pointerInView())) else { return }
+            self.tuckIn(edge, animated: true)
+        }
+    }
+
+    func busy(near: Bool) -> Bool {
+        near || view.hovering || view.pressing || view.dragging || walking != nil || away || gone || ask.isOpen || animator.passing != nil
+    }
+
+    func glide(from: CGRect, to: CGRect, time: Double, done: @escaping () -> Void) {
+        stopSlide()
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.glideStep() }
+        RunLoop.main.add(timer, forMode: .common)
+        slide = (from, to, Date(), max(0.01, time), timer, done)
+        setPet(from)
+    }
+
+    func glideStep() {
+        guard let g = slide else { return }
+        let t = min(1, Date().timeIntervalSince(g.start) / g.time)
+        let e = CGFloat(t * t * (3 - 2 * t))
+        setPet(CGRect(x: g.from.minX + (g.to.minX - g.from.minX) * e, y: g.from.minY + (g.to.minY - g.from.minY) * e,
+                      width: g.from.width, height: g.from.height))
+        if t >= 1 {
+            g.timer.invalidate()
+            slide = nil
+            g.done()
+        }
+    }
+
+    func stopSlide() {
+        slide?.timer.invalidate()
+        slide = nil
     }
 
     // ------------------------------------------------------------------------------------------- the pictures

@@ -61,6 +61,12 @@ final class Settings {
         set { d.set(newValue.map { [Double($0.x), Double($0.y)] }, forKey: "spot") }
     }
 
+    /// The edge of the screen the pet is tucked in at (left, right, top), or nil; `spot` is where it is out there.
+    var peek: Edge? {
+        get { d.string(forKey: "peek").flatMap(Edge.init(rawValue:)) }
+        set { d.set(newValue?.rawValue, forKey: "peek") }
+    }
+
     var endpoint: URL? { Address.endpoint(url: url, key: key) }
 }
 

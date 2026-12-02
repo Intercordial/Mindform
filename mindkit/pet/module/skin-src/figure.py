@@ -735,6 +735,7 @@ class Figure:
         self.WORK = look["work"]
         self.legend = palette(look)
         self.face = {self.legend["S"], self.legend["s"]}
+        self.HAND = (self.legend["S"], self.legend["s"])     # gripping an edge (anims.peek)
         self._recolours()
         self._head_parts()
         self._body_parts()

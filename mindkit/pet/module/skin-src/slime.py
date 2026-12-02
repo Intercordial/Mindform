@@ -18,6 +18,9 @@ SIT = chibi.SIT              # how much lower it is when it melts (asleep)
 WORK = "laptop"            # what it does while awake (anims.awake)
 GAIT = "scoot"             # how it walks (anims.walk): no legs, it scoots
 LIFT = -8                  # its top is lower than Aki's head: the marks around it come down by as much
+# Tucked at an edge (anims.peek): all of it right of the middle of its face, from its top to the ground; below the
+# top edge, from just above its eyes down; its nubs grip the edge.
+PEEK = {"cut": 12, "chin": None, "top": 12, "hands": (5, 22), "sides": (-5, 25)}
 
 # --- colours: a fresh mint, apart from Aki's blue -------------------------------------------------------------------
 
@@ -25,6 +28,7 @@ JELLY_LIGHT = rgb("#c4f5d4")
 JELLY = rgb("#8fe3ad")
 JELLY_SHADE = rgb("#62c78f")
 JELLY_DEEP = rgb("#3fa178")       # the underside, where it touches the ground
+HAND = (JELLY, JELLY_SHADE)     # its nubs, gripping an edge (anims.peek)
 GLEAM = rgb("#ffffff", 200)       # the highlight: half see-through, so the jelly shows under it
 GLEAM_SOFT = rgb("#ffffff", 110)
 INK = rgb("#1f3b3a")              # eyes and mouth

@@ -12,7 +12,8 @@ Toward the Mindform, on 127.0.0.1:<port>:
     in  express   text/plain         the name of an expression of the skin, or `none`
     in  letters   application/json   the kernel's letters, all of them: {"letters": [{"id", "title", "body", "time", "read"}]}
     in  go        application/json   {"place"}: be at another place of this body
-    in  move      application/json   {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}: walk there
+    in  move      application/json   {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}: walk there;
+                                     {"peek": "left" | "right" | "top"}: tuck in at that edge; {"peek": false}: come out
     in  look      application/json   {}: one picture of the screen the pet is on, if the owner allows it
     in  see       application/json   {}: one picture from the camera, if the owner allows it
     out text      text/plain         what the owner typed to the pet, where the Mindform is
@@ -21,7 +22,8 @@ Toward the Mindform, on 127.0.0.1:<port>:
     out call      application/json   someone at a place where the Mindform is not asks it to come: {"place"}
     out sent_off  application/json   the owner sent the Mindform away from the place where it was: {"place", "by": "owner"}
     out read      application/json   the owner opened a letter for the first time: {"id", "title", "time"}
-    out where     application/json   retained: where the pet is on the screen: {"place", "screen", "x", "y", "w", "h", "screens", "by"}
+    out where     application/json   retained: where the pet is on the screen: {"place", "screen", "x", "y", "w", "h", "screens",
+                                     "peek", "by"}
     out sight     application/json   a picture taken for `look` or `see`, kept in the data folder: {"kind", "path", "w", "h", "at", "place"}
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
@@ -109,6 +111,7 @@ SIGHT_WAIT = 90  # seconds a face has to answer `look` or `see` (the first time,
 SIGHTS = "sight"  # in the data folder: the pictures taken for the Mindform
 WHERE_GAP = 300.0  # a drag by the owner or a change of screen: at most one wake-up in five minutes
 TOWARD = ("left", "right", "center", "bottom")  # where `move` can walk to by name
+EDGES = ("left", "right", "top")  # the edges of the screen the pet can tuck in at (`move` {"peek"}, `where` "peek")
 SIGHT_KINDS = {"look": "screen", "see": "camera"}
 WEB = Path(__file__).resolve().parent / "web"  # the page of a face, served to a browser on face_listen
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
@@ -268,11 +271,14 @@ def reading_time(said):
 
 
 def move_request(data):
-    """The Mindform's `move` as it goes to a face: {"x", "y"}, {"dx", "dy"} or {"to"}. None when it is none of them."""
+    """The Mindform's `move` as it goes to a face: {"x", "y"}, {"dx", "dy"}, {"to"} or {"peek": edge | false}. None
+    when it is none of them."""
     if not isinstance(data, dict):
         return None
     if set(data) == {"to"} and data["to"] in TOWARD:
         return {"to": data["to"]}
+    if set(data) == {"peek"} and (data["peek"] in EDGES or data["peek"] is False):
+        return {"peek": data["peek"]}
     for keys in (("x", "y"), ("dx", "dy")):
         if set(data) == set(keys) and all(number(data[k]) and abs(data[k]) <= 100000 for k in keys):
             return {k: data[k] for k in keys}
@@ -294,8 +300,10 @@ def where_of(data):
         return None
     if "screen" in data and not good(data["screen"]):
         return None
+    if "peek" in data and data["peek"] is not None and data["peek"] not in EDGES:
+        return None
     shown = {k: data[k] for k in ("x", "y", "w", "h")}
-    for key in ("screen", "screens"):
+    for key in ("screen", "screens", "peek"):
         if key in data:
             shown[key] = data[key]
     if isinstance(data.get("by"), str) and len(data["by"]) <= 16:
@@ -401,7 +409,9 @@ class Pet:
                 Port("move", ["application/json"], doc='walk on the screen where you are: {"x", "y"} (your top left, in points from the '
                      'top left of the main screen, as in `where`), {"dx", "dy"}, or {"to": "left" | "right" | "center" | "bottom"} '
                      "of the screen you are on. You walk there, kept inside the screen; `where` tells you where you ended. "
-                     "Only where a face can (the Mac app), else `error`"),
+                     '{"peek": "left" | "right" | "top"}: go to that edge of the screen and tuck in behind it, only your head and '
+                     'two hands showing; you pop out while the pointer is near you and slip back after. {"peek": false}: come out '
+                     "and stay out; any other move comes out too. Only where a face can (the Mac app), else `error`"),
                 Port("look", ["application/json"], doc="{}: one picture of the screen you are on, as `sight` (a file to read). Only if "
                      "the owner has turned on 允许看桌面 on that face (off by default), else `error`. Once per request, never a stream; "
                      "the owner sees an eye above your head while it is taken"),
@@ -418,8 +428,9 @@ class Pet:
                      "You are at no place now; you come back there when you go there"),
                 Port("read", ["application/json"], doc='the owner opened a letter for the first time: {"id", "title", "time"}'),
                 Port("where", ["application/json"], retain=True, doc='where you are on the screen, in points from the top left of the '
-                     'main screen: {"place", "x", "y", "w", "h", "screen": {"id", "name", "frame", "visible"}, "screens": [...], "by": '
-                     '"connect" | "move" | "drag" | "screens"}; after you walked (`move`), after the owner carried you (a drag), at most every few seconds'),
+                     'main screen: {"place", "x", "y", "w", "h", "screen": {"id", "name", "frame", "visible"}, "screens": [...], '
+                     '"peek": null | "left" | "right" | "top" (the edge you are tucked in at), "by": "connect" | "move" | "drag" | '
+                     '"screens"}; after you walked (`move`), after the owner carried you (a drag), at most every few seconds'),
                 Port("sight", ["application/json"], doc='a picture you asked for with `look` or `see`: {"kind": "screen" | "camera", "path", '
                      '"w", "h", "at", "place"}; read the JPEG at `path`. The newest few are kept'),
                 Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not; "
@@ -438,7 +449,8 @@ class Pet:
             Port("say", ["text/plain"], doc="what the mind says"),
             Port("express", ["text/plain"], doc="the expression to show, or `none`"),
             Port("letters", ["application/json"], retain=True, doc='{"letters": [{"id", "title", "body", "time", "read"}, …]}, the oldest first'),
-            Port("move", ["application/json"], doc='walk there: {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}'),
+            Port("move", ["application/json"], doc='walk there: {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}; '
+                 'tuck in at an edge: {"peek": "left" | "right" | "top"}; come out: {"peek": false}'),
             Port("look", ["application/json"], doc='{"id"}: one picture of the screen, answered on `sight`, if the owner allows it'),
             Port("see", ["application/json"], doc='{"id"}: one picture from the camera, answered on `sight`, if the owner allows it'),
             *self.away,
@@ -451,7 +463,7 @@ class Pet:
                 Port("read", ["application/json"], doc='{"id"}: the owner opened a letter'),
                 Port("call", ["application/json"], doc="someone here asks the mind to come"),
                 Port("send_off", ["application/json"], doc="someone here sends the mind away from here"),
-                Port("where", ["application/json"], doc='where the pet is: {"x", "y", "w", "h", "screen", "screens", "by"}'),
+                Port("where", ["application/json"], doc='where the pet is: {"x", "y", "w", "h", "screen", "screens", "peek", "by"}'),
                 Port("sight", ["application/json"], doc='{"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}: the answer to look or see'),
             ],
             outputs=self.present,
@@ -783,7 +795,8 @@ class Pet:
         request = move_request(data)
         if request is None:
             shown = data if isinstance(data, (dict, str)) else {"type": type(data).__name__}
-            return self.error('`move` takes {"x", "y"}, {"dx", "dy"} or {"to": "left" | "right" | "center" | "bottom"}', shown)
+            return self.error('`move` takes {"x", "y"}, {"dx", "dy"}, {"to": "left" | "right" | "center" | "bottom"} or '
+                              '{"peek": "left" | "right" | "top" | false}', shown)
         if self.here is None:
             return self.error("you are at no place: there is nowhere to walk", data)
         faces = self.able("move")

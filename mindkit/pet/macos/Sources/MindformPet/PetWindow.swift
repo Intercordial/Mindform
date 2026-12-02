@@ -5,6 +5,10 @@
 //
 // Where nothing is drawn the window lets the pointer through: the controller asks `solid(at:)` as the pointer moves
 // and sets `ignoresMouseEvents`.
+//
+// Tucked in at an edge of the screen (peek), most of the window is beyond the edge: the pet is clipped to the
+// visible part of the screen (`clip`), and what shows (`shown`) is where the pointer counts as near, where the
+// envelope goes and what the bubble points at.
 
 import AppKit
 import PetCore
@@ -13,6 +17,8 @@ import QuartzCore
 final class PetPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    /// Where it is put, even partly off the screen or over the menu bar: tucked in at the top edge, or carried there.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -81,6 +87,10 @@ final class PetView: NSView {
 
     weak var delegate: PetViewDelegate?
     let sprite = CALayer()
+    private let holder = CALayer() // the sprite's frame: clips it to the screen while it is tucked in
+    /// While tucked in: the part of the view on the screen (the rest is clipped), and what shows of the pet.
+    private(set) var clip: CGRect?
+    private(set) var shown: CGRect?
     private(set) var petRect = CGRect.zero
     private(set) var anim: Animation?
     private(set) var frameIndex = 0
@@ -113,8 +123,11 @@ final class PetView: NSView {
         sprite.magnificationFilter = .nearest
         sprite.minificationFilter = .nearest
         sprite.actions = ["contents": NSNull(), "transform": NSNull(), "bounds": NSNull(), "position": NSNull(), "opacity": NSNull()]
+        holder.masksToBounds = true
+        holder.actions = ["bounds": NSNull(), "position": NSNull(), "frame": NSNull()]
+        holder.addSublayer(sprite)
         layer?.addSublayer(rings)
-        layer?.addSublayer(sprite)
+        layer?.addSublayer(holder)
 
         envelope.alphaValue = 0
         envelope.isHidden = true
@@ -171,6 +184,19 @@ final class PetView: NSView {
         sprite.bounds = CGRect(origin: .zero, size: petRect.size)
         sprite.position = CGPoint(x: petRect.midX, y: petRect.midY)
         CATransaction.commit()
+        tuck(clip: clip, shown: shown)
+    }
+
+    /// Tucked in (the part of the view on the screen, and what shows of the pet, in the view), or out (nil, nil).
+    func tuck(clip: CGRect?, shown: CGRect?) {
+        self.clip = clip
+        self.shown = shown
+        let r = clip.map { $0.intersection(bounds) } ?? bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        holder.frame = r.isNull ? .zero : r
+        holder.bounds = r.isNull ? .zero : r // the sprite keeps the view's coordinates
+        CATransaction.commit()
         layoutControls()
     }
 
@@ -205,6 +231,7 @@ final class PetView: NSView {
     }
 
     func onPet(_ p: NSPoint) -> Bool {
+        if let clip, !clip.contains(p) { return false }
         guard let anim, let (x, y) = cellPoint(p), alphaValue > 0.05, sprite.opacity > 0 else { return false }
         return anim.opaque(frame: frameIndex, x: x, y: y)
     }
@@ -216,11 +243,13 @@ final class PetView: NSView {
             return view !== eye
         }
         if alphaValue < 0.05 { return false }
+        if let shown, wholePet { return shown.contains(p) }
         return wholePet ? petRect.contains(p) : onPet(p)
     }
 
     /// Whether the pointer is near enough for the buttons to show.
     func near(_ p: NSPoint) -> Bool {
+        if let shown { return shown.insetBy(dx: -30, dy: -30).contains(p) }
         if petRect.insetBy(dx: -26, dy: -22).contains(p) { return true }
         return hovering && buttons.values.contains { !$0.isHidden && $0.frame.insetBy(dx: -12, dy: -12).contains(p) }
     }
@@ -265,6 +294,11 @@ final class PetView: NSView {
             y -= size + gap
         }
         envelope.frame = NSRect(x: petRect.maxX - envelope.size - 2, y: 4, width: envelope.size, height: envelope.size)
+        if let shown = self.shown { // beside what shows, on the side of the screen
+            let room = clip ?? bounds
+            let x = shown.maxX + 4 + envelope.size <= room.maxX ? shown.maxX + 4 : shown.minX - 4 - envelope.size
+            envelope.frame.origin = NSPoint(x: x, y: max(room.minY + 2, shown.minY))
+        }
         layoutNote()
         let anchor = anchorPoint()
         eye.frame = NSRect(x: anchor.x - 15, y: min(anchor.y + 6, bounds.height - 26), width: 30, height: 22)
@@ -276,7 +310,8 @@ final class PetView: NSView {
 
     /// The point the bubble points at, in the view.
     func anchorPoint() -> NSPoint {
-        NSPoint(x: petRect.minX + bubbleAt.x * scale, y: petRect.maxY - bubbleAt.y * scale)
+        if let shown { return NSPoint(x: shown.midX, y: shown.maxY) }
+        return NSPoint(x: petRect.minX + bubbleAt.x * scale, y: petRect.maxY - bubbleAt.y * scale)
     }
 
     func setNote(_ text: String, call: String, canCall: Bool) {

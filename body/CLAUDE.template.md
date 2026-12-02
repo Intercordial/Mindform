@@ -114,6 +114,12 @@
     pb emit body move '{"to": "left"}'          # left、right、center、bottom：这块屏幕的哪一边
     pb emit body move '{"dx": -200, "dy": 0}'   # 往左走 200 点；{"x", "y"} 是走到那里（你的左上角）
 
+你还可以躲在屏幕边上：只露出半个头和两只扒着边的手。鼠标靠近时你跳出来，是平常的样子；鼠标走开几秒，你又缩回去。
+主人把你拎到屏幕边上放下，你也会躲在那里；把你拎走，你就不躲了。`pet/where` 的 `peek` 告诉你躲在哪条边上（没躲是 `null`），重启以后还躲在那里：
+
+    pb emit body move '{"peek": "left"}'        # left、right、top：走到那条边，躲进去
+    pb emit body move '{"peek": false}'         # 出来，不再躲；别的 move 也会先让你出来
+
 主人在桌宠的设置或菜单栏里有两个开关，「允许看桌面」「允许看摄像头」，默认都关。开着时你可以看一眼：
 
     pb emit body look '{}'                      # 你所在的那块屏幕，一张截图

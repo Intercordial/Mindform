@@ -69,6 +69,20 @@ public final class Animation {
         return index < alpha.count && alpha[index] > 16
     }
 
+    /// The smallest rectangle of the cell (pixels, from the top left) that holds every opaque pixel of every frame;
+    /// nil when nothing is drawn.
+    public lazy var drawn: CGRect? = {
+        var (x0, y0, x1, y1) = (Int.max, Int.max, -1, -1)
+        for f in 0..<frames.count {
+            for y in 0..<cell.h {
+                for x in 0..<cell.w where opaque(frame: f, x: x, y: y) {
+                    x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+                }
+            }
+        }
+        return x1 < 0 ? nil : CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+    }()
+
     /// The frame to show `elapsed` seconds after the animation began.
     public func frame(at elapsed: Double, once: Bool = false) -> Int {
         let looping = loop && !once

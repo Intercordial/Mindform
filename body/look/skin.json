@@ -17,7 +17,11 @@
     "leave":    {"file": "leave.png", "frames": 8, "durations": [200, 200, 200, 420, 130, 130, 150, 220], "loop": false},
     "lifted":   {"file": "lifted.png", "frames": 6, "durations": [240, 200, 240, 240, 200, 240]},
     "land":     {"file": "land.png", "frames": 4, "durations": [90, 130, 150, 260], "loop": false},
-    "walk":     {"file": "walk.png", "frames": 6, "durations": [130, 120, 120, 150, 140, 130]}
+    "walk":     {"file": "walk.png", "frames": 6, "durations": [130, 120, 120, 150, 140, 130]},
+    "peek":     {"file": "peek.png", "frames": 6, "durations": [1600, 130, 900, 300, 900, 300]},
+    "peek_top": {"file": "peek_top.png", "frames": 6, "durations": [1600, 130, 900, 300, 700, 700]},
+    "pop":      {"file": "pop.png", "frames": 6, "durations": [90, 90, 90, 110, 280, 120], "loop": false},
+    "pop_top":  {"file": "pop_top.png", "frames": 6, "durations": [90, 90, 90, 110, 280, 120], "loop": false}
   },
   "expressions": {
     "happy":     {"file": "happy.png", "frames": 4, "fps": 7, "seconds": 3, "doc": "开心、事情顺利的时候"},

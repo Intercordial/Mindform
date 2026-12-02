@@ -2,18 +2,20 @@
 
 The states `away`, `arrive` and `leave` are what a face draws at a place where the Mindform is not, and as it comes
 and goes: its empty chair, with what it works with left by it (`WORK`), and its coming and going in sparkles. The
-states `lifted`, `land` and `walk` are what a face plays as it is moved: picked up and dragged, put down, walking.
+states `lifted`, `land` and `walk` are what a face plays as it is moved: picked up and dragged, put down, walking;
+`peek`, `peek_top`, `pop` and `pop_top` what it plays tucked in at an edge of the screen, and jumping out from there.
 
 `build(c)` gives them for a character `c`, in the order of skin.json: slime.py (the default skin), chibi.py, or a
 figure.Figure drawn from a spec. A character has `draw(pose)`, `head_at(pose)`, `layer()`, `broom_hand_x(x)` and
 `GROUND`; `WORK` (default "broom") names what it does while awake, `GAIT` (default "step"; the slime "scoot") how it
-walks, and `LIFT` (default 0) how many pixels higher than Aki its head sits (negative: lower).
+walks, `LIFT` (default 0) how many pixels higher than Aki its head sits (negative: lower), and `PEEK` and `HAND`
+(defaults: Aki's) where it is cut and gripping at an edge, and the colours of its hands.
 """
 
 import effects as fx
 import palette as pal
 from effects import Fx
-from pix import Canvas
+from pix import CLEAR, Canvas, sprite
 
 
 class Anim:
@@ -379,6 +381,154 @@ def scooting(c):
     return Anim("states", "walk", frames, durations=[130, 120, 120, 150, 140, 130])
 
 
+# --- tucked at an edge of the screen ---------------------------------------------------------------------------------
+# `peek` is drawn for the left edge of the screen: the edge is the first column of the cell that is drawn (x = 1), the
+# head comes out from behind it, cut along it, and two small hands grip it. A face mirrors it for the right edge and
+# places the cell so that its drawn part is flush with the edge. `peek_top` is the top edge: the lower half of the
+# head below it, a hand on each side. `pop` and `pop_top` jump out from there: they begin as the peek and end as the
+# figure standing, so a face plays them where the figure stands when it is out (and backwards to tuck it in).
+
+# Where the cut runs, from the corner of the head (head_at): `cut` the column of the edge for `peek` (the face turned
+# toward the screen shows its far eye), `chin` the last row kept (None: down to the ground), `top` the first row
+# kept for `peek_top`, and the rows of the two hands on the edge for `peek` and the columns for `peek_top`.
+PEEK = {"cut": 12, "chin": 23, "top": 10, "hands": (5, 22), "sides": (-3, 25)}
+PEEK_FACE = (1, 0)     # the face turned that far toward the screen, out of the edge
+
+# A hand gripping an edge from behind it: the fingers curl over to this side of it. For the left edge: the edge on
+# the left of the sprite, the fingers pointing right; turned for the top edge.
+HAND = """
+    SSSS.
+    ssssS
+    SSSS.
+    sssSS
+    SSSs.
+"""
+
+
+def peek_of(c):
+    return getattr(c, "PEEK", PEEK)
+
+
+def hand(c, top=False):
+    light, shade = getattr(c, "HAND", (pal.SKIN, pal.SKIN_SHADE))
+    art = sprite(HAND, {".": CLEAR, "S": light, "s": shade})
+    if top:  # turned: the edge above, the fingers pointing down
+        turned = Canvas(art.h, art.w)
+        for y in range(art.h):
+            for x in range(art.w):
+                turned.put(y, x, art.px[y][x])
+        art = turned
+    return art
+
+
+def kept(canvas, x0=0, y0=0, x1=None, y1=None):
+    """Only what is inside (x0..x1, y0..y1), both included: the rest is cleared."""
+    x1 = canvas.w - 1 if x1 is None else x1
+    y1 = canvas.h - 1 if y1 is None else y1
+    out = Canvas(canvas.w, canvas.h)
+    for y in range(max(0, y0), min(canvas.h - 1, y1) + 1):
+        for x in range(max(0, x0), min(canvas.w - 1, x1) + 1):
+            out.px[y][x] = canvas.px[y][x]
+    return out
+
+
+def peeking(c, pose=None, out=0):
+    """The left peek of a pose: the head (and what is in front of it) right of the cut, moved to the edge, with the
+    two hands on the edge. `out`: the head leans this many pixels further out."""
+    p = dict(dict(face=PEEK_FACE), **(pose or {}))
+    head = p.get("head", (0, 0))
+    k = peek_of(c)
+    hx, hy = c.head_at(dict(p, head=(0, 0)))
+    cut = hx + k["cut"]
+    chin = None if k["chin"] is None else hy + head[1] + k["chin"]
+    body = kept(c.draw(dict(p, head=(head[0] + out, head[1]))), cut, 0, None, chin)
+    frame = Canvas(*CELL).stamp(body, 1 - cut, 0)
+    hands = Canvas(*CELL)
+    for row in k["hands"]:
+        hands.stamp(hand(c), 1, hy + row)
+    frame.stamp(kept(hands.outline(pal.OUTLINE), 1))
+    return frame
+
+
+def peeking_top(c, pose=None, out=0):
+    """The top peek of a pose: the head below the cut, moved up to the edge, a hand on each side of it."""
+    p = dict(pose or {})
+    head = p.get("head", (0, 0))
+    k = peek_of(c)
+    hx, hy = c.head_at(dict(p, head=(0, 0)))
+    top = hy + k["top"]
+    chin = None if k["chin"] is None else hy + head[1] + out + k["chin"]
+    body = kept(c.draw(dict(p, head=(head[0], head[1] + out))), 0, top, None, chin)
+    frame = Canvas(*CELL).stamp(body, 0, 1 - top)
+    hands = Canvas(*CELL)
+    for col in k["sides"]:
+        hands.stamp(hand(c, top=True), hx + col, 1)
+    frame.stamp(kept(hands.outline(pal.OUTLINE), 0, 1))
+    return frame
+
+
+def peek(c):
+    # It looks out from behind the edge, holding on; now and then it blinks, and leans a little further out.
+    frames = [
+        peeking(c),
+        peeking(c, dict(eyes="closed")),
+        peeking(c),
+        peeking(c, dict(head=(0, 1))),
+        peeking(c, dict(head=(0, 1), eyes="up")),
+        peeking(c, dict(head=(0, 1))),
+    ]
+    return Anim("states", "peek", frames, durations=[1600, 130, 900, 300, 900, 300])
+
+
+def peek_top(c):
+    frames = [
+        peeking_top(c),
+        peeking_top(c, dict(eyes="closed")),
+        peeking_top(c),
+        peeking_top(c, out=1),
+        peeking_top(c, dict(face=(-1, 0)), out=1),
+        peeking_top(c, dict(face=(1, 0)), out=1),
+    ]
+    return Anim("states", "peek_top", frames, durations=[1600, 130, 900, 300, 700, 700])
+
+
+JUMP = dict(eyes="happy", mouth="open", blush=1, arm_l="up", arm_r="up")
+
+
+def airborne(c, pose, up):
+    """A pose held `up` pixels off the ground, or as far as the cell leaves room above it; moved to the left by its
+    `shift` as far as there is room on that side."""
+    x0, y0, _, _ = c.draw(dict(pose, shift=0)).bounds()
+    return dict(pose, lift=max(0, min(up, y0 - 1)), shift=max(pose.get("shift", 0), 1 - x0))
+
+
+def pop(c):
+    # Out from behind the left edge: it leans out, springs to the right through the air, lands, and stands.
+    frames = [
+        peeking(c, dict(eyes="wide", head=(0, -1))),
+        frame(c, airborne(c, dict(JUMP, shift=-9, legs=((0, -1), (1, 0))), 5)),
+        frame(c, airborne(c, dict(JUMP, shift=-4, arm_l="up2", arm_r="up2", legs=((0, -1), (1, 0))), 6)),
+        frame(c, dict(bob=2, head=(0, 1), eyes="tight", mouth="grin", arm_l="dangle", arm_r="dangle"),
+              Fx(fx.PUFF_SMALL, 15, 51, outline=False), Fx(fx.PUFF_SMALL, 38, 51, outline=False)),
+        frame(c, dict(eyes="happy", mouth="grin", blush=1)),
+        frame(c, {}),
+    ]
+    return Anim("states", "pop", frames, durations=[90, 90, 90, 110, 280, 120], loop=False)
+
+
+def pop_top(c):
+    # Out from behind the top edge: it lets go and drops, lands, and stands.
+    frames = [
+        peeking_top(c, dict(eyes="wide"), out=1),
+        frame(c, airborne(c, dict(JUMP, eyes="wide", mouth="oh", legs=((0, 1), (0, 1))), HANG)),
+        frame(c, airborne(c, dict(JUMP, eyes="wide", mouth="oh", arm_l="up2", arm_r="up2"), 3)),
+        frame(c, dict(bob=2, head=(0, 1), eyes="tight", mouth="grin", arm_l="dangle", arm_r="dangle")),
+        frame(c, dict(eyes="happy", mouth="grin", blush=1)),
+        frame(c, {}),
+    ]
+    return Anim("states", "pop_top", frames, durations=[90, 90, 90, 110, 280, 120], loop=False)
+
+
 # --- expressions -----------------------------------------------------------------------------------------------------
 
 def happy(c):
@@ -566,7 +716,7 @@ def talk_dreaming(c):
 
 
 MAKERS = [
-    idle, awake, dreaming, birth, offline, away, arrive, leave, held, land, walk,
+    idle, awake, dreaming, birth, offline, away, arrive, leave, held, land, walk, peek, peek_top, pop, pop_top,
     happy, shy, sad, angry, surprised, thinking, love, sleepy, proud, wave,
     petted, petted_awake, petted_dreaming, petted_offline, talk, talk_awake, talk_dreaming,
 ]

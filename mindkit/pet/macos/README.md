@@ -22,6 +22,7 @@ And what is new:
 | The pointer on a transparent pixel | goes through to what is underneath (the alpha of the frame being shown) |
 | Right-click on her, or the menu-bar item | 呼唤 or 送走, 说话…, 信件, 对话记录, 允许看桌面, 允许看摄像头, 登录时启动, 设置…, 重新连接, 退出 |
 | `move` from the Mindform | she walks there (the skin's `walk`, mirrored to the left), not a jump, inside the visible part of the screen; then `where` |
+| Set down against an edge, or `move` `{"peek": "left" \| "right" \| "top"}` | she tucks herself in at that edge of the screen (躲在边上): only half her head and two hands gripping the edge show (the skin's `peek`); the pointer near her and she pops out (`pop`), with the buttons; a few seconds after it has gone she slips back in. Carried away from the edge, `{"peek": false}` or another `move`: she stays out |
 | `look` / `see` from the Mindform | one picture of the screen she is on (without her own windows; long edge ≤ 1600 px) or from the camera (≤ 1280 px), JPEG, answered on `sight`, **only if 允许看桌面 / 允许看摄像头 is on** (both off by default; in the settings and the menu-bar item); an eye shows above her head for about two seconds |
 
 Everything she is is a panel that never takes the focus, on every Space and over full-screen apps; the bubble and the
@@ -69,7 +70,11 @@ offline.
   points from the top left of the main screen. The module passes on only what changed, at most every few seconds.
 - `move` is computed here: `{"x", "y"}` (her top left), `{"dx", "dy"}`, `{"to": "left" | "right" | "center" |
   "bottom"}` of the screen she is on; the end is kept inside the visible part of the screen it is on. She walks at
-  about 160 points a second, a little faster far, at most 8 seconds. Picking her up stops the walk.
+  `Geometry.walkPace` (440 points a second; it was 160), a little faster far, at most 8 seconds, and the skin's `walk`
+  plays `walkPace / walkGait` (2.75) times as fast as it is drawn, so her feet keep up. Picking her up stops the walk.
+- Tucked in at an edge (`peek`): see below. `where` has `"peek": null | "left" | "right" | "top"`, and while she
+  lives at an edge its rectangle is where she is tucked in (partly off the screen), even while she is out for the
+  pointer.
 - `look`: ScreenCaptureKit, one screenshot (`SCScreenshotManager`) of the display she is on, without this app's
   windows. The first time, macOS asks the owner (Screen & System Audio Recording); until it is allowed, the answer
   is an error that says so. `see`: AVFoundation, a capture session that runs until it has a settled frame (the tenth,
@@ -79,6 +84,30 @@ offline.
 - The pictures go to the module and are kept there as files (see its README); with the Mindform's telemetry on, what
   it reads is recorded too.
 
+## Tucked in at an edge (躲在边上)
+
+She can live at the left, right or top edge of the visible part of a screen (below the menu bar, beside the Dock):
+
+- **In**: the owner carries her against an edge and lets go (what `idle` draws of her reaches the edge, or comes
+  within 6 points of it; the edge she is furthest over), or the Mindform sends `move` `{"peek": edge}` (she walks to
+  where she stands at that edge, then tucks in; `where` with `by: move` once she is in). She tucks in with the skin's
+  `pop` played backwards while she slides into place.
+- **Tucked in** the window is placed so that what the skin's `peek` draws (all its frames together: the first
+  column drawn is the edge) is flush with the edge, and the rest of the window is beyond it; the pet is clipped to the
+  visible part of the screen, so nothing shows on a screen next to it. The right edge is `peek` mirrored; the top
+  edge is `peek_top` (the head below the edge, a hand on each side). A skin without them shows its `idle`, mostly off
+  the screen: two fifths of it at a side, its lowest third at the top. The pointer counts as near within 30 points of
+  what shows; the envelope sits beside it and the bubble points at it.
+- **Out**: the pointer comes near (after it has once been away: set down at an edge, she does not pop out under the
+  hand that put her there), or a click on her: she plays `pop` (`pop_top`) as she slides out to where she stands at
+  that edge, and is the pet as usual, buttons and all. Three seconds after the pointer has gone and the buttons have
+  faded, with nothing going on (no walk, no passage, the line to type in closed), she tucks in again.
+- **Leaving**: carried away from the edge, `{"peek": false}` or any other `move` (she pops out first): she lives at
+  no edge. When the Mindform goes to another place she comes out at once (the chair stands where she stood).
+- The edge is kept in the settings (`peek`, with `spot` where she stands out there): after a restart she is tucked
+  in where she was.
+- `Geometry` computes it (`outside`, `tucked`, `edge`, `shownWithout`), tested in `PetCoreTests` (Tucking).
+
 ## How it is made
 
 ```
@@ -87,9 +116,10 @@ Sources/PetCore/        what can be tested without a screen
   Patchbay.swift        the Patchbay node: one connection, kept alive (pings), re-made with backoff 1 s … 30 s
   Places.swift          address and key, the name of the place, passages, the note, 呼唤 (Caller), the letters
   Skin.swift            the `skin` signal into frames (CGImage) and the alpha of every pixel
-  Animator.swift        which layer and frame to draw: carried (lifted), passage (arrive, leave, land), walking,
-                        reaction, expression, state
+  Animator.swift        which layer and frame to draw: carried (lifted), passage (arrive, leave, land, pop, and pop
+                        backwards), walking, peeking (peek, peek_top), reaction, expression, state
   Geometry.swift        coordinates for the Mindform (top left, downwards), where `move` ends, how long a walk takes
+                        and how fast (`walkPace`), where she is tucked in at an edge
 Sources/MindformPet/    the app
   Controller.swift      everything wired together (as web/main.js), the menus, walking, pictures
   PetWindow.swift       the panel, the pet (a layer, nearest-neighbour), the buttons, envelope, note, rings, eye; the pointer
@@ -120,3 +150,9 @@ the envelope, the hover buttons when the pointer came near, the letters and the 
 (after the owner allowed screen recording), `read` and the switch-off errors reach the stand-in Mindform. Not driven
 by a test (synthetic pointer events are not allowed from a remote shell): clicking, dragging and dropping, the
 line to type in with an input method, the camera, launch at login, two displays.
+
+Tucking in (2026-12-02), on the same Mac against the real module with Aki's skin: `move` `{"peek"}` to each edge
+walks her there and tucks her in flush with it (below the menu bar at the top), `{"peek": false}` and another
+`move` bring her out, `where` carries `peek`, she comes back tucked in after a restart, and a skin without `peek`
+is tucked in as its `idle`; the owner's own pointer popped her out and she slipped back in after it had gone. Not
+driven by a test: setting her down against an edge (a drag).

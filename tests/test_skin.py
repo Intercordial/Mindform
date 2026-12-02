@@ -193,6 +193,70 @@ class Moved(unittest.TestCase):
                     self.assertGreater(middle(frame, top), middle(idle, top))        # leaning, turned to the right
 
 
+class Tucked(unittest.TestCase):
+    """peek, peek_top, pop and pop_top: tucked at an edge of the screen, and jumping out from there."""
+
+    @classmethod
+    def setUpClass(cls):
+        examples = [Figure(specs.normalize(json.loads(p.read_text()))) for p in EXAMPLES]
+        cls.characters = {"slime": slime, "aki": aki, **{p.stem: f for p, f in zip(EXAMPLES, examples)}}
+        cls.anims = {name: {a.name: a for a in anims.build(c)} for name, c in cls.characters.items()}
+
+    @staticmethod
+    def runs(cells):
+        """How many separate runs of True there are in a row of booleans."""
+        return sum(1 for i, on in enumerate(cells) if on and (i == 0 or not cells[i - 1]))
+
+    def test_every_character_has_them_as_states_inside_the_cell(self):
+        for name, found in self.anims.items():
+            for state, loop in (("peek", True), ("peek_top", True), ("pop", False), ("pop_top", False)):
+                with self.subTest(name, state=state):
+                    anim = found[state]
+                    self.assertEqual(anim.group, "states")
+                    self.assertEqual(anim.loop, loop)
+                    self.assertGreaterEqual(len(anim.frames), 4)
+                    make.check(anim)
+
+    def hands_at(self, frame, art, places):
+        """Whether the hand `art` is drawn whole, on top of everything, at each (x, y) of `places`."""
+        return all(frame.px[y + j][x + i] == art.px[j][i] for x, y in places for j in range(art.h) for i in range(art.w)
+                   if art.px[j][i][3])
+
+    def test_peek_is_flush_with_the_left_edge_holding_it_with_two_hands(self):
+        for name, c in self.characters.items():
+            k, (hx, hy) = anims.peek_of(c), c.head_at({})
+            for i, frame in enumerate(self.anims[name]["peek"].frames):
+                with self.subTest(name, frame=i):
+                    x0, y0, x1, y1 = frame.bounds()
+                    self.assertEqual(x0, 1)                                    # the edge
+                    self.assertLessEqual(x1, chibi.CELL[0] // 2)                 # half of it at most
+                    self.assertTrue(self.hands_at(frame, anims.hand(c), [(1, hy + row) for row in k["hands"]]))
+                    self.assertEqual({frame.px[y][0] for y in range(frame.h)}, {(0, 0, 0, 0)})  # nothing beyond it
+            self.assertGreater(len({tuple(map(tuple, f.px)) for f in self.anims[name]["peek"].frames}), 2)
+
+    def test_peek_top_hangs_below_the_top_edge_by_two_hands(self):
+        for name, c in self.characters.items():
+            k, (hx, hy) = anims.peek_of(c), c.head_at({})
+            for i, frame in enumerate(self.anims[name]["peek_top"].frames):
+                with self.subTest(name, frame=i):
+                    x0, y0, x1, y1 = frame.bounds()
+                    self.assertEqual(y0, 1)                                    # the edge
+                    self.assertLessEqual(y1, chibi.CELL[1] // 2)
+                    places = [(hx + col, 1) for col in k["sides"]]
+                    self.assertTrue(self.hands_at(frame, anims.hand(c, top=True), places))
+                    self.assertTrue(places[0][0] < chibi.CELL[0] // 2 < places[1][0])   # one on each side
+
+    def test_pop_begins_at_the_edge_and_ends_standing_as_in_idle(self):
+        for name, found in self.anims.items():
+            idle = found["idle"].frames[0]
+            with self.subTest(name):
+                self.assertEqual(found["pop"].frames[0].bounds()[0], 1)
+                self.assertEqual(found["pop_top"].frames[0].bounds()[1], 1)
+                for state in ("pop", "pop_top"):
+                    self.assertEqual(found[state].frames[-1].px, idle.px)
+                    self.assertLess(sum(found[state].durations), 1500)        # a jump, not a scene
+
+
 class Generated(Case):
     @classmethod
     def setUpClass(cls):

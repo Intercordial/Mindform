@@ -135,7 +135,126 @@ func skin(_ states: [String: Any]) throws -> Skin {
     @Test func walkingTakesTime() {
         #expect(Geometry.walkTime(from: pet, to: pet) == 0)
         let far = Geometry.walkTime(from: pet, to: pet.offsetBy(dx: 700, dy: 0))
-        #expect(far > 1 && far < 8)
+        #expect(far > 1 && far < 2)
+        let near = Geometry.walkTime(from: pet, to: pet.offsetBy(dx: 300, dy: 0))
+        #expect(abs(near - 300 / Double(Geometry.walkPace)) < 0.001)
+    }
+
+    @Test func sheWalksTwoAndAHalfToThreeTimesAsFastAsAtFirstAndHerFeetKeepUp() {
+        #expect(Geometry.walkPace >= 2.5 * 160 && Geometry.walkPace <= 3 * 160)
+        #expect(Geometry.walkTime(from: pet, to: pet.offsetBy(dx: 1000, dy: 0)) < Geometry.walkTime(from: pet, to: pet.offsetBy(dx: 1000, dy: 0), pace: 160) / 2.5)
+        #expect(abs(Geometry.walkRate - Double(Geometry.walkPace / 160)) < 0.0001)
+    }
+}
+
+@Suite struct Tucking {
+    // the main screen of a laptop: the menu bar above (38) and the Dock below (50)
+    let main = ScreenInfo(id: "1", name: "main", frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                          visible: CGRect(x: 0, y: 50, width: 1512, height: 894), scale: 2)
+    let cell = CGSize(width: 56, height: 56)
+    let peek = CGRect(x: 1, y: 8, width: 16, height: 26) // what the skin's peek draws, at the left of the cell
+    let body = CGRect(x: 13, y: 8, width: 30, height: 46) // what idle draws
+    let pet = CGRect(x: 600, y: 300, width: 224, height: 224) // the cell at scale 4
+
+    @Test func outAtAnEdgeTheCellIsAgainstItInsideTheVisiblePart() {
+        #expect(Geometry.outside(.left, pet: pet, visible: main.visible) == CGRect(x: 0, y: 300, width: 224, height: 224))
+        #expect(Geometry.outside(.right, pet: pet, visible: main.visible) == CGRect(x: 1288, y: 300, width: 224, height: 224))
+        #expect(Geometry.outside(.top, pet: pet, visible: main.visible) == CGRect(x: 600, y: 720, width: 224, height: 224))
+        #expect(Geometry.outside(.left, pet: pet.offsetBy(dx: 0, dy: -400), visible: main.visible).minY == 50) // above the Dock
+    }
+
+    @Test func tuckedInWhatShowsIsFlushWithTheEdge() {
+        let left = Geometry.tucked(.left, out: Geometry.outside(.left, pet: pet, visible: main.visible), shown: peek, cell: cell, visible: main.visible)
+        #expect(left == CGRect(x: -4, y: 300, width: 224, height: 224)) // the first column drawn is at the edge
+        #expect(left.minX + peek.minX * 4 == main.visible.minX)
+
+        let right = Geometry.tucked(.right, out: Geometry.outside(.right, pet: pet, visible: main.visible), shown: peek, cell: cell, visible: main.visible)
+        #expect(right.minX + (cell.width - peek.minX) * 4 == main.visible.maxX) // mirrored: its first column is the last
+        #expect(right.minX == CGFloat(1512 - 55 * 4))
+
+        let top = Geometry.tucked(.top, out: Geometry.outside(.top, pet: pet, visible: main.visible), shown: peek, cell: cell, visible: main.visible)
+        #expect(top.maxY - peek.minY * 4 == main.visible.maxY) // below the menu bar
+        #expect(top.minX == 600)
+    }
+
+    @Test func alongTheEdgeWhatShowsStaysOnTheScreen() {
+        let low = CGRect(x: 0, y: -150, width: 224, height: 224) // out of the visible part, below
+        let r = Geometry.tucked(.left, out: low, shown: peek, cell: cell, visible: main.visible)
+        #expect(r.maxY - peek.maxY * 4 == main.visible.minY) // the bottom of what shows on the Dock's edge
+        let far = CGRect(x: 1480, y: 720, width: 224, height: 224)
+        let t = Geometry.tucked(.top, out: far, shown: peek, cell: cell, visible: main.visible)
+        #expect(t.minX + peek.maxX * 4 == main.visible.maxX)
+    }
+
+    @Test func aSkinWithoutPeekShowsPartOfIdle() {
+        let side = Geometry.shownWithout(.left, body: body)
+        #expect(side == CGRect(x: 31, y: 8, width: 12, height: 46)) // two fifths, on the side of the screen
+        let r = Geometry.tucked(.left, out: Geometry.outside(.left, pet: pet, visible: main.visible), shown: side, cell: cell, visible: main.visible)
+        #expect(r.minX + body.maxX * 4 - main.visible.minX == 48) // 12 pixels of it show
+        let top = Geometry.shownWithout(.top, body: body)
+        #expect(top == CGRect(x: 13, y: 39, width: 30, height: 15)) // its lowest third
+    }
+
+    @Test func setDownAgainstAnEdge() {
+        let k: CGFloat = 4
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGRect { CGRect(x: x, y: y, width: 224, height: 224) }
+        #expect(Geometry.edge(at: pet, body: body, cell: cell, visible: main.visible) == nil)
+        #expect(Geometry.edge(at: at(-body.minX * k - 30, 300), body: body, cell: cell, visible: main.visible) == .left) // over it
+        #expect(Geometry.edge(at: at(-body.minX * k + 5, 300), body: body, cell: cell, visible: main.visible) == .left) // within the slack
+        #expect(Geometry.edge(at: at(-body.minX * k + 20, 300), body: body, cell: cell, visible: main.visible) == nil)
+        #expect(Geometry.edge(at: at(1512 - body.maxX * k + 10, 300), body: body, cell: cell, visible: main.visible) == .right)
+        #expect(Geometry.edge(at: at(600, 944 - 224 + body.minY * k + 2), body: body, cell: cell, visible: main.visible) == .top)
+        // in a corner, the edge it is furthest over
+        #expect(Geometry.edge(at: at(-body.minX * k - 40, 944 - 224 + body.minY * k + 10), body: body, cell: cell, visible: main.visible) == .left)
+    }
+
+    @Test func theSkinsStatesForEachEdge() {
+        #expect(Edge.left.peek == "peek" && Edge.right.peek == "peek" && Edge.top.peek == "peek_top")
+        #expect(Edge.left.pop == "pop" && Edge.top.pop == "pop_top")
+        #expect(Edge.right.mirrored && !Edge.left.mirrored && !Edge.top.mirrored)
+        #expect(Edge(rawValue: "bottom") == nil)
+    }
+
+    @Test func whatAnAnimationDraws() throws {
+        let s = try skin(["idle": 3, "peek": 2])
+        #expect(s.states["idle"]?.drawn == CGRect(x: 0, y: 0, width: 3, height: 1)) // one pixel at (frame, 0) in each
+        #expect(s.states["peek"]?.drawn == CGRect(x: 0, y: 0, width: 2, height: 1))
+    }
+
+    @Test func peekingPoppingAndTuckingBackIn() throws {
+        var t = 0.0
+        let a = Animator(skin: try skin(["idle": 2, "peek": 2, "pop": 4, "walk": 4]), clock: { t })
+        a.setStatus("idle")
+        a.peek("peek")
+        #expect(a.current().shown.layer == "peeking")
+        #expect(a.pass("pop")) // 4 frames at 10 fps
+        #expect(a.current().shown == Animator.Shown(layer: "passage", name: "pop", frame: 0))
+        t = 0.35
+        #expect(a.current().shown.frame == 3)
+        t = 0.5
+        #expect(a.current().shown.name == "peek") // still tucked in: the controller takes the peek away
+        a.peek(nil)
+        #expect(a.current().shown.name == "idle")
+        #expect(a.pass("pop", backwards: true))
+        #expect(a.current().shown.frame == 3)
+        t = 0.62
+        #expect(a.current().shown.frame == 2)
+        t = 0.85
+        #expect(a.current().shown.frame == 0)
+        a.peek("peek_top") // a skin without it: what it would show otherwise
+        t = 1
+        #expect(a.current().shown.name == "idle")
+    }
+
+    @Test func walkingPlaysFasterToKeepUp() throws {
+        var t = 0.0
+        let a = Animator(skin: try skin(["idle": 2, "walk": 4]), clock: { t })
+        a.walkRate = 2.75
+        a.walk(true)
+        t = 0.1 // 0.275 s of the skin's walk at 10 fps
+        #expect(a.current().shown.frame == 2)
+        let next = try #require(a.current().next)
+        #expect(abs(next - 0.025 / 2.75) < 0.0001)
     }
 }
 

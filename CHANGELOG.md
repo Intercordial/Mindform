@@ -64,6 +64,12 @@
   Mindform 在 `error` 上得知。face 一侧多了输出 `move`、`look`、`see` 和输入 `where`、`sight`。
 - 形象可以有三个可选的状态 `lifted`（从背后拎着衣领，脚悬空、轻轻晃）、`land`（放下，不循环）、`walk`（向右走）；`skin-src`
   给史莱姆、Aki 和生成的形象都画出它们，出厂的 `body/look/` 重新生成。
+- **躲在边上**（Mac 桌宠）：她可以躲在屏幕的左边、右边或上边，只露出半个头和两只扒着边的手；鼠标靠近时跳出来（带按钮），
+  鼠标走开几秒又缩回去。主人把她拎到边上放下就躲进去，拎走就不躲；Mindform 用 `move` `{"peek": "left" | "right" | "top"}`
+  让她走过去躲好，`{"peek": false}` 出来。`where` 多了 `peek`（`null` 或那条边）。躲在哪里重启后还在。形象多了可选的
+  `peek`、`peek_top`、`pop`、`pop_top`，`skin-src` 给史莱姆、Aki 和生成的形象都画出它们，出厂的 `body/look/` 重新生成；
+  没有它们的形象躲起来时露出 `idle` 的一部分。
+- Mac 桌宠走得快了：每秒 440 点（原来 160），一个常量（`Geometry.walkPace`）；`walk` 的帧按同样的倍数播，脚步跟得上。
 
 Claude Code 2.1.331。
 
