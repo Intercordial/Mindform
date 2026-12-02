@@ -6,9 +6,12 @@
 //   host.dragStart/dragMove/dragEnd    the owner drags the pet: move the window
 //   host.watchCursor({…})              let clicks through the empty part of the window
 //   host.focus()                       take the keyboard, so the owner can type
-//   host.onMenu(fn)                    fn(id) for an entry of the menu-bar item: settings, history, letters, reconnect, call
+//   host.onMenu(fn)                    fn(id) for an entry of the menu-bar item: settings, history, letters, reconnect,
+//                                      call, sendOff
 //   host.setTitle(text)                the Mindform's name and state, for the menu-bar item's tooltip
-//   host.setPresence(line, canCall)    the menu-bar item's first line ("Aki 在 phone"), and whether 叫她过来 is offered
+//   host.setPresence(line, {call, callText, sendOff})
+//                                      the menu-bar item's first line ("Aki 在 phone"); whether 呼唤 can be chosen and
+//                                      what it says (呼唤, 呼唤中…, 她没有回应); whether 送走 can be chosen
 //   host.hostname()                    the device's name (a promise), for the default name of the place; null in a browser
 //   host.quit, host.autostart          null in a browser
 //   host.debug()                       what the window is doing, for dev/smoke-linux.sh
@@ -183,7 +186,8 @@ function tauriHost(T) {
     // times a second, and while it is over a part of the window where nothing is shown, tell the window to ignore
     // the cursor. `solidAt(x, y)` says whether something is shown at a point; `busy()` whether a press is going on;
     // `enabled()` whether the owner wants this at all. Whenever in doubt the window takes the clicks, except while
-    // `away()`: the Mindform is at another place, nothing is shown, and every click goes through.
+    // `away()`: the Mindform is at another place and nothing of it is shown (the skin has no `away`), and every
+    // click goes through.
     watchCursor({ solidAt, busy, enabled, away = () => false }) {
       let ignoring = false;
       let warned = false;
@@ -231,8 +235,8 @@ function tauriHost(T) {
     setTitle(text) {
       attempt('title', invoke('set_title', { text }));
     },
-    setPresence(line, canCall) {
-      attempt('presence', invoke('set_presence', { line, call: canCall }));
+    setPresence(line, { call, callText, sendOff }) {
+      attempt('presence', invoke('set_presence', { line, call, callText, sendOff }));
     },
     async hostname() {
       return (await attempt('hostname', invoke('hostname'))) || null;

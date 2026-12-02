@@ -173,8 +173,9 @@ it. Opened as
     http(s)://<address of face_listen>/?key=<PET_KEY>&place=phone
 
 the page connects back to where it came from (`ws(s)://` the same host) as a face at the place `phone`. A tap is a
-click, pressing on the head and moving is petting; there is no right-click menu on a touch screen, so the settings
-are reached only while the Mindform is elsewhere (the line at the bottom of the page). The address and the key in
+click, pressing on the head and moving is petting; there is no right-click menu on a touch screen (a long press
+gives it in some browsers, not in Safari), so the settings are reached only while the Mindform is elsewhere (the
+line at the bottom of the page, or its corner when the skin has `away`), and 送走 perhaps not at all from a phone. The address and the key in
 the query are not stored by the page. To reach it from a phone, publish `face_listen` where the phone can reach it,
 best behind TLS (a reverse proxy on the host): the key is in the address.
 

@@ -625,16 +625,107 @@ input {
 
 /* ------------------------------------------------------------------------------------- at another place */
 
-/* The Mindform is at another place: nothing of it is drawn here, and its letters are not at its feet. It fades out
-   and in as it goes and comes. (The panels still open here: the settings, the record.) */
+/* The Mindform is at another place: its letters are not at its feet, and what is drawn is the skin's `away` (its
+   empty chair), with a note pinned by it. A skin without `away`: nothing of it is drawn here (`gone`), and it fades
+   out and in as it goes and comes. (The panels still open here: the settings, the record.) */
 #pet,
 #envelope {
   transition: opacity 0.6s ease;
 }
-#win.away #pet,
+#win.gone #pet,
 #win.away #envelope {
   opacity: 0;
   pointer-events: none;
+}
+
+/* The note by the empty chair: where the Mindform is, and 呼唤. Its bottom centre is at the skin's `note` point. */
+#note {
+  position: absolute;
+  left: var(--note-x, 50%);
+  bottom: calc(var(--note-y, 100px) + 4px);
+  translate: -50% 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px 5px;
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 12px;
+  white-space: nowrap;
+  animation: fade-in 0.6s ease;
+}
+#note button {
+  padding: 1px 10px;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+}
+#note button:disabled {
+  background: none;
+  color: var(--soft);
+}
+
+/* The echo of a call: rings that spread from the chair until the Mindform comes. */
+#echo {
+  position: absolute;
+  left: calc(var(--pet-left, 0px) + var(--pet-width, 0px) / 2);
+  bottom: calc(var(--pet-height, 0px) * 0.35);
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+#echo::before,
+#echo::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--pet-width, 200px) * -0.4);
+  top: calc(var(--pet-width, 200px) * -0.4);
+  width: calc(var(--pet-width, 200px) * 0.8);
+  height: calc(var(--pet-width, 200px) * 0.8);
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  opacity: 0;
+  animation: echo 2s ease-out infinite;
+}
+#echo::after {
+  animation-delay: 1s;
+}
+@keyframes echo {
+  from {
+    transform: scale(0.35);
+    opacity: 0.85;
+  }
+  to {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+/* without a figure, the button itself pulses while it calls */
+#away button.calling {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    box-shadow: 0 0 0 5px rgb(217 98 43 / 0.25);
+  }
+}
+/* with a figure, the line keeps the settings alone, in a corner out of its way: the note says where it is and calls */
+#away.figure {
+  left: auto;
+  right: 12px;
+  top: 12px;
+  bottom: auto;
+  translate: none;
+  padding: 2px 4px;
+}
+#away.figure .where,
+#away.figure [data-do='call'] {
+  display: none;
 }
 
 /* In a browser, a line says where it is instead, with a button to call it here. */

@@ -4,9 +4,10 @@
 // `call`; a `read` also marks the letter read, as the kernel does.
 //
 // Places, as the module has them: a face says its place in its hello (`x-place`, else its node ID); the first place
-// to come is where the Mindform is; only the faces there are offered state, say, express, skin and letters (the
-// module says hello again to each face when that changes), the others `presence` alone. `go(place)` moves it, and
-// the words and the expression still showing go along. Unlike the module it keeps no place without a face, and
+// to come is where the Mindform is; only the faces there are offered state, say, express and letters (the module
+// says hello again to each face when that changes), the others `presence` and `skin` alone. `go(place)` moves it, and
+// the words and the expression still showing go along. A `send_off` from where it is sends it to no place, and the
+// first face to come no longer brings it back to that place. Unlike the module it keeps no place without a face, and
 // never moves the Mindform away from a place by itself.
 //
 //   const pet = new FakePet({ key: 'dev', name: 'Aki', skin: loadSkin('dev/skin') });
@@ -19,7 +20,8 @@
 //   pet.drop();            close the connections; the server keeps listening
 //   await pet.close();     stop listening as well: the server went away
 //   pet.freeze(true);      stop reading and writing without closing: a connection that died silently
-//   pet.received           [{port: 'text' | 'touch' | 'read' | 'call', data}], and the event 'signal' for each
+//   pet.received           [{port: 'text' | 'touch' | 'read' | 'call' | 'send_off', data}], and the event 'signal'
+//                          for each
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -36,8 +38,8 @@ const OUTPUTS = {
   skin: { types: ['application/json'], retain: true },
   letters: { types: ['application/json'], retain: true },
 };
-const INPUTS = { text: { types: ['text/plain'] }, touch: { types: ['application/json'] }, read: { types: ['application/json'] }, call: { types: ['application/json'] } };
-const AWAY = ['presence']; // what a face where the Mindform is not is offered
+const INPUTS = { text: { types: ['text/plain'] }, touch: { types: ['application/json'] }, read: { types: ['application/json'] }, call: { types: ['application/json'] }, send_off: { types: ['application/json'] } };
+const AWAY = ['presence', 'skin']; // what a face where the Mindform is not is offered
 const PLACE = /^[A-Za-z0-9._:-]{1,64}$/;
 /** How long a face shows words in its bubble, in seconds (bubble.js). */
 const readingTime = (text) => Math.min(40, Math.max(3.5, 1.5 + 0.13 * [...text].length));
@@ -66,6 +68,7 @@ export class FakePet extends EventEmitter {
     this.retained.letters = { type: 'application/json', data: { letters: [] }, flush: true };
     this.letterCount = 0;
     this.here = null; // the place where the Mindform is
+    this.sentFrom = null; // the place it was sent away from: the first face to come does not bring it back there
     this.retained.presence = { type: 'application/json', data: { here: null, name }, flush: true };
     this.showing = { say: null, express: null }; // what is showing now, to go along with a move: {signal, until}
     this.conns = new Set();
@@ -129,6 +132,7 @@ export class FakePet extends EventEmitter {
   go(place) {
     if (place === this.here) return;
     this.here = place;
+    if (place !== null) this.sentFrom = null;
     const now = Date.now() / 1000;
     for (const conn of this.conns)
       if (conn.place === place && place !== null)
@@ -256,7 +260,7 @@ export class FakePet extends EventEmitter {
         conn.mine.set(`m${conn.subs}`, input);
         this._write(conn, { op: 'subscribe', sub: `m${conn.subs}`, output: input, input });
       }
-      if (this.here === null) this.here = conn.place; // the first place to come
+      if (this.here === null && conn.place !== this.sentFrom) this.here = conn.place; // the first place to come
       this._arrange();
       this.emit('faces', this.faces);
       return;
@@ -288,6 +292,10 @@ export class FakePet extends EventEmitter {
       if (opened) this.setLetters(this.letters.map((letter) => (letter === opened ? { ...letter, read: Date.now() / 1000 } : letter)));
       this.log(`${port}: ${JSON.stringify(item.data)}`);
       this.emit('signal', item);
+      if (port === 'send_off' && conn.place === this.here) {
+        this.sentFrom = this.here;
+        this.go(null);
+      }
     }
   }
 }

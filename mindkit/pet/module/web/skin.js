@@ -67,6 +67,7 @@ export async function buildSkin(payload) {
   const numbers = (value, n) => Array.isArray(value) && value.length === n && value.every((v) => typeof v === 'number');
   const touch = numbers(manifest.touch, 4) ? manifest.touch : [0, 0, cellW, cellH];
   const bubble = numbers(manifest.bubble, 2) ? manifest.bubble : [cellW / 2, 0];
+  const note = numbers(manifest.note, 2) ? manifest.note : bubble; // where the line about where it is is pinned, when it is not here
 
   const states = await readGroup(manifest.states, files, cell, 'states');
   if (!states.idle) throw new Error('the state idle is missing or unreadable');
@@ -77,6 +78,7 @@ export async function buildSkin(payload) {
     scale,
     touch,
     bubble,
+    note,
     states,
     expressions: await readGroup(manifest.expressions, files, cell, 'expressions'),
     reactions: await readGroup(manifest.reactions, files, cell, 'reactions'),
@@ -99,7 +101,7 @@ export function placeholderSkin() {
     ctx.fillRect(f * w + 9, 8, 2, f ? 1 : 2);
   }
   const idle = { image, frames, durations: [2600, 200], starts: [0, 2600], total: 2800, loop: true };
-  return { hash: '', name: '', cell: [w, h], scale: 6, touch: [3, 4, 10, 6], bubble: [8, 3], states: { idle }, expressions: {}, reactions: {} };
+  return { hash: '', name: '', cell: [w, h], scale: 6, touch: [3, 4, 10, 6], bubble: [8, 3], note: [8, 3], states: { idle }, expressions: {}, reactions: {} };
 }
 
 // --------------------------------------------------------------------------------------------------- the cache

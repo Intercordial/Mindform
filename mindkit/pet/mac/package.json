@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "node dev/server.mjs",
-    "test": "node --test dev/test.mjs",
+    "test": "node --test dev/unit.mjs dev/test.mjs",
     "test:webkit": "sh dev/test-webkit.sh",
     "test:real": "node --test dev/test-real.mjs",
     "smoke": "sh dev/smoke-linux.sh",

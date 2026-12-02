@@ -99,7 +99,7 @@ mindkit/
 ## pet
 
 - **一处显示**：一个 face 连上时报一个位置名（face 自己的设置，默认取设备名，如 `mbp`）。同一时刻只有一个位置是"在"的，
-  只有那里的 face 画出 Mindform；其他 face 连着，但窗口隐藏，菜单栏里写"Aki 在 phone"，并有"叫她过来"（→ `call`）。
+  只有那里的 face 画出 Mindform；其他 face 连着，但窗口隐藏，菜单栏里写"Aki 在 phone"，并有"呼唤"（原叫"叫她过来"，→ `call`）。
 - 没有位置是"在"的时候（刚启动、原来那处断了），第一个连上的 face 成为"在"，免得启动以后谁都看不见。
   "在"的那处断开超过 `settle_seconds`，`here` 变成 null，并在 `places` 里报告；Mindform 自己决定去哪。
 - 信件不再由 pet 存（删掉 `letters.json` 的那套）：pet 只把内核交来的 `letters` 转给"在"的 face。
@@ -130,7 +130,7 @@ mindkit/
 - 前端：设置里多了“位置”（默认取设备名：App 问 Rust 侧的 `hostname`，`Alices-MacBook-Pro.local` 变成
   `alices-macbook-pro`；浏览器里是 `browser`；地址里的 `&place=` 优先）。不在时 App 的窗口里不画 Mindform，信封也不在（淡出），
   窗口放过所有点击（不隐藏窗口，免得 WebView 被挂起、连接断掉；从菜单栏项打开设置、对话记录时窗口照常接点击），
-  菜单栏项第一行写“Aki 在 phone”，下面是“叫她过来”；浏览器里页面上写同样一行，带“叫她过来”和“设置…”。
+  菜单栏项第一行写“Aki 在 phone”，下面是“呼唤”（原叫“叫她过来”）；浏览器里页面上写同样一行，带“呼唤”和“设置…”。
   不在时也不能打开信（信在 Mindform 的脚边）。从别处来到这里时，表情可能比形象先到，face 等形象到了再做出它。
 - 手机（可选的那一项，做了）：face 的页面从 `mindkit/pet/mac/src/` 挪到 `mindkit/pet/module/web/`，成了模块的一部分，
   所以 `kit add`、`upgrade`、`repair`、镜像都带着它，不用另加机制；Mac App 的 `frontendDist` 指向它，`dev/` 的容器改为挂载

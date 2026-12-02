@@ -12,10 +12,12 @@ use tauri::{
 
 const TRAY: &str = "pet";
 
-/// The two entries of the menu-bar item that follow where the Mindform is: a line that says it, and 叫她过来.
+/// The entries of the menu-bar item that follow where the Mindform is: a line that says it, 呼唤 (call it here, from
+/// a place where it is not) and 送走 (send it away, from the place where it is).
 struct Presence {
     line: MenuItem<Wry>,
     call: MenuItem<Wry>,
+    send_off: MenuItem<Wry>,
 }
 
 /// Where the cursor is, in the window's own logical coordinates (CSS pixels from its top left corner), also when
@@ -47,12 +49,15 @@ fn set_title(app: tauri::AppHandle, text: String) {
     }
 }
 
-/// Where the Mindform is, in the menu-bar item: `line` ("Aki 在 phone"), and whether "叫她过来" can be chosen (only
-/// where it is not).
+/// Where the Mindform is, in the menu-bar item: `line` ("Aki 在 phone"); whether 呼唤 can be chosen (only where it
+/// is not, and not while a call waits) and what it says (`call_text`: 呼唤, 呼唤中…, 她没有回应); whether 送走 can be
+/// chosen (only where it is).
 #[tauri::command]
-fn set_presence(presence: tauri::State<'_, Presence>, line: String, call: bool) {
+fn set_presence(presence: tauri::State<'_, Presence>, line: String, call: bool, call_text: String, send_off: bool) {
     let _ = presence.line.set_text(line);
+    let _ = presence.call.set_text(call_text);
     let _ = presence.call.set_enabled(call);
+    let _ = presence.send_off.set_enabled(send_off);
 }
 
 /// The device's name, from which the page makes the default name of its place.
@@ -82,14 +87,17 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             // The menu-bar item. The page carries out all entries but "quit": it hears them as the event `pet-menu`.
-            // The first line says where the Mindform is; the page sets it, and enables 叫她过来 where it is not.
+            // The first line says where the Mindform is; the page sets it, enables 呼唤 where it is not and 送走 where
+            // it is.
             let line = MenuItem::with_id(app, "presence", "Mindform", false, None::<&str>)?;
-            let call = MenuItem::with_id(app, "call", "叫她过来", false, None::<&str>)?;
+            let call = MenuItem::with_id(app, "call", "呼唤", false, None::<&str>)?;
+            let send_off = MenuItem::with_id(app, "sendOff", "送走", false, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
                     &line,
                     &call,
+                    &send_off,
                     &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?,
                     &MenuItem::with_id(app, "history", "对话记录", true, None::<&str>)?,
@@ -112,7 +120,7 @@ fn main() {
                     }
                 })
                 .build(app)?;
-            app.manage(Presence { line, call });
+            app.manage(Presence { line, call, send_off });
 
             // PET_DEVTOOLS=1 opens the web inspector (debug builds only; the page has no context menu to ask for it).
             #[cfg(debug_assertions)]

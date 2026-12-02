@@ -71,7 +71,7 @@ skin FOLDER                               send another skin (dev/skin, dev/skin-
 drop                                      close the connections (the module restarted)
 down / up                                 stop / start listening (the server went away / came back)
 freeze / thaw                             stop / start answering, without closing (a connection that died silently)
-log                                       what arrived on text, touch, read and call`;
+log                                       what arrived on text, touch, read, call and send_off`;
 
 const LONG = `我刚才把今天的日志整理了一遍，有三件事想跟你说。
 

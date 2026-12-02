@@ -5,8 +5,10 @@ makes, the letters it leaves you. You can type to it and pet it. It is a *face* 
 `mindkit/pet/module/README.md`.
 
 Each face is at a *place* (this Mac, a phone…), and the Mindform is at one place at a time. Where it is, the pet is
-drawn; at any other place the window shows nothing of it, and the menu-bar item says where it is (“Aki 在 phone”)
-and offers 叫她过来.
+drawn; at any other place the window shows what is there while it is not (the skin's `away`: its empty chair) with
+a note, “在 phone 那边” and 呼唤, and the menu-bar item says where it is (“Aki 在 phone”) and offers 呼唤 too. As it
+goes and comes the skin's `leave` and `arrive` play. Where it is, 送走 in the menus sends it away. (A skin without
+`away` shows nothing where the Mindform is not, as before.)
 
 The app is a Tauri 2 shell (`src-tauri/`) around a plain web page (no framework, no build step). The page is the
 whole pet and also runs in an ordinary browser, which is how it is developed and tested. It lives with the module,
@@ -77,7 +79,8 @@ three failures with an address that has never worked, the settings open and say 
 | Right-click the pet, or the menu-bar item | settings, the conversation record (对话记录), the letters (信件), reconnect, quit |
 | Pointer on the bubble | it stays; × closes it; long speech scrolls |
 | Click the envelope by the pet | the oldest letter not yet read; ‹ goes to all the letters, × or Escape puts it away |
-| The menu-bar item, when the Mindform is elsewhere | its first line says where it is; 叫她过来 asks it to come here (once in 10 seconds); it decides |
+| 呼唤 by the empty chair, in the menu-bar item, or in the right-click menu, when the Mindform is elsewhere | asks it to come here; it decides. The button says 呼唤中… and rings spread from the chair until it comes; after a minute without it, 她没有回应 for a moment. Clicking again meanwhile sends nothing |
+| 送走 in the right-click menu or the menu-bar item, where the Mindform is | sends it away from here: it plays `leave` and is at no place; this place does not bring it back by itself (it comes when it goes, after a 呼唤 say) |
 
 ## In a browser, against the fake module
 
@@ -98,7 +101,7 @@ terminal. The dashed outline is where the app's window would end.
 
 | Command | What it does |
 |---|---|
-| `npm test` | The page in headless Chrome against the fake module: 24 tests of everything the pet does (places included), and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
+| `npm test` | The page in headless Chrome against the fake module: 25 tests of everything the pet does (places, the look where it is not, 呼唤 and 送走 included), and 3 without a browser of `presence.js` (`dev/unit.mjs`), and of what the page asks of the window in the app (the real `window.__TAURI__` script on a fake of what lies under it; every command is checked against `capabilities/default.json`). Screenshots go to `dev/shots/`. `PET_BROWSER=webkit` or `chromium` picks another browser. |
 | `npm run test:webkit` | The same in WebKit, the engine of the app's webview, in Playwright's container. |
 | `npm run test:real` | The page against the real module `mindkit/pet/module/node.py` with the look of a new body, `dev/real-mindform.py` standing in for the Mindform and its kernel (needs `uv`). |
 | `npm run check` | `cargo check` in a container, for Linux and for `aarch64-apple-darwin`: the second type-checks the macOS-only code without a Mac. It also validates `tauri.conf.json` and the capability file. |
@@ -134,12 +137,20 @@ icon, black on transparent).
   restart. 清空 empties it after a second click. The record is this app's own: it holds only what arrived while the
   app was running (the module keeps no history), and another face, or `npm run app`, has its own.
 - **One place at a time.** The page says its place in its hello (`x-place`). The module's `presence` says where
-  the Mindform is; where that is not this place, the pet and the envelope fade out (0.6 s), what was open is put
-  away, letters cannot be opened, and the window lets every click through (the settings and the record still open
-  from the menu-bar item, and then the window takes the clicks). Where it comes, it fades in, and the module hands
-  over what it was saying and its expression (an expression that arrives before the skin waits for it). Whether
-  the Mindform was elsewhere is remembered: the app starts as it was last. While there is no connection the page
-  stays as it was: elsewhere it shows nothing, here it shows the pet offline.
+  the Mindform is; where that is not this place, it plays the skin's `leave` once and then draws `away` (its empty
+  chair) with a note pinned at the skin's `note` point: where it is (在 phone 那边, or 不在) and 呼唤. The envelope
+  fades out, what was open is put away, letters cannot be opened, and a click on the chair opens nothing (a
+  right-click gives the menu: 呼唤, the settings, the record). The window takes clicks on the chair and the note
+  only, as on the pet. Where it comes, `arrive` plays once, then its state, and the module hands over what it was
+  saying and its expression (an expression that arrives before the skin waits for it). A skin without `away` (or
+  `arrive`, `leave`) behaves as before: the pet fades out (0.6 s) and the window lets every click through (the
+  settings and the record still open from the menu-bar item, and then the window takes the clicks); it fades in as
+  it comes. Whether the Mindform was elsewhere is remembered: the app starts as it was last. While there is no
+  connection the page stays as it was: elsewhere it shows the chair (or nothing), here the pet offline.
+- **呼唤 and 送走.** 呼唤 sends `call` once and waits up to a minute for the Mindform to come (`presence.js`, the
+  `Caller`): 呼唤中… on the button and in the menu-bar item, rings around the chair; 她没有回应 for four seconds if it
+  has not come; a click meanwhile sends nothing. 送走 (only in the menus, where the Mindform is, so that no stray
+  click sends it away) sends `send_off`; the module takes the Mindform away from this place.
 - **Letters** are for what is longer than a bubble. The kernel keeps them, and the module passes them all on, with which are read;
   while one is not read, an envelope stands by the pet's feet (it hops when a letter comes, and nothing else
   happens: no bubble, no panel, no focus taken). Clicking it opens the oldest unread letter in a panel that may take

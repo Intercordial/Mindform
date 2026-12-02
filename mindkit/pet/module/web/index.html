@@ -26,14 +26,23 @@
 
       <canvas id="pet"></canvas>
 
+      <!-- Where the Mindform is not and the skin has `away`: what is pinned by it, and the echo of a call. -->
+      <i id="echo" hidden></i>
+      <div id="note" hidden>
+        <span class="where"></span>
+        <button type="button" data-do="call">呼唤</button>
+      </div>
+
       <button id="envelope" type="button" hidden aria-label="信"><span class="count"></span></button>
 
       <div id="menu" class="card" role="menu" hidden>
         <div class="head"><b class="name"></b> <span class="status"></span></div>
+        <button type="button" role="menuitem" data-do="call">呼唤</button>
         <button type="button" role="menuitem" data-do="settings">设置…</button>
         <button type="button" role="menuitem" data-do="history">对话记录</button>
         <button type="button" role="menuitem" data-do="letters">信件</button>
         <button type="button" role="menuitem" data-do="reconnect">重新连接</button>
+        <button type="button" role="menuitem" data-do="sendOff" title="让她离开这里">送走</button>
         <button type="button" role="menuitem" data-do="quit">退出</button>
       </div>
 
@@ -95,11 +104,12 @@
       </article>
     </div>
 
-    <!-- Where the Mindform is not drawn because it is at another place: in a browser, what is said instead of it.
-         (The app shows nothing in its window then; its menu-bar item says the same.) -->
+    <!-- Where the Mindform is at another place: in a browser, a line at the bottom of the page. When the skin has
+         `away`, the figure and its note say where it is and call it, and this line has the settings alone.
+         (The app has no such line; its menu-bar item says the same.) -->
     <div id="away" class="card" hidden>
       <span class="where"></span>
-      <button type="button" data-do="call">叫她过来</button>
+      <button type="button" data-do="call">呼唤</button>
       <button type="button" data-do="settings" title="设置" aria-label="设置">设置…</button>
     </div>
     <script type="module" src="main.js"></script>

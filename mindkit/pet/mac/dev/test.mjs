@@ -131,7 +131,7 @@ test('connects, subscribes and draws the skin, sharp', async () => {
   assert.equal(pet.faces, 1);
   assert.equal([...pet.conns][0].peer.id, 'pet-face');
   assert.deepEqual([...[...pet.conns][0].peer.inputs].sort(), ['express', 'letters', 'presence', 'say', 'skin', 'state']);
-  assert.deepEqual([...[...pet.conns][0].mine.values()].sort(), ['call', 'read', 'text', 'touch'], 'the module holds subscriptions to read, text, touch and call');
+  assert.deepEqual([...[...pet.conns][0].mine.values()].sort(), ['call', 'read', 'send_off', 'text', 'touch'], 'the module holds subscriptions to read, text, touch, call and send_off');
   assert.equal(d.place, 'browser', 'in a browser the place is `browser`');
   assert.equal([...pet.conns][0].place, 'browser', 'said in the hello');
   assert.deepEqual([d.away, d.presence], [false, { here: 'browser', name: 'Aki' }], 'the first place to come: the Mindform is here');
@@ -347,7 +347,7 @@ test('the menu, the conversation record, the settings', async () => {
   const menu = page.locator('#menu');
   await menu.waitFor({ state: 'visible' });
   assert.match(await menu.locator('.head').innerText(), /Aki.*空闲/);
-  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '对话记录', '信件', '重新连接'], 'no "quit" in a browser');
+  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '对话记录', '信件', '重新连接', '送走'], 'no "quit" in a browser; where it is, 送走');
   await shot('06-menu');
 
   await menu.getByText('对话记录').click();
@@ -384,7 +384,7 @@ test('one place at a time: elsewhere nothing is drawn, the page says where it is
   assert.deepEqual(pet.places, ['browser', 'phone']);
   const at = (place) => [...pet.conns].find((conn) => conn.place === place);
   await sleep(200);
-  assert.deepEqual([...at('phone').theirs.values()], ['presence'], 'elsewhere the face is offered presence alone');
+  assert.deepEqual([...at('phone').theirs.values()].sort(), ['presence', 'skin'], 'elsewhere the face is offered presence and the look alone');
   assert.equal(d.letters.count, 0);
   await until(() => getComputedStyle(document.getElementById('pet')).opacity === '0', null, pg);
   const away = pg.locator('#away');
@@ -395,10 +395,11 @@ test('one place at a time: elsewhere nothing is drawn, the page says where it is
 
   // the owner calls it over; the module passes it on, and only the Mindform decides
   const called = next('call');
-  await away.getByText('叫她过来').click();
+  await away.getByText('呼唤').click();
   assert.deepEqual((await called).data, {});
   assert.equal(await away.locator('[data-do=call]').isDisabled(), true, 'not again at once');
-  assert.equal(await away.locator('[data-do=call]').innerText(), '叫过了');
+  assert.equal(await away.locator('[data-do=call]').innerText(), '呼唤中…');
+  assert.equal((await debug(pg)).calling, 'calling');
 
   // it goes to the phone: the first page fades, the phone's draws it, with what it was saying and its expression
   pet.say('我到手机上来了');
@@ -413,7 +414,8 @@ test('one place at a time: elsewhere nothing is drawn, the page says where it is
   await until(() => window.pet.debug().away, null, page);
   assert.equal(await page.locator('#away .where').innerText(), 'Aki 在 phone');
   assert.equal(await page.locator('#bubble').isHidden(), true, 'what is said goes with it');
-  assert.deepEqual([...at('browser').theirs.values()], ['presence']);
+  assert.deepEqual([...at('browser').theirs.values()].sort(), ['presence', 'skin']);
+  assert.equal((await debug(pg)).calling, 'idle', 'the call is answered');
   await shot('15-came-to-the-phone', pg);
 
   // typed to where it is
@@ -439,6 +441,100 @@ test('one place at a time: elsewhere nothing is drawn, the page says where it is
   assert.deepEqual(pet.places, ['browser', 'tablet']);
   assert.equal(await pg.locator('#away .where').innerText(), 'Aki 在 browser');
   await ctx.close();
+});
+
+/** The test skin with the states of presence: away, arrive and leave, made of its own pictures. */
+function presentSkin() {
+  const skin = structuredClone(SKIN);
+  skin.manifest.name = 'Present';
+  skin.manifest.note = [8, 4];
+  Object.assign(skin.manifest.states, {
+    away: { file: 'offline.png', frames: skin.manifest.states.offline.frames ?? 1 },
+    arrive: { file: 'birth.png', frames: skin.manifest.states.birth.frames ?? 1, fps: 4, loop: false },
+    leave: { file: 'birth.png', frames: skin.manifest.states.birth.frames ?? 1, fps: 4, loop: false },
+  });
+  skin.hash = `${skin.hash.slice(0, 50)}presence`;
+  return skin;
+}
+
+test('where it is not: its away look and a note, arrive and leave, 呼唤 with feedback, and 送走', async () => {
+  pet.setSkin(presentSkin());
+  await until(() => window.pet.debug().skin?.name === 'Present');
+  const [ctx, pg] = await open(`${address()}&place=phone&callwait=1500`);
+  await until(() => window.pet.debug().away && window.pet.debug().skin?.name === 'Present', null, pg);
+  let d = await debug(pg);
+  assert.equal(d.shown.name, 'away', 'the skin has away: it is drawn where the Mindform is not');
+  assert.equal(d.gone, false);
+  assert.equal(d.note, '在 browser 那边');
+  assert.equal(await pg.locator('#away .where').isHidden(), true, 'the line at the bottom keeps the settings alone');
+  assert.equal(await pg.locator('#away [data-do=settings]').isVisible(), true);
+  const note = pg.locator('#note');
+  const box = await note.boundingBox();
+  const petBox = await pg.locator('#pet').boundingBox();
+  assert.ok(Math.abs(box.x + box.width / 2 - (petBox.x + 8 * d.skin.scale)) < 2, 'the note is pinned at the skin\'s note point');
+  assert.ok(Math.abs(box.y + box.height + 4 - (petBox.y + 4 * d.skin.scale)) < 2, 'its bottom just above the point');
+  await shot('16-away-look', pg);
+
+  // a click on the figure opens nothing: there is no one there to talk to
+  const figure = await at(16, 24, pg);
+  await pg.mouse.click(figure.x, figure.y);
+  assert.equal(await pg.locator('#ask').isHidden(), true);
+  await pg.mouse.click(figure.x, figure.y, { button: 'right' });
+  await pg.locator('#menu').waitFor({ state: 'visible' });
+  assert.deepEqual(await pg.locator('#menu button:visible').allInnerTexts(), ['呼唤', '设置…', '对话记录', '重新连接'], 'elsewhere: call it, not send it away');
+  await pg.keyboard.press('Escape');
+
+  // 呼唤: once, the button says so, an echo spreads; no answer within the wait: 她没有回应, then 呼唤 again
+  const calls = () => pet.received.filter((item) => item.port === 'call').length;
+  const before = calls();
+  await note.getByText('呼唤').click();
+  await until(() => window.pet.debug().calling === 'calling', null, pg);
+  assert.equal(await note.locator('button').innerText(), '呼唤中…');
+  assert.equal(await note.locator('button').isDisabled(), true);
+  assert.equal(await pg.locator('#echo').evaluate((el) => !el.hidden && getComputedStyle(el, '::before').animationName), 'echo', 'rings spread from the figure');
+  await pg.evaluate(() => document.querySelector('#note button').click()); // even if it could be clicked
+  await sleep(200);
+  assert.equal(calls(), before + 1, 'calling again while calling sends nothing');
+  await shot('17-calling', pg);
+  await until(() => window.pet.debug().calling === 'unanswered', null, pg, 4000);
+  assert.equal(await note.locator('button').innerText(), '她没有回应');
+  assert.equal(await pg.locator('#echo').evaluate((el) => el.hidden), true);
+  await until(() => window.pet.debug().calling === 'idle', null, pg, 8000);
+  assert.equal(await note.locator('button').innerText(), '呼唤');
+
+  // called again, and it comes: arrive plays once, then its state; the call is answered
+  await note.getByText('呼唤').click();
+  await until(() => window.pet.debug().calling === 'calling', null, pg);
+  pet.go('phone');
+  await until(() => window.pet.debug().shown?.layer === 'passage' && window.pet.debug().shown?.name === 'arrive', null, pg);
+  assert.equal((await debug(pg)).calling, 'idle');
+  await until(() => !window.pet.debug().away && window.pet.debug().shown?.layer === 'state' && window.pet.debug().status === 'idle', null, pg);
+  assert.equal(await note.isHidden(), true);
+  // and the page it left plays leave, then shows its chair
+  await until(() => window.pet.debug().away, null, page);
+  await until(() => window.pet.debug().shown?.name === 'away', null, page);
+  assert.equal((await debug(page)).note, '在 phone 那边');
+
+  // 送走, from the menu where it is: it leaves, and is nowhere; the phone's first face does not bring it back
+  await pg.mouse.click(figure.x, figure.y, { button: 'right' });
+  await pg.locator('#menu').waitFor({ state: 'visible' });
+  const sent = next('send_off');
+  await pg.locator('#menu').getByText('送走').click();
+  assert.deepEqual((await sent).data, {});
+  await until(() => window.pet.debug().shown?.name === 'leave', null, pg);
+  await until(() => window.pet.debug().shown?.name === 'away', null, pg);
+  assert.equal((await debug(pg)).note, '不在');
+  assert.equal((await debug(page)).note, '不在');
+  await ctx.close();
+  const [again, pg2] = await open(`${address()}&place=phone`);
+  await until(() => window.pet.debug().presence !== null && window.pet.debug().skin?.name === 'Present', null, pg2);
+  await sleep(300);
+  assert.equal((await debug(pg2)).away, true, 'not brought back to where it was sent away from');
+  await again.close();
+  pet.go('browser');
+  await settled(page).catch(() => {});
+  pet.setSkin(SKIN);
+  await settled(page);
 });
 
 test('the record: kept across a restart, the newest 200, follows new words, cleared only on a second click', async () => {

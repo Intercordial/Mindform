@@ -1,6 +1,8 @@
-// Drawing the pet. Three layers, of which the topmost that is active is the one drawn:
+// Drawing the pet. Four layers, of which the topmost that is active is the one drawn:
 //
-//   the state        idle, awake, dreaming, birth, offline: always there; a missing state is drawn as idle
+//   the passage      arrive, leave: a state of the skin played once over everything as the Mindform comes or goes
+//   the state        idle, awake, dreaming, birth, offline, and away (drawn by the face where the Mindform is not):
+//                    always there; a missing state is drawn as idle
 //   the expression   replaces the state for its `seconds`
 //   the reaction     what the face plays by itself (petted, talk); `name@status` is preferred in that state
 //
@@ -17,6 +19,7 @@ export class Player {
     this.stateSince = performance.now();
     this.expression = null; // {name, since, until}
     this.reaction = null; // {name, since, until}; until = Infinity: until stopped
+    this.passage = null; // {name, since, until, onEnd}: arrive or leave, played once
     this.shown = null; // what is on the canvas: {layer, name, frame}
     this._timer = null;
     this._watchPixelRatio();
@@ -55,6 +58,22 @@ export class Player {
     this.expression = { name, since: now, until: now + anim.seconds * 1000 };
     this.refresh();
     return true;
+  }
+
+  /** Play a state of the skin once over everything (`arrive`, `leave`), then call onEnd. False when the skin has
+   *  no such state. One that is playing is ended first (without its onEnd). */
+  pass(name, onEnd = () => {}) {
+    const anim = this.skin?.states[name];
+    if (!anim) return false;
+    const now = performance.now();
+    this.passage = { name, since: now, until: now + anim.total, onEnd };
+    this.refresh();
+    return true;
+  }
+
+  /** The passage playing, or null. */
+  get passing() {
+    return this.passage?.name ?? null;
   }
 
   /** Play a reaction: for `seconds`, or until stopReaction when seconds is not given. */
@@ -96,6 +115,15 @@ export class Player {
   /** The layer to draw now: {layer, name, anim, since, until}. */
   _current(now) {
     const { skin } = this;
+    if (this.passage && (now >= this.passage.until || !skin.states[this.passage.name])) {
+      const { onEnd } = this.passage;
+      this.passage = null;
+      queueMicrotask(onEnd);
+    }
+    if (this.passage) {
+      const anim = skin.states[this.passage.name];
+      return { layer: 'passage', name: this.passage.name, anim, ...this.passage };
+    }
     if (this.reaction && now >= this.reaction.until) this.reaction = null;
     if (this.expression && now >= this.expression.until) this.expression = null;
     if (this.reaction) {
@@ -118,7 +146,8 @@ export class Player {
     const cur = this._current(now);
     const { anim } = cur;
     const elapsed = now - cur.since;
-    const at = anim.loop ? elapsed % anim.total : Math.min(elapsed, anim.total - 0.001);
+    const loop = anim.loop && cur.layer !== 'passage'; // a passage plays once
+    const at = loop ? elapsed % anim.total : Math.min(elapsed, anim.total - 0.001);
     let frame = anim.frames - 1;
     while (frame > 0 && anim.starts[frame] > at) frame -= 1;
 
@@ -139,8 +168,8 @@ export class Player {
 
     // when does the picture change next: at the next frame, or when a layer ends
     let wait = Infinity;
-    if (anim.frames > 1 && (anim.loop || frame < anim.frames - 1)) wait = anim.starts[frame] + anim.durations[frame] - at;
-    for (const layer of [this.reaction, this.expression]) if (layer) wait = Math.min(wait, layer.until - now);
+    if (anim.frames > 1 && (loop || frame < anim.frames - 1)) wait = anim.starts[frame] + anim.durations[frame] - at;
+    for (const layer of [this.passage, this.reaction, this.expression]) if (layer) wait = Math.min(wait, layer.until - now);
     if (wait !== Infinity) this._timer = setTimeout(() => this.refresh(), Math.max(4, wait));
   }
 
