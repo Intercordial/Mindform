@@ -14,8 +14,9 @@ What the pet looks like, its *skin*, is the Mindform's look, a folder of the bod
 module: the Mindform takes it into whichever body it is in.
 
 Each face is at a **place** (the owner's Mac, a phone). The Mindform is at one place at a time: only the faces there
-draw it, and only there can it be touched or typed to. The faces elsewhere know where it is and can call it over;
-going is the Mindform's to decide.
+draw it, and only there can it be touched or typed to. The faces elsewhere draw the place it is not at (the
+skin's `away`: an empty chair), say where it is, and can call it over (呼唤); going is the Mindform's to decide.
+At the place where it is, the owner can send it away (送走).
 
 ```
 Mindform node ── 127.0.0.1:<port> ── pet module ── <face_listen>/?key=… ── face at mbp   (the Mindform is here)
@@ -36,7 +37,8 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `text` | output | `text/plain` | What the owner typed to the pet, at the place where the Mindform is. |
 | `touch` | output | `application/json` | The owner touched the pet, at the place where the Mindform is: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. |
 | `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?}]}`. See [Places](#places). |
-| `call` | output | `application/json` | `{"place": "phone"}`: someone at a place where the Mindform is not asked it to come (叫她过来 on the face). The module does not move it. |
+| `call` | output | `application/json` | `{"place": "phone"}`: someone at a place where the Mindform is not asked it to come (呼唤 on the face). The module does not move it. |
+| `sent_off` | output | `application/json` | `{"place": "mbp", "by": "owner"}`: someone at the place where the Mindform was sent it away (送走 on the face). It is at no place now; see [Places](#places). The kernel tells the Mindform as a move, `kernel/embodied` with `"by": "owner"` and `"sent_off": true`. |
 | `read` | output | `application/json` | The owner opened a letter for the first time: `{"id", "title", "time"}`, `time` when it was opened. |
 | `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it). |
 
@@ -64,7 +66,7 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
 
 - **Here** is the one place where the Mindform is. When it is at no place (the module has just started, or the
   place where it was has been without a face for `settle_seconds`), the first face that connects brings it there,
-  so that someone sees it. After that the module never moves it by itself: a place where it was that goes away
+  so that someone sees it, unless that is the place it was sent away from (below). After that the module never moves it by itself: a place where it was that goes away
   leaves it at no place (`here` is `null`), even with faces elsewhere; the Mindform decides where to go.
 - **`go`** `{"place"}` moves it to another place there is: one with a face, or one left less than `settle_seconds`
   ago, whether `places` has told of it yet or not (a face that has just come, after its place was renamed, can be
@@ -83,11 +85,18 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
 - **`call`**: a face where the Mindform is not can ask it to come. The module passes it on, at most once in 10
   seconds from one place, and nothing from the place where it is. A call from a place `places` has not told of yet
   sends `places` at once, before the call, so that the Mindform knows the place it is called to.
-- Only the faces where the Mindform is are offered `state`, `say`, `express`, `skin` and `letters`, and only their
-  `text` and `touch` are passed on: elsewhere it is not there to be seen or touched. `read` counts from any face (a
+- **Sent off** (`send_off` from a face where the Mindform is; from elsewhere it is dropped): the Mindform leaves
+  that place. `here` becomes `null` (the faces play `leave`), `places` is sent at once, and then `sent_off`
+  `{"place", "by": "owner"}`. The place it was sent away from is kept in the data folder (`sent-off.json`, across a
+  restart of the module): a face that connects there does not bring the Mindform back, while one that connects
+  elsewhere still does. It comes back there when it goes there (`go`, after a call, say). The record is cleared
+  whenever the Mindform is at a place again.
+- Only the faces where the Mindform is are offered `state`, `say`, `express` and `letters`, and only their
+  `text` and `touch` are passed on: elsewhere it is not there to be seen or touched. Every face is offered `skin`:
+  where the Mindform is not, the face draws the skin's `away`, and `arrive` and `leave` as it comes and goes. `read` counts from any face (a
   face may have opened a letter it kept from before).
 - When the module is stopped (the Mindform went to another body, or the module restarts), it first tells the faces
-  that the Mindform is at no place, so that they fade out instead of showing it offline.
+  that the Mindform is at no place, so that they play `leave` (or fade out) instead of showing it offline.
 
 This replaces the output `faces` of before (`{"count", "faces"}`): `places` says the same and more, and one signal
 wakes the Mindform once.
@@ -125,23 +134,25 @@ owner's choice; the app's default is the device's name, a browser's `browser`). 
 name is at the place named by its node ID. A face that says `hello` again with another place has moved there.
 
 The module describes itself to each face with the outputs that are that face's own (Patchbay lets a node describe
-itself per connection): to the faces where the Mindform is, every output below; to the others, `presence` alone.
+itself per connection): to the faces where the Mindform is, every output below; to the others, `presence` and
+`skin`.
 When the Mindform comes or goes, the module says `hello` again with the new outputs: a face that is offered `state`
 and the rest again subscribes again and receives the retained ones; a face that is no longer offered them has its
 subscriptions ended.
 
 | Port | Direction | Type | Content |
 |---|---|---|---|
-| `presence` | output, `retain` | `application/json` | Where the Mindform is: `{"here": "mbp" \| null, "name": "Aki"}`, to every face. A face whose place is `here` draws the Mindform; any other draws nothing of it (and may offer to call it). `name` is the Mindform's node ID. |
+| `presence` | output, `retain` | `application/json` | Where the Mindform is: `{"here": "mbp" \| null, "name": "Aki"}`, to every face. A face whose place is `here` draws the Mindform; any other draws the skin's `away` (nothing, when the skin has none), says where it is, and may offer to call it. `name` is the Mindform's node ID. |
 | `state` | output, `retain` | `application/json` | The Mindform's state as it arrived: `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since", …}`, with `"name"` added: the Mindform's node ID. While the Mindform's node is not connected to the module: `{"status": "offline", "name": …}`. |
 | `say` | output | `text/plain` | What the Mindform says. |
 | `express` | output | `text/plain` | The expression to show, or `none`. Only names the skin has are passed on. |
-| `skin` | output, `retain` | `application/json` | The skin, whole (see below). Sent again whenever the files change. |
+| `skin` | output, `retain` | `application/json` | The skin, whole (see below), to every face. Sent again whenever the files change. |
 | `letters` | output, `retain` | `application/json` | The letters, whole, the oldest first: `{"letters": [{"id", "title", "body", "time", "read"}, …]}`. `time` is when the letter came, `read` when it was first opened, or `null`. Sent again whenever the kernel gives them. |
 | `text` | input | `text/plain` | What the owner typed. Passed on to the Mindform from the place where it is. |
 | `touch` | input | `application/json` | A gesture, as above. Passed on to the Mindform from the place where it is. |
 | `read` | input | `application/json` | `{"id"}`: the owner opened a letter. The first time counts; the module tells the kernel. An `id` that is not a letter is ignored. |
-| `call` | input | `application/json` | Anything (`{}`): someone here asks the Mindform to come. Passed on as `call` with the place, from a place where it is not. |
+| `call` | input | `application/json` | Anything (`{}`): someone here asks the Mindform to come (呼唤). Passed on as `call` with the place, from a place where it is not. |
+| `send_off` | input | `application/json` | Anything (`{}`): someone here sends the Mindform away (送走). From the place where it is only; see [Places](#places). |
 
 A face subscribes each of its inputs to the output of the same name, as modules and the console do. The app's node ID
 is `pet-face`. A face shows the state `offline` by itself while it has no connection to the module, unless the

@@ -4,7 +4,7 @@
     in  state, say, express, go         noted; `go` {"place"} moves it to a place it has, and it reports `places`;
                                         to a place it has not, it answers on `error`, as the pet does
     in  letters                         noted (or `letter`, the single letter of old, with `"legacy": true`)
-    out places (retained), read, call, text, touch, error
+    out places (retained), read, call, text, touch, sent_off, error
 
 Its settings (`--config`): "places" (the places it offers, ["mbp"] by default), "unsettled" (places it has but has
 not reported yet, as the pet has a face that has just come), "here" (where it starts, the first place by default),
@@ -73,6 +73,7 @@ outputs = [
     Port("call", ["application/json"]),
     Port("text", ["text/plain"]),
     Port("touch", ["application/json"]),
+    Port("sent_off", ["application/json"]),
     Port("error", ["application/json"]),
 ]
 node = Node(config.get("id", data.name), inputs=inputs, outputs=outputs)

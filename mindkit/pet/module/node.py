@@ -16,6 +16,7 @@ Toward the Mindform, on 127.0.0.1:<port>:
     out touch     application/json   the owner touched the pet, where the Mindform is: {"kind": "pet", "seconds": 2.4}
     out places    application/json   retained: {"here", "places": [{"place", "since", "last_contact"?}]}
     out call      application/json   someone at a place where the Mindform is not asks it to come: {"place"}
+    out sent_off  application/json   the owner sent the Mindform away from the place where it was: {"place", "by": "owner"}
     out read      application/json   the owner opened a letter for the first time: {"id", "title", "time"}
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
@@ -23,20 +24,25 @@ Toward the faces, the programs that draw the pet, on `face_listen`, for a handsh
 names its place in its hello (`"x-place"`); without one, its node ID is its place.
 
     out presence  application/json   retained, to every face: {"here": place | null, "name"}
+    out skin      application/json   retained, to every face: {"hash", "manifest", "files"}, the skin folder whole
     out state     application/json   retained: the Mindform's state with its "name"; {"status": "offline", "name"}
                                      while the Mindform's node is not connected
     out say       text/plain         what the Mindform says
     out express   text/plain         a name the skin has, or `none`
-    out skin      application/json   retained: {"hash", "manifest", "files"}, the skin folder whole
     out letters   application/json   retained: {"letters": [...]}, as the kernel gave them
     in  text      text/plain         passed on to the Mindform, from the place where it is
     in  touch     application/json   passed on to the Mindform, from the place where it is
     in  read      application/json   {"id"}: the owner opened a letter
     in  call      application/json   anything: "come here", from a place where the Mindform is not
+    in  send_off  application/json   anything: "go away from here", from the place where the Mindform is
 
-Only the faces at the place where the Mindform is are offered state, say, express, skin and letters: each face is
+Only the faces at the place where the Mindform is are offered state, say, express and letters: each face is
 described to with the outputs that are its own (Patchbay lets a node describe itself per connection), and a face
-that is somewhere else has `presence` alone.
+that is somewhere else has `presence` and `skin` alone (the skin draws what is there while the Mindform is not:
+its state `away`, and `arrive` and `leave` as it comes and goes).
+
+A place the owner sent the Mindform away from (`send_off`) is not where the first face to come brings it: it comes
+back there when it goes there itself. The module keeps that place in its data folder, across a restart.
 
 On the same address the module serves the page of a face (`web/`, the page the Mac app shows) to a browser: any
 request that is not a WebSocket handshake is for a file of it. Opened as `http(s)://<address>/?key=…&place=phone`,
@@ -77,6 +83,7 @@ NAME = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")  # the name of a place; the id of 
 CALL_GAP = 10  # seconds: a call from a place this soon after the last one passed on from there is not passed on
 FIRST_SETTLE = 2  # seconds: the first report of the places since the module started waits no longer than this
 HAND_OVER = 5  # seconds the faces of a new place have to subscribe again before what was showing is handed to them
+SENT_FROM = "sent-off.json"  # in the data folder: the place the Mindform was sent away from, while it is at no place
 EARLY_READS = 100  # letters opened before the kernel's letters are known, kept until they are
 PNG = b"\x89PNG\r\n\x1a\n"
 WEB = Path(__file__).resolve().parent / "web"  # the page of a face, served to a browser on face_listen
@@ -137,7 +144,7 @@ def read_skin(folder):
         raise SkinError('skin.json: "scale" must be a positive integer')
     if "name" in manifest and not isinstance(manifest["name"], str):
         raise SkinError('skin.json: "name" must be a string')
-    for key, count in (("touch", 4), ("bubble", 2)):
+    for key, count in (("touch", 4), ("bubble", 2), ("note", 2)):
         if key in manifest and not numbers(manifest[key], count):
             raise SkinError(f'skin.json: "{key}" must be {count} numbers')
     animations = []
@@ -267,6 +274,7 @@ def key_of(letter):
 class Pet:
     def __init__(self, port, data, config):
         self.port, self.config = port, config
+        self.data = Path(data)
         self.home = Path(os.environ.get("MINDFORM_HOME") or os.getcwd())  # the body
         self.folder = self.home / config.get("skin", "look")
         self.key = os.environ.get("PET_KEY", "")
@@ -285,6 +293,7 @@ class Pet:
         self.reported = None  # the last `places` the Mindform was sent
         self.settling = None  # the wait before the Mindform hears of a change of the places
         self.called = {}  # place -> when a call from there was last passed on
+        self.sent_from = self.kept_sent_from()  # the place the owner sent the Mindform away from; not where a face brings it
         self.said = None  # (signal, until): the last words said, and until when a bubble would show them
         self.expressed = None  # (signal, until): the expression showing
 
@@ -314,6 +323,8 @@ class Pet:
                 Port("places", ["application/json"], retain=True, doc='where faces show you, and where you are: {"here": "mbp" | null, '
                      '"places": [{"place", "since", "last_contact"?}]}; sent when it has stayed the same for a while, and at once when you go'),
                 Port("call", ["application/json"], doc='someone at a place where you are not asks you to come: {"place"}. Going is yours to decide'),
+                Port("sent_off", ["application/json"], doc='the owner sent you away from the place where you were (送走): {"place", "by": "owner"}. '
+                     "You are at no place now; you come back there when you go there"),
                 Port("read", ["application/json"], doc='the owner opened a letter for the first time: {"id", "title", "time"}'),
                 Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not"),
             ],
@@ -321,12 +332,14 @@ class Pet:
         self.mind.on_hello = self.mind_hello
         self.mind.on_signal, self.mind.on_close = self.from_mind, self.mind_gone
 
-        self.away = [Port("presence", ["application/json"], retain=True, doc='where the mind is: {"here": place | null, "name"}')]
+        self.away = [
+            Port("skin", ["application/json"], retain=True, doc='{"hash", "manifest", "files"}'),
+            Port("presence", ["application/json"], retain=True, doc='where the mind is: {"here": place | null, "name"}'),
+        ]
         self.present = [
             Port("state", ["application/json"], retain=True, doc='the mind\'s state with its "name"; {"status": "offline", "name"} without the mind'),
             Port("say", ["text/plain"], doc="what the mind says"),
             Port("express", ["text/plain"], doc="the expression to show, or `none`"),
-            Port("skin", ["application/json"], retain=True, doc='{"hash", "manifest", "files"}'),
             Port("letters", ["application/json"], retain=True, doc='{"letters": [{"id", "title", "body", "time", "read"}, …]}, the oldest first'),
             *self.away,
         ]
@@ -337,6 +350,7 @@ class Pet:
                 Port("touch", ["application/json"], doc='a gesture: {"kind": "pet", "seconds": 2.4}'),
                 Port("read", ["application/json"], doc='{"id"}: the owner opened a letter'),
                 Port("call", ["application/json"], doc="someone here asks the mind to come"),
+                Port("send_off", ["application/json"], doc="someone here sends the mind away from here"),
             ],
             outputs=self.present,
         )
@@ -485,6 +499,10 @@ class Pet:
             if not self.mind.send("call", jsonsig({"place": place}, time=now)):
                 log.warning("the Mindform is not connected: a call from %s is lost", place)
             return
+        if input_id == "send_off":
+            if place is None or place != self.here:
+                return log.info("a send-off from %s, where the Mindform is not, is dropped", place)
+            return self.send_off(place, now)
         if place is None or place != self.here:
             return log.warning("a %s from %s, where the Mindform is not, is dropped", input_id, place)
         if input_id == "text" and isinstance(data, str) and data.strip():
@@ -518,8 +536,8 @@ class Pet:
         if place not in self.places:
             self.places[place] = {"since": time.time()}
             changed = True
-        if self.here is None:
-            self.here = place
+        if self.here is None and place != self.sent_from:
+            self.at(place)
             log.info("the Mindform is at %s, the first place to come", place)
             changed = True
         if changed:
@@ -551,10 +569,47 @@ class Pet:
             return self.error(f"there is no place {place!r} (the places: {there})", data, places=sorted(self.places))
         if place != self.here:
             log.info("the Mindform goes from %s to %s", self.here, place)
-            self.here = place
+            self.at(place)
             self.arrange()
             self.hand_over(place)
         self.report(force=True)  # at once: the kernel waits for it
+
+    def at(self, place):
+        """The Mindform is at a place now. A place it was sent away from is forgotten: it has come back."""
+        self.here = place
+        if self.sent_from is not None:
+            self.keep_sent_from(None)
+
+    def send_off(self, place, now):
+        """The owner sends the Mindform away from the place where it is: it is at no place, the faces there see it
+        leave, and the Mindform hears it, with where it was, at once. The first face to come does not bring it back
+        here; only its own `go` does."""
+        log.info("the Mindform is sent away from %s", place)
+        self.contact(place, now)
+        self.here = None
+        self.keep_sent_from(place)
+        self.arrange()
+        self.report(force=True)
+        if not self.mind.send("sent_off", jsonsig({"place": place, "by": "owner"}, time=now)):
+            log.warning("the Mindform is not connected: it will hear on `places` that it is at no place")
+
+    def kept_sent_from(self):
+        try:
+            place = json.loads((self.data / SENT_FROM).read_text(encoding="utf-8")).get("place")
+            return place if isinstance(place, str) and NAME.match(place) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def keep_sent_from(self, place):
+        self.sent_from = place
+        path = self.data / SENT_FROM
+        try:
+            if place is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(json.dumps({"place": place}), encoding="utf-8")
+        except OSError as exc:
+            log.warning("where the Mindform was sent away from is not kept: %s", exc)
 
     def hand_over(self, place):
         """What was showing goes along: the last words while still in a bubble, the expression still on the face."""

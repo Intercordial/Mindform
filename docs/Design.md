@@ -319,6 +319,9 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   - 换完，内核在 `inbox/` 放一个信号 `kernel/embodied`：`{"from": "pet@mbp", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
     `by` 是请求里说的：`pb go` 说 `mind`，`mindform go` 说 `owner`。回到旧身体时是 `fallback`，`from` 是没能去成的身体，
     另带 `error` 和 `log`（新身体的日志）。
+  - **送走**：当前身体在输出 `sent_off` 上报告主人把 Mindform 从所在的那一处送走了（`{"place", "by": "owner"}`）时，内核把记着的
+    位置清空（`where` 的 `place` 为 `null`：重启后不带回去），并放一个 `kernel/embodied`：
+    `{"from": "pet@mbp", "to": "pet", "by": "owner", "sent_off": true}`；`sent_off` 本身不再交给 Mindform。
   - 不带参数：现在在哪，每个身体的状态，当前身体报告的位置。
 - **`body`** 是当前身体的别名：`pb emit body <端口>` 发给当前身体的节点。不在任何身体里，或当前身体还没连上时拒绝并说明。
   按名字发给一个不在的身体（`dormant` 的）时拒绝，并提示 `pb go`。
@@ -344,7 +347,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `resource` | `usage`（限额与自身消耗）、`alert`（告警） | `agent`（Mindform 节点的同名输出）、`ask`（查询）、`set`（设置或取消告警） |
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
 | `zulip` | `message`（消息）、`error` | `send` |
-| `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`places`（有哪几处、在哪一处）、`call`（别处有人叫）、`read`（主人打开了一封信）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情）、`letters`（内核的信）、`go`（换一处） |
+| `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`places`（有哪几处、在哪一处）、`call`（别处有人呼唤）、`sent_off`（在的那处被送走，内核变成 `kernel/embodied`）、`read`（主人打开了一封信）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情）、`letters`（内核的信）、`go`（换一处） |
 | `gate` | `message`、`digest`、`strangers`、`ack`、`invite`、`contacts`、`error`（见“身份与 Gate”） | `send`、`contact`、`invite`、`look`、`state`（Mindform 节点的同名输出） |
 
 `resource` 只知道 Mindform 节点在 `agent` 上报告的内容：订阅限额以最近一次报告它的回合为准。`init` 设两个初始告警：
@@ -362,12 +365,18 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   断开后再留 `settle_seconds` 秒（默认 2）：立刻重连的 face 不算离开。几个 face 可以在同一处。
 - **在**：同一时刻只有一处是 Mindform 所在（`here`）。没有一处是“在”的时候（刚启动、所在的那处走了），最先连上的 face
   所在的那处成为“在”；此后模块不自己换。所在的那处走了，`here` 为空，已经连着的别处不会被选中，由 Mindform 决定。
+  被送走的那一处例外：在那里连上的 face 不把 Mindform 带过去（见下面的“送走”）。
   `go`（`{"place"}`）换到一处现有的位置（有 face 连着的，或最后一个 face 离开还不到 `settle_seconds` 的，不论 `places`
   报告过没有），不存在的位置以 `error` 回报（`{"error", "request", "places"}`，`places` 是模块此刻有的位置）；换的时候，最后说的那句话（还在气泡里时：按长短 3.5 到 40 秒）
   和还在脸上的表情跟过去。
-- 模块对每个 face 按连接描述自己的输出：所在那处的 face 有 `state`、`say`、`express`、`skin`、`letters` 和 `presence`，
-  别处的只有 `presence`。“在”换了，模块对 face 重新 `hello`：新得到这些输出的 face 重新订阅，收到保留的那几个；失去它们的，
-  订阅被结束。`presence`（保留）发给所有 face：`{"here", "name"}`，位置是 `here` 的 face 画出 Mindform，其余的不画。
+- 模块对每个 face 按连接描述自己的输出：所在那处的 face 有 `state`、`say`、`express`、`letters`、`skin` 和 `presence`，
+  别处的只有 `skin` 和 `presence`（形象里有它不在时的样子 `away`，和来去的 `arrive`、`leave`）。“在”换了，模块对 face 重新
+  `hello`：新得到这些输出的 face 重新订阅，收到保留的那几个；失去它们的，订阅被结束。`presence`（保留）发给所有 face：
+  `{"here", "name"}`，位置是 `here` 的 face 画出 Mindform，其余的画 `away`（形象没有时什么都不画）。
+- **送走**：所在那处的 face 发来 `send_off`（别处来的丢弃），模块让 Mindform 离开这一处：`here` 为空（face 演 `leave`），
+  立即发出 `places`，再在 `sent_off` 上告诉 Mindform `{"place", "by": "owner"}`。被送走的那一处记在模块的数据目录
+  （`sent-off.json`，重启后仍在），在那里连上的 face 不把 Mindform 带过去；别处最先连上的照旧带过去。Mindform 到了任何一处
+  （自己 `go`，或被别处带过去），这个记录就清掉。
 - 给 face：`state`（保留）是 Mindform 的状态加上 `name`（Mindform 的节点 ID），Mindform 的节点没有连着模块时是
   `{"status": "offline", "name"}`；`say` 原样转发；`express` 只转发皮肤里有的表情名和 `none`，其余的以 `error` 回报 Mindform。
 - 给 Mindform：所在那处的 face 发来的 `text`（非空文本，超过 4000 字截断）和 `touch`（`{"kind", "seconds"}`，多余的键丢弃）转发，
@@ -381,12 +390,13 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   内核交来之前不发（face 留着它原有的）。模块不存信。face 在主人打开一封信时发 `read`（`{"id"}`，哪一处来的都算）；
   每封信（同一个 `id` 被替换算另一封）模块在 `read` 上报给内核一次 `{"id", "title", "time"}`，直到内核的 `letters` 说它已读；
   内核没连着时等它连上，内核还没交来信时等信来了再对。旧的 pet 自己存的 `letters.json` 留在原处，由内核接管。
-- 模块被停下（换了身体、重启）时，先告诉所有 face Mindform 不在任何一处，face 淡出，而不是显示离线。
+- 模块被停下（换了身体、重启）时，先告诉所有 face Mindform 不在任何一处，face 演 `leave`（或淡出），而不是显示离线。
 - face 的页面是模块的一部分（`web/`，Mac App 的窗口显示的也是它）。`face_listen` 上不是 WebSocket 握手的请求，模块以
   `web/` 里的文件回答（`/` 是 `index.html`；只有文件夹里、页面会有的类型、不隐藏的文件，其余 404；带 CSP），不要密钥；
   页面以 `?key=…&place=…` 打开、没有给地址时，连回它来的地方。手机的浏览器因此也是一处位置。
 - 皮肤是 Mindform 的形象，本体里的一个文件夹（`skin`，默认 `look/`）：`skin.json` 和它列出的 PNG。模块读取并检查它
-  （格式、`idle` 状态、每个文件在文件夹内、是 PNG、尺寸与帧数相符、整体不超过 8 MiB），整份作为保留信号 `skin` 发给 face，
+  （格式、`idle` 状态、每个文件在文件夹内、是 PNG、尺寸与帧数相符、整体不超过 8 MiB；可选的 `touch`、`bubble`、`note`
+  是数），整份作为保留信号 `skin` 发给每个 face，
   带内容的 `hash`。模块每 `poll_seconds` 秒查看文件夹；文件变了并稳定一个间隔后重新读取，内容变了就重发，
   并更新 `express` 的 `x-doc`：它列出皮肤里的表情，Mindform 在 `pb ports` 里看到。
   检查不通过时 face 保留原有的皮肤，Mindform 收到 `error`；同一个错误只报一次。
@@ -584,6 +594,7 @@ Ctrl-C 什么都不留下。
 - 身体模块自己崩溃、被内核重新启动后，内核不把它带回记着的位置（只在内核启动、`pb go`、`pb reload` 之后的一分钟里带）；
   它报告的 `here` 成为所在的位置。`pb reload` 换了身体时不发 `kernel/embodied`，只写在回复（和 `kernel/reload`）里。
 - 身体的 `call`（有人在一个不在的位置上叫 Mindform）照常作为信号交给 Mindform；内核不因它换位置。
+- `send_off` 来自所在那处任何持有密钥的 face，模块和内核都把它报告为 `by: owner`，无从验证按下“送走”的是不是主人。
 - `pb reload` 不更新 `good/`：它只在内核启动后完成第一个回合时更新。回滚换回的是那时的模块和设置，之后重新加载的改动留在 `broken/`。
 - 模块的指纹只含它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。

@@ -15,7 +15,8 @@ The launcher, which the mind cannot change, rolls back a kernel that cannot star
 A mind is in one body at a time. A module with `embodiment = true` is a body; of the bodies only the one the mind is
 in runs, the others are dormant. `pb go` moves it to another body (the old module is stopped, the new one started;
 one that does not come up is given up for the old) or to another place in its body (a signal on the body's `go`).
-Where it is, body and place, is kept in the state, and the mind hears of every move (`kernel/embodied`). The node
+Where it is, body and place, is kept in the state, and the mind hears of every move (`kernel/embodied`), also when
+the owner sends it away from a place of its body (the body's `sent_off`). The node
 `body` stands for the body the mind is in. The letters are the kernel's (`letters.py`): it keeps them and hands them
 to whichever body the mind is in.
 
@@ -249,6 +250,8 @@ class Mind:
         if body is not None and output == "places":
             self.took_places(body, signal.data)
             wire["flush"] = True  # only the latest counts
+        if body is not None and output == "sent_off" and body == self.body:
+            return self.took_sent_off(body, signal.data)
         if body is not None and output == "error" and self.took_refusal(signal.data):
             return
         self.inbox.put(conn.peer_id, output, wire)
@@ -456,6 +459,19 @@ class Mind:
         here = data.get("here")
         if isinstance(here, str) and here and not sought and here != self.state["where"].get("place"):
             self.state.update(where={"body": body, "place": here})
+
+    def took_sent_off(self, body, data):
+        """The owner sent the mind away from the place where it was in its body ({"place", "by"}): it is at no place
+        there now, and is not brought back to that place after a restart. The mind hears of it as of every move."""
+        place = data.get("place") if isinstance(data, dict) else None
+        if not isinstance(place, str) or not lettering.LETTER_ID.match(place):
+            return log.warning("the body %s sent a send-off that is not {place}: %.200r", body, data)
+        self.seeking = None
+        self.state.update(where={"body": body, "place": None})
+        moved = {"from": f"{body}@{place}", "to": self.here(), "by": "owner", "sent_off": True}
+        if moved["to"] == moved["from"]:  # the body's `places` has not come yet: it says the same
+            moved["to"] = body
+        self.tell_embodied(moved)
 
     def took_refusal(self, data):
         """The body's `error` for a `go` the kernel sent and still waits for: it answers `pb go`, and is not

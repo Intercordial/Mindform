@@ -947,6 +947,23 @@ class Life(unittest.TestCase):
         self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a@MBP", "by": "mind"}])
         self.assertEqual(self.state()["where"], {"body": "a", "place": "MBP"})
 
+    def test_sent_off_by_the_owner(self):
+        self.add_body("a", 5, places=["mbp", "phone"])
+        self.born()
+        self.until(lambda: self.here() == "a@mbp", what="the body")
+        self.body_sends("a", "places", {"here": None, "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1}]})
+        self.body_sends("a", "sent_off", {"place": "mbp", "by": "owner"})
+        self.until(lambda: self.told("kernel/embodied"), what="the mind told it was sent off")
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a", "by": "owner", "sent_off": True}])
+        self.assertEqual(self.told("a/sent_off"), [])  # told once, as a move
+        self.assertEqual(self.state()["where"], {"body": "a", "place": None})
+        self.assertEqual(self.here(), "a")
+        # not brought back to that place after a restart
+        self.pb("restart")
+        self.until(lambda: sum("kernel/boot" in call["prompt"] for call in self.calls()) == 2, what="the kernel restarted")
+        time.sleep(1.5)
+        self.assertEqual(self.received("a", "go"), [])
+
     def test_the_letters_go_with_the_mind(self):
         self.add_body("a", 5)
         self.add_body("b", 6)

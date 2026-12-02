@@ -74,9 +74,10 @@ MindKit 之前的本体（Aki）把形象放在 `modules/pet/skin/`。`mindform 
 | `state`、`say` | 输入 | Mindform 节点的同名输出：它的状态，它说出的话 |
 | `express` | 输入 | 表情名；`x-doc` 列出形象有的表情 |
 | `letters` | 输入，retain | 内核交来的全部信：`{"letters": [{"id","title","body","time","read"?}]}` |
-| `go` | 输入 | `{"place": "mbp"}`：在本身体里换到这个位置 |
+| `go` | 输入 | `{"place": "mbp"}`：在本身体里换到这个位置。没有这一处时在 `error` 上回答 `{"error", "request", "places"?}`：内核以它回答 `pb go`（内核不先按 `places` 拒绝：`places` 要等稳定，身体自己知道得更早） |
 | `places` | 输出，retain | `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?}]}`：这个身体此刻有哪些位置可去、在哪一处 |
-| `call` | 输出 | `{"place": "phone"}`：有人在一个不在的位置上叫 Mindform 过来 |
+| `call` | 输出 | `{"place": "phone"}`：有人在一个不在的位置上叫 Mindform 过来（呼唤） |
+| `sent_off` | 输出，可选 | `{"place": "mbp", "by": "owner"}`：有人在 Mindform 所在的那一处把它送走了；此后 `here` 为空，那一处不自己把它带回去。内核把它作为 `kernel/embodied`（`by: owner`，`sent_off: true`）交给 Mindform |
 | `read` | 输出 | `{"id","title","time"}`：主人第一次打开一封信 |
 | `text`、`touch` | 输出 | 主人打的字；主人的触碰 `{"kind", "seconds"}` |
 
@@ -85,7 +86,8 @@ MindKit 之前的本体（Aki）把形象放在 `modules/pet/skin/`。`mindform 
 - 身体只提供线索（哪一处有人在叫、最近哪里有人碰过），不替 Mindform 决定去哪。
 
 pet 是第一个身体，遵守上面的契约（见 `pet/module/README.md`）：它的位置是连着的 face 各自报的位置，face 在 `hello` 里用
-`"x-place"` 报出；只有 Mindform 所在那一处的 face 画出它，别处的 face 写着它在哪里，可以叫它过来。face 的页面在模块里（`pet/module/web/`），
+`"x-place"` 报出；只有 Mindform 所在那一处的 face 画出它，别处的 face 画出它不在时的样子（形象的 `away`），写着它在哪里，
+可以呼唤它；它来去时两处各自演 `arrive`、`leave`。所在那一处可以送走它（`sent_off`）。face 的页面在模块里（`pet/module/web/`），
 Mac App 显示它，模块也在 `face_listen` 上把它发给手机的浏览器，所以手机打开 `…/?key=…&place=phone` 就是一处位置。
 
 ## 写一个新身体

@@ -39,6 +39,11 @@
   （“pet has no place 'MBP' now”）：内核只认身体报告过的位置。现在内核把 `go` 发给身体，由身体判断；身体在 `error` 上回答
   没有这一处时（`{"error", "request", "places"}`）`pb go` 照旧拒绝，并列出身体此刻有的位置。pet 在一处还没报告过的位置叫
   Mindform 时，先当即发出 `places`。改了名的旧位置照旧在 `settle_seconds` 后消失。
+- 送走（pet）：在 Mindform 所在的那一处，face 的菜单里有“送走”（face 的输入 `send_off`）。Mindform 离开这一处（`here` 为空），
+  `places` 当即发出，模块在新的输出 `sent_off` 上报告 `{"place", "by": "owner"}`；内核把它变成 `kernel/embodied`
+  `{"from": "pet@mbp", "to": "pet", "by": "owner", "sent_off": true}`，并清空记着的位置（重启后不带回去）。被送走的那一处
+  （记在模块的数据目录里）连上的 face 不再把她带回去，别处的照旧；她自己 `go` 过去才回去。
+- pet 把 `skin` 也发给 Mindform 不在的那些 face（它们现在有 `presence` 和 `skin`）：别处要画她不在时的样子。
 
 Claude Code 2.1.331。
 

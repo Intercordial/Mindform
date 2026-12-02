@@ -59,6 +59,7 @@ def write_skin(folder, spec=None, **files):
 
 
 FACE_INPUTS = ("state", "say", "express", "skin", "letters", "presence")
+AWAY = ["presence", "skin"]  # what a face where the Mindform is not is offered: where it is, and its look
 
 
 def face_node(name="face", place=None):
@@ -67,7 +68,7 @@ def face_node(name="face", place=None):
     node = Node(
         name,
         inputs=[Port(port, ["text/plain" if port in ("say", "express") else "application/json"]) for port in FACE_INPUTS],
-        outputs=[Port("text", ["text/plain"]), Port("touch", ["application/json"]), Port("read", ["application/json"]), Port("call", ["application/json"])],
+        outputs=[Port(port, ["text/plain" if port == "text" else "application/json"]) for port in ("text", "touch", "read", "call", "send_off")],
         hello_extra={"x-place": place} if place is not None else None,
     )
     node.got = []
@@ -125,12 +126,20 @@ class Skin(unittest.TestCase):
         write_skin(self.folder, spec, **{"idle.png": png(8, 3, colour=(0, 0, 0, 255))})
         self.assertNotIn(self.pet.read_skin(self.folder)["hash"], (first, second))
 
+    def test_the_states_of_presence_and_the_note_are_optional(self):
+        spec = manifest()
+        spec["note"] = [2, 1]
+        spec["states"].update(away={"file": "awake.png"}, arrive={"file": "idle.png", "frames": 2, "loop": False}, leave={"file": "idle.png", "frames": 2, "loop": False})
+        write_skin(self.folder, spec)
+        self.assertEqual(sorted(self.pet.read_skin(self.folder)["manifest"]["states"]), ["arrive", "awake", "away", "idle", "leave"])
+
     def test_the_manifest_is_checked(self):
         self.refused("format", lambda spec: spec.update(format=2))
         self.refused("format", lambda spec: spec.pop("format"))
         self.refused("cell", lambda spec: spec.update(cell=[4]))
         self.refused("scale", lambda spec: spec.update(scale=1.5))
         self.refused("touch", lambda spec: spec.update(touch=[1, 2, 3]))
+        self.refused("note", lambda spec: spec.update(note=[1, "top"]))
         self.refused("idle", lambda spec: spec["states"].pop("idle"))
         self.refused("states", lambda spec: spec.update(states=[]))
         self.refused("frames", lambda spec: spec["states"]["idle"].update(frames=0))
@@ -261,7 +270,7 @@ class PetCase(ModuleCase):
             conn = next(iter(node.conns), None)
             if conn is None or not all(conn.subscribers(port) for port in ("text", "touch", "read", "call")):
                 return False
-            return bool(node.seen("presence")) and held(node) == (sorted(FACE_INPUTS) if here else ["presence"])
+            return bool(node.seen("presence")) and held(node) == (sorted(FACE_INPUTS) if here else AWAY)
 
         await self.until(patched)
         return node
@@ -318,13 +327,13 @@ class Pet(PetCase):
         face = await self.face(place="mbp")
         toward_face = next(iter(face.conns))
         self.assertEqual(toward_face.peer_id, "pet")
-        self.assertEqual((sorted(toward_face.peer_inputs), sorted(toward_face.peer_outputs)), (["call", "read", "text", "touch"], sorted(FACE_INPUTS)))
+        self.assertEqual((sorted(toward_face.peer_inputs), sorted(toward_face.peer_outputs)), (["call", "read", "send_off", "text", "touch"], sorted(FACE_INPUTS)))
         self.assertEqual({name for name, port in toward_face.peer_outputs.items() if port.retain}, {"letters", "presence", "skin", "state"})
-        elsewhere = await self.face(place="phone", here=False)  # the Mindform is at mbp: the phone is offered presence alone
-        self.assertEqual(offered(elsewhere), ["presence"])
+        elsewhere = await self.face(place="phone", here=False)  # the Mindform is at mbp: the phone is offered presence and the look
+        self.assertEqual(offered(elsewhere), AWAY)
         toward_mind = next(iter(self.peer.conns))
         self.assertEqual(toward_mind.peer_id, "pet")
-        self.assertEqual((sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)), (["express", "go", "letters", "say", "state"], ["call", "error", "places", "read", "text", "touch"]))
+        self.assertEqual((sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)), (["express", "go", "letters", "say", "state"], ["call", "error", "places", "read", "sent_off", "text", "touch"]))
         self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"places"})
 
     async def test_a_face_receives_the_retained_skin_and_state(self):
@@ -513,8 +522,8 @@ class Places(PetCase):
         self.peer.send("express", text("happy"))
         await self.until(lambda: desk.seen("say") == ["你好"] and desk.seen("express") == ["happy"] and desk.seen("state")[-1]["status"] == "awake")
         await asyncio.sleep(0.2)
-        self.assertEqual({name for name, _ in phone.got}, {"presence"})
-        self.assertEqual(offered(phone), ["presence"])
+        self.assertEqual({name for name, _ in phone.got}, {"presence", "skin"})  # the look, to draw the place it is not at
+        self.assertEqual(offered(phone), AWAY)
 
         # and only there is it touched: elsewhere it is not there to be touched
         phone.send("text", text("从手机"))
@@ -550,8 +559,8 @@ class Places(PetCase):
         self.assertEqual(phone.seen("letters")[-1], {"letters": [letter]})
         self.assertEqual(phone.seen("skin")[-1]["hash"], desk.seen("skin")[-1]["hash"])
         self.assertEqual(phone.seen("presence")[-1]["here"], "phone")
-        await self.until(lambda: held(desk) == ["presence"] and desk.seen("presence")[-1]["here"] == "phone")
-        self.assertEqual(offered(desk), ["presence"])
+        await self.until(lambda: held(desk) == AWAY and desk.seen("presence")[-1]["here"] == "phone")
+        self.assertEqual(offered(desk), AWAY)
 
         desk.send("text", text("桌面"))
         phone.send("text", text("手机"))
@@ -586,7 +595,7 @@ class Places(PetCase):
         self.assertEqual([p["place"] for p in self.places()[2]["places"]], ["phone"])
         await self.until(lambda: phone.seen("presence")[-1]["here"] is None)
         await asyncio.sleep(0.4)
-        self.assertEqual(held(phone), ["presence"])  # the phone was there already: it is not chosen
+        self.assertEqual(held(phone), AWAY)  # the phone was there already: it is not chosen
 
         laptop = await self.face(place="laptop")  # the first face to come where the Mindform is nowhere
         await self.until(lambda: len(self.places()) == 4)
@@ -635,6 +644,52 @@ class Places(PetCase):
         await self.until(lambda: self.places()[-1]["here"] == "MBP")
         await self.until(lambda: [p["place"] for p in self.places()[-1]["places"]] == ["MBP"], seconds=6)
         self.assertEqual(self.of("error"), [])
+
+    async def test_sent_off_from_where_it_is(self):
+        desk, phone = await self.two_places()
+        self.state("awake")
+        phone.send("send_off", jsonsig({}))  # from where it is not: nothing to send away
+        await asyncio.sleep(0.3)
+        self.assertEqual((self.of("sent_off"), self.places()[-1]["here"]), ([], "mbp"))
+        reports = len(self.places())
+        desk.send("send_off", jsonsig({}))
+        await self.until(lambda: self.of("sent_off"))
+        self.assertEqual(self.of("sent_off"), [{"place": "mbp", "by": "owner"}])
+        self.assertEqual(self.places()[reports]["here"], None)  # at once, before the send-off
+        await self.until(lambda: desk.seen("presence")[-1]["here"] is None and phone.seen("presence")[-1]["here"] is None)
+        await self.until(lambda: held(desk) == AWAY)
+        self.assertEqual(json.loads((Path(self.data) / "sent-off.json").read_text()), {"place": "mbp"})
+
+        # a face that comes back to that place does not bring it back; one at another place does
+        await desk.close()
+        desk = await self.face(place="mbp", here=False)
+        await asyncio.sleep(0.5)
+        self.assertEqual((desk.seen("presence")[-1]["here"], self.places()[-1]["here"]), (None, None))
+        # nor after the module restarts (the phone is closed: it would be the first to come, at another place)
+        await phone.close()
+        await desk.close()
+        await self.stop_module()
+        self.got.clear()
+        await self.start_module()
+        desk = await self.face(place="mbp", here=False)
+        await self.until(lambda: self.places())
+        self.assertEqual(self.places()[-1]["here"], None)
+        desk.send("call", jsonsig({}))  # it is called back there: the Mindform decides
+        await self.until(lambda: self.of("call"))
+        self.assertEqual(self.places()[-1]["here"], None)
+        self.peer.send("go", jsonsig({"place": "mbp"}))
+        await self.until(lambda: self.places()[-1]["here"] == "mbp")
+        self.assertFalse((Path(self.data) / "sent-off.json").exists())  # it has come back: forgotten
+
+    async def test_after_a_send_off_another_place_that_comes_brings_it(self):
+        desk = await self.face(place="mbp")
+        await self.until(lambda: self.places())
+        desk.send("send_off", jsonsig({}))
+        await self.until(lambda: self.of("sent_off"))
+        phone = await self.face(place="phone")  # the first face to come, at another place
+        await self.until(lambda: self.places()[-1]["here"] == "phone")
+        self.assertEqual(phone.seen("presence")[-1]["here"], "phone")
+        self.assertFalse((Path(self.data) / "sent-off.json").exists())
 
     async def test_a_module_that_stops_tells_the_faces_the_mindform_has_left(self):
         face = await self.face(place="mbp")
