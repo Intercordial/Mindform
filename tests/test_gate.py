@@ -711,8 +711,8 @@ class GateCase(GateRelayCase):
 @unittest.skipUnless(os.environ.get("MINDFORM_EIDOS"), "MINDFORM_EIDOS names an eidos binary (eidopsyche's MindGate)")
 class MindGateInterop(GateRelayCase):
     """The gate module and eidopsyche's MindGate (`eidos gate`, Go, go-nostr) on one relay: invitations both
-    ways, messages both ways, and acks. The binary is in eidopsyche's image: `docker create` one of
-    ghcr.io/example/eidopsyche-mindform, `docker cp` its /usr/local/bin/eidos (tested with v0.16.0)."""
+    ways, messages both ways, and acks. The binary is in eidopsyche's image: `docker create` an
+    eidopsyche-mindform image, `docker cp` its /usr/local/bin/eidos (tested with v0.16.0)."""
 
     def eidos(self, *argv, check=True):
         result = subprocess.run([os.environ["MINDFORM_EIDOS"], *argv, "--state-dir", str(self.state)], env=self.env,

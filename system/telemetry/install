@@ -21,7 +21,7 @@ ENV="$HERE/.env"
 SECRETS=/etc/nginx/mindform-telemetry
 AVAILABLE=/etc/nginx/sites-available
 ENABLED=/etc/nginx/sites-enabled
-EDGE=/etc/nginx/snippets/edge-https.conf  # on hosts where :443 belongs to a stream edge (example-host)
+EDGE=/etc/nginx/snippets/edge-https.conf  # on hosts where :443 belongs to a stream edge
 
 die() { echo "install: $*" >&2; exit 1; }
 [ -f "$ENV" ] || die "$ENV is missing (copy .env.example)"
