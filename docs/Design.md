@@ -71,7 +71,7 @@ GitHub Actions 在推到 main 和打 `v<版本>` 标签时，测试通过后把�
 | `base/`、`base.json` | 本体的代码来自仓库的哪个版本：那时仓库 `body/` 的副本，和版本、提交。`init`、`repair`、`upgrade` 写入。 |
 | `upgrade/<时间>/` | 一次升级留下的：`report.md`、冲突文件的合并结果、模板的改动、升级前的代码（`before/`）。 |
 | `notices/` | 启动器和 boot 工具留给 Mindform 的话，下次内核启动时交给它。 |
-| `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合读到的消息、说出的话、结果）。 |
+| `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合读到的消息、Agent 写出的文字、结果）。 |
 | `kernel.sock` | 内核的控制接口。 |
 | `alive`、`healthy` | 内核每 10 秒更新 `alive`；完成一个回合后创建 `healthy`。 |
 
@@ -149,7 +149,7 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 | 端口 | 方向 | 类型 | 内容 |
 |---|---|---|---|
 | `sense` | 输入 | `*/*` | Mindform 感知到的一切。 |
-| `say` | 输出 | `text/plain` | Mindform 说出的话：回合中 Agent 输出的每段文字。做梦时不发送。 |
+| `say` | 输出 | `text/plain` | Mindform 说出的话：它用 `pb say` 说的每一句。Agent 写出的文字是它自己的思考，不发送。做梦时 `pb say` 被拒绝。 |
 | `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth" \| "unwell", "since": <秒>, "heard": <内核本次运行收到的信号数>, "pending": <尚未处理完的信号数>, "trouble"?}`。`unwell`：回合接连失败、想不了事情时的空闲（见“回合”），这时带 `trouble`。 |
 | `agent` | 输出 | `application/json` | Agent 底座报告的事实。每个回合结束时：`{"event": "turn", "kind", "ok", "seconds", "context_tokens", "cost_usd", "tokens": {"input", "output", "cache_read", "cache_write"}, "models"}`；底座报告订阅限额时：`{"event": "limits", "limits": <底座给出的原样>}`。`cost_usd` 是这个回合按标价折算的成本。 |
 | 与对方每个输入同名 | 输出 | 与对方的输入相同 | 对方输入的镜像。Mindform 通过它向对方发信号。 |
@@ -203,6 +203,9 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 
 一条消息由模板拼成：`turn`，然后每个信号一份 `signal`。
 
+Agent 写出的文字是 Mindform 自己的思考：记进遥测和 `turns.jsonl`，不发送给谁。它要说话时运行 `pb say`，
+内核把这句话从输出 `say` 发出去（控制台和当前身体订阅它）；一个回合可以说零句、一句或几句。
+
 内核只了解 `creed/identity/`：信条文档的其他部分怎样组织、怎样找回，由 Agent 自己决定。
 内核不把任何记忆内容放进提示词。
 
@@ -223,11 +226,12 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 | 模板 | 用在 |
 |---|---|
 | `system` | 每个 session 的系统提示词开头，其后是身份层。它说明 Mindform 是什么、主人是谁，并写明它可以修改自己的内核、模板、模块和设置。 |
-| `turn` | 写给 Agent 的每条消息的第一行。 |
+| `turn` | 写给 Agent 的每条消息的开头：环境的一行，和 `{asked}`。 |
 | `signal` | 每个信号。另有 `{node}`、`{output}`、`{type}`、`{time}`、`{data}`、`{again}`。 |
 | `birth` | 出生回合，接在 `turn` 之后。 |
 | `dream` | 做梦回合，接在 `turn` 之后。另有 `{reason}`。 |
 | `again` | 接在 `signal` 的标题行后（`{again}`），只用于 Agent 在失败的回合里读到过的信号；其余信号的 `{again}` 为空。 |
+| `asked` | 填进 `turn` 的 `{asked}`，只用于含有人直接对 Mindform 说话的信号（见“回合”第 4 条）的消息：提醒它要回答就用 `pb say`；其余消息的 `{asked}` 为空。 |
 
 环境事实：
 
@@ -305,7 +309,7 @@ token 设了就用 token，否则用 API key。只有选中的那个进入 Agent
 有人直接对 Mindform 说话的信号（见“回合”第 4 条）还在等待时，除了请求的梦，不做梦：先回答，下次空闲再做梦。
 
 做梦是当前 session 的最后一个回合。提示词要求 Agent：写时间线的一页（记录加一段散文式的梦）、
-归纳语义记忆、整理程序记忆和 skills、修订身份层、提交。期间到来的信号留在 `inbox/`，不写给 Agent；`say` 不发送。
+归纳语义记忆、整理程序记忆和 skills、修订身份层、提交。期间到来的信号留在 `inbox/`，不写给 Agent；`pb say` 被拒绝。
 回合成功后内核结束 Agent 进程，提交剩余改动（`dream: <日期 时间>`），记录做梦时间，更换 session。
 回合失败时 session 保留，600 秒后才再次因非请求的条件做梦。
 
@@ -537,6 +541,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 
 | 命令 | 作用 |
 |---|---|
+| `pb say [话]` | 说一句话（不带参数时从标准输入读）：内核从 `say` 发出去，控制台和当前身体听得到；回复说哪些节点收到了。空白的话、做梦时拒绝。 |
 | `pb status` | 内核的状态。 |
 | `pb ports` | 已连接的节点、端口和用法。 |
 | `pb emit 节点 端口 [数据]` | 向某个节点的输入发一个信号。类型默认取端口的第一个具体类型。节点 `body` 是当前身体；`pb emit body letter` 把信交给内核（见“身体”）。 |
@@ -561,7 +566,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform start` / `stop` / `restart` | 启停容器。`start` 和 `restart` 接受 `--root`/`--no-root`、`--host`/`--no-host`、`--recreate`（见“授权”）。 |
 | `mindform status` | 容器、内核是否在运行、登录用的是哪一个（不显示它的值）、session、梦、模块、待处理信号。 |
 | `mindform chat` | 在容器里运行控制台。 |
-| `mindform say TEXT` | 说一句话，打印回答，直到 Mindform 再次空闲。 |
+| `mindform say TEXT` | 说一句话，打印它说的话，直到 Mindform 再次空闲；它什么都没说时注明一句。 |
 | `mindform dream` | 让它去睡。 |
 | `mindform go [身体[@位置]]` | 替它换身体或位置（`kernel/embodied` 的 `by` 是 `owner`）；不带参数时说出它在哪。 |
 | `mindform logs [-f] [--turns N]` | 内核日志，或最近的回合。 |
@@ -653,11 +658,11 @@ Ctrl-C 什么都不留下。
   |---|---|---|
   | `mindform.signal` | 信号的数据（二进制为 base64） | `signal.node/output/type/time/flush` |
   | `mindform.prompt` | 写给 Agent 的整条消息 | `prompt.kind/tag/signals` |
-  | `mindform.text` | Agent 说的一段话（助手的也在内） | `agent.role/parent` |
+  | `mindform.text` | Agent 写出的一段文字（助手的也在内），不说出去 | `agent.role/parent` |
   | `mindform.tool_use` / `tool_result` | 工具的输入 / 返回（Claude Code 存成文件的长输出读回全文） | `tool.name/use_id/is_error`、`agent.parent` |
-  | `mindform.said` | 说出口的话 | |
+  | `mindform.said` | `pb say` 说出口的话 | `said.heard`（收到的节点） |
   | `mindform.emit` | `pb emit` 的数据 | `emit.node/port/type/ok/error` |
-  | `mindform.turn` | 回合里说的全部话 | `turn.kind/ok/seconds/cost_usd/context_tokens/error/models/prompts/said`、`turn.tokens.*` |
+  | `mindform.turn` | 回合里 Agent 写出的全部文字 | `turn.kind/ok/seconds/cost_usd/context_tokens/error/models/prompts/said`、`turn.tokens.*` |
   | `mindform.birth` / `dream` / `commit` / `command` | 缘由 / 提交信息和改动 | `commit.sha` 等 |
   | `mindform.boot` / `stop` / `status` / `limits` / `agent_exit` / `module_exit` / `failure` / `log` | | |
 

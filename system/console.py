@@ -8,7 +8,8 @@
     in  state   application/json   whether the mind is idle, awake or dreaming
 
 Without --once it is a conversation: a line typed is sent; what the mind says is printed. With --once it sends
-one line, prints what the mind says until the mind is idle again, and exits.
+one line, prints what the mind says until the mind is idle again, and exits. The mind says what it says with
+`pb say`: a turn may say nothing, or several things.
 """
 
 import argparse
@@ -41,6 +42,7 @@ class Console:
         self.status, self.name = None, "mind"
         self.heard = None  # how many signals the mind had heard, by its last state
         self.sent_after = None  # with --once: that count when the line was sent
+        self.said = 0  # how many things the mind has said
 
     def on_hello(self, conn):
         self.name = conn.peer_id
@@ -48,6 +50,7 @@ class Console:
 
     def on_signal(self, conn, input_id, signal, meta):
         if input_id == "say":
+            self.said += 1
             print(f"\n{self.name}: {signal.data}\n", flush=True)
         elif input_id == "state":
             status = signal.data.get("status")
@@ -88,6 +91,8 @@ class Console:
                 print("console: timed out waiting for the mind", file=sys.stderr)
                 return 2
             await asyncio.sleep(0.3)
+            if not self.said:
+                print(f"{DIM}[{self.name} 没有说话]{RESET}", flush=True)
             return 0
         print(f"{DIM}你在和 {self.name} 说话。输入一行后回车发送；Ctrl-D 离开。{RESET}", flush=True)
         loop = asyncio.get_running_loop()

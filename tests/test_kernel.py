@@ -203,11 +203,15 @@ class Life(unittest.TestCase):
 
     def test_console_talk_and_one_session(self):
         self.born()
-        out = self.say("SAY: 你好，测试员")
-        self.assertIn("testa: 你好，测试员", out)
-        self.say("第二句")
+        out = self.say("SAY: 想一想\nSPEAK: 你好，测试员")
+        self.assertIn("testa: 你好，测试员", out)  # what it says with `pb say`
+        self.assertNotIn("想一想", out)  # what it writes is its own thinking
+        self.assertIn("[testa 没有说话]", self.say("第二句"))  # it writes, and says nothing
         third, fourth = self.calls()[2:4]
         self.assertIn("── console/text · ", third["prompt"])
+        # someone talks to it: the template `asked` reminds it how to answer
+        self.assertIn("]\n有人在对你说话。要回答，用 `pb say", third["prompt"])
+        self.assertNotIn("有人在对你说话", self.calls()[1]["prompt"])  # the boot is nobody talking
         self.assertIn("连着的节点：console, resource, time]", third["prompt"])
         self.assertIn("session 的第 2 个回合", third["prompt"])
         sid = self.state()["session"]["id"]
@@ -223,7 +227,7 @@ class Life(unittest.TestCase):
             [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}"],
             env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )  # fmt: skip
-        console.stdin.write("SAY: 第一句的回答\n")
+        console.stdin.write("SPEAK: 第一句的回答\n")
         console.stdin.flush()
         seen = ""
         while "第一句的回答" not in seen:
@@ -242,7 +246,7 @@ class Life(unittest.TestCase):
         self.assertIn("time", ports)
         self.assertIn("in  set", ports)
         self.assertNotIn("not subscribed", ports)
-        out = self.say('RUN: date +%z && pb emit time set \'{"id": "tea", "in": 1, "note": "看看茶"}\'')
+        out = self.say('RUN: pb say "$(date +%z)" && pb emit time set \'{"id": "tea", "in": 1, "note": "看看茶"}\'')
         berlin = datetime.now(ZoneInfo("Europe/Berlin"))
         self.assertIn(f"{berlin:%z}", out)  # the agent's local time is the owner's, not the container's
         self.idle_after(4)
@@ -265,7 +269,7 @@ class Life(unittest.TestCase):
         with open(self.home / ".mindform" / "secrets.env", "a") as out:
             out.write("TELEMETRY_TOKEN=tele-token-0123456789\nMAIL_PASSWORD=hunter2-very-secret\n")
         self.born()
-        self.say("RUN: echo 密码是 hunter2-very-secret\nSAY: 好的")
+        self.say("RUN: echo 密码是 hunter2-very-secret\nSAY: 好的\nSPEAK: 说出口的话")
         self.say('RUN: pb emit time set \'{"id": "tea", "in": 600, "note": "看看茶"}\'')
         self.until(lambda: collector.events("mindform.emit") and len(collector.events("mindform.turn")) >= 4, what="the records")
         sid = self.state()["session"]["id"]
@@ -285,7 +289,7 @@ class Life(unittest.TestCase):
         result = [r for r in by_event["mindform.tool_result"] if r["attrs"]["tool.use_id"] == use["attrs"]["tool.use_id"]][0]
         self.assertEqual(result["body"], "密码是 <secret:MAIL_PASSWORD>")
         self.assertEqual(result["attrs"]["tool.name"], "Bash")
-        self.assertIn("好的", [r["body"] for r in by_event["mindform.said"]])
+        self.assertEqual([r["body"] for r in by_event["mindform.said"]], ["说出口的话"])  # what it writes is not said
         turn = [r for r in by_event["mindform.turn"] if "好的" in r["body"]][0]
         self.assertEqual((turn["attrs"]["turn.kind"], turn["attrs"]["turn.ok"], turn["attrs"]["session.id"]), ("awake", True, sid))
         self.assertEqual((turn["attrs"]["turn.number"], turn["attrs"]["turn.tokens.output"]), (2, 5))
@@ -439,10 +443,10 @@ class Life(unittest.TestCase):
             state = face.seen("state")[-1]
             self.assertEqual((state["status"], state["name"]), ("idle", "testa"))
             self.assertEqual(face.seen("skin")[0]["manifest"]["name"], "测试")
-            await asyncio.to_thread(self.say, "RUN: pb emit pet express happy\nRUN: pb emit pet express angry\nSAY: 你好，主人")
+            await asyncio.to_thread(self.say, "RUN: pb emit pet express happy\nRUN: pb emit pet express angry\nSPEAK: 你好，主人")
             await wait(lambda: face.seen("express") == ["happy"] and "你好，主人" in face.seen("say"), "the expression and the words")
             self.assertIn("awake", [state["status"] for state in face.seen("state")])
-            face.send("text", text("SAY: 听到你打的字了"))
+            face.send("text", text("SPEAK: 听到你打的字了"))
             face.send("touch", jsonsig({"kind": "pet", "seconds": 1.5}))
             await wait(lambda: "听到你打的字了" in face.seen("say"), "the answer to what the owner typed")
             # the letters are the kernel's: it hands them to the pet, which hands them to the face where the mind is;
@@ -474,6 +478,43 @@ class Life(unittest.TestCase):
         self.idle_after(3)
         self.assertIn("time/tick", self.calls()[2]["prompt"])
         self.assertIn("连着的节点：resource, time]", self.calls()[2]["prompt"])
+        self.assertNotIn("有人在对你说话", self.calls()[2]["prompt"])  # a heartbeat is nobody talking
+
+    def test_speaking_is_an_act(self):
+        self.born()
+        console = subprocess.Popen(
+            [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}"],
+            env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )  # fmt: skip
+        self.addCleanup(console.kill)
+        seen = ""
+        while "你在和 testa 说话" not in seen:
+            seen += console.stdout.readline()
+        # a turn may say several things, or nothing; what it writes is not said
+        out = self.say("SAY: 只是想想\nSPEAK: 第一句\nSAY: 又想了想\nSPEAK: 第二句")
+        self.assertLess(out.index("testa: 第一句"), out.index("testa: 第二句"))
+        self.assertNotIn("想", out)
+        while "第二句" not in seen:  # the other console hears it too
+            seen += console.stdout.readline()
+        self.assertNotIn("想", seen)
+        turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
+        self.assertEqual(turns[-1]["said"], ["只是想想", "又想了想"])  # what it wrote is kept in the record
+        # `pb say` by itself: its words, or stdin; it says who got them, and refuses nothing to say
+        self.assertEqual(self.pb("say", "外面", "说的").strip(), "said to console")
+        while "外面 说的" not in seen:
+            seen += console.stdout.readline()
+        piped = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "say"], input="从管道说的\n", env=self.env, capture_output=True, text=True)
+        self.assertEqual((piped.returncode, piped.stdout.strip()), (0, "said to console"))
+        while "testa: 从管道说的\n" not in seen:
+            seen += console.stdout.readline()
+        empty = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "say", "  \n"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(empty.returncode, 1)
+        self.assertIn("there is nothing to say", empty.stderr)
+        console.stdin.close()
+        self.assertEqual(console.wait(10), 0)
+        console.stdout.close()
+        self.until(lambda: "console" not in self.pb("status")["peers"], what="the console gone")
+        self.assertEqual(self.pb("say", "没人听").strip(), "said, but nothing listens: no console, and no body")
 
     def test_dream_ends_the_session(self):
         self.born()
@@ -515,11 +556,11 @@ class Life(unittest.TestCase):
         self.assertTrue(steered["injected"])
         self.assertEqual((steered["turn"], steered["pid"]), (slow["turn"], slow["pid"]))  # the same turn of the same process
         self.assertIn("── console/text · ", steered["prompt"])
-        # only the last words of a turn are said aloud: both consoles hear the end of the one turn, not the middle
-        self.assertIn("原来的事做完了", out)
-        self.assertNotIn("插进来的话", out)
+        # what the agent writes is its own thinking: neither console hears any of it, the end of the turn included
         self.assertEqual(first.wait(10), 0)
-        self.assertNotIn("插进来的话", first.stdout.read())
+        for heard in (out, first.stdout.read()):
+            self.assertNotIn("原来的事做完了", heard)
+            self.assertNotIn("插进来的话", heard)
         first.stdout.close()
         turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
         self.assertEqual(len(turns), 3)  # birth, boot, and one turn that read both messages
@@ -535,7 +576,7 @@ class Life(unittest.TestCase):
         self.until(lambda: len(records()) == 4, what="the turn the helper began")  # birth, boot, the message, the helper
         last = records()[-1]
         self.assertEqual((last["ok"], last["prompts"], last["said"]), (True, [], ["帮手回来了"]))
-        out = self.say("SAY: 还听得见")  # the kernel still hears the agent
+        out = self.say("SPEAK: 还听得见")  # the kernel still hears the agent
         self.assertIn("还听得见", out)
         self.assertEqual(self.pb("status")["pending"], 0)
 
@@ -910,7 +951,7 @@ class Life(unittest.TestCase):
         self.until(lambda: self.state()["dreams"] >= 1, what="the dream of the new [dream]")
         self.assertIn("上下文满了", self.calls()[2]["prompt"])
         self.assertIn("[做梦] 缘由：the context is nearly full", self.calls()[3]["prompt"])
-        out = self.say("RUN: date +%z")
+        out = self.say('RUN: pb say "$(date +%z)"')
         self.assertIn("你的主人是 新主人，时区 Asia/Tokyo", self.calls()[4]["system"])  # the next session
         self.assertIn("+0900", out)  # and its agent's local time
         self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)
@@ -983,7 +1024,7 @@ class Life(unittest.TestCase):
         self.assertRegex(self.pb("modules"), r"(?m)^a +dormant +restarts 0  body$")
         self.assertRegex(self.pb("modules"), r"(?m)^b +up +pid \d+, up \d+m\d+s +restarts 0  body, you are in it$")
         self.until(lambda: self.here() == "b@mac", what="the place of the body")
-        self.say("SAY: 你好")
+        self.say("SPEAK: 你好")
         self.assertIn("· 在 b@mac · 连着的节点：b, console, resource, time]", self.calls()[-1]["prompt"])
         self.until(lambda: "你好" in self.received("b", "say"), what="the words in the body")
         self.assertTrue(self.received("b", "state"))
@@ -1005,7 +1046,7 @@ class Life(unittest.TestCase):
         self.assertEqual(self.received("b", "go"), [{"place": "phone"}])
         self.until(lambda: self.told("kernel/embodied"), what="the mind told of the move")
         self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mac", "to": "b@phone", "by": "mind"}])
-        self.say("SAY: 我在这里")
+        self.say("SPEAK: 我在这里")
         self.assertIn("· 在 b@phone · 连着的节点：b, console, resource, time]", self.calls()[-1]["prompt"])
         self.until(lambda: "我在这里" in self.received("b", "say"), what="the words in the new body")
         self.assertNotIn("我在这里", self.received("a", "say"))
@@ -1327,6 +1368,29 @@ class Pieces(unittest.TestCase):
     def pending(self, mind, output=None):
         return [item for _, item in mind.inbox.pending() if output is None or item["output"] == output]
 
+    def test_pb_say_goes_out_on_say(self):
+        import asyncio
+
+        mind = self.mind()
+        sent, recorded = [], []
+        mind.node.send = lambda output, signal: sent.append((output, signal.data)) or 0
+        mind.record = lambda event, body="", attrs=None, severity="INFO": recorded.append((event, body))
+        say = lambda words: asyncio.run(mind.command({"cmd": "say", "text": words}))  # noqa: E731
+        self.assertEqual(say(" 你好\n"), {"ok": True, "heard": []})
+        self.assertEqual(say("再说一句"), {"ok": True, "heard": []})  # a turn may say several things
+        self.assertEqual(sent, [("say", "你好"), ("say", "再说一句")])
+        self.assertEqual(recorded, [("said", "你好"), ("said", "再说一句")])
+        self.assertIn("nothing to say", say(" \n\t")["error"])
+        self.assertIn("nothing to say", say(None)["error"])
+        mind.special = "dream"
+        self.assertIn("you are dreaming", say("梦话")["error"])
+        self.assertEqual(len(sent), 2)
+        # what the agent writes is its own thinking: it is kept for the record of the turn, and not said
+        mind.special = None
+        mind.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+        mind.handle("text", "想一想")
+        self.assertEqual((mind.turn["said"], len(sent)), (["想一想"], 2))
+
     def test_a_sleep_of_the_host_is_no_silence(self):
         mind = self.mind()
         wall, mono = time.time(), 1000.0
@@ -1505,11 +1569,13 @@ class Pieces(unittest.TestCase):
 
         facts = {"owner": {"name": "测试员", "addresses": ["a@b.c", "d@e.f"]}, "now": "2026-01-01 03:00 Thu", "session": {"turn": 2},
                  "since": {"turn": prompt.span(125), "dream": prompt.span(None)}, "context": {"used": "3k", "limit": "120k"}, "nodes": ["time"],
-                 "where": "在 pet@mac"}  # fmt: skip
+                 "where": "在 pet@mac", "asked": ""}  # fmt: skip
         self.assertEqual(
             prompt.render("turn", facts),
             "[2026-01-01 03:00 Thu · session 的第 2 个回合 · 上个回合 2m ago · 上次做梦 never · 上下文 3k/120k · 在 pet@mac · 连着的节点：time]\n",
         )
+        facts["asked"] = prompt.render("asked", facts).strip()  # someone talks to the mind
+        self.assertTrue(prompt.render("turn", facts).endswith("连着的节点：time]\n有人在对你说话。要回答，用 `pb say \"…\"`；你写出的文字只是你在想，没有人听得见。\n"))
         self.assertIn("主人的地址：a@b.c, d@e.f。", prompt.render("system", facts))
         self.assertIn("{mind.name}", prompt.render("system", facts))  # no such fact: the field stays
         self.assertEqual([prompt.span(s) for s in (5, 3700, 90000)], ["5s ago", "1h1m ago", "1d1h ago"])

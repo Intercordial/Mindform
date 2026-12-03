@@ -8,12 +8,13 @@ What it does with a message is told by the message, line by line:
     [诞生]              writes creed/identity/core.md
     [做梦]              writes a page of the timeline
     RUN: <command>      a tool call: runs the shell command (reported as a Bash tool_use and its tool_result), and
-                        says its output
+                        writes its output
     WAIT: <seconds>     a slow tool call
     WRITE: <seconds>    a long answer: nothing is read until the turn ends
-    SAY: <text>         says the text
+    SAY: <text>         writes the text (the agent's own thinking: nobody hears it)
+    SPEAK: <text>       says the text: a tool call, `pb say <text>`; it writes nothing
     HELPER: <seconds> <text>   leaves a helper in the background; when it is done and the agent is idle, the agent
-                        begins a turn by itself, nobody having written, and says the text
+                        begins a turn by itself, nobody having written, and writes the text
     a file `.mindform/fail-once`   the turn fails, once
     a file `.mindform/fail-times`   {"times": n, "error": "...", "rate_limit"?: {...}}: the next n turns fail with that
                         error; with `rate_limit`, after reporting it as the limits (as Claude Code does when a
@@ -29,6 +30,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -114,7 +116,7 @@ def read(message, injected):
         folder = home / "creed" / "episodic"
         (folder / f"page-{len(list(folder.glob('page-*.md'))) + 1:04d}.md").write_text("# 一页\n\n梦见了测试。\n")
         return say("（梦话）")
-    steps = re.findall(r"^(RUN|WAIT|WRITE|SAY|HELPER): (.+)$", prompt, re.M)
+    steps = re.findall(r"^(RUN|WAIT|WRITE|SAY|SPEAK|HELPER): (.+)$", prompt, re.M)
     for step, argument in steps:
         if step == "HELPER":
             seconds, _, words = argument.partition(" ")
@@ -124,14 +126,16 @@ def read(message, injected):
         elif step == "WRITE":
             time.sleep(float(argument))
         else:
-            if step == "RUN":  # as Claude Code shows a tool call: the call, its result, then what the agent says
+            if step in ("RUN", "SPEAK"):  # as Claude Code shows a tool call: the call, its result, then what the agent writes
+                command = argument if step == "RUN" else f"pb say {shlex.quote(argument)}"
                 call = f"toolu_{os.getpid()}_{time.time_ns()}"
-                emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": "Bash", "input": {"command": argument}}]}, "parent_tool_use_id": None})
-                result = subprocess.run(argument, shell=True, cwd=home, capture_output=True, text=True)
+                emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": "Bash", "input": {"command": command}}]}, "parent_tool_use_id": None})
+                result = subprocess.run(command, shell=True, cwd=home, capture_output=True, text=True)
                 output = (result.stdout + result.stderr).strip() or "(no output)"
                 block = {"type": "tool_result", "tool_use_id": call, "content": output, "is_error": result.returncode != 0}
                 emit({"type": "user", "message": {"role": "user", "content": [block]}, "parent_tool_use_id": None})
-                say(output)
+                if step == "RUN":
+                    say(output)
             else:
                 time.sleep(float(argument))
             while not arrived.empty():  # the tool call has returned: what arrived meanwhile is read now

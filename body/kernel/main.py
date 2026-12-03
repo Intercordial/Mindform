@@ -22,7 +22,7 @@ to whichever body the mind is in.
 
 With `[telemetry]` on, the kernel records every exchange with the world and sends it to the owner's OpenTelemetry
 endpoint (`lib/otlp.py`): each signal it receives, each message it writes to the agent, what the agent says and every
-tool it calls with what the tool returns, the words said aloud, each `pb emit` with its data and result, the turns,
+tool it calls with what the tool returns, the words it says (`pb say`), each `pb emit` with its data and result, the turns,
 dreams, commits, its status, failures and its own log. The modules send their logs the same way.
 
     main.py --check     verify that the kernel can start (settings, imports, modules), and exit
@@ -275,7 +275,7 @@ class Mind:
             self.config["mind"]["name"],
             inputs=[Port("sense", ["*/*"], doc="everything the mind perceives")],
             outputs=[
-                Port("say", ["text/plain"], doc="what the mind says aloud"),
+                Port("say", ["text/plain"], doc="what the mind says (`pb say`); what the agent writes is its own thinking, not said"),
                 Port("state", ["application/json"], retain=True, doc='{"status": idle|awake|dreaming|birth, "heard", "pending"}'),
                 Port("agent", ["application/json"], doc='what the agent reports: {"event": "turn", ...} | {"event": "limits", ...}'),
             ],
@@ -958,6 +958,8 @@ class Mind:
             attrs.update({"emit.ok": bool(reply.get("ok")), "emit.error": reply.get("error")})
             self.record("emit", req.get("data", ""), attrs, "INFO" if reply.get("ok") else "WARN")
             return reply
+        if cmd == "say":
+            return self.say(req.get("text"))
         if cmd in ("dream", "restart"):
             self.record("command", req.get("reason") or "", {"command": cmd})
         if cmd == "dream":
@@ -974,6 +976,20 @@ class Mind:
             self.wake.set()
             return {"ok": True}
         return {"error": f"unknown command {cmd!r}"}
+
+    def say(self, words):
+        """Say something (`pb say`): it goes out on `say`, to the console and the body the mind is in. What the agent
+        writes is its own thinking, and nobody hears it; a turn may say nothing, or several things. Nothing is said
+        in a dream. The reply names the nodes that heard it."""
+        if not isinstance(words, str) or not words.strip():
+            return {"error": "there is nothing to say"}
+        if self.special == "dream":
+            return {"error": "you are dreaming: nobody hears what is said in a dream; say it when you are awake"}
+        words = words.strip()
+        heard = sorted(conn.peer_id for conn in self.node.conns if conn.peer_id and conn.subscribers("say") and conn.url not in self.closing)
+        self.node.send("say", patchbay.text(words))
+        self.record("said", words, {"said.heard": heard})
+        return {"ok": True, "heard": heard}
 
     def emit(self, req):
         """Send a signal on the output that mirrors an input of a connected node. The node `body` is the body the
@@ -1071,6 +1087,7 @@ class Mind:
             },
             "nodes": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
             "where": (f"在 {here}" + ("（揣着）" if self.pocketed() else "")) if (here := self.here()) else "不在任何身体里",
+            "asked": "",  # the template `asked`, when someone talks to the mind in the signals of this message
             **more,
         }
 
@@ -1102,7 +1119,7 @@ class Mind:
         self.last_event = time.monotonic()
         if self.turn is None and event in ("text", "context", "result"):
             # a turn nobody wrote for: the agent went on by itself, e.g. when a helper it left in the background
-            # finished. It is a turn like any other; its last words are said aloud.
+            # finished. It is a turn like any other.
             self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
             self.set_status("awake")
         if event == "block":
@@ -1112,9 +1129,8 @@ class Mind:
                 self.sent[data]["read"] = True
                 self.turn["prompts"].append(self.sent[data]["text"])
         elif event == "text":
-            if self.turn is not None:
+            if self.turn is not None:  # the agent's own thinking, kept in the record; it says only what it says with `pb say`
                 self.turn["said"].append(data)
-            self.last_said = data  # only the last words of a turn are said aloud; see `result`
         elif event == "context":
             if self.turn is not None:
                 self.turn["context"] = data
@@ -1123,10 +1139,6 @@ class Mind:
             self.record("limits", data)
             self.node.send("agent", patchbay.jsonsig({"event": "limits", "limits": data}, time=time.time()))
         elif event == "result":
-            said, self.last_said = getattr(self, "last_said", None), None
-            if said and data["ok"] and self.special != "dream":
-                self.node.send("say", patchbay.text(said))
-                self.record("said", said)
             self.settle(data["ok"], data["error"], data)
         elif event == "exit":
             attrs = {"agent.exit_code": data["code"], "agent.expected": data["expected"]}
@@ -1330,6 +1342,9 @@ class Mind:
         ]
         if batch:
             facts = self.facts()
+            # someone talks to the mind: the template `asked` reminds it that only `pb say` answers
+            if any(self.from_a_person(item) for _, item in batch) and (prompt.PROMPTS / "asked.md").exists():
+                facts["asked"] = prompt.render("asked", facts).strip()
             parts = [prompt.render("turn", facts)]
             for _, item in batch:
                 when = datetime.fromtimestamp(item.get("time") or item["received"], self.zone)

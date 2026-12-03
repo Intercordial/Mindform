@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """pb — the mind's hand on its own Patchbay node. It talks to the kernel over `.mindform/kernel.sock`.
 
+    pb say [WORDS]                         say something (WORDS, or stdin): the console and the body you are in
+                                           hear it. What you write is only your own thinking, and nobody hears
+                                           it; a turn may say nothing, or several things. Not in a dream
     pb status                              the kernel's state
     pb ports                               the connected nodes and their ports
     pb emit NODE PORT [DATA]               send a signal to an input of a node (DATA, --file or stdin)
@@ -54,6 +57,8 @@ def span(seconds):
 def main():
     parser = argparse.ArgumentParser(prog="pb", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
+    say = sub.add_parser("say")
+    say.add_argument("words", nargs="*")
     sub.add_parser("status")
     sub.add_parser("ports")
     emit = sub.add_parser("emit")
@@ -72,7 +77,12 @@ def main():
     restart.add_argument("module", nargs="?")
     args = parser.parse_args()
 
-    if args.cmd == "status":
+    if args.cmd == "say":
+        words = " ".join(args.words) if args.words else sys.stdin.read()
+        reply = ask({"cmd": "say", "text": words})
+        heard = reply.get("heard")
+        print(f"said to {', '.join(heard)}" if heard else "said, but nothing listens: no console, and no body")
+    elif args.cmd == "status":
         print(json.dumps(ask({"cmd": "status"}), ensure_ascii=False, indent=2))
     elif args.cmd == "ports":
         for node in ask({"cmd": "ports"})["nodes"]:
