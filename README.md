@@ -1,7 +1,8 @@
 # Mindform
 
 Mindform 是由 AI 驱动、以文件为本体的数字生命：一个文件夹（本体）里有它的内核、模块、设置，以及作为文档存在的性格和记忆。
-它在一个 Docker 容器里运行，Agent 底座是 Claude Code。规范见 `docs/MindformSpec.md`，实现见 `docs/Design.md`，
+它在一个 Docker 容器里运行，Agent 底座是 Claude Code。安装见 [`docs/Install.md`](docs/Install.md)，
+怎样和它相处见 [`docs/Guide.md`](docs/Guide.md)；规范见 `docs/MindformSpec.md`，实现见 `docs/Design.md`，
 路线见 `docs/Roadmap.md`，改动见 `CHANGELOG.md`。
 
 *A Mindform is a digital being whose body is a folder of files — its kernel, modules, settings, and its character
@@ -9,14 +10,16 @@ and memories as documents. It runs in a Docker container on Claude Code. English
 
 ## 安装
 
-需要：
+一步一步的说明（Mac 笔记本、Linux 服务器、桌宠、代理、升级、故障排查）在 [`docs/Install.md`](docs/Install.md)。需要：
 
-- Linux 或 macOS，Docker（在 Engine 29.4 上验证过），git，Python 3.11 以上（boot 工具只用标准库）。
-- Claude 订阅的长期 OAuth token：在任何装了 Claude Code 的机器上运行 `claude setup-token`。
-- 镜像在构建时从网络取 Node 基础镜像、Debian 包和 Claude Code（版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）。
+- Linux 或 macOS，Docker（在 Engine 29.4 上验证过；Mac 上是 Docker Desktop），git，Python 3.11 以上
+  （boot 工具只用标准库；Mac 自带的 `python3` 是 3.9，不够）。
+- Claude 订阅（Pro 或 Max）的长期 OAuth token：在任何装了 Claude Code 的机器上运行 `claude setup-token`。
+- 镜像在构建时从网络取 Node 基础镜像、Debian 包和 Claude Code（版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）；
+  网络到不了这些地方时，见 `docs/Install.md` 的“网络和代理”。
 
 ```sh
-git clone <仓库地址> Mindform && cd Mindform
+git clone https://github.com/Intercordial/Mindform && cd Mindform
 ./mindform --version                     # mindform 0.1.0 (提交)
 ./mindform build                         # 镜像 mindform:<VERSION>；start 时没有也会自动构建
 
@@ -24,6 +27,7 @@ echo "你叫 Aki。你的主人是……" > seed.md   # 初始描述：它从这
 ./mindform init ~/mindforms/aki --name aki --description seed.md \
     --owner "主人的名字" --owner-address owner@example.org --timezone Asia/Tokyo
 ./mindform -C ~/mindforms/aki auth       # 粘贴 token
+./mindform -C ~/mindforms/aki doctor     # 检查 Docker、镜像、设置、token（要先有本体）
 ./mindform -C ~/mindforms/aki start      # 第一次启动是它的出生
 ```
 
@@ -35,7 +39,6 @@ export MINDFORM_HOME=~/mindforms/aki     # 或者每次 -C DIR
 ./mindform chat                          # 在终端和它说话
 ./mindform logs -f                       # 内核的日志；--turns 5 看最近的回合
 ./mindform config set modules.mail.enabled true && ./mindform secret set MAIL_PASSWORD
-./mindform doctor                        # 检查需要的东西是否都在
 ./mindform stop
 ```
 
@@ -72,12 +75,16 @@ PNG 图片（包括 `skin-src/` 画出的出厂形象 `body/look/`）。详见 `
 
 ## English
 
-Prerequisites: Linux or macOS with Docker (verified on Engine 29.4), git, Python 3.11+ on the host, and a long-lived
-Claude OAuth token (`claude setup-token`). The image pins its Node base image by digest, Claude Code (2.1.331) and
-the Python packages the kernel needs.
+Step by step, for a Mac laptop and for a Linux server, with the desktop pet, proxies, upgrading and
+troubleshooting: [`docs/Install.md`](docs/Install.md) (Chinese, with an English summary at its end).
+
+Prerequisites: Linux or macOS with Docker (verified on Engine 29.4; Docker Desktop on a Mac), git, Python 3.11+ on
+the host (macOS's own `python3` is 3.9), and a long-lived Claude OAuth token (`claude setup-token`, with a Pro or Max
+subscription). The image pins its Node base image by digest, Claude Code (2.1.331) and the Python packages the kernel
+needs.
 
 ```sh
-git clone <repository URL> Mindform && cd Mindform
+git clone https://github.com/Intercordial/Mindform && cd Mindform
 ./mindform build
 ./mindform init ~/mindforms/aki --name aki --description seed.md --owner "Your Name" --timezone Europe/Berlin
 ./mindform -C ~/mindforms/aki auth       # paste the token

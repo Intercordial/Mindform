@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- 安装说明 `docs/Install.md`：Mac 笔记本和 Linux 服务器上从零安装的每一步，token，桌宠（构建、连到服务器），
+  网络和代理，升级，备份和移除，故障排查，已知的限制；来自一次照着公开文档从零安装的演练。README 和 Guide 指向它，
+  并写出仓库的地址。
 - 许可：代码 Apache-2.0（`LICENSE`，包括整个 `skin-src/`），文档和 PNG 像素画 CC BY 4.0（`LICENSE-CC-BY-4.0`）；见 `NOTICE` 和 README。
 - `mindform upgrade [--dry-run] [--base 提交] [--restart]`：把仓库里新的内核、`lib/`、`bin/`、模块三方合并进已有本体，
   保留本体自己的改动；冲突不写进正在运行的代码，放在 `.mindform/upgrade/`；合并结果先过启动器的检查；

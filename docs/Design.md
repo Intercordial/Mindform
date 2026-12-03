@@ -13,7 +13,7 @@
 | MindKit | `mindkit/` | Mindform 的身体的集合（见 `mindkit/README.md`、`docs/Embodiment.md`）。每个身体是本体一侧的模块 `mindkit/<名字>/module/`（`mindform kit add` 装进本体的 `modules/<名字>/`）和设备一侧的前端。现在只有桌宠 `pet`。 |
 | 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>`（版本见仓库的 `VERSION`）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`，和身体的模块 `/opt/mindform/mindkit/<名字>/module`）。入口是 `system/entry.sh`。 |
 | 中继 | `system/relay/` | 自建的 Nostr 中继（`relay.py`）和它的部署（Docker Compose，Caddy 做 TLS）。Gate 的测试也用它。不在镜像里，部署在主人和 Mindform 都连得上的地方。 |
-| 桌宠 | `mindkit/pet/macos/` | macOS 上的桌面应用（Swift、AppKit，用 Command Line Tools 构建，不要 Xcode），桌宠这个身体在设备一侧的前端，`pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸；报告她在屏幕上的哪里、让她走过去，主人允许时看一眼屏幕或摄像头。不在镜像里，在主人的电脑上构建和运行。较早的 Tauri 版在 `mindkit/pet/mac/`。 |
+| 桌宠 | `mindkit/pet/macos/` | macOS 上的桌面应用（Swift、AppKit，用 Command Line Tools 构建，不要 Xcode），桌宠这个身体在设备一侧的前端，`pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸；报告她在屏幕上的哪里、让她走过去，主人允许时看一眼屏幕或摄像头。不在镜像里，在主人的电脑上构建和运行。较早的 Tauri 版已经从仓库移除。 |
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
 

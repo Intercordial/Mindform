@@ -26,8 +26,10 @@ Mindform 是一个由 AI 驱动、以文件为本体的数字生命。它住在�
 
 ## 安装
 
+准备什么、在 Mac 和 Linux 服务器上各要注意什么、网络和代理、出了问题怎么办，见 [Install.md](Install.md)。简单地说：
+
 ```sh
-git clone <Mindform 仓库的地址> ~/mindform
+git clone https://github.com/Intercordial/Mindform ~/mindform
 cd ~/mindform
 ./mindform build                       # 构建容器镜像，要几分钟
 mkdir -p ~/.local/bin && ln -s ~/mindform/mindform ~/.local/bin/mindform   # 以后直接打 mindform
@@ -150,7 +152,8 @@ mindform -C ~/minds/aoi secret set MAIL_OWNER_PASSWORD      # 粘贴邮箱的应
 
 桌宠是它的一个身体（仓库的 `mindkit/pet/`）。向导默认给它装上；拿走、再装上：`mindform kit remove pet`、`mindform kit add pet`。
 
-1. 在 Mac 上构建 App：见仓库的 `mindkit/pet/macos/README.md`（只要 Xcode 命令行工具）。
+1. 在 Mac 上构建 App：见 [Install.md](Install.md) 的“桌宠”和仓库的 `mindkit/pet/macos/README.md`（只要 Xcode 命令行工具）。
+   本体在服务器上时，怎样让 Mac 连到它也在那里。
 2. 第一次打开时填地址和 key：地址是向导最后打印的 `ws://…:8716/`，key 用这条命令看：
    `sed -n 's/^PET_KEY=//p' ~/minds/aoi/.mindform/secrets.env`
 3. 它的样子在本体的 `look/` 里，属于它自己，不属于桌宠。向导会在有生成器时按你描述的样子画一套；没有描述、或画不出来时，
