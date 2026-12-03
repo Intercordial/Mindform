@@ -1,0 +1,21 @@
+{
+  "name": "mindform-pet-web-dev",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The tests and the development server of the pet's face page (mindkit/pet/module/web/)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node server.mjs",
+    "test": "node --test unit.mjs test.mjs",
+    "test:webkit": "sh test-webkit.sh",
+    "test:real": "node --test test-real.mjs",
+    "skin": "node make-skin.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.64.1",
+    "ws": "^8.23.0"
+  }
+}

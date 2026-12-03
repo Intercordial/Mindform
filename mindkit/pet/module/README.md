@@ -267,7 +267,8 @@ Mindform was last somewhere else: then it stays as it was, showing nothing of it
 ### A phone's browser
 
 The page of a face is part of this module: `web/` (index.html, style.css and ES modules). So it is installed with the module (`kit add`), upgraded
-with it (`mindform upgrade` merges `modules/pet/web/` like the rest of the module), and in the image.
+with it (`mindform upgrade` merges `modules/pet/web/` like the rest of the module), and in the image. Its development
+server, a fake of this module and its tests are in `mindkit/pet/web-dev/` of the repository (not installed).
 
 On `face_listen` the module answers a request that is not a WebSocket handshake with a file of `web/`: `/` is
 `index.html`; only files of the folder, of the types a page has (`.html`, `.js`, `.css`, `.png`, `.json`), none

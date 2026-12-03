@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "name": "Alt",
+  "cell": [
+    24,
+    24
+  ],
+  "scale": 5,
+  "states": {
+    "idle": {
+      "file": "art/idle.png",
+      "frames": 2,
+      "fps": 2
+    }
+  }
+}

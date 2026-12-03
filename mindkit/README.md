@@ -23,6 +23,7 @@ mindkit/
     module/          本体一侧：Patchbay 节点 pet（node.py、README.md、defaults.toml，画皮肤的 skin-src/，face 的页面 web/）
     macos/           设备一侧：macOS 桌宠（Swift、AppKit），见 macos/README.md
     core/            macOS（和以后 iOS）的 face 共用的 Swift 包 PetCore
+    web-dev/         face 的页面（module/web/）的开发服务器、假模块和测试，不装进本体
   （以后）phone/ watch/ intercordial/ robot/
 ```
 

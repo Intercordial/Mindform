@@ -76,6 +76,8 @@
   `make.py` 只画史莱姆（`--character` 只认 `slime`），别的样子用 `generate.py` 从描述画出。`maid` 的默认配色改成黑白灰。
 - Tauri 的 Mac App（`mindkit/pet/mac/`，连同它的开发服务器、假模块和页面的浏览器测试）从仓库移除；Mac 上的桌宠是 Swift 版
   （`mindkit/pet/macos/`）。face 的页面（`mindkit/pet/module/web/`）还在模块里，给手机的浏览器用。
+- face 页面的开发服务器、假 pet 模块、测试皮肤和浏览器测试搬到 `mindkit/pet/web-dev/`（不装进本体、不进镜像），去掉了只属于
+  Tauri App 的那一项测试；页面在测试里用模块实际给它的 Content-Security-Policy。
 
 Claude Code 2.1.331。
 
