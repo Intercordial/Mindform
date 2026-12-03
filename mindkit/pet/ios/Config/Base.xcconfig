@@ -1,0 +1,8 @@
+// What every build of the iPhone app shares (the project's base configuration). The owner's own team and bundle
+// prefix go in Signing.xcconfig: a copy of Signing.example.xcconfig, not in git. Without it the app builds and runs
+// in the simulator, not on a device.
+
+BUNDLE_PREFIX = org.intercordial.mindform.unsigned
+DEVELOPMENT_TEAM =
+
+#include? "Signing.xcconfig"

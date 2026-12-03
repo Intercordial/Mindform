@@ -1,0 +1,9 @@
+// Copy to Signing.xcconfig (which git ignores) and fill in. See ../README.md.
+//
+// DEVELOPMENT_TEAM: the Team ID of your Apple ID's Personal Team (Xcode › Settings › Accounts › your Apple ID: the
+// team; or Signing & Capabilities after choosing the team once). A paid team's ID later, the same way.
+// BUNDLE_PREFIX: something only yours (bundle IDs are unique in the whole world), e.g. io.example.mindform. The app is
+// $(BUNDLE_PREFIX).pet; the Watch app and the widgets will be $(BUNDLE_PREFIX).pet.watch and so on.
+
+DEVELOPMENT_TEAM = ABCDE12345
+BUNDLE_PREFIX = io.example.mindform
