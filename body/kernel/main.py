@@ -26,7 +26,8 @@ tool it calls with what the tool returns, the words said aloud, each `pb emit` w
 dreams, commits, its status, failures and its own log. The modules send their logs the same way.
 
     main.py --check     verify that the kernel can start (settings, imports, modules), and exit
-    exit status 0       stopped;  75  restart me (the launcher does)
+    exit status 0       stopped;  75  restart me (the launcher does);  78  the state cannot be read: not the code's
+                        fault, so nothing is rolled back (the launcher says so and waits)
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ import store  # noqa: E402
 from patchbay import Node, Port, Signal  # noqa: E402
 
 RESTART = 75
+UNREADABLE = 78  # the state cannot be read: the owner has to look (EX_CONFIG)
 EARLY = 60  # seconds: a module that dies sooner died early; one that stays up this long has recovered
 FAILING = 3  # early deaths in a row after which the mind is told
 ARRIVE = 10  # seconds a body has to report that it is at the place it was asked to go to
@@ -1163,6 +1165,8 @@ class Mind:
         for path in sorted((self.runtime / "notices").glob("*.md")):
             notices.append(path.read_text().strip())
             path.unlink()
+        if self.state.restored:
+            notices.append(self.state.restored)
         data = {"event": "the kernel started", "notices": notices}
         wire = {"type": "application/json", "data": data, "flush": True}
         self.inbox.put("kernel", "boot", wire)
@@ -1286,6 +1290,13 @@ def main():
     mind = None
     try:
         mind = Mind(args.home)
+    except store.StateBroken as exc:
+        log.error("the kernel does not start: %s", exc)
+        return UNREADABLE
+    except Exception:
+        log.exception("the kernel died")
+        return 1
+    try:
         if mind.telemetry is not None:
             logging.getLogger().addHandler(otlp.Handler(mind.telemetry, "mindform.log"))
         return asyncio.run(mind.run())

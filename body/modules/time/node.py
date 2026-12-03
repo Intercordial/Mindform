@@ -7,21 +7,25 @@
     in  pace    application/json   set the heartbeat: {"minutes", "quiet"?: {"window", "minutes"}} | {"reset": true}
 
 Alarms are kept in `alarms.json`, the pace of the heartbeat in `pace.json`, in the data directory; both survive a
-restart.
+restart, and a power cut (`durable`). A file that cannot be read is set aside (`*.broken-<time>`), its backup is read
+if there is one, else the module starts without it; the log says so.
 """
 
 import argparse
 import asyncio
 import json
+import logging
 import math
-import os
 import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import durable
 import otlp
 from patchbay import Node, Port, jsonsig
+
+log = logging.getLogger("time")
 
 REPEATS = {"hourly": timedelta(hours=1), "daily": timedelta(days=1), "weekly": timedelta(weeks=1)}
 
@@ -30,9 +34,13 @@ class Clock:
     def __init__(self, port, data, config):
         self.port, self.config = port, config
         self.path = Path(data) / "alarms.json"
-        self.alarms = json.loads(self.path.read_text()) if self.path.exists() else {}
+        self.alarms = {
+            alarm_id: {"at": alarm["at"], "note": str(alarm.get("note", "")), **({"repeat": alarm["repeat"]} if alarm.get("repeat") in REPEATS else {})}
+            for alarm_id, alarm in durable.load_json(self.path, {}, dict, log)[0].items()
+            if isinstance(alarm, dict) and isinstance(alarm.get("at"), (int, float)) and math.isfinite(alarm["at"])
+        }
         self.pace_path = Path(data) / "pace.json"
-        self.pace = json.loads(self.pace_path.read_text()) if self.pace_path.exists() else {}
+        self.pace = durable.load_json(self.pace_path, {}, dict, log)[0]
         self.paced = asyncio.Event()
         self.node = Node(
             config.get("id", "time"),
@@ -58,9 +66,7 @@ class Clock:
         self.changed = asyncio.Event()
 
     def save(self):
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.alarms, ensure_ascii=False, indent=2))
-        os.replace(tmp, self.path)
+        durable.write_json(self.path, self.alarms, backup=True, indent=2)
         self.changed.set()
 
     def on_set(self, conn, input_id, signal, meta):
@@ -106,9 +112,7 @@ class Clock:
             if not all(math.isfinite(m) and m > 0 for m in (pace["minutes"], pace.get("quiet", {}).get("minutes", 1))):
                 return  # a NaN would never fall due, and the heartbeat's loop would spin without yielding
         self.pace = pace
-        tmp = self.pace_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(pace, ensure_ascii=False, indent=2))
-        os.replace(tmp, self.pace_path)
+        durable.write_json(self.pace_path, pace, backup=True, indent=2)
         self.paced.set()
 
     def period(self, now):
@@ -185,5 +189,6 @@ if __name__ == "__main__":
     parser.add_argument("--data", required=True)
     parser.add_argument("--config", default="{}")
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     otlp.attach("time")  # its logs go to the owner's telemetry too, when the kernel has it on
     asyncio.run(Clock(args.port, args.data, json.loads(args.config)).run())

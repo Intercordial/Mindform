@@ -155,6 +155,32 @@ class Time(ModuleCase):
         await self.until(lambda: self.of("alarm"))
         self.assertEqual(self.of("alarm")[0]["note"], "重启之后")
 
+    async def test_files_cut_short_by_a_power_cut_do_not_stop_the_module(self):
+        await self.stop_module()
+        data = Path(self.data)
+        (data / "alarms.json").write_text('{"tea": {"at": 1')  # cut short, and no backup
+        (data / "pace.json").write_text("")
+        self.got.clear()
+        await self.start_module()  # it comes up
+        await self.until(lambda: len(self.of("tick")) >= 1)  # with the heartbeat of the settings
+        self.assertEqual(len(list(data.glob("alarms.json.broken-*"))), 1)
+        self.assertEqual(len(list(data.glob("pace.json.broken-*"))), 1)
+        self.peer.send("set", jsonsig({"id": "a", "in": 600}))
+        self.peer.send("set", jsonsig({"id": "b", "in": 0.2, "note": "备份里的"}))
+        await self.until(lambda: self.of("alarm"))
+        # each write is whole, and keeps the one before as the backup
+        self.assertEqual(sorted(json.loads((data / "alarms.json").read_text())), ["a"])
+        self.assertEqual(sorted(json.loads((data / "alarms.json.bak").read_text())), ["a", "b"])
+        await self.stop_module()
+        (data / "alarms.json").write_bytes(b"\x00" * 16)  # what a lost write can leave
+        self.got.clear()
+        await self.start_module()
+        # the backup is read: one write behind, so the alarm that rang last rings again, and the others are kept
+        await self.until(lambda: self.of("alarm"))
+        self.assertEqual([a["id"] for a in self.of("alarm")], ["b"])
+        await self.until(lambda: sorted(json.loads((data / "alarms.json").read_text())) == ["a"])
+        self.assertEqual(len(list(data.glob("alarms.json.broken-*"))), 2)
+
     async def test_malformed_requests_are_ignored(self):
         for bad in ({"in": 1}, {"id": "x", "at": "yesterday-ish"}, {"id": "x", "in": "soon"}, "text"):
             self.peer.send("set", jsonsig(bad))
@@ -386,6 +412,26 @@ class Resource(ModuleCase):
         self.peer.send("agent", turn(cost=1))
         await self.until(lambda: self.of("alert"))
         self.assertEqual(self.of("alert")[0]["id"], "day")
+
+
+    async def test_a_line_cut_short_by_a_power_cut_is_skipped(self):
+        self.peer.send("agent", turn(cost=1))
+        self.peer.send("agent", turn(cost=2))
+        data = Path(self.data)
+        await self.until(lambda: (data / "turns.jsonl").exists() and len((data / "turns.jsonl").read_text().splitlines()) == 2)
+        await self.stop_module()
+        with open(data / "turns.jsonl", "a") as out:
+            out.write('{"time": 17000')  # the power went while the line was written
+        (data / "alerts.json").write_text("{")
+        self.got.clear()
+        await self.start_module()  # it comes up
+        self.peer.send("agent", turn(cost=4))
+        usage = await self.ask()
+        self.assertEqual((usage["own"]["last_hour"]["turns"], usage["own"]["last_hour"]["cost_usd"]), (3, 7))
+        self.assertEqual(len(list(data.glob("alerts.json.broken-*"))), 1)
+        lines = (data / "turns.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 4)  # the line cut short was ended, and the next one is a line of its own
+        self.assertEqual(json.loads(lines[-1])["cost_usd"], 4)
 
 
 class FakeZulip(BaseHTTPRequestHandler):

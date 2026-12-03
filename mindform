@@ -1032,7 +1032,11 @@ def cmd_status(args):
     base = body.runtime / "base.json"
     print(f"  code       " + (f"from the repository at {describe(json.loads(base.read_text()))}" if base.exists() else "from an unrecorded version of the repository (see `mindform upgrade`)"))
     state_path = body.runtime / "state.json"
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    try:
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    except (OSError, ValueError) as exc:
+        state = {}
+        print(f"  state      UNREADABLE ({exc}): the kernel takes state.json.bak, or does not start without it")
     if container == "running":
         live = body.exec(*FACTORY_PB, "status", check=False, capture=True)
         if live.returncode == 0:

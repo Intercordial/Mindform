@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import re
 import secrets
 import time
 from pathlib import Path
+
+import durable
 
 log = logging.getLogger("kernel")
 
@@ -83,6 +84,10 @@ def load(path):
     if not isinstance(letters, list):
         log.warning("%s is not a list of letters, none are taken", path)
         return []
+    return well_formed_of(letters, path)
+
+
+def well_formed_of(letters, path):
     good = [letter for letter in letters if isinstance(letter, dict) and well_formed(letter)]
     if len(good) < len(letters):
         log.warning("%d malformed letters in %s are left out", len(letters) - len(good), path)
@@ -99,8 +104,9 @@ class Letters:
     def __init__(self, runtime):
         self.path = Path(runtime) / "letters.json"
         self.untold = []
-        if self.path.exists():
-            self.items = [{key: letter.get(key) for key in SHOWN} for letter in load(self.path)]
+        if self.path.exists() or durable.backup_of(self.path).exists():
+            kept, _ = durable.load_json(self.path, [], list, log)  # one that cannot be read is set aside; then the backup
+            self.items = [{key: letter.get(key) for key in SHOWN} for letter in well_formed_of(kept, self.path)]
         else:
             self.items = self.take_over(Path(runtime) / "modules")
 
@@ -125,9 +131,7 @@ class Letters:
 
     def save(self):
         try:
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.items, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.path)
+            durable.write_json(self.path, self.items, backup=True, indent=2)
         except OSError as exc:
             log.warning("the letters cannot be written to %s: %s", self.path, exc)
 

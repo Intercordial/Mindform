@@ -31,6 +31,7 @@ from collections import deque
 from email.message import EmailMessage
 from pathlib import Path
 
+import durable
 import otlp
 from patchbay import Node, Port, jsonsig
 
@@ -68,7 +69,7 @@ class Mail:
         self.password = os.environ.get(config.get("password_env", "MAIL_PASSWORD"), "")
         self.mark_seen = config.get("mark_seen", True)
         self.state_path = Path(data) / "state.json"
-        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        self.state = durable.load_json(self.state_path, {}, dict, log)[0]
         self.pending = deque()  # (uid, payload) fetched and not yet handed over
         self.fetched = 0
         self.node = Node(
@@ -154,9 +155,7 @@ class Mail:
         }
 
     def save(self):
-        tmp = self.state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state))
-        os.replace(tmp, self.state_path)
+        durable.write_json(self.state_path, self.state, backup=True)
 
     async def poll(self):
         """Check the mailbox every poll_seconds. After failures, wait longer and longer (up to 30 minutes):

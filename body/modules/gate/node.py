@@ -35,6 +35,7 @@ import time
 import tomllib
 from pathlib import Path
 
+import durable
 import nostr
 import otlp
 from patchbay import Node, Port, jsonsig
@@ -142,13 +143,9 @@ class Gate:
     # -- persistence
 
     def load(self):
-        path = self.data / "state.json"
-        try:
-            state = json.loads(path.read_text()) if path.exists() else {}
-        except ValueError:
-            log.error("state.json cannot be read; it is kept as state.json.broken and the gate starts afresh")
-            path.replace(self.data / "state.json.broken")
-            state = {}
+        # one that cannot be read is set aside (state.json.broken-<time>) and its backup read; without a backup, the
+        # gate starts afresh
+        state, _ = durable.load_json(self.data / "state.json", {}, dict, log)
         defaults = {"contacts": {}, "invites": {}, "outbox": {}, "seen": [], "strangers": [], "acquaintances": [],
                     "summarized": 0, "revocations": {}, "since": int(time.time()) - 7 * 86400}  # fmt: skip
         return {**defaults, **state}
@@ -158,9 +155,7 @@ class Gate:
         self.state["strangers"] = self.state["strangers"][-KEEP_STRANGERS:]
         if len(self.state["outbox"]) > KEEP_OUTBOX:
             self.state["outbox"] = dict(list(self.state["outbox"].items())[-KEEP_OUTBOX:])
-        tmp = self.data / "state.json.tmp"
-        tmp.write_text(json.dumps({**self.state, "undelivered": self.pending + self.quiet}, ensure_ascii=False))
-        tmp.replace(self.data / "state.json")
+        durable.write_json(self.data / "state.json", {**self.state, "undelivered": self.pending + self.quiet}, backup=True)
 
     def secret_keys(self):
         return [self.sk] + ([self.previous] if self.previous else [])

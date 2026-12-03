@@ -15,13 +15,16 @@ what the tokens would cost at list price; a subscription is not billed by them.
 import argparse
 import asyncio
 import json
-import os
+import logging
 import time
 from datetime import datetime
 from pathlib import Path
 
+import durable
 import otlp
 from patchbay import Node, Port, jsonsig
+
+log = logging.getLogger("resource")
 
 SPANS = {"last_hour": 3600, "last_24h": 86400, "last_7d": 7 * 86400}
 MEASURES = ("cost_usd", "turns", "input", "output", "cache_read", "cache_write")
@@ -35,9 +38,10 @@ class Resource:
     def __init__(self, port, data, config):
         self.port, self.data = port, Path(data)
         self.turns_path, self.limits_path, self.alerts_path = (self.data / n for n in ("turns.jsonl", "limits.json", "alerts.json"))
-        self.turns = [json.loads(line) for line in self.turns_path.read_text().splitlines()] if self.turns_path.exists() else []
-        self.limits = json.loads(self.limits_path.read_text()) if self.limits_path.exists() else None
-        self.alerts = json.loads(self.alerts_path.read_text()) if self.alerts_path.exists() else {}
+        # a line cut short by a power cut is skipped, a file that cannot be read set aside (see `durable`)
+        self.turns = [turn for turn in durable.load_jsonl(self.turns_path, log) if isinstance(turn, dict) and isinstance(turn.get("time"), (int, float))]
+        self.limits = durable.load_json(self.limits_path, None, dict, log)[0]
+        self.alerts = {k: v for k, v in durable.load_json(self.alerts_path, {}, dict, log)[0].items() if isinstance(v, dict) and self.valid(v)}
         for alert in config.get("alerts", []):  # the alerts of the settings are set once, and are then the mind's
             if isinstance(alert, dict) and alert.get("id") not in self.alerts and self.valid(alert):
                 self.alerts[alert["id"]] = {**alert, "armed": True}
@@ -61,9 +65,7 @@ class Resource:
         self.node.on_signal = self.on_signal
 
     def save(self, path, value):
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2))
-        os.replace(tmp, path)
+        durable.write_json(path, value, backup=True, indent=2)
 
     # -- what is known
 
@@ -188,5 +190,6 @@ if __name__ == "__main__":
     parser.add_argument("--data", required=True)
     parser.add_argument("--config", default="{}")
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     otlp.attach("resource")  # its logs go to the owner's telemetry too, when the kernel has it on
     asyncio.run(Resource(args.port, args.data, json.loads(args.config)).run())

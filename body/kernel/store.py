@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
-import os
+import logging
 import time
 import tomllib
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import durable
+
+log = logging.getLogger("kernel")
 
 DEFAULTS = {
     "mind": {"name": "mind", "npub": ""},
@@ -95,26 +99,42 @@ def in_window(window, now):
     return start <= minute < end if start <= end else minute >= start or minute < end
 
 
+class StateBroken(Exception):
+    """`state.json` exists and cannot be read, and there is no backup that can: the kernel does not start, rather
+    than take the defaults (which would begin a birth over a life)."""
+
+
 class State:
-    """`.mindform/state.json`. Every change is written at once."""
+    """`.mindform/state.json`. Every change is written at once, durably, and the version it replaces is kept as
+    `state.json.bak`. A file that cannot be read is set aside and the backup is read; when neither can be read, and
+    there was a file, `StateBroken` is raised."""
+
+    DEFAULTS = {"born": False, "session": None, "last_dream": None, "dreams": 0, "last_turn": None, "status": "idle", "where": None}
 
     def __init__(self, runtime):
         self.path = Path(runtime) / "state.json"
-        self.data = {"born": False, "session": None, "last_dream": None, "dreams": 0, "last_turn": None, "status": "idle", "where": None}
-        if self.path.exists():
-            try:
-                self.data.update(json.loads(self.path.read_text()))
-            except ValueError:
-                pass
+        self.data = dict(self.DEFAULTS)
+        self.restored = None  # why the backup was read, when it was
+        # a state that was set aside before counts as one that existed: the kernel goes on refusing
+        existed = self.path.exists() or durable.backup_of(self.path).exists() or any(self.path.parent.glob("state.json*.broken-*"))
+        loaded, source = durable.load_json(self.path, None, dict, log)
+        if loaded is None and existed:
+            raise StateBroken(
+                f"{self.path} cannot be read and there is no backup that can (the unreadable files are kept beside it as "
+                f"state.json*.broken-*). Starting would begin a new life over this one, so the kernel does not start. "
+                f"Put back a state.json that is whole, or one with at least {{\"born\": true}}, and start again "
+                f"(or, to begin a new life on purpose, remove the files state.json*)."
+            )
+        if source == "backup":
+            self.restored = f"{self.path.name} could not be read; the kernel took its backup, {durable.backup_of(self.path).name}"
+        self.data.update(loaded or {})
 
     def __getitem__(self, key):
         return self.data[key]
 
     def update(self, **changes):
         self.data.update(changes)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2))
-        os.replace(tmp, self.path)
+        durable.write_json(self.path, self.data, backup=True, indent=2)
 
 
 class Inbox:
@@ -136,17 +156,19 @@ class Inbox:
         self._seq += 1
         item = {"node": node, "output": output, "received": time.time(), **wire}
         path = self.dir / f"{time.time_ns():020d}-{self._seq:04d}.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(item, ensure_ascii=False))
-        os.replace(tmp, path)
+        durable.write_json(path, item)
+        return path
 
     def pending(self):
         items = []
         for path in sorted(self.dir.glob("*.json")):
             try:
-                items.append((path, json.loads(path.read_text())))
-            except ValueError:
-                path.unlink(missing_ok=True)
+                items.append((path, durable.read_json(path)))
+            except FileNotFoundError:
+                continue  # acknowledged meanwhile
+            except (OSError, ValueError) as exc:
+                broken = durable.set_aside(path)  # out of the glob: `*.json.broken-*`
+                log.error("a pending signal cannot be read (%s); it is kept as %s", exc, broken)
         return items
 
     def ack(self, batch):

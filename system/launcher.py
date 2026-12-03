@@ -12,6 +12,9 @@ starts even after the mind has changed its own code:
      Neither touches the Mindform's own look (`look/`), which is not code.
   2. A kernel that completes a turn is healthy; the code it started with is then the last version that worked.
   3. A kernel that exits with status 75 is restarted. One that dies twice before becoming healthy is rolled back.
+  4. A kernel that exits with status 78 cannot read its state (`.mindform/state.json` and its backup). That is not
+     the code's fault: nothing is rolled back. The launcher says so, leaves it in `.mindform/notices/`, and tries
+     again every minute, so that the kernel starts once the owner has put back a state that can be read.
 
 Whatever the launcher replaces is kept in `.mindform/broken/`, and the mind is told in `.mindform/notices/`.
 The launcher uses only the Python standard library.
@@ -32,6 +35,8 @@ CODE = ("kernel", "lib", "modules", "bin", "mindform.toml")
 FACTORY = Path(os.environ.get("MINDFORM_FACTORY") or Path(__file__).resolve().parent / "factory")
 KIT = Path(os.environ.get("MINDFORM_KIT") or FACTORY.parent / "mindkit")  # the bodies of MindKit: <name>/module/
 RESTART = 75
+UNREADABLE = 78
+WAIT_UNREADABLE = float(os.environ.get("MINDFORM_WAIT_UNREADABLE") or 60)
 
 
 def say(text):
@@ -130,6 +135,22 @@ class Launcher:
             return []
         return sorted(p.name for p in KIT.iterdir() if (p / "module").is_dir() and (self.home / "modules" / p.name).is_dir())
 
+    def unreadable(self):
+        """The kernel cannot read its state. Say so, once in the notices (the kernel shows them when it starts)."""
+        say(
+            "the kernel cannot read .mindform/state.json, nor its backup state.json.bak; it does not start rather than "
+            "begin a new life over this one. The unreadable files are kept beside it (state.json*.broken-*): put back "
+            "a state.json that can be read (at least {\"born\": true}). Trying again every minute."
+        )
+        notices = self.runtime / "notices"
+        notices.mkdir(exist_ok=True)
+        notice = notices / "state-unreadable.md"
+        if not notice.exists():
+            notice.write_text(
+                f"{time.strftime('%Y-%m-%d %H:%M')}: the kernel could not read its state (.mindform/state.json, nor its "
+                "backup) and did not start until it could.\n"
+            )
+
     # -- running the kernel
 
     def forward(self, signum, _frame):
@@ -166,6 +187,14 @@ class Launcher:
                 return 0
             if status == RESTART:
                 say("the kernel asked to be restarted")
+                continue
+            if status == UNREADABLE:
+                self.unreadable()
+                early_deaths = 0
+                for _ in range(int(WAIT_UNREADABLE * 10)):
+                    if self.stopping:
+                        return 0
+                    time.sleep(0.1)
                 continue
             say(f"the kernel died with status {status}")
             early_deaths = 0 if became_healthy else early_deaths + 1

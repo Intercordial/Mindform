@@ -608,6 +608,27 @@ class Life(unittest.TestCase):
         self.assertEqual(prompt.count("── mail/mail · "), 2)
         self.assertIn("kernel/boot", prompt)
 
+    def test_a_state_that_cannot_be_read_stops_the_kernel_not_the_life(self):
+        self.born()
+        self.stop()
+        runtime = self.home / ".mindform"
+        good = (runtime / "state.json").read_text()
+        (runtime / "state.json").write_text("")  # what a power cut can leave
+        (runtime / "state.json.bak").unlink()
+        self.env["MINDFORM_WAIT_UNREADABLE"] = "0.5"
+        self.start()
+        self.until(lambda: (runtime / "notices" / "state-unreadable.md").exists(), what="the launcher's notice")
+        tries = lambda: (runtime / "logs" / "kernel.log").read_text().count("the kernel does not start")  # noqa: E731
+        self.until(lambda: tries() >= 2, what="a second try")  # the file set aside, it goes on refusing
+        self.assertEqual(len(list(runtime.glob("state.json.broken-*"))), 1)
+        self.assertEqual(len(self.calls()), 2)  # no birth over the life, and nothing else either
+        self.assertFalse((runtime / "broken").exists())  # and the code was not rolled back: it is not the code's fault
+        (runtime / "state.json").write_text(good)
+        self.idle_after(3)
+        self.assertIn("could not read its state", self.calls()[2]["prompt"])
+        self.assertNotIn("[诞生]", self.calls()[2]["prompt"])
+        self.assertEqual(sum(subject.startswith("birth:") for subject in self.git_log()), 1)
+
     def test_only_one_instance(self):
         self.born()
         second = subprocess.run([sys.executable, str(REPO / "system" / "launcher.py"), str(self.home)], env=self.env, capture_output=True, text=True)
@@ -1157,6 +1178,40 @@ class Pieces(unittest.TestCase):
         self.assertRaisesRegex(ValueError, "modules.a.embodiment must be true or false", store.load_config, tmp)
         toml.write_text("[embodiment]\nstart = 1\n")
         self.assertRaisesRegex(ValueError, "embodiment.start", store.load_config, tmp)
+        shutil.rmtree(tmp)
+
+    def test_a_state_that_cannot_be_read(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.assertFalse(store.State(tmp)["born"])  # nothing yet: a body that is not born
+        state = store.State(tmp)
+        state.update(born=True, dreams=2)
+        state.update(dreams=3)
+        self.assertEqual(json.loads((tmp / "state.json.bak").read_text())["dreams"], 2)  # the one replaced
+        (tmp / "state.json").write_text("")
+        with self.assertLogs("kernel", "ERROR"):
+            again = store.State(tmp)
+        self.assertEqual((again["born"], again["dreams"]), (True, 2))
+        self.assertIn("backup", again.restored)
+        self.assertEqual(len(list(tmp.glob("state.json.broken-*"))), 1)
+        again.update(dreams=4)  # the file set aside is not taken for a backup
+        self.assertEqual(json.loads((tmp / "state.json.bak").read_text())["dreams"], 2)
+        (tmp / "state.json").unlink()  # between the two renames of a write
+        with self.assertLogs("kernel", "ERROR"):
+            self.assertEqual(store.State(tmp)["dreams"], 2)
+        (tmp / "state.json").write_text("{")
+        (tmp / "state.json.bak").write_text("[1]")
+        with self.assertLogs("kernel", "ERROR"):
+            self.assertRaises(store.StateBroken, store.State, tmp)
+        shutil.rmtree(tmp)
+
+    def test_a_pending_signal_that_cannot_be_read_is_set_aside(self):
+        tmp = Path(tempfile.mkdtemp())
+        inbox = store.Inbox(tmp)
+        inbox.put("mail", "mail", {"type": "text/plain", "data": "kept"})
+        (tmp / "inbox" / "00000000000000000001-0001.json").write_text('{"node": "ma')
+        with self.assertLogs("kernel", "ERROR"):
+            self.assertEqual([item["data"] for _, item in inbox.pending()], ["kept"])
+        self.assertEqual(len(list((tmp / "inbox").glob("*.broken-*"))), 1)
         shutil.rmtree(tmp)
 
     def test_inbox_flush(self):
