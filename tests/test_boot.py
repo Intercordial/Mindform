@@ -3,6 +3,7 @@ Mindforms on one host apart. Docker is a stand-in (`Docker`) that the boot tool 
 real."""
 
 import argparse
+import ast
 import contextlib
 import importlib.util
 import io
@@ -11,6 +12,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -484,6 +486,28 @@ class TwoOnOneHost(Bodies):
         self.assertTrue(mf.overlap(("::", 1), ("127.0.0.1", 1)))
         self.assertFalse(mf.overlap(("127.0.0.1", 1), ("100.64.0.1", 1)))
         self.assertFalse(mf.overlap(("127.0.0.1", 1), ("127.0.0.1", 2)))
+
+
+class OldPython(unittest.TestCase):
+    """A Python older than 3.11 hears which it needs, and how to get it, before anything fails."""
+
+    def test_it_says_what_it_needs(self):
+        path = str(REPO / "mindform")
+        code = ("import sys\nsys.version_info = (3, 9, 6, 'final', 0)\nsys.argv = ['./mindform', 'doctor']\n"
+                f"exec(compile(open({path!r}).read(), {path!r}, 'exec'), {{'__name__': '__main__', '__file__': {path!r}}})\n")  # fmt: skip
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("mindform: this tool needs Python 3.11 or newer, and this is Python 3.9", result.stderr)
+        self.assertIn("brew install python", result.stderr)
+        self.assertIn("python3.11 ./mindform", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_an_old_python_can_read_it(self):
+        """The guard runs only if the whole file parses: no syntax newer than 3.9's (macOS's)."""
+        ast.parse((REPO / "mindform").read_text(), feature_version=(3, 9))
+        head = (REPO / "mindform").read_text().split("import argparse")[0]
+        self.assertIn("if sys.version_info < (3, 11):", head)
+        self.assertNotIn("tomllib", head.replace("(tomllib is 3.11's)", ""))
 
 
 if __name__ == "__main__":

@@ -34,6 +34,18 @@ Every command but `init` and `build` acts on the body in -C DIR, else $MINDFORM_
 The tool uses only the Python standard library and Docker.
 """
 
+import sys
+
+# Before anything that needs a newer Python (tomllib is 3.11's): say what to do. This part, and the syntax of the whole
+# file, must stay readable by Python 3.8 and on (macOS has 3.9, Ubuntu 22.04 3.10), or it fails before it can say it.
+if sys.version_info < (3, 11):
+    sys.exit(
+        "mindform: this tool needs Python 3.11 or newer, and this is Python %d.%d (%s).\n"
+        "  macOS: `brew install python` (or the installer from python.org); Ubuntu 22.04: `sudo apt install python3.11`.\n"
+        "  Then run the tool with it, e.g. `python3.11 %s ...`, or make that Python the first `python3` on your PATH."
+        % (sys.version_info[0], sys.version_info[1], sys.executable or "python3", sys.argv[0] or "mindform")
+    )
+
 import argparse
 import base64
 import errno
@@ -47,7 +59,6 @@ import shutil
 import smtplib
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 import tomllib
