@@ -6,7 +6,7 @@
     in  letters                         noted (or `letter`, the single letter of old, with `"legacy": true`)
     out places (retained), read, call, text, touch, sent_off, error
 
-Its settings (`--config`): "places" (the places it offers, ["mbp"] by default), "unsettled" (places it has but has
+Its settings (`--config`): "places" (the places it offers, ["mac"] by default), "unsettled" (places it has but has
 not reported yet, as the pet has a face that has just come), "here" (where it starts, the first place by default),
 "legacy", and "crash" (it exits at once, as a body that cannot start).
 
@@ -33,7 +33,7 @@ data = Path(args.data)
 if config.get("crash"):
     sys.exit(3)
 
-offered = config.get("places", ["mbp"])
+offered = config.get("places", ["mac"])
 unsettled = config.get("unsettled", [])
 here = config.get("here", offered[0] if offered else None)
 since = time.time()

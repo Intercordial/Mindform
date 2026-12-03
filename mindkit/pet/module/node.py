@@ -527,8 +527,8 @@ class Pet:
                 Port("letters", ["application/json"], doc='the letters, all of them, as the kernel keeps them: '
                      '{"letters": [{"id", "title", "body", "time", "read"}]}. Write a letter with '
                      "`pb emit body letter '{\"title\", \"body\"}'`; the kernel keeps it and gives the letters here"),
-                Port("go", ["application/json"], doc='{"place": "mbp"}: be at another place of this body (one in '
-                     "`places`). Use `pb go @mbp`, which waits until you are there"),
+                Port("go", ["application/json"], doc='{"place": "mac"}: be at another place of this body (one in '
+                     "`places`). Use `pb go @mac`, which waits until you are there"),
                 Port("move", ["application/json"], doc='walk on the screen where you are: {"x", "y"} (your top left, in points from the '
                      'top left of the main screen, as in `where`), {"dx", "dy"}, or {"to": "left" | "right" | "center" | "bottom"} '
                      "of the screen you are on. You walk there, kept inside the screen; `where` tells you where you ended. "
@@ -550,7 +550,7 @@ class Pet:
             outputs=[
                 Port("text", ["text/plain"], doc="what the owner typed to the pet, at the place where you are"),
                 Port("touch", ["application/json"], doc='the owner touched the pet, at the place where you are: {"kind": "pet", "seconds": 2.4}'),
-                Port("places", ["application/json"], retain=True, doc='where faces show you, and where you are: {"here": "mbp" | null, '
+                Port("places", ["application/json"], retain=True, doc='where faces show you, and where you are: {"here": "mac" | null, '
                      '"places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}; sent when it has stayed the same for a '
                      "while, and at once when you go. `pocket`: since when the place (his phone) has been in his pocket: you can be "
                      "there, and what you say there he reads when he takes it out, not before. `expires`: when the app there stops "

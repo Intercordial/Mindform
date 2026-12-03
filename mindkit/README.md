@@ -8,7 +8,7 @@ MindKit 是 Mindform 的身体的集合。设计和理由见 `docs/Embodiment.md
 物理机器人。**通路**（邮件、Zulip、Gate）是信和电话，不是身体。
 
 一个 Mindform 同一时刻只在一个身体里（唯一具身原则）。它知道自己所有的身体，同时只装载一个；换身体是热插拔。
-一个身体里可以有几处**位置**（同一个桌宠，mbp 上一处，手机上一处），同一时刻也只在一处显示。
+一个身体里可以有几处**位置**（同一个桌宠，mac 上一处，手机上一处），同一时刻也只在一处显示。
 随身带着的是**形象**（`look/`）和**信件**。
 
 每个身体是两部分：
@@ -76,10 +76,10 @@ MindKit 之前建立的本体把形象放在 `modules/pet/skin/`。`mindform upg
 | `state`、`say` | 输入 | Mindform 节点的同名输出：它的状态，它说出的话 |
 | `express` | 输入 | 表情名；`x-doc` 列出形象有的表情 |
 | `letters` | 输入，retain | 内核交来的全部信：`{"letters": [{"id","title","body","time","read"?}]}` |
-| `go` | 输入 | `{"place": "mbp"}`：在本身体里换到这个位置。没有这一处时在 `error` 上回答 `{"error", "request", "places"?}`：内核以它回答 `pb go`（内核不先按 `places` 拒绝：`places` 要等稳定，身体自己知道得更早） |
-| `places` | 输出，retain | `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?}]}`：这个身体此刻有哪些位置可去、在哪一处 |
+| `go` | 输入 | `{"place": "mac"}`：在本身体里换到这个位置。没有这一处时在 `error` 上回答 `{"error", "request", "places"?}`：内核以它回答 `pb go`（内核不先按 `places` 拒绝：`places` 要等稳定，身体自己知道得更早） |
+| `places` | 输出，retain | `{"here": "mac" \| null, "places": [{"place", "since", "last_contact"?}]}`：这个身体此刻有哪些位置可去、在哪一处 |
 | `call` | 输出 | `{"place": "phone"}`：有人在一个不在的位置上叫 Mindform 过来（呼唤） |
-| `sent_off` | 输出，可选 | `{"place": "mbp", "by": "owner"}`：有人在 Mindform 所在的那一处把它送走了；此后 `here` 为空，那一处不自己把它带回去。内核把它作为 `kernel/embodied`（`by: owner`，`sent_off: true`）交给 Mindform |
+| `sent_off` | 输出，可选 | `{"place": "mac", "by": "owner"}`：有人在 Mindform 所在的那一处把它送走了；此后 `here` 为空，那一处不自己把它带回去。内核把它作为 `kernel/embodied`（`by: owner`，`sent_off: true`）交给 Mindform |
 | `read` | 输出 | `{"id","title","time"}`：主人第一次打开一封信 |
 | `text`、`touch` | 输出 | 主人打的字；主人的触碰 `{"kind", "seconds"}` |
 | `where` | 输出，retain，可选 | `{"place", "x", "y", "w", "h", "screen", "screens", "peek", "by"}`：Mindform 在屏幕上的哪里（点，从主屏左上角算起，向下）；`peek` 是它躲在哪条边上（`"left"`、`"right"`、`"top"`，或 `null`），躲着时矩形是躲着的位置，有一部分在屏幕外 |

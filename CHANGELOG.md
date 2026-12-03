@@ -42,7 +42,7 @@
   Mindform 时，先当即发出 `places`。改了名的旧位置照旧在 `settle_seconds` 后消失。
 - 送走（pet）：在 Mindform 所在的那一处，face 的菜单里有“送走”（face 的输入 `send_off`）。Mindform 离开这一处（`here` 为空），
   `places` 当即发出，模块在新的输出 `sent_off` 上报告 `{"place", "by": "owner"}`；内核把它变成 `kernel/embodied`
-  `{"from": "pet@mbp", "to": "pet", "by": "owner", "sent_off": true}`，并清空记着的位置（重启后不带回去）。被送走的那一处
+  `{"from": "pet@mac", "to": "pet", "by": "owner", "sent_off": true}`，并清空记着的位置（重启后不带回去）。被送走的那一处
   （记在模块的数据目录里）连上的 face 不再把她带回去，别处的照旧；她自己 `go` 过去才回去。
 - pet 把 `skin` 也发给 Mindform 不在的那些 face（它们现在有 `presence` 和 `skin`）：别处要画她不在时的样子。
 - 形象可以有三个可选的状态：`away`（她不在这一处时画的：一把空椅子，扫帚靠在旁边，或书、合上的电脑放在座位上）、

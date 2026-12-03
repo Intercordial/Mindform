@@ -853,8 +853,8 @@ class Life(unittest.TestCase):
         return self.control({"cmd": "status"})["here"]
 
     def test_one_body_at_a_time(self):
-        self.add_body("a", 5, places=["mbp", "phone"])
-        self.add_body("b", 6, places=["mbp", "phone"])
+        self.add_body("a", 5, places=["mac", "phone"])
+        self.add_body("b", 6, places=["mac", "phone"])
         with open(self.home / "mindform.toml", "a") as out:
             out.write('\n[embodiment]\nstart = "b"\n')
         self.born()
@@ -863,40 +863,40 @@ class Life(unittest.TestCase):
         self.assertEqual((rows["b"]["state"], rows["b"]["here"]), ("up", True))
         self.assertRegex(self.pb("modules"), r"(?m)^a +dormant +restarts 0  body$")
         self.assertRegex(self.pb("modules"), r"(?m)^b +up +pid \d+, up \d+m\d+s +restarts 0  body, you are in it$")
-        self.until(lambda: self.here() == "b@mbp", what="the place of the body")
+        self.until(lambda: self.here() == "b@mac", what="the place of the body")
         self.say("SAY: 你好")
-        self.assertIn("· 在 b@mbp · 连着的节点：b, console, resource, time]", self.calls()[-1]["prompt"])
+        self.assertIn("· 在 b@mac · 连着的节点：b, console, resource, time]", self.calls()[-1]["prompt"])
         self.until(lambda: "你好" in self.received("b", "say"), what="the words in the body")
         self.assertTrue(self.received("b", "state"))
         self.assertEqual(self.received("a", "say"), [])  # it never ran
-        self.assertEqual(self.pb("go"), "you are in b@mbp\n  a              dormant\n  b              up  (here); places: mbp, phone, at mbp\n")
+        self.assertEqual(self.pb("go"), "you are in b@mac\n  a              dormant\n  b              up  (here); places: mac, phone, at mac\n")
         self.assertEqual(self.pb("emit", "body", "express", "happy").strip(), "sent to body/express as text/plain")
         self.until(lambda: self.received("b", "express") == ["happy"], what="the expression")
-        self.assertIn("a is a body you are not in (you are in b@mbp); `pb go a` to go there", self.pb_fails("emit", "a", "express", "happy"))
+        self.assertIn("a is a body you are not in (you are in b@mac); `pb go a` to go there", self.pb_fails("emit", "a", "express", "happy"))
         self.assertIn("the kernel gives a body the letters", self.pb_fails("emit", "body", "letters", '{"letters": []}'))
 
     def test_go_to_another_body_and_back(self):
-        self.add_body("a", 5, places=["mbp", "phone"])
-        self.add_body("b", 6, places=["mbp", "phone"])
+        self.add_body("a", 5, places=["mac", "phone"])
+        self.add_body("b", 6, places=["mac", "phone"])
         self.born()  # nothing recorded and no [embodiment] start: the first body
-        self.until(lambda: self.here() == "a@mbp", what="the first body")
+        self.until(lambda: self.here() == "a@mac", what="the first body")
         self.assertEqual(self.pb("go", "b@phone").strip(), "you are in b@phone")
         rows = self.modules()
         self.assertEqual((rows["a"]["state"], rows["b"]["state"]), ("dormant", "up"))
         self.assertEqual(self.received("b", "go"), [{"place": "phone"}])
         self.until(lambda: self.told("kernel/embodied"), what="the mind told of the move")
-        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "b@phone", "by": "mind"}])
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mac", "to": "b@phone", "by": "mind"}])
         self.say("SAY: 我在这里")
         self.assertIn("· 在 b@phone · 连着的节点：b, console, resource, time]", self.calls()[-1]["prompt"])
         self.until(lambda: "我在这里" in self.received("b", "say"), what="the words in the new body")
         self.assertNotIn("我在这里", self.received("a", "say"))
         self.assertTrue(self.received("b", "state"))  # the state, retained, reaches the new body
         # the owner moves it
-        self.assertEqual(self.boot("-C", str(self.home), "go", "a").stdout.strip(), "testa is in a@mbp")
+        self.assertEqual(self.boot("-C", str(self.home), "go", "a").stdout.strip(), "testa is in a@mac")
         self.until(lambda: len(self.told("kernel/embodied")) == 2, what="the mind told of the owner's move")
-        self.assertEqual(self.told("kernel/embodied")[1], {"from": "b@phone", "to": "a@mbp", "by": "owner"})
-        self.assertIn("testa is in a@mbp", self.boot("-C", str(self.home), "go").stdout)
-        # where it is outlives the kernel: the body starts at mbp, and is brought to phone
+        self.assertEqual(self.told("kernel/embodied")[1], {"from": "b@phone", "to": "a@mac", "by": "owner"})
+        self.assertIn("testa is in a@mac", self.boot("-C", str(self.home), "go").stdout)
+        # where it is outlives the kernel: the body starts at mac, and is brought to phone
         self.pb("go", "b@phone")
         self.pb("restart")
         self.until(lambda: sum("kernel/boot" in call["prompt"] for call in self.calls()) == 2, what="the kernel restarted")
@@ -908,66 +908,66 @@ class Life(unittest.TestCase):
         self.add_body("a", 5)
         self.add_body("c", 6, crash=True)
         self.born()
-        self.until(lambda: self.here() == "a@mbp", what="the first body")
+        self.until(lambda: self.here() == "a@mac", what="the first body")
         before = self.modules()["a"]["pid"]
-        self.assertIn("c kept dying; you are back in a@mbp (see .mindform/logs/c.log)", self.pb_fails("go", "c"))
+        self.assertIn("c kept dying; you are back in a@mac (see .mindform/logs/c.log)", self.pb_fails("go", "c"))
         rows = self.modules()
         self.assertEqual((rows["a"]["state"], rows["c"]["state"]), ("up", "dormant"))
         self.assertNotEqual(rows["a"]["pid"], before)
         self.until(lambda: self.told("kernel/embodied"), what="the mind told of the fallback")
-        told = {"from": "c", "to": "a@mbp", "by": "fallback", "error": "c kept dying", "log": ".mindform/logs/c.log"}
+        told = {"from": "c", "to": "a@mac", "by": "fallback", "error": "c kept dying", "log": ".mindform/logs/c.log"}
         self.assertEqual(self.told("kernel/embodied"), [told])
-        self.assertEqual(self.state()["where"], {"body": "a", "place": "mbp"})
+        self.assertEqual(self.state()["where"], {"body": "a", "place": "mac"})
 
     def test_another_place_in_the_same_body(self):
-        self.add_body("a", 5, places=["mbp", "phone"])
+        self.add_body("a", 5, places=["mac", "phone"])
         self.born()
-        self.until(lambda: self.here() == "a@mbp", what="the body")
+        self.until(lambda: self.here() == "a@mac", what="the body")
         pid = self.modules()["a"]["pid"]
         self.assertEqual(self.pb("go", "@phone").strip(), "you are in a@phone")
         self.assertEqual(self.modules()["a"]["pid"], pid)  # not restarted: only asked
         self.assertEqual(self.received("a", "go"), [{"place": "phone"}])
         self.until(lambda: self.told("kernel/embodied"), what="the mind told of the move")
-        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a@phone", "by": "mind"}])
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mac", "to": "a@phone", "by": "mind"}])
         self.assertEqual(self.state()["where"], {"body": "a", "place": "phone"})
         self.assertEqual(self.pb("go", "a@phone").strip(), "you are in a@phone already")
-        self.assertIn("a has no place 'attic' now (it has: mbp, phone)", self.pb_fails("go", "@attic"))  # the body says so
+        self.assertIn("a has no place 'attic' now (it has: mac, phone)", self.pb_fails("go", "@attic"))  # the body says so
         self.assertIn("'nothing' is not a body (the bodies: a)", self.pb_fails("go", "nothing"))
         self.assertEqual(self.received("a", "go"), [{"place": "phone"}, {"place": "attic"}])
         self.assertEqual(self.told("a/error"), [])  # the refusal answered `pb go`; it is not told again
 
     def test_a_place_in_the_pocket_is_said_so(self):
-        self.add_body("a", 5, places=["mbp", "phone"])
+        self.add_body("a", 5, places=["mac", "phone"])
         self.born()
-        self.until(lambda: self.here() == "a@mbp", what="the body")
-        self.body_sends("a", "places", {"here": "phone", "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
+        self.until(lambda: self.here() == "a@mac", what="the body")
+        self.body_sends("a", "places", {"here": "phone", "places": [{"place": "mac", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
         self.until(lambda: self.here() == "a@phone", what="the places")
         self.say("SAY: 你好")
         self.assertIn("· 在 a@phone（揣着） · 连着的节点：", self.calls()[-1]["prompt"])
-        self.body_sends("a", "places", {"here": "mbp", "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
-        self.until(lambda: self.here() == "a@mbp", what="the places")
+        self.body_sends("a", "places", {"here": "mac", "places": [{"place": "mac", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
+        self.until(lambda: self.here() == "a@mac", what="the places")
         self.say("SAY: 好")
-        self.assertIn("· 在 a@mbp · 连着的节点：", self.calls()[-1]["prompt"])
+        self.assertIn("· 在 a@mac · 连着的节点：", self.calls()[-1]["prompt"])
 
     def test_a_place_the_body_has_not_reported_yet_can_be_gone_to(self):
         # A face that has just come (after a rename, say) and called: the body has it, but reports its places only
         # once they have stayed the same for a while. The kernel asks the body, and the body knows.
-        self.add_body("a", 5, places=["mbp"], unsettled=["MBP"])
+        self.add_body("a", 5, places=["mac"], unsettled=["MAC"])
         self.born()
-        self.until(lambda: self.here() == "a@mbp", what="the body")
-        self.assertEqual(self.pb("go", "@MBP").strip(), "you are in a@MBP")
+        self.until(lambda: self.here() == "a@mac", what="the body")
+        self.assertEqual(self.pb("go", "@MAC").strip(), "you are in a@MAC")
         self.until(lambda: self.told("kernel/embodied"), what="the mind told of the move")
-        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a@MBP", "by": "mind"}])
-        self.assertEqual(self.state()["where"], {"body": "a", "place": "MBP"})
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mac", "to": "a@MAC", "by": "mind"}])
+        self.assertEqual(self.state()["where"], {"body": "a", "place": "MAC"})
 
     def test_sent_off_by_the_owner(self):
-        self.add_body("a", 5, places=["mbp", "phone"])
+        self.add_body("a", 5, places=["mac", "phone"])
         self.born()
-        self.until(lambda: self.here() == "a@mbp", what="the body")
-        self.body_sends("a", "places", {"here": None, "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1}]})
-        self.body_sends("a", "sent_off", {"place": "mbp", "by": "owner"})
+        self.until(lambda: self.here() == "a@mac", what="the body")
+        self.body_sends("a", "places", {"here": None, "places": [{"place": "mac", "since": 1}, {"place": "phone", "since": 1}]})
+        self.body_sends("a", "sent_off", {"place": "mac", "by": "owner"})
         self.until(lambda: self.told("kernel/embodied"), what="the mind told it was sent off")
-        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mbp", "to": "a", "by": "owner", "sent_off": True}])
+        self.assertEqual(self.told("kernel/embodied"), [{"from": "a@mac", "to": "a", "by": "owner", "sent_off": True}])
         self.assertEqual(self.told("a/sent_off"), [])  # told once, as a move
         self.assertEqual(self.state()["where"], {"body": "a", "place": None})
         self.assertEqual(self.here(), "a")
@@ -1028,12 +1028,12 @@ class Life(unittest.TestCase):
         self.edit("[modules.a]\nenabled = true", "[modules.a]\nenabled = false")
         reply = self.control({"cmd": "reload"})
         self.assertEqual((reply["stopped"], reply["started"]), (["a"], ["b"]))
-        self.assertEqual(reply["embodied"]["from"], "a@mbp")
-        self.until(lambda: self.here() == "b@mbp", what="the next body")
+        self.assertEqual(reply["embodied"]["from"], "a@mac")
+        self.until(lambda: self.here() == "b@mac", what="the next body")
         # a body that is no longer one runs as a module beside the body
         self.edit("[modules.a]\nenabled = false\nembodiment = true", "[modules.a]\nenabled = true\nembodiment = false")
         reply = self.control({"cmd": "reload"})
-        self.assertEqual((reply["started"], self.here()), (["a"], "b@mbp"))
+        self.assertEqual((reply["started"], self.here()), (["a"], "b@mac"))
         self.assertNotIn("body", self.modules()["a"])
 
     def test_a_body_of_old_is_given_the_letter_alone(self):
@@ -1042,7 +1042,7 @@ class Life(unittest.TestCase):
         self.pb("emit", "body", "letter", '{"id": "x-1", "title": "旧", "body": "旧的身体"}')
         self.until(lambda: self.received("p", "letter"), what="the letter")
         self.assertEqual(self.received("p", "letter"), [{"id": "x-1", "title": "旧", "body": "旧的身体"}])
-        self.assertIn("the body p has no input `go`", self.pb_fails("go", "@mbp"))
+        self.assertIn("the body p has no input `go`", self.pb_fails("go", "@mac"))
         self.say("SAY: 旧")
         self.assertIn("· 在 p · ", self.calls()[-1]["prompt"])
 
@@ -1178,10 +1178,10 @@ class Pieces(unittest.TestCase):
 
         facts = {"owner": {"name": "测试员", "addresses": ["a@b.c", "d@e.f"]}, "now": "2026-01-01 03:00 Thu", "session": {"turn": 2},
                  "since": {"turn": prompt.span(125), "dream": prompt.span(None)}, "context": {"used": "3k", "limit": "120k"}, "nodes": ["time"],
-                 "where": "在 pet@mbp"}  # fmt: skip
+                 "where": "在 pet@mac"}  # fmt: skip
         self.assertEqual(
             prompt.render("turn", facts),
-            "[2026-01-01 03:00 Thu · session 的第 2 个回合 · 上个回合 2m ago · 上次做梦 never · 上下文 3k/120k · 在 pet@mbp · 连着的节点：time]\n",
+            "[2026-01-01 03:00 Thu · session 的第 2 个回合 · 上个回合 2m ago · 上次做梦 never · 上下文 3k/120k · 在 pet@mac · 连着的节点：time]\n",
         )
         self.assertIn("主人的地址：a@b.c, d@e.f。", prompt.render("system", facts))
         self.assertIn("{mind.name}", prompt.render("system", facts))  # no such fact: the field stays

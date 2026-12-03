@@ -10,8 +10,8 @@
 - **通路**：邮件、Zulip、Gate。它们是信和电话，可以同时有很多条，不受这条原则约束。
 - Mindform 知道自己所有的身体，但同时只装载一个。换身体靠热插拔，是轻的：像从一个房间走到另一个房间，不是搬家。
   换的时候要被看见（旧的那边淡出，新的那边出现），也要被记下（Mindform 自己知道刚才走过来了）。
-- 一个身体里也可能有几处**位置**（同一个桌宠，mbp 上一处，手机上一处）。原则同样适用：同一时刻只在一处显示。
-  Mindform 所在之处 = 身体 + 位置，写作 `pet@mbp`。
+- 一个身体里也可能有几处**位置**（同一个桌宠，mac 上一处，手机上一处）。原则同样适用：同一时刻只在一处显示。
+  Mindform 所在之处 = 身体 + 位置，写作 `pet@mac`。
 - 随身带着的：**形象**（look）和**信件**。走到哪个身体，没读的信就在哪个身体的脚边。
 - 谁来换：主人可以从外面换（boot 工具、控制台命令）；Mindform 也可以自己换，而且以自己换为主。
   身体只提供线索（哪一处有人在叫、最近哪里有人碰过），不替 Mindform 决定。
@@ -49,8 +49,8 @@ mindkit/
 - **同时只运行一个身体模块**。其他身体模块启用着但不启动（`pb modules` 显示 `dormant`）。
 - `pb go <身体>[@<位置>]`：换身体（热插拔：停旧的、起新的）或在同一个身体里换位置（给身体的 `go` 端口发一个信号，不重启）。
   新的身体一分钟内没起来，就回到原来的，并告诉 Mindform。`pb go` 不带参数：说出现在在哪、还可以去哪。
-- 每个信号前那行环境里多一项：**所在**（`在 pet@mbp`，或 `不在任何身体里`）。没有身体时 Mindform 照样醒着、收信，只是不在任何地方。
-- 换完以后，内核给 Mindform 一个 `kernel/embodied` 信号：`{"from": "pet@mbp", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
+- 每个信号前那行环境里多一项：**所在**（`在 pet@mac`，或 `不在任何身体里`）。没有身体时 Mindform 照样醒着、收信，只是不在任何地方。
+- 换完以后，内核给 Mindform 一个 `kernel/embodied` 信号：`{"from": "pet@mac", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
 - `body` 是当前身体的别名：`pb emit body express happy`、`pb emit body letter '{...}'` 发给当前身体，不用知道它叫什么。
   不在任何身体里时，发给 `body` 的信号被拒绝（说明原因）；信件例外，见下。
 - **信件归内核**：内核把信存在 `.mindform/letters.json`（最近 100 封），是唯一的记录。`pb emit body letter` 由内核收下，
@@ -65,7 +65,7 @@ mindkit/
 - `[embodiment] start` 缺省为空；没有记录、`start` 也不是启用的身体时，进入按名字的第一个身体（只有一个身体的本体不必设它）。
 - 没有“离开所有身体”的命令：不在任何身体里只发生在没有启用的身体时。
 - `pb go @位置` 是当前身体里换位置的简写。内核把它发给身体，由身体判断有没有这一处（身体的 `places` 要等稳定才报告，
-  刚连上、刚叫过的那处它已经有了；2026-12-02 改，之前内核按报告过的位置拒绝，改名后的 MBP 叫了却 5 分钟去不了）。
+  刚连上、刚叫过的那处它已经有了；2026-12-02 改，之前内核按报告过的位置拒绝，改名后的 MAC 叫了却 5 分钟去不了）。
   身体在 `error` 上回答没有这一处时拒绝；身体在 10 秒内报告 `here` 是它，才算换了、
   才发 `kernel/embodied`，否则回复错误（之后到了由 `places` 告诉 Mindform）。
 - 回退时的 `kernel/embodied`：`from` 是没能去成的身体，另带 `error` 和 `log`。`pb reload` 换了身体（所在的身体停用了，或有了第一个身体）
@@ -88,10 +88,10 @@ mindkit/
 | `state`、`say` | 输入 | 同现在 pet 的 |
 | `express` | 输入 | 表情名；`x-doc` 列出形象有的表情 |
 | `letters` | 输入，retain | 内核交来的全部信：`{"letters": [{"id","title","body","time","read"?}]}` |
-| `go` | 输入 | `{"place": "mbp"}`：在本身体里换到这个位置 |
-| `places` | 输出，retain | `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?}]}`：这个身体此刻有哪些位置可去、在哪一处 |
+| `go` | 输入 | `{"place": "mac"}`：在本身体里换到这个位置 |
+| `places` | 输出，retain | `{"here": "mac" \| null, "places": [{"place", "since", "last_contact"?}]}`：这个身体此刻有哪些位置可去、在哪一处 |
 | `call` | 输出 | `{"place": "phone"}`：有人在一个不在的位置上叫 Mindform 过来（比如点了"呼唤"） |
-| `sent_off` | 输出，可选 | `{"place": "mbp", "by": "owner"}`：有人在所在的那一处把 Mindform 送走了（2026-12-02 加，见下） |
+| `sent_off` | 输出，可选 | `{"place": "mac", "by": "owner"}`：有人在所在的那一处把 Mindform 送走了（2026-12-02 加，见下） |
 | `read` | 输出 | `{"id","title","time"}` |
 | `text`、`touch` | 输出 | 同现在 pet 的 |
 
@@ -99,7 +99,7 @@ mindkit/
 
 ## pet
 
-- **一处显示**：一个 face 连上时报一个位置名（face 自己的设置，默认取设备名，如 `mbp`）。同一时刻只有一个位置是"在"的，
+- **一处显示**：一个 face 连上时报一个位置名（face 自己的设置，默认取设备名，如 `mac`）。同一时刻只有一个位置是"在"的，
   只有那里的 face 画出 Mindform；其他 face 连着，但窗口隐藏，菜单栏里写"Aki 在 phone"，并有"呼唤"（原叫"叫她过来"，→ `call`）。
 - 没有位置是"在"的时候（刚启动、原来那处断了），第一个连上的 face 成为"在"，免得启动以后谁都看不见。
   "在"的那处断开超过 `settle_seconds`，`here` 变成 null，并在 `places` 里报告；Mindform 自己决定去哪。
@@ -151,7 +151,7 @@ mindkit/
   60 秒还没来，短暂地写“她没有回应”再复原。呼唤中再点不再发信号。
 - **送走**：在所在的那一处，菜单里（App 的右键菜单和菜单栏项、页面的菜单，不是一次随手的点击）有“送走”。face 在 `send_off`
   上告诉模块；模块让 Mindform 离开这一处（`here` 为空，两边演 `leave`），立即报告 `places`，并在 `sent_off` 上告诉内核
-  `{"place", "by": "owner"}`。内核把它变成 `kernel/embodied` `{"from": "pet@mbp", "to": "pet", "by": "owner", "sent_off": true}`，
+  `{"place", "by": "owner"}`。内核把它变成 `kernel/embodied` `{"from": "pet@mac", "to": "pet", "by": "owner", "sent_off": true}`，
   把记着的位置清空（重启后不带回去），`sent_off` 本身不再交给 Mindform。之后“最先打开的那一处把她带过去”不适用于被送走的那一处
   （模块把它记在数据目录里，重启也记得）：别处最先打开的照旧带她过去；那一处只有她自己 `go` 过去（比如被呼唤以后）才回去。
 - **刚来的位置**：内核不再按身体报告过的 `places` 拒绝 `pb go @位置`，而是发给身体，由身体在 `error` 上回答没有这一处

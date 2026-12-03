@@ -176,7 +176,7 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 | `dreams` | 做过几场梦。 |
 | `context.used`、`context.limit` | session 的上下文大小和 `dream.context_tokens`，以千 token 计：`30k`。 |
 | `nodes` | 此刻连着的节点的 ID。 |
-| `where` | 所在之处：`在 pet@mbp`（身体@位置）、`在 pet`（身体没有报告位置），或 `不在任何身体里`。 |
+| `where` | 所在之处：`在 pet@mac`（身体@位置）、`在 pet`（身体没有报告位置），或 `不在任何身体里`。 |
 
 信号的数据：JSON 按原样排版，文本按原样，其他类型存到 `workspace/received/` 并给出路径。
 内核不标记信号来自谁、是否可信。
@@ -301,7 +301,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 Mindform 同一时刻只在一个身体里：启用的身体模块中，内核只运行它所在的那一个，其余的启用着但不启动，`pb modules` 显示 `dormant`。
 邮件、Zulip、Gate 这样的通路不是身体，不受这条约束。
 
-- **所在之处**是身体加位置，写作 `pet@mbp`，记在 `state.json` 的 `where`（`{"body", "place"}`），重启后仍在。
+- **所在之处**是身体加位置，写作 `pet@mac`，记在 `state.json` 的 `where`（`{"body", "place"}`），重启后仍在。
   启动时：记录的身体仍是启用的身体，就是它；否则 `[embodiment] start`；它也不是启用的身体时，按名字的第一个身体；
   没有身体时不在任何身体里。Mindform 照样醒着、收信。
 - **位置**来自身体：身体在输出 `places`（保留，内核转给 Mindform 时加 `flush`）上报告
@@ -316,12 +316,12 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
     身体已经有了。身体在 `error` 上回答它没有这一处（`{"error", "request": {"place"}, "places"?}`）时，内核以
     “没有这一处”拒绝（列出身体回答里的 `places`，没有时是报告过的），这个 `error` 不再交给 Mindform。
     10 秒内它报告到了才算换了，否则回复错误（它之后到了，`places` 会告诉 Mindform）。
-  - 换完，内核在 `inbox/` 放一个信号 `kernel/embodied`：`{"from": "pet@mbp", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
+  - 换完，内核在 `inbox/` 放一个信号 `kernel/embodied`：`{"from": "pet@mac", "to": "pet@phone", "by": "mind" | "owner" | "fallback"}`。
     `by` 是请求里说的：`pb go` 说 `mind`，`mindform go` 说 `owner`。回到旧身体时是 `fallback`，`from` 是没能去成的身体，
     另带 `error` 和 `log`（新身体的日志）。
   - **送走**：当前身体在输出 `sent_off` 上报告主人把 Mindform 从所在的那一处送走了（`{"place", "by": "owner"}`）时，内核把记着的
     位置清空（`where` 的 `place` 为 `null`：重启后不带回去），并放一个 `kernel/embodied`：
-    `{"from": "pet@mbp", "to": "pet", "by": "owner", "sent_off": true}`；`sent_off` 本身不再交给 Mindform。
+    `{"from": "pet@mac", "to": "pet", "by": "owner", "sent_off": true}`；`sent_off` 本身不再交给 Mindform。
   - 不带参数：现在在哪，每个身体的状态，当前身体报告的位置。
 - **`body`** 是当前身体的别名：`pb emit body <端口>` 发给当前身体的节点。不在任何身体里，或当前身体还没连上时拒绝并说明。
   按名字发给一个不在的身体（`dormant` 的）时拒绝，并提示 `pb go`。

@@ -151,9 +151,9 @@ func query(_ req: URLRequest) -> [String: String] {
     }
 
     @Test func aGlanceFromElsewhereSaysOnlyWhereSheIs() async throws {
-        Stub.answer = { _ in Stub.json(200, ["name": "Aki", "here": "mbp", "place": "phone", "since": NSNull(), "skin": "h1", "etag": "e2"]) }
+        Stub.answer = { _ in Stub.json(200, ["name": "Aki", "here": "mac", "place": "phone", "since": NSNull(), "skin": "h1", "etag": "e2"]) }
         let view = try #require(try await glance.glance(place: "phone"))
-        #expect(!view.isHere && view.here == "mbp" && view.since == nil && view.pocket == nil)
+        #expect(!view.isHere && view.here == "mac" && view.since == nil && view.pocket == nil)
         #expect(view.state == nil && view.said.isEmpty && view.unread == 0 && view.latest == nil)
     }
 
@@ -272,9 +272,9 @@ func scratch() -> URL {
     @Test func theLastPresence() {
         let folder = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
-        Cache(folder: folder).keepPresence(["here": "mbp", "name": "Aki"], at: Date(timeIntervalSince1970: 50))
+        Cache(folder: folder).keepPresence(["here": "mac", "name": "Aki"], at: Date(timeIntervalSince1970: 50))
         let kept = Cache(folder: folder).presence
-        #expect(kept?.data["here"] as? String == "mbp" && kept?.at == 50)
+        #expect(kept?.data["here"] as? String == "mac" && kept?.at == 50)
     }
 }
 
@@ -291,8 +291,8 @@ func scratch() -> URL {
     @Test func anActThatDidNotPassIsNotDelivered() {
         #expect(ActAnswer(["passed": true, "here": "phone"]) == ActAnswer(["passed": true, "here": "phone"]))
         #expect(ActAnswer(["passed": true, "here": "phone"]).passed && ActAnswer(["passed": true]).why == nil)
-        let dropped = ActAnswer(["passed": false, "here": "mbp", "why": "a text from phone, where the Mindform is not, is dropped"])
-        #expect(!dropped.passed && dropped.here == "mbp" && dropped.why?.hasPrefix("a text") == true)
+        let dropped = ActAnswer(["passed": false, "here": "mac", "why": "a text from phone, where the Mindform is not, is dropped"])
+        #expect(!dropped.passed && dropped.here == "mac" && dropped.why?.hasPrefix("a text") == true)
         #expect(!ActAnswer([:]).passed && ActAnswer([:]).why != nil) // a 2xx that says nothing did not pass
         #expect(!ActAnswer(["passed": "yes"]).passed)
     }

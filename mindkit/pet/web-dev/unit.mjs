@@ -42,7 +42,7 @@ test('which passage plays: leave as it goes, arrive as it comes, only what the s
 });
 
 test('the note says where it is, or that it is nowhere', () => {
-  assert.equal(awayNote('MBP'), '在 MBP 那边');
+  assert.equal(awayNote('MAC'), '在 MAC 那边');
   assert.equal(awayNote(null), '不在');
   assert.equal(awayNote(''), '不在');
   assert.equal(awayNote(undefined), '不在');

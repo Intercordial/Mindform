@@ -24,7 +24,7 @@ import Testing
     @Test func aDeviceNameBecomesAPlace() {
         #expect(Address.defaultPlace("Alices-MacBook-Pro.local") == "alices-macbook-pro")
         #expect(Address.defaultPlace("  ") == nil)
-        #expect(Address.place(set: "MBP", hostname: "x.local") == "MBP")
+        #expect(Address.place(set: "MAC", hostname: "x.local") == "MAC")
         #expect(Address.place(set: "not a name", hostname: "x.local") == "x")
         #expect(!Address.isPlace("天"))
     }

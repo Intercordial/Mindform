@@ -19,8 +19,8 @@ skin's `away`: an empty chair), say where it is, and can call it over (呼唤); 
 At the place where it is, the owner can send it away (送走).
 
 ```
-Mindform node ── 127.0.0.1:<port> ── pet module ── <face_listen>/?key=… ── face at mbp   (the Mindform is here)
-                                                                        ├─ face at phone (it knows it is at mbp)
+Mindform node ── 127.0.0.1:<port> ── pet module ── <face_listen>/?key=… ── face at mac   (the Mindform is here)
+                                                                        ├─ face at phone (it knows it is at mac)
                                                                         └─ GET /glance, POST /act (a watch, a widget)
 ```
 
@@ -38,7 +38,7 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `say` | input | `text/plain` | What the Mindform says (its output of the same name). Shown in a speech bubble; text longer than `say_limit` is cut. |
 | `express` | input | `text/plain` | The name of an expression of the skin: the pet shows it for a few seconds. `none` ends the one showing. The port's `x-doc` lists the names the skin has. |
 | `letters` | input | `application/json` | The letters, all of them, from the kernel, which keeps them: `{"letters": [{"id", "title", "body", "time", "read"}]}`, the oldest first. See [Letters](#letters). |
-| `go` | input | `application/json` | `{"place": "mbp"}`: be at another place of this body: one with a face, or left less than `settle_seconds` ago, whether `places` has told of it yet or not. A place there is not is an `error` with the places there are. See [Places](#places). |
+| `go` | input | `application/json` | `{"place": "mac"}`: be at another place of this body: one with a face, or left less than `settle_seconds` ago, whether `places` has told of it yet or not. A place there is not is an `error` with the places there are. See [Places](#places). |
 | `move` | input | `application/json` | Walk on the screen where the Mindform is: `{"x", "y"}` (its top left, in points from the top left of the main screen, as in `where`), `{"dx", "dy"}`, or `{"to": "left" \| "right" \| "center" \| "bottom"}` of the screen it is on. The face walks it there (the skin's `walk`) inside the visible part of the screen, and answers with `where`. `{"peek": "left" \| "right" \| "top"}`: it goes to that edge of the screen and tucks in behind it (the skin's `peek`); `{"peek": false}`: it comes out and stays out. See [The screen and the eyes](#the-screen-and-the-eyes). |
 | `look` | input | `application/json` | `{}`: one picture of the screen the pet is on, answered on `sight`; only if the owner has allowed it on that face, else `error`. |
 | `see` | input | `application/json` | `{}` or `{"facing": "back" \| "front"}`: one picture from the camera of the face where the Mindform is, answered on `sight`; only if the owner has allowed it, else `error`. A phone takes `back` when `facing` is not given, and cannot while it is in the pocket. |
@@ -46,9 +46,9 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `tap` | input | `application/json` | `{}` or `{"pattern": "light" \| "double" \| "long"}` (`light` by default): touch the owner lightly, a tap on the wrist or in the hand, through the faces where the Mindform is that take it (a face takes it only while the owner allows it: 允许她碰我); else `error`. |
 | `text` | output | `text/plain` | What the owner typed to the pet, at the place where the Mindform is. |
 | `touch` | output | `application/json` | The owner touched the pet, at the place where the Mindform is: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. |
-| `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}`. See [Places](#places). |
+| `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mac" \| null, "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}`. See [Places](#places). |
 | `call` | output | `application/json` | `{"place": "phone"}`: someone at a place where the Mindform is not asked it to come (呼唤 on the face). The module does not move it. |
-| `sent_off` | output | `application/json` | `{"place": "mbp", "by": "owner"}`: someone at the place where the Mindform was sent it away (送走 on the face). It is at no place now; see [Places](#places). The kernel tells the Mindform as a move, `kernel/embodied` with `"by": "owner"` and `"sent_off": true`. |
+| `sent_off` | output | `application/json` | `{"place": "mac", "by": "owner"}`: someone at the place where the Mindform was sent it away (送走 on the face). It is at no place now; see [Places](#places). The kernel tells the Mindform as a move, `kernel/embodied` with `"by": "owner"` and `"sent_off": true`. |
 | `read` | output | `application/json` | The owner opened a letter for the first time: `{"id", "title", "time"}`, `time` when it was opened. |
 | `where` | output, `retain` | `application/json` | Where the pet is on the screen: `{"place", "x", "y", "w", "h", "screen", "screens", "peek", "by"}`, sent with `flush`. See [The screen and the eyes](#the-screen-and-the-eyes). |
 | `sight` | output | `application/json` | A picture asked for with `look` or `see`: `{"kind": "screen" \| "camera", "path", "w", "h", "at", "place"}`; or a photo the owner showed the Mindform (`show` on a face): `{"kind": "photo", "by": "owner", "note"?, "path", "w", "h", "at", "place"}`. The JPEG is a file at `path`, in the module's data folder; the signal carries only the path. |
@@ -238,7 +238,7 @@ subscriptions ended.
 
 | Port | Direction | Type | Content |
 |---|---|---|---|
-| `presence` | output, `retain` | `application/json` | Where the Mindform is: `{"here": "mbp" \| null, "name": "Aki"}`, to every face. A face whose place is `here` draws the Mindform; any other draws the skin's `away` (nothing, when the skin has none), says where it is, and may offer to call it. `name` is the Mindform's node ID. |
+| `presence` | output, `retain` | `application/json` | Where the Mindform is: `{"here": "mac" \| null, "name": "Aki"}`, to every face. A face whose place is `here` draws the Mindform; any other draws the skin's `away` (nothing, when the skin has none), says where it is, and may offer to call it. `name` is the Mindform's node ID. |
 | `state` | output, `retain` | `application/json` | The Mindform's state as it arrived: `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since", …}`, with `"name"` added: the Mindform's node ID. While the Mindform's node is not connected to the module: `{"status": "offline", "name": …}`. |
 | `say` | output | `text/plain` | What the Mindform says. |
 | `express` | output | `text/plain` | The expression to show, or `none`. Only names the skin has are passed on. |
@@ -373,7 +373,7 @@ frames of the same size, with transparency.
 | `scale` | The suggested size of an image pixel on the screen, an integer. Faces scale without smoothing. |
 | `touch` | `[x, y, w, h]` in image pixels: where stroking counts as petting (the head). Optional; default: the whole cell. |
 | `bubble` | `[x, y]` in image pixels: the point the speech bubble points at. Optional; default: top centre. |
-| `note` | `[x, y]` in image pixels: where a face, at a place where the Mindform is not, pins the line that says where it is (在 mbp 那边; 不在), the bottom centre of the line. Optional; default: `bubble`. |
+| `note` | `[x, y]` in image pixels: where a face, at a place where the Mindform is not, pins the line that says where it is (在 mac 那边; 不在), the bottom centre of the line. Optional; default: `bubble`. |
 | `states` | An animation for each state: `idle`, `awake`, `dreaming`, `birth`, `offline`. `idle` is required; a state that is missing is drawn as `idle`. And, all optional, what a face draws at a place where the Mindform is not and as it comes and goes: `away` (what is there while it is not: an empty chair), `arrive` (played once when it comes to this place, then its state) and `leave` (played once when it goes, then `away`); give `arrive` and `leave` `"loop": false`. A skin without `away` shows nothing where the Mindform is not; one without `arrive` or `leave` fades in or out instead. Also optional, for a face that moves the pet (the Mac app): `lifted` (while the owner carries it: picked up by the collar, feet off the ground), `land` (played once when it is set down; `"loop": false`) and `walk` (walking, facing right: a face mirrors it to walk left). A skin without them shows what it would show otherwise. And for being tucked in at an edge of the screen: `peek` (looping: half the head and two hands gripping the left edge, which is the first column drawn in the cell; a face mirrors it for the right edge and places the cell so that what is drawn is flush with the edge), `peek_top` (the same below the top edge: the first row drawn), and `pop` and `pop_top` (`"loop": false`: jumping out, from the peek to standing as in `idle`; a face plays them where the pet stands once out, and backwards to tuck in). Without `peek` (`peek_top`) a face tucks in `idle`, mostly off the screen; without `pop` it slides. |
 | `expressions` | An animation for each expression the Mindform can make. Its `seconds` (default 4) is how long it shows before the pet returns to its state; its `doc` is a few words for the Mindform about when it fits. |
 | `reactions` | What the face plays by itself, without the Mindform: `petted` while the owner is stroking, `talk` for a moment when the Mindform says something. `name@status` is the variant for one state and is preferred over `name` in that state. All optional. |

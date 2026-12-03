@@ -341,7 +341,7 @@ class Pet(PetCase):
         self.assertEqual(face.seen("presence")[-1]["here"], "phone")
 
     async def test_each_side_has_only_its_own_ports(self):
-        face = await self.face(place="mbp")
+        face = await self.face(place="mac")
         toward_face = next(iter(face.conns))
         self.assertEqual(toward_face.peer_id, "pet")
         self.assertEqual(
@@ -349,7 +349,7 @@ class Pet(PetCase):
             (sorted(FACE_OUTPUTS + MOBILE_OUTPUTS), sorted(set(FACE_INPUTS + ABLE_INPUTS + MOBILE_INPUTS))),
         )
         self.assertEqual({name for name, port in toward_face.peer_outputs.items() if port.retain}, {"digest", "letters", "presence", "said", "skin", "state"})
-        elsewhere = await self.face(place="phone", here=False)  # the Mindform is at mbp: the phone is offered presence and the look
+        elsewhere = await self.face(place="phone", here=False)  # the Mindform is at mac: the phone is offered presence and the look
         self.assertEqual(offered(elsewhere), OFFERED_AWAY)
         toward_mind = next(iter(self.peer.conns))
         self.assertEqual(toward_mind.peer_id, "pet")
@@ -524,8 +524,8 @@ class Places(PetCase):
         return self.of("places")
 
     async def two_places(self):
-        """A face at mbp, where the Mindform is, and one at the phone; once the Mindform has heard of both."""
-        desk = await self.face(name="pet-face", place="mbp")
+        """A face at mac, where the Mindform is, and one at the phone; once the Mindform has heard of both."""
+        desk = await self.face(name="pet-face", place="mac")
         phone = await self.face(name="pet-face", place="phone", here=False)
         await self.until(lambda: self.places() and len(self.places()[-1]["places"]) == 2)
         return desk, phone
@@ -534,11 +534,11 @@ class Places(PetCase):
         await asyncio.sleep(0.5)
         self.assertEqual(self.places(), [])  # nothing to tell before the first face
         desk, phone = await self.two_places()
-        self.assertEqual(desk.seen("presence")[-1], {"here": "mbp", "name": ""})
+        self.assertEqual(desk.seen("presence")[-1], {"here": "mac", "name": ""})
         self.state("awake")
-        await self.until(lambda: phone.seen("presence")[-1] == {"here": "mbp", "name": "tester"})  # the Mindform's name
+        await self.until(lambda: phone.seen("presence")[-1] == {"here": "mac", "name": "tester"})  # the Mindform's name
         report = self.places()[-1]
-        self.assertEqual((report["here"], [p["place"] for p in report["places"]]), ("mbp", ["mbp", "phone"]))
+        self.assertEqual((report["here"], [p["place"] for p in report["places"]]), ("mac", ["mac", "phone"]))
         self.assertTrue(all(sorted(p) == ["place", "since"] and 0 < p["since"] <= time.time() for p in report["places"]))
 
         # only where the Mindform is: its state, its words and expressions, its look
@@ -597,23 +597,23 @@ class Places(PetCase):
         for bad in ({"place": "watch"}, {"place": "a b"}, {}, "phone"):
             self.peer.send("go", jsonsig(bad))
         await self.until(lambda: len(self.of("error")) == 4)
-        self.assertEqual(self.of("error")[0], {"error": "there is no place 'watch' (the places: mbp, phone)", "request": {"place": "watch"}, "places": ["mbp", "phone"]})
+        self.assertEqual(self.of("error")[0], {"error": "there is no place 'watch' (the places: mac, phone)", "request": {"place": "watch"}, "places": ["mac", "phone"]})
         self.assertTrue(all("go" in error["error"] for error in self.of("error")[1:]))
         await asyncio.sleep(0.3)
         self.assertEqual(len(self.places()), reports + 2)
 
     async def test_the_places_settle_and_a_place_left_is_left_for_the_mindform_to_decide(self):
-        desk = await self.face(place="mbp")
+        desk = await self.face(place="mac")
         await self.until(lambda: self.places())
-        self.assertEqual([p["place"] for p in self.places()[0]["places"]], ["mbp"])
+        self.assertEqual([p["place"] for p in self.places()[0]["places"]], ["mac"])
         phone = await self.face(place="phone", here=False)
         await self.until(lambda: len(self.places()) == 2)
         await desk.close()
-        desk = await self.face(place="mbp")  # a face that comes back at once has not gone
+        desk = await self.face(place="mac")  # a face that comes back at once has not gone
         await asyncio.sleep(0.6)
         self.assertEqual(len(self.places()), 2)
 
-        await desk.close()  # no face at mbp for settle_seconds: the Mindform is at no place, and stays so
+        await desk.close()  # no face at mac for settle_seconds: the Mindform is at no place, and stays so
         await self.until(lambda: len(self.places()) == 3)
         self.assertEqual(self.places()[2]["here"], None)
         self.assertEqual([p["place"] for p in self.places()[2]["places"]], ["phone"])
@@ -641,30 +641,30 @@ class Places(PetCase):
         await self.until(lambda: self.of("call"))
         await asyncio.sleep(0.3)
         self.assertEqual(self.of("call"), [{"place": "phone"}])
-        self.assertEqual(desk.seen("presence")[-1]["here"], "mbp")  # the module does not move the Mindform
+        self.assertEqual(desk.seen("presence")[-1]["here"], "mac")  # the module does not move the Mindform
         desk.send("touch", jsonsig({"kind": "pet", "seconds": 1}))
         await self.until(lambda: self.of("touch"))
         self.peer.send("go", jsonsig({"place": "phone"}))
         await self.until(lambda: self.places()[-1]["here"] == "phone")
         contact = {p["place"]: p.get("last_contact") for p in self.places()[-1]["places"]}
-        self.assertTrue(0 < contact["phone"] <= contact["mbp"] <= time.time())
+        self.assertTrue(0 < contact["phone"] <= contact["mac"] <= time.time())
 
     @settings(config={"settle_seconds": 1})
     async def test_a_place_that_comes_and_goes_before_it_settles_is_never_told_of(self):
-        desk = await self.face(place="mbp")
+        desk = await self.face(place="mac")
         await self.until(lambda: self.places())
         reports = len(self.places())
-        blink = await self.face(place="mbp-darkwake", here=False)  # a Mac that wakes in the dark, for less than settle_seconds
+        blink = await self.face(place="mac-darkwake", here=False)  # a Mac that wakes in the dark, for less than settle_seconds
         await blink.close()
         await asyncio.sleep(2.5)  # past both the settle of its coming and that of its going
         self.assertEqual(len(self.places()), reports)  # neither "here" nor "gone": it never woke the Mindform
-        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mbp"])
-        self.peer.send("go", jsonsig({"place": "mbp-darkwake"}))  # and it is no place to go to
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mac"])
+        self.peer.send("go", jsonsig({"place": "mac-darkwake"}))  # and it is no place to go to
         await self.until(lambda: self.of("error"))
-        self.assertEqual(self.of("error")[0]["places"], ["mbp"])
+        self.assertEqual(self.of("error")[0]["places"], ["mac"])
         phone = await self.face(place="phone", here=False)  # a place that stays is told of as ever
         await self.until(lambda: len(self.places()) == reports + 1, seconds=3)
-        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mbp", "phone"])
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mac", "phone"])
         self.assertTrue(desk.conns and phone.conns)
 
     async def test_a_place_that_has_just_come_can_be_gone_to_and_one_that_calls_is_reported_at_once(self):
@@ -674,17 +674,17 @@ class Places(PetCase):
         await self.start_module()
         desk = await self.face(place="pet-face")
         await self.until(lambda: self.places())  # the first report waits 2 seconds at most
-        renamed = await self.face(place="MBP", here=False)  # the owner renamed the place: a new face, and settle_seconds to wait
+        renamed = await self.face(place="MAC", here=False)  # the owner renamed the place: a new face, and settle_seconds to wait
         await asyncio.sleep(0.3)
         self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["pet-face"])
         renamed.send("call", jsonsig({}))
         await self.until(lambda: self.of("call"))
-        self.assertEqual(self.of("call"), [{"place": "MBP"}])
-        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["MBP", "pet-face"])  # with the call, not 3 s later
+        self.assertEqual(self.of("call"), [{"place": "MAC"}])
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["MAC", "pet-face"])  # with the call, not 3 s later
         await desk.close()  # the old name: gone after settle_seconds, as ever
-        self.peer.send("go", jsonsig({"place": "MBP"}))
-        await self.until(lambda: self.places()[-1]["here"] == "MBP")
-        await self.until(lambda: [p["place"] for p in self.places()[-1]["places"]] == ["MBP"], seconds=6)
+        self.peer.send("go", jsonsig({"place": "MAC"}))
+        await self.until(lambda: self.places()[-1]["here"] == "MAC")
+        await self.until(lambda: [p["place"] for p in self.places()[-1]["places"]] == ["MAC"], seconds=6)
         self.assertEqual(self.of("error"), [])
 
     async def test_sent_off_from_where_it_is(self):
@@ -692,19 +692,19 @@ class Places(PetCase):
         self.state("awake")
         phone.send("send_off", jsonsig({}))  # from where it is not: nothing to send away
         await asyncio.sleep(0.3)
-        self.assertEqual((self.of("sent_off"), self.places()[-1]["here"]), ([], "mbp"))
+        self.assertEqual((self.of("sent_off"), self.places()[-1]["here"]), ([], "mac"))
         reports = len(self.places())
         desk.send("send_off", jsonsig({}))
         await self.until(lambda: self.of("sent_off"))
-        self.assertEqual(self.of("sent_off"), [{"place": "mbp", "by": "owner"}])
+        self.assertEqual(self.of("sent_off"), [{"place": "mac", "by": "owner"}])
         self.assertEqual(self.places()[reports]["here"], None)  # at once, before the send-off
         await self.until(lambda: desk.seen("presence")[-1]["here"] is None and phone.seen("presence")[-1]["here"] is None)
         await self.until(lambda: held(desk) == AWAY)
-        self.assertEqual(json.loads((Path(self.data) / "sent-off.json").read_text()), {"place": "mbp"})
+        self.assertEqual(json.loads((Path(self.data) / "sent-off.json").read_text()), {"place": "mac"})
 
         # a face that comes back to that place does not bring it back; one at another place does
         await desk.close()
-        desk = await self.face(place="mbp", here=False)
+        desk = await self.face(place="mac", here=False)
         await asyncio.sleep(0.5)
         self.assertEqual((desk.seen("presence")[-1]["here"], self.places()[-1]["here"]), (None, None))
         # nor after the module restarts (the phone is closed: it would be the first to come, at another place)
@@ -713,18 +713,18 @@ class Places(PetCase):
         await self.stop_module()
         self.got.clear()
         await self.start_module()
-        desk = await self.face(place="mbp", here=False)
+        desk = await self.face(place="mac", here=False)
         await self.until(lambda: self.places())
         self.assertEqual(self.places()[-1]["here"], None)
         desk.send("call", jsonsig({}))  # it is called back there: the Mindform decides
         await self.until(lambda: self.of("call"))
         self.assertEqual(self.places()[-1]["here"], None)
-        self.peer.send("go", jsonsig({"place": "mbp"}))
-        await self.until(lambda: self.places()[-1]["here"] == "mbp")
+        self.peer.send("go", jsonsig({"place": "mac"}))
+        await self.until(lambda: self.places()[-1]["here"] == "mac")
         self.assertFalse((Path(self.data) / "sent-off.json").exists())  # it has come back: forgotten
 
     async def test_after_a_send_off_another_place_that_comes_brings_it(self):
-        desk = await self.face(place="mbp")
+        desk = await self.face(place="mac")
         await self.until(lambda: self.places())
         desk.send("send_off", jsonsig({}))
         await self.until(lambda: self.of("sent_off"))
@@ -734,7 +734,7 @@ class Places(PetCase):
         self.assertFalse((Path(self.data) / "sent-off.json").exists())
 
     async def test_a_module_that_stops_tells_the_faces_the_mindform_has_left(self):
-        face = await self.face(place="mbp")
+        face = await self.face(place="mac")
         await self.stop_module()
         await self.until(lambda: face.seen("presence")[-1]["here"] is None)
 
@@ -751,7 +751,7 @@ class Letters(PetCase):
         return face.seen("letters")[-1]["letters"] if face.seen("letters") else None
 
     async def test_the_letters_reach_the_place_where_the_mindform_is(self):
-        desk = await self.face(place="mbp")
+        desk = await self.face(place="mac")
         phone = await self.face(place="phone", here=False)
         await asyncio.sleep(0.3)
         self.assertEqual(desk.seen("letters"), [])  # none before the kernel's: a face keeps the ones it had
@@ -769,7 +769,7 @@ class Letters(PetCase):
         self.assertEqual(list(Path(self.data).iterdir()), [])  # nothing of them is kept here
 
     async def test_the_kernel_hears_once_that_a_letter_was_opened(self):
-        desk, other = await self.face(place="mbp"), await self.face(place="mbp")
+        desk, other = await self.face(place="mac"), await self.face(place="mac")
         phone = await self.face(place="phone", here=False)
         second = {**self.LETTER, "id": "l2", "title": "第二封"}
         self.peer.send("letters", jsonsig({"letters": [self.LETTER, second]}))
@@ -802,7 +802,7 @@ class Letters(PetCase):
         self.assertIsNone(self.proc.poll())
 
     async def test_a_letter_opened_before_the_kernel_gives_the_letters(self):
-        face = await self.face(place="mbp")
+        face = await self.face(place="mac")
         face.send("read", jsonsig({"id": "l1"}))  # from what the face kept, before the module has the letters
         face.send("read", jsonsig({"id": "gone"}))
         await asyncio.sleep(0.3)
@@ -813,7 +813,7 @@ class Letters(PetCase):
         self.assertEqual([read["id"] for read in self.of("read")], ["l1"])
 
     async def test_a_letter_opened_while_the_kernel_is_away_is_told_when_it_returns(self):
-        face = await self.face(place="mbp")
+        face = await self.face(place="mac")
         self.peer.send("letters", jsonsig({"letters": [self.LETTER]}))
         await self.until(lambda: self.letters(face))
         await self.peer.close()
@@ -840,7 +840,7 @@ class Screen(PetCase):
         return {"x": x, "y": y, "w": 224, "h": 224, "screen": self.SCREEN, "screens": [self.SCREEN], "by": by}
 
     async def test_move_goes_to_a_face_that_can_and_where_comes_back(self):
-        desk = await self.face(place="mbp", able=True)
+        desk = await self.face(place="mac", able=True)
         for request in ({"x": 10, "y": 20.5}, {"dx": -40, "dy": 0}, {"to": "left"}):
             self.peer.send("move", jsonsig(request))
         await self.until(lambda: len(desk.seen("move")) == 3)
@@ -853,7 +853,7 @@ class Screen(PetCase):
 
         desk.send("where", jsonsig(self.where(10, 20.5, by="move")))
         await self.until(lambda: self.of("where"))
-        self.assertEqual(self.of("where"), [{"place": "mbp", **self.where(10, 20.5, by="move")}])
+        self.assertEqual(self.of("where"), [{"place": "mac", **self.where(10, 20.5, by="move")}])
         self.assertTrue([signal for name, signal in self.got if name == "where"][0].flush)  # a state: only the latest counts
         desk.send("where", jsonsig(self.where(10, 20.5, by="screens")))  # the same place: nothing to tell
         desk.send("where", jsonsig(self.where(300, 400)))  # too soon after the last: it waits, and the newest goes
@@ -866,7 +866,7 @@ class Screen(PetCase):
         self.assertEqual([(w["x"], w["by"]) for w in self.of("where")], [(10, "move"), (310, "drag")])
 
     async def test_where_does_not_wake_the_mindform_for_the_menu_bar(self):
-        desk = await self.face(place="mbp", able=True)
+        desk = await self.face(place="mac", able=True)
         desk.send("where", jsonsig(self.where(10, 20, by="connect")))
         await self.until(lambda: self.of("where"))
         await asyncio.sleep(0.6)  # past where_seconds
@@ -880,7 +880,7 @@ class Screen(PetCase):
         self.assertEqual(self.of("where")[1]["screen"]["frame"]["w"], 1920)
 
     async def test_tucking_in_at_an_edge_is_a_move_and_where_says_where(self):
-        desk = await self.face(place="mbp", able=True)
+        desk = await self.face(place="mac", able=True)
         for request in ({"peek": "left"}, {"peek": "right"}, {"peek": "top"}, {"peek": False}):
             self.peer.send("move", jsonsig(request))
         await self.until(lambda: len(desk.seen("move")) == 4)
@@ -894,7 +894,7 @@ class Screen(PetCase):
         tucked = dict(self.where(-40, 300, by="move"), peek="left")
         desk.send("where", jsonsig(tucked))
         await self.until(lambda: self.of("where"))
-        self.assertEqual(self.of("where"), [{"place": "mbp", **tucked}])  # its own move: at once
+        self.assertEqual(self.of("where"), [{"place": "mac", **tucked}])  # its own move: at once
         desk.send("where", jsonsig(dict(tucked, peek="sideways")))  # malformed: dropped
         desk.send("where", jsonsig(dict(tucked, peek=None, by="drag")))  # out at the same place: a change, in its time
         await self.until(lambda: len(self.of("where")) == 2)
@@ -902,7 +902,7 @@ class Screen(PetCase):
 
     async def test_a_face_that_cannot_and_a_place_that_is_not_here(self):
         phone = await self.face(place="phone")  # a phone's page: it takes no move, look or see
-        desk = await self.face(place="mbp", here=False, able=True)
+        desk = await self.face(place="mac", here=False, able=True)
         self.peer.send("move", jsonsig({"to": "center"}))
         self.peer.send("look", jsonsig({}))
         self.peer.send("see", jsonsig({}))
@@ -928,7 +928,7 @@ class Screen(PetCase):
         return self.of("places")
 
     async def test_look_and_see_are_answered_with_a_file_or_the_reason(self):
-        desk = await self.face(place="mbp", able=True)
+        desk = await self.face(place="mac", able=True)
         self.peer.send("look", jsonsig({}))
         await self.until(lambda: desk.seen("look"))
         asked = desk.seen("look")[0]
@@ -936,7 +936,7 @@ class Screen(PetCase):
         desk.send("sight", jsonsig({"id": asked["id"], "kind": "screen", "jpeg": base64.b64encode(JPEG_BLOB).decode(), "w": 1600, "h": 1000}))
         await self.until(lambda: self.of("sight"))
         sight = self.of("sight")[0]
-        self.assertEqual((sight["kind"], sight["w"], sight["h"], sight["place"]), ("screen", 1600, 1000, "mbp"))
+        self.assertEqual((sight["kind"], sight["w"], sight["h"], sight["place"]), ("screen", 1600, 1000, "mac"))
         self.assertTrue(0 < sight["at"] <= time.time())
         path = Path(sight["path"])
         self.assertEqual((path.parent, path.suffix, path.read_bytes()), (Path(self.data) / "sight", ".jpg", JPEG_BLOB))
@@ -957,7 +957,7 @@ class Screen(PetCase):
         self.assertEqual(self.of("error")[1]["error"], "the face sent a picture that is not a JPEG of its size")
         self.peer.send("look", jsonsig({}))
         await self.until(lambda: len(self.of("error")) == 3, seconds=3)  # sight_wait_seconds: 1
-        self.assertEqual(self.of("error")[2], {"error": "no picture came from the face at mbp within 1 seconds", "request": {"look": {}}})
+        self.assertEqual(self.of("error")[2], {"error": "no picture came from the face at mac within 1 seconds", "request": {"look": {}}})
         self.assertEqual(len(self.of("sight")), 1)
 
         # only the newest `sight_keep` pictures are kept
@@ -1026,7 +1026,7 @@ class Mobile(PetCase):
     @settings(config={"settle_seconds": 0.3})
     async def test_a_carried_place_is_in_the_pocket_when_its_faces_leave(self):
         phone = await self.face(place="phone", mobile=True, carried=True, expires=1767225600)  # the first: she is here
-        desk = await self.face(place="mbp", here=False)
+        desk = await self.face(place="mac", here=False)
         await self.until(lambda: self.places() and len(self.places()[-1]["places"]) == 2)
         self.assertEqual((self.places()[-1]["here"], self.entry("phone").get("expires")), ("phone", 1767225600))
         self.assertNotIn("pocket", self.entry("phone"))
@@ -1035,10 +1035,10 @@ class Mobile(PetCase):
         report = self.places()[-1]
         self.assertEqual(report["here"], "phone")  # she is still there: in his pocket
         self.assertTrue(time.time() - 1 < self.entry("phone")["pocket"] <= time.time())
-        self.assertNotIn("pocket", self.entry("mbp"))
+        self.assertNotIn("pocket", self.entry("mac"))
         self.assertEqual(desk.seen("presence")[-1]["here"], "phone")
-        self.peer.send("go", jsonsig({"place": "mbp"}))
-        await self.until(lambda: self.places()[-1]["here"] == "mbp")
+        self.peer.send("go", jsonsig({"place": "mac"}))
+        await self.until(lambda: self.places()[-1]["here"] == "mac")
         self.peer.send("go", jsonsig({"place": "phone"}))  # a place in the pocket can be gone to
         await self.until(lambda: self.places()[-1]["here"] == "phone")
         self.assertEqual(self.entry("phone")["pocket"], report["places"][1]["pocket"])  # still since then
@@ -1046,12 +1046,12 @@ class Mobile(PetCase):
         await self.until(lambda: self.of("error"))
         self.assertEqual(self.of("error")[0]["error"], "phone is in his pocket: nothing there can see through a camera until he takes it out")
         await desk.close()  # a face that is not carried: its place goes, as ever
-        await self.until(lambda: self.entry("mbp") is None)
+        await self.until(lambda: self.entry("mac") is None)
         self.assertEqual(len(self.of("error")), 1)
 
     @settings(config={"pocket_seconds": 1.5})
     async def test_a_place_in_the_pocket_goes_after_pocket_seconds_unless_glanced_at(self):
-        desk = await self.face(place="mbp")
+        desk = await self.face(place="mac")
         phone = await self.face(place="phone", mobile=True, carried=True, here=False)
         await self.until(lambda: self.places() and len(self.places()[-1]["places"]) == 2)
         await phone.close()
@@ -1061,7 +1061,7 @@ class Mobile(PetCase):
             self.assertIn("pocket", await self.glance("place=phone"))
         self.assertIsNotNone(self.entry("phone"))  # 2.4 seconds in the pocket: kept by the glances
         await self.until(lambda: self.entry("phone") is None, seconds=4)  # then nothing for pocket_seconds: gone
-        self.assertEqual(self.places()[-1]["here"], "mbp")
+        self.assertEqual(self.places()[-1]["here"], "mac")
         glance = await self.glance("place=phone")  # a glance does not bring it back
         self.assertEqual((glance["since"], "pocket" in glance), (None, False))
         await asyncio.sleep(0.4)
@@ -1070,7 +1070,7 @@ class Mobile(PetCase):
 
     @settings(config={"settle_seconds": 1})
     async def test_out_of_the_pocket_and_back_is_told_only_when_it_stays(self):
-        await self.face(place="mbp")
+        await self.face(place="mac")
         phone = await self.face(place="phone", mobile=True, carried=True, here=False)
         await self.until(lambda: self.places() and len(self.places()[-1]["places"]) == 2, seconds=4)
         await phone.close()
@@ -1090,7 +1090,7 @@ class Mobile(PetCase):
         self.assertGreater(self.entry("phone")["pocket"], pocket)  # in the pocket again, since now
 
     async def test_said_holds_what_was_said_at_the_place_and_waits_in_the_pocket(self):
-        desk = await self.face(place="mbp", mobile=True)
+        desk = await self.face(place="mac", mobile=True)
         phone = await self.face(place="phone", mobile=True, carried=True, here=False)
         await self.until(lambda: self.places() and len(self.places()[-1]["places"]) == 2)
         texts = lambda face: [w["text"] for w in face.seen("said")[-1]["said"]] if face.seen("said") else None  # noqa: E731
@@ -1098,7 +1098,7 @@ class Mobile(PetCase):
         await self.until(lambda: texts(desk) == ["在桌上说的"])
         self.assertEqual(phone.seen("said"), [])  # only where she is
         self.peer.send("go", jsonsig({"place": "phone"}))
-        await self.until(lambda: texts(phone) == [])  # what was said at mbp is not said at the phone
+        await self.until(lambda: texts(phone) == [])  # what was said at mac is not said at the phone
         self.peer.send("say", text("一"))
         self.peer.send("say", text("二"))
         await self.until(lambda: texts(phone) == ["一", "二"])
@@ -1111,13 +1111,13 @@ class Mobile(PetCase):
         said = phone.seen("said")[-1]["said"]
         self.assertTrue(all(0 < a["time"] <= b["time"] <= time.time() for a, b in zip(said, said[1:])))
         self.assertEqual([w["text"] for w in (await self.glance("place=phone"))["said"]], ["一", "二", "三"])
-        self.peer.send("go", jsonsig({"place": "mbp"}))
+        self.peer.send("go", jsonsig({"place": "mac"}))
         await self.until(lambda: texts(desk) == ["在桌上说的"] and len(desk.seen("said")) >= 2)
         kept = json.loads((Path(self.data) / "said.json").read_text())  # across a restart of the module
-        self.assertEqual({place: [w["text"] for w in words] for place, words in kept.items()}, {"mbp": ["在桌上说的"], "phone": ["一", "二", "三"]})
+        self.assertEqual({place: [w["text"] for w in words] for place, words in kept.items()}, {"mac": ["在桌上说的"], "phone": ["一", "二", "三"]})
 
     async def test_a_glance_elsewhere_says_only_where_she_is(self):
-        desk = await self.face(place="mbp")
+        desk = await self.face(place="mac")
         await self.until(lambda: self.places() and desk.seen("skin"))
         self.state("awake")
         letter = {"id": "l1", "title": "一封信", "body": "正文", "time": 1.5, "read": None}
@@ -1126,15 +1126,15 @@ class Mobile(PetCase):
         await self.until(lambda: desk.seen("letters") and desk.seen("state")[-1]["status"] == "awake")
         glance = await self.glance("place=phone")
         self.assertEqual(sorted(glance), ["etag", "here", "name", "place", "since", "skin"])
-        self.assertEqual((glance["here"], glance["place"], glance["since"], glance["name"]), ("mbp", "phone", None, "tester"))
+        self.assertEqual((glance["here"], glance["place"], glance["since"], glance["name"]), ("mac", "phone", None, "tester"))
         self.assertEqual(glance["skin"], desk.seen("skin")[-1]["hash"])
-        here = await self.glance("place=mbp")  # where she is: a little of what the face there shows
+        here = await self.glance("place=mac")  # where she is: a little of what the face there shows
         self.assertEqual(here["state"]["status"], "awake")
         self.assertEqual([w["text"] for w in here["said"]], ["你好"])
         self.assertEqual(here["letters"], {"unread": 1, "latest": {"id": "l1", "title": "一封信", "time": 1.5}})
         self.assertEqual(sorted(await self.glance()), ["etag", "here", "name", "skin"])
         await asyncio.sleep(0.4)
-        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mbp"])  # it brought no place
+        self.assertEqual([p["place"] for p in self.places()[-1]["places"]], ["mac"])  # it brought no place
         self.peer.send("go", jsonsig({"place": "phone"}))
         await self.until(lambda: self.of("error"))
         self.assertIn("there is no place 'phone'", self.of("error")[0]["error"])
@@ -1143,19 +1143,19 @@ class Mobile(PetCase):
         await self.until(lambda: self.places()[-1]["here"] is None)
         self.assertIsNone((await self.glance("place=phone"))["here"])
         await asyncio.sleep(0.4)
-        self.assertEqual((self.places()[-1]["here"], [p["place"] for p in self.places()[-1]["places"]]), (None, ["mbp"]))
+        self.assertEqual((self.places()[-1]["here"], [p["place"] for p in self.places()[-1]["places"]]), (None, ["mac"]))
 
     async def test_a_glance_waits_for_a_change(self):
-        await self.face(place="mbp")
+        await self.face(place="mac")
         await self.until(lambda: self.places())
-        first = await self.glance("place=mbp")
+        first = await self.glance("place=mac")
         started = time.monotonic()
-        same = await self.glance(f"place=mbp&wait=0.6&etag={first['etag']}")  # nothing changes: it answers when wait is up
+        same = await self.glance(f"place=mac&wait=0.6&etag={first['etag']}")  # nothing changes: it answers when wait is up
         self.assertGreaterEqual(time.monotonic() - started, 0.5)
         self.assertEqual(same["etag"], first["etag"])
-        self.assertEqual((await self.glance(f"place=mbp&wait=5&etag=other"))["etag"], first["etag"])  # differs already: at once
+        self.assertEqual((await self.glance(f"place=mac&wait=5&etag=other"))["etag"], first["etag"])  # differs already: at once
         started = time.monotonic()
-        waiting = asyncio.create_task(self.glance(f"place=mbp&wait=25&etag={first['etag']}"))
+        waiting = asyncio.create_task(self.glance(f"place=mac&wait=25&etag={first['etag']}"))
         await asyncio.sleep(0.4)
         self.peer.send("say", text("变了"))
         changed = await waiting
@@ -1166,19 +1166,19 @@ class Mobile(PetCase):
             self.assertEqual((await self.http("GET", f"/glance?{query}"))[0], 400, query)
 
     async def test_an_act_is_a_face_for_one_input(self):
-        desk = await self.face(place="mbp")
+        desk = await self.face(place="mac")
         await self.until(lambda: self.places())
-        self.assertEqual(await self.act("phone", "call", {}), {"passed": True, "here": "mbp"})  # from a widget: never told of
+        self.assertEqual(await self.act("phone", "call", {}), {"passed": True, "here": "mac"})  # from a widget: never told of
         await self.until(lambda: self.of("call"))
         names = [name for name, _ in self.got]
         told = [signal.data for name, signal in self.got[: names.index("call")] if name == "places"][-1]
-        self.assertEqual([p["place"] for p in told["places"]], ["mbp", "phone"])  # told of the place before the call
+        self.assertEqual([p["place"] for p in told["places"]], ["mac", "phone"])  # told of the place before the call
         self.assertIn("pocket", self.entry("phone", told))  # which is in his pocket: the widget came and went
         self.assertEqual(self.of("call"), [{"place": "phone"}])
         self.assertFalse((await self.act("phone", "call", {}))["passed"])  # again within 10 seconds
 
         dropped = await self.act("phone", "text", "在吗")  # a shortcut: she is not at the phone
-        self.assertEqual((dropped["passed"], dropped["here"]), (False, "mbp"))
+        self.assertEqual((dropped["passed"], dropped["here"]), (False, "mac"))
         self.assertIn("where the Mindform is not", dropped["why"])
         self.peer.send("go", jsonsig({"place": "phone"}))
         await self.until(lambda: self.places()[-1]["here"] == "phone")
@@ -1231,7 +1231,7 @@ class Mobile(PetCase):
                 pass
 
     async def test_the_skin_over_http_by_its_hash(self):
-        face = await self.face(place="mbp")
+        face = await self.face(place="mac")
         await self.until(lambda: face.seen("skin"))
         skin = face.seen("skin")[-1]
         status, headers, body = await self.http("GET", "/skin")
@@ -1241,7 +1241,7 @@ class Mobile(PetCase):
         self.assertEqual((await self.http("GET", "/skin", headers={"If-None-Match": '"other"'}))[0], 200)
 
     async def test_the_digest_lets_a_face_keep_its_skin_and_letters(self):
-        face = await self.face(place="mbp", mobile=True)
+        face = await self.face(place="mac", mobile=True)
         await self.until(lambda: face.seen("digest") and face.seen("digest")[-1]["skin"] and face.seen("skin"))
         self.assertEqual(face.seen("digest")[-1], {"skin": face.seen("skin")[-1]["hash"], "letters": None})
         letter = {"id": "l1", "title": "信", "body": "正文", "time": 1.5, "read": None}
@@ -1257,7 +1257,7 @@ class Mobile(PetCase):
         await self.until(lambda: elsewhere.seen("digest") == face.seen("digest")[-1:])
 
     async def test_show_from_where_she_is(self):
-        desk = await self.face(place="mbp", mobile=True)
+        desk = await self.face(place="mac", mobile=True)
         phone = await self.face(place="phone", mobile=True, carried=True, here=False)
         phone.send("show", jsonsig(self.PHOTO))  # from where she is not: she is not there to see it
         desk.send("show", jsonsig({**self.PHOTO, "jpeg": base64.b64encode(b"GIF89a").decode()}))  # not a JPEG
@@ -1266,11 +1266,11 @@ class Mobile(PetCase):
         await asyncio.sleep(0.3)
         self.assertEqual(len(self.of("sight")), 1)
         sight = self.of("sight")[0]
-        self.assertEqual({k: v for k, v in sight.items() if k not in ("path", "at")}, {"kind": "photo", "by": "owner", "note": "看这个 流星", "w": 1280, "h": 960, "place": "mbp"})
+        self.assertEqual({k: v for k, v in sight.items() if k not in ("path", "at")}, {"kind": "photo", "by": "owner", "note": "看这个 流星", "w": 1280, "h": 960, "place": "mac"})
         self.assertEqual(Path(sight["path"]).read_bytes(), JPEG_BLOB)
         self.assertTrue(Path(sight["path"]).name.startswith("photo-"))
         self.assertEqual(self.of("error"), [])
-        self.assertTrue(0 < self.entry("mbp", await self.until_places())["last_contact"] <= time.time())
+        self.assertTrue(0 < self.entry("mac", await self.until_places())["last_contact"] <= time.time())
 
     async def until_places(self):
         self.peer.send("go", jsonsig({"place": self.places()[-1]["here"]}))  # told at once, with last_contact
@@ -1279,13 +1279,13 @@ class Mobile(PetCase):
         return self.places()[-1]
 
     async def test_locate_tap_and_the_cameras_of_a_phone(self):
-        await self.face(place="mbp", able=True)  # the Mac: no location, no touch
+        await self.face(place="mac", able=True)  # the Mac: no location, no touch
         phone = await self.face(place="phone", mobile=True, carried=True, here=False)
         self.peer.send("locate", jsonsig({}))
         self.peer.send("tap", jsonsig({}))
         await self.until(lambda: len(self.of("error")) == 2)
-        self.assertEqual(self.of("error")[0], {"error": "no face at mbp can tell where it is (only a phone can)", "request": {"locate": {}}})
-        self.assertIn("no face at mbp can touch him", self.of("error")[1]["error"])
+        self.assertEqual(self.of("error")[0], {"error": "no face at mac can tell where it is (only a phone can)", "request": {"locate": {}}})
+        self.assertIn("no face at mac can touch him", self.of("error")[1]["error"])
         self.peer.send("go", jsonsig({"place": "phone"}))
         await self.until(lambda: held(phone) == sorted(face_inputs(mobile=True)))
 

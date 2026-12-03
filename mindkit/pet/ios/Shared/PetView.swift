@@ -52,7 +52,7 @@ struct BubbleView: View {
     }
 }
 
-/// The line pinned by the empty chair: where she is (在 mbp 那边; 不在).
+/// The line pinned by the empty chair: where she is (在 mac 那边; 不在).
 struct NoteView: View {
     let text: String
 
