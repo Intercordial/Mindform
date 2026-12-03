@@ -65,17 +65,18 @@ OFFERED_AWAY = ["digest", "presence", "skin"]  # and is offered: the fingerprint
 FACE_OUTPUTS = ("text", "touch", "read", "call", "send_off", "where", "sight")
 MOBILE_INPUTS = ("digest", "said", "see", "locate", "tap")  # what a phone's app takes besides (no move, no look)
 MOBILE_OUTPUTS = ("show", "location")
+DESK_OUTPUTS = ("heard", "company")  # what a face with several guests (the Mac app) gives besides
 
 
 def face_inputs(able=False, mobile=False):
     return tuple(dict.fromkeys(FACE_INPUTS + (ABLE_INPUTS if able else ()) + (MOBILE_INPUTS if mobile else ())))
 
 
-def face_node(name="face", place=None, able=False, mobile=False, carried=False, expires=None):
+def face_node(name="face", place=None, able=False, mobile=False, carried=False, expires=None, desk=False):
     """A face: a node with the ports README.md gives it, at `place` (none said: its node ID is its place); `able`:
     one that can also walk and take pictures (move, look, see); `mobile`: a phone's app (digest, said, see, locate,
-    tap; show, location), `carried` in his pocket when it is not open. What it receives is in `node.got`, as (input,
-    data)."""
+    tap; show, location), `carried` in his pocket when it is not open; `desk`: a desktop with several guests (heard,
+    company). What it receives is in `node.got`, as (input, data)."""
     hello = {"x-place": place} if place is not None else {}
     if carried:
         hello["x-carried"] = True
@@ -84,7 +85,7 @@ def face_node(name="face", place=None, able=False, mobile=False, carried=False, 
     node = Node(
         name,
         inputs=[Port(port, ["text/plain" if port in ("say", "express") else "application/json"]) for port in face_inputs(able, mobile)],
-        outputs=[Port(port, ["text/plain" if port == "text" else "application/json"]) for port in FACE_OUTPUTS + (MOBILE_OUTPUTS if mobile else ())],
+        outputs=[Port(port, ["text/plain" if port == "text" else "application/json"]) for port in FACE_OUTPUTS + (MOBILE_OUTPUTS if mobile else ()) + (DESK_OUTPUTS if desk else ())],
         hello_extra=hello or None,
     )
     node.got = []
@@ -275,10 +276,10 @@ class PetCase(ModuleCase):
             await node.close()
         await super().asyncTearDown()
 
-    async def face(self, url=None, name="face", place=None, here=True, able=False, mobile=False, carried=False, expires=None):
+    async def face(self, url=None, name="face", place=None, here=True, able=False, mobile=False, carried=False, expires=None, desk=False):
         """Connect a face, and wait until it is patched in both directions: where the Mindform is, it holds a
         subscription to every output of the module; elsewhere, to `presence` and `skin` (and `digest`) alone."""
-        node = face_node(name, place, able, mobile, carried, expires)
+        node = face_node(name, place, able, mobile, carried, expires, desk)
         node.dial(url or self.url())
         self.open_faces.append(node)
 
@@ -981,6 +982,85 @@ class Screen(PetCase):
         self.assertEqual(len(kept), 2)
         self.assertTrue(all(name.startswith("camera-") for name in kept))
         self.assertEqual({Path(s["path"]).name for s in self.of("sight")[-2:]}, set(kept))
+
+
+class Desk(PetCase):
+    """A face that is a desktop with several Mindforms on it (the Mac app): what another guest says comes to the
+    Mindform as `heard`, who else is there as `company`; only from the place where it is."""
+
+    config = {"where_seconds": 0.5}
+
+    @staticmethod
+    def other(name, x=10, here=True):
+        return {"name": name, "here": here, "x": x, "y": 20, "w": 224, "h": 224}
+
+    async def test_what_another_guest_says_is_heard_where_the_mindform_is(self):
+        mac = await self.face(name="pet-face", place="mac", desk=True)
+        phone = await self.face(name="pet-face", place="phone", here=False, desk=True)
+        await self.until(lambda: self.of("places") and len(self.of("places")[-1]["places"]) == 2)
+        mac.send("heard", jsonsig({"from": " Aki ", "text": " 早上好 "}))
+        await self.until(lambda: self.of("heard"))
+        self.assertEqual(self.of("heard"), [{"place": "mac", "from": "Aki", "text": "早上好"}])
+        self.assertFalse([signal for name, signal in self.got if name == "heard"][0].flush)  # each one counts
+        phone.send("heard", jsonsig({"from": "Aki", "text": "elsewhere"}))  # not where the Mindform is: dropped
+        for bad in ({"from": "Aki"}, {"text": "who?"}, {"from": "", "text": "x"}, {"paused": False}, {"paused": True, "text": "x"}, "Aki: hi"):
+            mac.send("heard", jsonsig(bad))
+        mac.send("heard", jsonsig({"from": "A" * 100, "text": "长" * (5000)}))
+        mac.send("heard", jsonsig({"paused": True}))
+        await self.until(lambda: len(self.of("heard")) == 3)
+        await asyncio.sleep(0.3)
+        long, paused = self.of("heard")[1:]
+        self.assertEqual((len(long["from"]), len(long["text"]), long["text"][-1]), (64, 4000, "…"))
+        self.assertEqual(paused, {"place": "mac", "paused": True})
+        self.assertEqual(len(self.of("heard")), 3)
+        self.assertEqual(self.of("text"), [])  # what a guest says is not the owner's
+
+    async def test_company_tells_who_else_is_on_the_desktop(self):
+        mac = await self.face(name="pet-face", place="mac", desk=True)
+        await self.until(lambda: self.of("places"))
+        mac.send("company", jsonsig({"others": []}))  # alone on the desktop: nothing to wake the Mindform for
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.of("company"), [])
+
+        mac.send("company", jsonsig({"others": [self.other("Aki")]}))  # someone came: at once
+        await self.until(lambda: self.of("company"))
+        self.assertEqual(self.of("company"), [{"place": "mac", "others": [self.other("Aki")]}])
+        self.assertTrue([signal for name, signal in self.got if name == "company"][0].flush)  # a state: only the latest counts
+        mac.send("company", jsonsig({"others": [self.other("Aki")]}))  # the same: nothing
+        mac.send("company", jsonsig({"others": [self.other("Aki", x=300)]}))  # only where she stands: it waits,
+        mac.send("company", jsonsig({"others": [self.other("Aki", x=310)]}))  # and the newest goes
+        for bad in ({"others": [{"name": "Aki", "here": 1, "x": 0, "y": 0, "w": 1, "h": 1}]}, {"others": [{"here": True, "x": 0, "y": 0, "w": 1, "h": 1}]},
+                    {"others": [{"name": "Aki", "here": True, "x": 0}]}, {"others": "Aki"}, {"others": [self.other("x")] * 33}, []):
+            mac.send("company", jsonsig(bad))
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(self.of("company")), 1)
+        await self.until(lambda: len(self.of("company")) == 2)
+        self.assertEqual(self.of("company")[1]["others"][0]["x"], 310)
+        await asyncio.sleep(0.6)
+        self.assertEqual(len(self.of("company")), 2)
+
+        mac.send("company", jsonsig({"others": [self.other("Aki", x=310, here=False)]}))  # she went elsewhere: at once
+        await self.until(lambda: len(self.of("company")) == 3)
+        mac.send("company", jsonsig({"others": [self.other("Aki", x=310, here=False), self.other("Mio", x=600)]}))  # another came
+        await self.until(lambda: len(self.of("company")) == 4)
+        mac.send("company", jsonsig({"others": []}))  # they left: that is told too
+        await self.until(lambda: len(self.of("company")) == 5)
+        self.assertEqual(self.of("company")[-1], {"place": "mac", "others": []})
+
+    async def test_company_from_where_the_mindform_is_not_is_dropped(self):
+        await self.face(name="pet-face", place="mac", desk=True)
+        phone = await self.face(name="pet-face", place="phone", here=False, desk=True)
+        await self.until(lambda: self.of("places") and len(self.of("places")[-1]["places"]) == 2)
+        phone.send("company", jsonsig({"others": [self.other("Aki")]}))
+        await asyncio.sleep(0.4)
+        self.assertEqual(self.of("company"), [])
+
+    async def test_a_face_without_them_is_served_as_before(self):
+        face = await self.face(name="pet-face", place="mac")  # an older face, or the phone's: no heard, no company
+        self.state("awake")
+        face.send("text", text("hello"))
+        await self.until(lambda: self.of("text"))
+        self.assertEqual((self.of("heard"), self.of("company")), ([], []))
 
 
 class Mobile(PetCase):

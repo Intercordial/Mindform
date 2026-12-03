@@ -29,6 +29,10 @@ Toward the Mindform, on 127.0.0.1:<port>:
     out sight     application/json   a picture taken for `look` or `see`, or one the owner showed (`kind` "photo", "by": "owner",
                                      "note"?), kept in the data folder: {"kind", "path", "w", "h", "at", "place"}
     out location  application/json   the answer to `locate`: {"place", "lat", "lon", "accuracy", "area"?, "at"}, two decimals
+    out heard     application/json   another Mindform on the same desktop said something, where the Mindform is:
+                                     {"place", "from", "text"}; or {"place", "paused": true}: the face passes no more
+    out company   application/json   retained: who else is on the same desktop, where the Mindform is:
+                                     {"place", "others": [{"name", "here", "x", "y", "w", "h"}]}
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
 Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key. A face
@@ -58,6 +62,8 @@ names its place in its hello (`"x-place"`); without one, its node ID is its plac
     in  sight     application/json   the answer to `look` or `see`: {"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}
     in  show      application/json   {"jpeg", "w", "h", "note"?}: the owner shows the Mindform a photo, from where it is
     in  location  application/json   the answer to `locate`: {"id", "lat", "lon", "accuracy", "area"?} or {"id", "error"}
+    in  heard     application/json   {"from", "text"} | {"paused": true}: another guest of the face said something
+    in  company   application/json   {"others": [{"name", "here", "x", "y", "w", "h"}]}: the other guests of the face
 
 A face that is carried (a phone, a watch) says `"x-carried": true` in its hello: when the last face at its place has
 gone for settle_seconds, the place is not gone but in the owner's pocket, and stays a place until `pocket_seconds`
@@ -73,6 +79,12 @@ and the Mindform hears so on `error`. Looking at the screen and through the came
 face, and off until allowed: the face answers a request it may not carry out with an error. A picture comes to the
 module once, on request, never as a stream; the module keeps it as a file in its data folder (`sight/`, the newest
 `sight_keep`) and tells the Mindform its path: the image never goes through the kernel as a signal.
+
+A face can be a desktop with several Mindforms on it (the Mac app: each connection is a guest). What another guest
+says reaches the Mindform as `heard`, and who else is there as `company`; both only from the place where the
+Mindform is, as `text` and `touch`. A change of who is there (or of who is here) is passed on at once, a change of
+where they stand at most once in `where_seconds`, as `where`. The face stops passing words between guests that talk
+on with no word or touch of the owner's (`heard` `{"paused": true}`); the module passes on what it is given.
 
 A place the owner sent the Mindform away from (`send_off`) is not where the first face to come brings it: it comes
 back there when it goes there itself. The module keeps that place in its data folder, across a restart.
@@ -130,6 +142,7 @@ SIGHT_LIMIT = 12 * 1024 * 1024  # bytes of one picture from a face
 SIGHT_WAIT = 90  # seconds a face has to answer `look` or `see` (the first time, the system asks the owner for permission)
 SIGHTS = "sight"  # in the data folder: the pictures taken for the Mindform
 WHERE_GAP = 300.0  # a drag by the owner or a change of screen: at most one wake-up in five minutes
+OTHERS = 32  # guests of a face, besides the Mindform, that `company` tells of
 TOWARD = ("left", "right", "center", "bottom")  # where `move` can walk to by name
 EDGES = ("left", "right", "top")  # the edges of the screen the pet can tuck in at (`move` {"peek"}, `where` "peek")
 SIGHT_KINDS = {"look": "screen", "see": "camera"}
@@ -389,6 +402,39 @@ def where_of(data):
     return shown
 
 
+def heard_of(data):
+    """A face's `heard`, checked: {"from", "text"}, the name cut to 64 characters and the words to TEXT_LIMIT; or
+    {"paused": true}. None when malformed."""
+    if not isinstance(data, dict):
+        return None
+    if data.get("paused") is True and "text" not in data:
+        return {"paused": True}
+    who, words = data.get("from"), data.get("text")
+    if not (isinstance(who, str) and who.strip() and isinstance(words, str) and words.strip()):
+        return None
+    words = words.strip()
+    if len(words) > TEXT_LIMIT:
+        words = words[: TEXT_LIMIT - 1].rstrip() + "…"
+    return {"from": who.strip()[:64], "text": words}
+
+
+def company_of(data):
+    """A face's `company`, checked: {"others": [{"name", "here", "x", "y", "w", "h"}]}, at most OTHERS. None when
+    malformed."""
+    others = data.get("others") if isinstance(data, dict) else None
+    if not isinstance(others, list) or len(others) > OTHERS:
+        return None
+    good = lambda o: rect(o) and isinstance(o.get("name"), str) and o["name"].strip() and isinstance(o.get("here"), bool)  # noqa: E731
+    if not all(good(other) for other in others):
+        return None
+    return {"others": [{"name": o["name"].strip()[:64], "here": o["here"], **{k: o[k] for k in ("x", "y", "w", "h")}} for o in others]}
+
+
+def company_bare(company):
+    """Who is there, and who of them is here: a change of it is told at once; one of where they stand waits."""
+    return sorted((o["name"], o["here"]) for o in company["others"])
+
+
 def save_sight(folder, kind, blob, keep, when):
     """Keep a picture in `folder` and the newest `keep` of them; the path of the new one."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -513,6 +559,8 @@ class Pet:
         self.asks = 0
         self.where = None  # (data, when): the last `where` passed on to the Mindform
         self.where_next = None  # the `where` that waits for WHERE_GAP, and its timer
+        self.company = None  # (data, when): the last `company` passed on to the Mindform
+        self.company_next = None  # the `company` that waits for where_seconds, and its timer
         self.sights = self.data / SIGHTS
 
         self.mind = Node(
@@ -568,6 +616,15 @@ class Pet:
                      "at `path`. The newest few are kept"),
                 Port("location", ["application/json"], doc='where the place you are at is, as you asked with `locate`: {"place", "lat", "lon", '
                      '"accuracy" (metres), "area"? (the district, as the device names it), "at"}'),
+                Port("heard", ["application/json"], doc='another Mindform on the same desktop as you (a guest of the same Mac app) said '
+                     'something, which you hear: {"place", "from": its name, "text"}. Words the owner typed come on `text`, not here. '
+                     "You need not answer; an answer you say is heard by them in turn, and every exchange spends the usage of both "
+                     'of you. {"place", "paused": true}: the guests have talked on without the owner (8 in a row), and their words '
+                     "are not passed on until he types or touches one of you"),
+                Port("company", ["application/json"], retain=True, doc='who else is on the same desktop where you are: {"place", '
+                     '"others": [{"name", "here": whether that Mindform is at this place (else its empty chair), "x", "y", "w", "h" '
+                     "(where it stands, as in `where`)}]}. Sent when someone comes or goes, at most every few minutes when they only "
+                     "move. Only names and places: what they say comes on `heard`"),
                 Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not; "
                      "a move, look, see, locate or tap that could not be done (not allowed by the owner, no face that can)"),
             ],
@@ -608,6 +665,8 @@ class Pet:
                 Port("sight", ["application/json"], doc='{"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}: the answer to look or see'),
                 Port("show", ["application/json"], doc='{"jpeg", "w", "h", "note"?}: the owner shows the mind a photo'),
                 Port("location", ["application/json"], doc='{"id", "lat", "lon", "accuracy", "area"?} or {"id", "error"}: the answer to locate'),
+                Port("heard", ["application/json"], doc='{"from", "text"} or {"paused": true}: another guest of this face said something'),
+                Port("company", ["application/json"], doc='{"others": [{"name", "here", "x", "y", "w", "h"}]}: the other guests of this face'),
             ],
             outputs=self.present,
         )
@@ -813,6 +872,18 @@ class Pet:
             return dropped(f"a {input_id} from {place}, where the Mindform is not, is dropped")
         if input_id == "show":
             return self.shown(data, place, now, dropped)
+        if input_id == "heard":
+            heard = heard_of(data)
+            if heard is None:
+                return dropped('malformed: a heard is {"from", "text"} or {"paused": true}')
+            if not self.mind.send("heard", jsonsig({"place": place, **heard}, time=now)):
+                return dropped("the Mindform is not connected: a heard is lost")
+            return None
+        if input_id == "company":
+            company = company_of(data)
+            if company is None:
+                return dropped('malformed: a company is {"others": [{"name", "here", "x", "y", "w", "h"}]}')
+            return self.tell_company({"place": place, **company}, now)
         if input_id == "text" and isinstance(data, str) and data.strip():
             data = data.strip()
             if len(data) > TEXT_LIMIT:
@@ -1266,6 +1337,31 @@ class Pet:
         self.where_next = None
         self.where = (shown, time.time())
         self.mind.send("where", jsonsig(shown, time=time.time(), flush=True))
+
+    def tell_company(self, company, now):
+        """Pass on who else is on the desktop: at once when someone came or went or is here or not (or the place is
+        another), the places where they stand at most once in `where_seconds` (the last always arrives), nothing when
+        nothing changed. A face alone on its desktop tells of no one: that does not wake the Mindform, unless it was
+        told of someone."""
+        if self.company_next:
+            self.company_next.cancel()
+            self.company_next = None
+        last = self.company[0] if self.company else None
+        if last == company or (last is None and not company["others"]):
+            return None
+        wait = 0
+        if last is not None and last["place"] == company["place"] and company_bare(last) == company_bare(company):
+            wait = self.company[1] + float(self.config.get("where_seconds", WHERE_GAP)) - now
+        if wait <= 0:
+            self.pass_company(company)
+        else:
+            self.company_next = self.later(wait, self.pass_company, company)
+        return None
+
+    def pass_company(self, company):
+        self.company_next = None
+        self.company = (company, time.time())
+        self.mind.send("company", jsonsig(company, time=time.time(), flush=True))
 
     # -- the letters
 
