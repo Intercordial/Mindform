@@ -13,6 +13,11 @@
 - `mindform build` 先拉取和这份代码相符的发布镜像（这个提交的，或镜像内容相同的这个版本的），标成 `mindform:<VERSION>`；
   拉不到或对不上时在本机构建。`--local` 只构建，`--pull` 只拉取；`MINDFORM_REGISTRY` 换仓库，为空时从不拉取。
   `start` 没有镜像时也这样取得它。
+- Anthropic API key：`mindform auth --api-key`（密钥 `ANTHROPIC_API_KEY`），向导里粘贴（按前缀认出）、`[auth] api_key[_file]`
+  或 `--api-key-file` 也行。`[agent] auth` 选用哪一个（`oauth`、`api_key`；为空时有 token 用 token，否则用 key），
+  `mindform auth` 存入一个而另一个也在时把它设为刚存入的这个；只有选中的那个进入 Agent 的环境。`doctor`、`status` 说出用的是哪一个
+  （不显示值），`start` 没有可用的登录时拒绝。内核在回合的报告里带上 `billing`（`subscription` 或 `api`），资源模块据此：
+  API key 没有订阅的窗口，`limits` 为空、窗口告警不响，`usage` 里有 `billing` 和相应的说明；从订阅换成 key 时丢掉旧的限额。
 - 许可：代码 Apache-2.0（`LICENSE`，包括整个 `skin-src/`），文档和 PNG 像素画 CC BY 4.0（`LICENSE-CC-BY-4.0`）；见 `NOTICE` 和 README。
 - `mindform upgrade [--dry-run] [--base 提交] [--restart]`：把仓库里新的内核、`lib/`、`bin/`、模块三方合并进已有本体，
   保留本体自己的改动；冲突不写进正在运行的代码，放在 `.mindform/upgrade/`；合并结果先过启动器的检查；

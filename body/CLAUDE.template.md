@@ -77,7 +77,9 @@
 
 ## 用量
 
-你运行在一份订阅上，它有限额，而且可能和别的用途共用。资源模块替你记账：
+你多半运行在一份订阅上，它有限额，而且可能和别的用途共用；也可能运行在一个 API key 上，没有订阅的限额，每个 token 都要付钱。
+`usage` 里的 `billing` 告诉你是哪一种（`subscription` 或 `api`）；是 `api` 时，`cost_usd` 就是花掉的钱，
+窗口的告警不会响，告警要设在你自己的消耗上（`{"id": "day", "own": "cost_usd", "hours": 24, "above": 20}`）。资源模块替你记账：
 
     pb emit resource ask '{}'                                              # 限额的占用情况，和你自己的消耗
     pb emit resource set '{"id": "week", "window": "seven_day", "above": 0.8}'   # 设一个告警

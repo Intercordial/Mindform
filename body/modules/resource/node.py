@@ -9,7 +9,9 @@ of the subscription it runs on.
     out alert   application/json   an alert has come true
 
 The node learns only what the mind's node reports, so the limits are as fresh as the mind's last turn. Costs are
-what the tokens would cost at list price; a subscription is not billed by them.
+what the tokens would cost at list price; a subscription is not billed by them. Each turn says what it is billed to
+(`billing`): "subscription" (an OAuth token) or "api" (an API key, which has no windows: the costs are then what is
+billed, and only alerts on the mind's own consumption ring).
 """
 
 import argparse
@@ -28,6 +30,13 @@ log = logging.getLogger("resource")
 
 SPANS = {"last_hour": 3600, "last_24h": 86400, "last_7d": 7 * 86400}
 MEASURES = ("cost_usd", "turns", "input", "output", "cache_read", "cache_write")
+NOTES = {
+    "api": "The agent runs on an Anthropic API key, billed per token: cost_usd is what the tokens cost at list price, "
+    "and there are no subscription windows, so `limits` is null and alerts on a window do not ring; set one on "
+    'your own cost_usd instead ({"id": "day", "own": "cost_usd", "hours": 24, "above": 20}).',
+    None: "utilization is a fraction of a window's limit. cost_usd is what the tokens would cost at list "
+    "price; a subscription is not billed by it. The limits are as of the last turn that reported them.",
+}
 
 
 def iso(epoch):
@@ -41,6 +50,8 @@ class Resource:
         # a line cut short by a power cut is skipped, a file that cannot be read set aside (see `durable`)
         self.turns = [turn for turn in durable.load_jsonl(self.turns_path, log) if isinstance(turn, dict) and isinstance(turn.get("time"), (int, float))]
         self.limits = durable.load_json(self.limits_path, None, dict, log)[0]
+        # what the turns are billed to, as the last turn said: "subscription", "api", or None (not said)
+        self.billing = next((turn["billing"] for turn in reversed(self.turns) if turn.get("billing")), None)
         self.alerts = {k: v for k, v in durable.load_json(self.alerts_path, {}, dict, log)[0].items() if isinstance(v, dict) and self.valid(v)}
         for alert in config.get("alerts", []):  # the alerts of the settings are set once, and are then the mind's
             if isinstance(alert, dict) and alert.get("id") not in self.alerts and self.valid(alert):
@@ -107,12 +118,12 @@ class Resource:
             day["cost_usd"] = round(day["cost_usd"] + (turn.get("cost_usd") or 0), 4)
             day["output"] += (turn.get("tokens") or {}).get("output") or 0
         return {
-            "limits": limits,
+            "billing": self.billing,
+            "limits": None if self.billing == "api" else limits,
             "own": {name: self.own(seconds) for name, seconds in SPANS.items()},
             "days": dict(sorted(days.items())[-14:]),
             "alerts": {key: {k: v for k, v in alert.items() if k != "id"} for key, alert in self.alerts.items()},
-            "notes": "utilization is a fraction of a window's limit. cost_usd is what the tokens would cost at list "
-            "price; a subscription is not billed by it. The limits are as of the last turn that reported them.",
+            "notes": NOTES.get(self.billing, NOTES[None]),
         }
 
     # -- alerts
@@ -131,7 +142,7 @@ class Resource:
         changed = False
         for key, alert in self.alerts.items():
             if "window" in alert:
-                value = self.window(alert["window"])
+                value = None if self.billing == "api" else self.window(alert["window"])
             else:
                 value = self.own(alert.get("hours", 24) * 3600)[alert["own"]]
             if value is None:
@@ -166,7 +177,13 @@ class Resource:
         elif input_id == "agent":
             now = signal.time or time.time()
             if data.get("event") == "turn":
-                turn = {"time": now, **{k: data[k] for k in ("kind", "ok", "seconds", "cost_usd", "tokens", "models") if k in data}}
+                turn = {"time": now, **{k: data[k] for k in ("kind", "ok", "seconds", "cost_usd", "tokens", "models", "billing") if k in data}}
+                if turn.get("billing") and turn["billing"] != self.billing:
+                    if self.limits and (self.billing is not None or turn["billing"] == "api"):  # they were the other account's
+                        log.info("the turns are billed to %s now, not %s: the limits reported before are dropped", turn["billing"], self.billing)
+                        self.limits = None
+                        self.save(self.limits_path, {})
+                    self.billing = turn["billing"]
                 self.turns.append(turn)
                 with open(self.turns_path, "a") as out:
                     out.write(json.dumps(turn, ensure_ascii=False) + "\n")

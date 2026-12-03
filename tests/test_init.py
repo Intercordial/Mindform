@@ -274,6 +274,28 @@ class Wizard(unittest.TestCase):
         if os.environ.get("SHOW_TRANSCRIPT"):
             print(self.transcript)
 
+    def test_an_api_key_instead_of_the_token(self):
+        (self.tmp / "api-key").write_text("sk-ant-api03-test-key\n")
+        answers = self.tmp / "answers.toml"
+        answers.write_text(ANSWERS.replace('token_file = "token"', 'api_key_file = "api-key"'))
+        self.assertEqual(self.init("--answers", str(answers)), 0, self.transcript)
+        self.check()
+        secrets = self.secrets()
+        self.assertEqual(secrets["ANTHROPIC_API_KEY"], "sk-ant-api03-test-key")
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", secrets)
+        self.assertEqual(self.config()["agent"]["auth"], "")  # empty: whichever is set
+        shutil.rmtree(self.home)
+        self.assertEqual(self.init("--answers", str(self.tmp / "answers.toml"), "--api-key-file", str(self.tmp / "api-key")), 0)
+        self.assertEqual(self.secrets()["ANTHROPIC_API_KEY"], "sk-ant-api03-test-key")  # the flag over the answers' token
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", self.secrets())
+
+    def test_in_a_terminal_a_pasted_api_key_is_known_by_its_prefix(self):
+        for pasted, expected in (("sk-ant-api03-abc", ("api_key", "sk-ant-api03-abc")), ("sk-ant-oat01-abc", ("oauth", "sk-ant-oat01-abc")),
+                                 ("some-token", ("oauth", "some-token")), ("", None)):  # fmt: skip
+            with unittest.mock.patch.object(mf, "talking", lambda: True), unittest.mock.patch.object(mf.getpass, "getpass", lambda prompt="": pasted):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(mf.init_token({}), expected)
+
     def test_in_a_terminal_ctrl_c_writes_nothing(self):
         def interrupted():
             raise KeyboardInterrupt
@@ -309,13 +331,17 @@ class Skin(unittest.TestCase):
         self.generator.write_text(
             "import json, os, sys\n"
             "args = dict(zip(sys.argv[1::2], sys.argv[2::2]))\n"
-            "open(os.path.join(args['--out'], 'skin.json'), 'w').write(json.dumps({'args': args, 'token': os.environ.get('CLAUDE_CODE_OAUTH_TOKEN')}))\n"
+            "open(os.path.join(args['--out'], 'skin.json'), 'w').write(json.dumps({'args': args, 'token': os.environ.get('CLAUDE_CODE_OAUTH_TOKEN'), 'key': os.environ.get('ANTHROPIC_API_KEY')}))\n"
         )
         image = self.home / "creed" / "identity" / "appearance.png"
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertIn("drawn", mf.make_skin(self.home, "银色短发", image, "tok"))
-        skin = self.skin()
-        self.assertEqual((skin["args"]["--description"], skin["args"]["--image"], skin["token"]), ("银色短发", str(image), "tok"))
+        with contextlib.redirect_stdout(io.StringIO()), unittest.mock.patch.dict(os.environ):
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            self.assertIn("drawn", mf.make_skin(self.home, "银色短发", image, ("oauth", "tok")))
+            skin = self.skin()
+            self.assertEqual((skin["args"]["--description"], skin["args"]["--image"], skin["token"], skin["key"]), ("银色短发", str(image), "tok", None))
+            mf.make_skin(self.home, "银色短发", None, ("api_key", "sk-ant-api03-k"))
+            self.assertEqual((self.skin()["token"], self.skin()["key"]), (None, "sk-ant-api03-k"))
 
     def test_a_generator_that_fails_leaves_the_default(self):
         self.generator.write_text("import sys\nsys.exit(3)\n")

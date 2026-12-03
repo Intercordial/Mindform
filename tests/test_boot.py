@@ -245,5 +245,100 @@ class Image(WithDocker):
         self.assertEqual(self.docker.calls[0], ["pull", "-q", "ghcr.io/example/mindform:9.9.9"])
 
 
+class Bodies(WithDocker):
+    """Bodies made with `mindform init`, and the boot tool's commands on them."""
+
+    def boot(self, *argv):
+        """-> (what it printed, the SystemExit's message or None)"""
+        with unittest.mock.patch.object(mf.sys, "argv", ["mindform", *argv]), unittest.mock.patch.object(mf, "talking", lambda: False):
+            return self.quietly(mf.main)
+
+    def make(self, name, *argv):
+        (self.tmp / "seed.md").write_text(f"你叫 {name}。\n")
+        home = self.tmp / name
+        out, error = self.boot("init", str(home), "--name", name, "--description", str(self.tmp / "seed.md"), "--owner", "Aki", "--timezone", "UTC", *argv)
+        self.assertIsNone(error, out)
+        return home
+
+    def secrets(self, home):
+        return dict(line.split("=", 1) for line in (home / ".mindform" / "secrets.env").read_text().splitlines())
+
+    def config(self, home):
+        return mf.Body(home).config
+
+
+class Auth(Bodies):
+    """`mindform auth [--api-key]`: the one stored last is the one the agent logs in with, and no secret is shown."""
+
+    TOKEN, KEY = "sk-ant-oat01-the-token", "sk-ant-api03-the-key"
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "token").write_text(self.TOKEN + "\n")
+        (self.tmp / "key").write_text(self.KEY + "\n")
+
+    def test_the_last_one_stored_is_used(self):
+        home = self.make("aki", "--oauth-token-file", str(self.tmp / "token"))
+        self.assertEqual(self.config(home)["agent"]["auth"], "")
+        out, error = self.boot("-C", str(home), "auth", "--api-key", "--token-file", str(self.tmp / "key"))
+        self.assertIsNone(error)
+        self.assertIn('agent.auth = "api_key"', out)
+        self.assertIn("The OAuth token (a Claude subscription) stays; `mindform config set agent.auth oauth` goes back to it.", out)
+        self.assertEqual(self.secrets(home), {"CLAUDE_CODE_OAUTH_TOKEN": self.TOKEN, "ANTHROPIC_API_KEY": self.KEY})
+        self.assertEqual(self.config(home)["agent"]["auth"], "api_key")
+        self.assertIn("# how it logs in", (home / "mindform.toml").read_text())  # the comment stays
+        out, _ = self.boot("-C", str(home), "auth", "--token-file", str(self.tmp / "token"))
+        self.assertEqual(self.config(home)["agent"]["auth"], "oauth")
+        self.assertIn("The API key (billed per token) stays", out)
+        notices = "".join(path.read_text() for path in sorted((home / ".mindform" / "notices").glob("*.md")))
+        self.assertIn("the API key the agent logs in with", notices)
+        self.assertIn("the OAuth token the agent logs in with", notices)
+        for text in (out, notices):
+            self.assertNotIn(self.KEY, text)
+            self.assertNotIn(self.TOKEN, text)
+
+    def test_one_alone_needs_no_choice(self):
+        home = self.make("aki", "--api-key-file", str(self.tmp / "key"))
+        self.assertEqual(self.secrets(home), {"ANTHROPIC_API_KEY": self.KEY})
+        self.assertEqual(self.config(home)["agent"]["auth"], "")
+        out, _ = self.boot("-C", str(home), "auth", "--api-key", "--token-file", str(self.tmp / "key"))
+        self.assertNotIn("agent.auth", out)
+        self.assertEqual(self.config(home)["agent"]["auth"], "")
+
+    def test_the_wrong_kind_is_refused(self):
+        home = self.make("aki")
+        _, error = self.boot("-C", str(home), "auth", "--api-key", "--token-file", str(self.tmp / "token"))
+        self.assertIn("that is an OAuth token (sk-ant-oat…), not the API key: `mindform auth` without --api-key", error)
+        _, error = self.boot("-C", str(home), "auth", "--token-file", str(self.tmp / "key"))
+        self.assertIn("that is an API key (sk-ant-api…), not the OAuth token: `mindform auth --api-key`", error)
+        self.assertFalse((home / ".mindform" / "secrets.env").exists())
+
+    def test_doctor_status_and_start_say_how_it_logs_in(self):
+        home = self.make("aki", "--api-key-file", str(self.tmp / "key"))
+        out, _ = self.boot("-C", str(home), "doctor")
+        self.assertIn("ok    the agent logs in with the API key (billed per token)", out)
+        self.assertIn("ok    the body's kernel knows API keys", out)
+        out, _ = self.boot("-C", str(home), "status")
+        self.assertIn("login      the API key (billed per token)", out)
+        agent = home / "kernel" / "agent.py"  # a kernel from before API keys
+        agent.write_text(agent.read_text().replace("ANTHROPIC_API_KEY", "SOMETHING_ELSE"))
+        out, _ = self.boot("-C", str(home), "doctor")
+        self.assertIn("FAIL  the body's kernel knows API keys (else `mindform upgrade`)", out)
+        mf.write_setting(mf.Body(home), "agent.auth", "oauth")
+        out, _ = self.boot("-C", str(home), "doctor")
+        self.assertIn('FAIL  agent.auth is "oauth", and its secret CLAUDE_CODE_OAUTH_TOKEN is not set: `mindform auth`', out)
+        _, error = self.boot("-C", str(home), "start")
+        self.assertIn("its secret CLAUDE_CODE_OAUTH_TOKEN is not set", error)
+        (home / ".mindform" / "secrets.env").unlink()
+        mf.write_setting(mf.Body(home), "agent.auth", "")
+        out, _ = self.boot("-C", str(home), "status")
+        self.assertIn("login      PROBLEM: nothing for the agent to log in with", out)
+        _, error = self.boot("-C", str(home), "start")
+        self.assertIn("nothing for the agent to log in with: `mindform auth` (a Claude subscription's token) or `mindform auth --api-key`", error)
+        self.assertFalse(any(call[0] == "run" for call in self.docker.calls))
+        for text in (out, error):
+            self.assertNotIn(self.KEY, text)
+
+
 if __name__ == "__main__":
     unittest.main()

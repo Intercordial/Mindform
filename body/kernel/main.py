@@ -922,6 +922,7 @@ class Mind:
                 "peers": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
                 "modules": {name: mod.alive for name, mod in self.modules.items()},
                 "here": self.here(),
+                "auth": getattr(self.agent, "auth", None),
             }
         if cmd == "modules":
             return {"modules": self.module_states()}
@@ -1184,7 +1185,8 @@ class Mind:
         self.record("turn", "\n\n".join(turn["said"]), attrs, "INFO" if ok else "ERROR")
         if not ok:
             self.record("failure", error, {"failure.kind": "turn", "turn.number": number}, "ERROR")
-        self.node.send("agent", patchbay.jsonsig({"event": "turn", **told, "models": report.get("models") or []}, time=time.time()))
+        billing = getattr(self.agent, "billing", None)  # what the resource module accounts the turn against
+        self.node.send("agent", patchbay.jsonsig({"event": "turn", **told, "models": report.get("models") or [], "billing": billing}, time=time.time()))
         with open(self.runtime / "logs" / "turns.jsonl", "a") as out:
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
         log.info("%s turn: %s in %.0fs, context %d", kind, "ok" if ok else error, record["seconds"], turn["context"])

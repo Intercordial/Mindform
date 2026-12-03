@@ -97,7 +97,7 @@ def take(message, injected):
     with open(session, "a") as out:
         out.write(prompt + "\n")
     record = {"argv": argv, "prompt": prompt, "system": system, "pid": os.getpid(), "turn": turn, "injected": injected,
-              "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"), "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+              "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"), "api_key": os.environ.get("ANTHROPIC_API_KEY"), "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
               "telemetry": {k: v for k, v in os.environ.items() if k.startswith(("OTEL_", "CLAUDE_CODE_ENABLE_TELEMETRY", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "CLAUDE_CODE_OTEL_"))}}  # fmt: skip
     with open(runtime / "fake-calls.jsonl", "a") as out:
         out.write(json.dumps(record, ensure_ascii=False) + "\n")

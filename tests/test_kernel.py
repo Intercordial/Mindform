@@ -180,7 +180,7 @@ class Life(unittest.TestCase):
         self.assertIn("[诞生]", birth["prompt"])
         self.assertIn("你叫 Testa", birth["system"])  # before birth the identity layer is the seed
         self.assertIn("--session-id", birth["argv"])
-        self.assertEqual(birth["token"], "test-token")
+        self.assertEqual((birth["token"], birth["api_key"]), ("test-token", None))
         self.assertEqual(birth["config_dir"], str(self.home / ".mindform" / "claude"))
         self.assertIn("birth: testa", self.git_log())
         # the first waking is a new session, with the identity the mind wrote for itself
@@ -1681,6 +1681,37 @@ class Telemetry(unittest.TestCase):
         self.assertEqual([k for k in off if k.startswith(telemetry_keys)], [])
         self.assertEqual([k for k in no_claude if k.startswith(telemetry_keys)], [])
         self.assertNotIn("TELEMETRY_TOKEN", on)
+
+    def test_how_the_agent_logs_in(self):
+        """One credential reaches the agent: `[agent] auth` names it; empty, the OAuth token when it is set, else
+        the API key. None of the kernel's own environment is passed on."""
+        import agent
+
+        both = {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-token", "ANTHROPIC_API_KEY": "sk-ant-key"}
+        cases = [
+            ({}, both, "oauth", "CLAUDE_CODE_OAUTH_TOKEN", "subscription"),
+            ({}, {"ANTHROPIC_API_KEY": "sk-ant-key"}, "api_key", "ANTHROPIC_API_KEY", "api"),
+            ({"auth": "api_key"}, both, "api_key", "ANTHROPIC_API_KEY", "api"),
+            ({"auth": "oauth"}, {"ANTHROPIC_API_KEY": "sk-ant-key"}, "oauth", None, "subscription"),  # chosen, and missing
+            ({}, {}, None, None, None),
+        ]
+        inherited = {"ANTHROPIC_API_KEY": "of-the-container", "ANTHROPIC_AUTH_TOKEN": "x", "CLAUDE_CODE_OAUTH_TOKEN": "y"}
+        for given, secrets, auth, passed, billing in cases:
+            with self.subTest(given=given, secrets=sorted(secrets)), unittest.mock.patch.dict(os.environ, inherited):
+                substrate = agent.ClaudeCode({**store.DEFAULTS["agent"], **given}, self.tmp, secrets, store.DEFAULTS["telemetry"], "testa")
+                env = substrate.env()
+                self.assertEqual((substrate.auth, substrate.billing), (auth, billing))
+                logins = {k: v for k, v in env.items() if k in agent.LOGINS}
+                self.assertEqual(logins, {passed: secrets[passed]} if passed else {})
+        home = self.tmp / "auth"
+        home.mkdir()
+        for value, ok in (("", True), ("oauth", True), ("api_key", True), ("apikey", False)):
+            (home / "mindform.toml").write_text(f'[agent]\nauth = "{value}"\n')
+            if ok:
+                self.assertEqual(store.load_config(home)["agent"]["auth"], value)
+            else:
+                with self.assertRaisesRegex(ValueError, "agent.auth"):
+                    store.load_config(home)
 
     def test_the_settings(self):
         home = self.tmp / "body"

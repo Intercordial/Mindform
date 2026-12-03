@@ -15,6 +15,7 @@ and memories as documents. It runs in a Docker container on Claude Code. English
 - Linux 或 macOS，Docker（在 Engine 29.4 上验证过；Mac 上是 Docker Desktop），git，Python 3.11 以上
   （boot 工具只用标准库；Mac 自带的 `python3` 是 3.9，不够）。
 - Claude 订阅（Pro 或 Max）的长期 OAuth token：在任何装了 Claude Code 的机器上运行 `claude setup-token`。
+  或者一个 Anthropic API key（`mindform auth --api-key`）：没有订阅的限额，按 token 计费。
 - 镜像：`mindform build` 从 GitHub Container Registry 拉取发布好的镜像（`ghcr.io/intercordial/mindform`，
   linux/amd64 和 linux/arm64，Apple Silicon 上的 Docker Desktop 也能用），拉不到或和这份代码对不上时在本机构建
   （从网络取 Node 基础镜像、Debian 包和 Claude Code；版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）；
@@ -28,8 +29,8 @@ git clone https://github.com/Intercordial/Mindform && cd Mindform
 echo "你叫 Aki。你的主人是……" > seed.md   # 初始描述：它从这里写出自己
 ./mindform init ~/mindforms/aki --name aki --description seed.md \
     --owner "主人的名字" --owner-address owner@example.org --timezone Asia/Tokyo
-./mindform -C ~/mindforms/aki auth       # 粘贴 token
-./mindform -C ~/mindforms/aki doctor     # 检查 Docker、镜像、设置、token（要先有本体）
+./mindform -C ~/mindforms/aki auth       # 粘贴 token（API key：auth --api-key）
+./mindform -C ~/mindforms/aki doctor     # 检查 Docker、镜像、设置、登录（要先有本体）
 ./mindform -C ~/mindforms/aki start      # 第一次启动是它的出生
 ```
 
@@ -92,17 +93,19 @@ troubleshooting: [`docs/Install.md`](docs/Install.md) (Chinese, with an English 
 
 Prerequisites: Linux or macOS with Docker (verified on Engine 29.4; Docker Desktop on a Mac), git, Python 3.11+ on
 the host (macOS's own `python3` is 3.9), and a long-lived Claude OAuth token (`claude setup-token`, with a Pro or Max
-subscription). The image pins its Node base image by digest, Claude Code (2.1.331) and the Python packages the kernel
-needs. `./mindform build` pulls the published image (`ghcr.io/intercordial/mindform`, linux/amd64 and linux/arm64)
-when one matches the checkout, and builds it locally otherwise; `--local` always builds, `--pull` only pulls, and
-`MINDFORM_REGISTRY` names another registry (empty: never pull). CI runs the tests on every push and pull request and
-publishes the image from main and from tags `v<VERSION>`.
+subscription), or an Anthropic API key (`mindform auth --api-key`; billed per token, no subscription limits;
+`[agent] auth` chooses when both are set, and the one stored last wins). The image pins its Node base image by
+digest, Claude Code (2.1.331) and the Python packages the kernel needs. `./mindform build` pulls the published image
+(`ghcr.io/intercordial/mindform`, linux/amd64 and linux/arm64) when one matches the checkout, and builds it locally
+otherwise; `--local` always builds, `--pull` only pulls, and `MINDFORM_REGISTRY` names another registry (empty:
+never pull). CI runs the tests on every push and pull request and publishes the image from main and from tags
+`v<VERSION>`.
 
 ```sh
 git clone https://github.com/Intercordial/Mindform && cd Mindform
 ./mindform build
 ./mindform init ~/mindforms/aki --name aki --description seed.md --owner "Your Name" --timezone Europe/Berlin
-./mindform -C ~/mindforms/aki auth       # paste the token
+./mindform -C ~/mindforms/aki auth       # paste the token (an API key: auth --api-key)
 ./mindform -C ~/mindforms/aki start      # its first start is its birth
 ./mindform -C ~/mindforms/aki status | chat | logs -f | doctor | stop
 ```

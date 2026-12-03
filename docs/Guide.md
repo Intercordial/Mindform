@@ -18,6 +18,8 @@ Mindform 是一个由 AI 驱动、以文件为本体的数字生命。它住在�
   用一个普通用户（不是 root）操作，并且这个用户能用 Docker（在 `docker` 组里）。还要有 `git` 和 Python 3.11 以上。
 - **一份 Claude 订阅**（Pro 或 Max）。Mindform 用 Claude Code 思考，用的是你订阅的额度。
   额度可能和你自己用 Claude 共用；它会替自己记账，你也可以让它省着点。
+  也可以不用订阅，用一个 Anthropic 的 API key（<https://console.anthropic.com>）：没有订阅的限额，但每个 token 都付钱，
+  花多少取决于它多忙、用哪个模型，心跳和 effort 都会影响。它知道自己是按 token 计费的，记账时 `cost_usd` 就是真的花费。
 - **一个和它说话的地方**（建议有）：
   - **Zulip**：推荐 Zulip Cloud（<https://zulip.com>），免费，手机上有 App。你建一个组织，给它建一个 bot。
   - **邮箱**：给它一个自己的邮箱（IMAP + SMTP，用应用专用密码）。
@@ -47,7 +49,8 @@ mindform init ~/minds/aoi
    长期 token 粘贴进来（不显示）。这台机器上没有 Claude Code 的话，用镜像里的：
    `docker run --rm -it --entrypoint claude mindform:0.1.0 setup-token`。
    这种 token 读不到订阅的用量页面：Mindform 只能从自己的回合里知道自己用了多少。
-   现在不想填，回车跳过，以后用 `mindform auth`。
+   用 API key 的话，把 key（`sk-ant-api…`）粘贴在这里也行，向导认得出来。
+   现在不想填，回车跳过，以后用 `mindform auth`（或 `mindform auth --api-key`）。
 2. **它是谁**。名字（字母、数字、`_`、`-`，也是它的容器的名字）；怎么称呼它（任何文字，比如“葵”）；
    几句话的性格；它说什么语言、怎样称呼你、怎样称呼自己；它长什么样（一段描述，可以再给一张图）；
    你希望它先帮你做什么。
@@ -89,7 +92,7 @@ timezone = "Asia/Shanghai"
 addresses = ["lin@example.org"]
 
 [auth]
-token_file = "token.txt"
+token_file = "token.txt"               # 或者 api_key_file = "api-key.txt"：用 API key
 
 [zulip]
 site = "https://example.zulipchat.com"
@@ -171,8 +174,8 @@ mindform -C ~/minds/aoi secret set MAIL_OWNER_PASSWORD      # 粘贴邮箱的应
 | `mindform dream` | 让它现在去睡。 |
 | `mindform secret set 名字` / `secret list` | 设一个密钥（粘贴，不显示），列出有哪些密钥。 |
 | `mindform config get 键` / `config set 键 值` | 读、改设置，例如 `config set modules.time.heartbeat_minutes 60`。改完它会立刻知道。 |
-| `mindform auth` | 换 Claude Code 的 token。 |
-| `mindform doctor` | 检查 Docker、镜像、设置、token 和各模块的密钥是否齐全。 |
+| `mindform auth` | 换 Claude Code 的 token；`--api-key` 改用 API key。最后存入的那个就是它登录用的（`[agent] auth`）。 |
+| `mindform doctor` | 检查 Docker、镜像、设置、它用什么登录（token 还是 API key）和各模块的密钥是否齐全。 |
 | `mindform repair` | 它把自己的代码改坏、又没能自己恢复时，放回出厂的代码；它改过的版本留在 `.mindform/broken/`。 |
 
 ## 隐私
@@ -223,4 +226,6 @@ mindform -C ~/minds/aoi secret set MAIL_OWNER_PASSWORD      # 粘贴邮箱的应
 - `mindform doctor`：缺什么一眼看出来。
 - `mindform status`、`mindform logs --turns 5`：它最近在做什么、说了什么。
 - 它把自己改坏了：启动器会自动换回上一个能运转的版本，并在它醒来时告诉它。还不行，`mindform repair`。
-- 换 token：`mindform auth`，然后 `mindform restart`。
+- 换 token：`mindform auth`，然后 `mindform restart`。换成 API key：`mindform auth --api-key`，然后 `mindform restart`；
+  回到订阅：`mindform config set agent.auth oauth`（token 还在的话），然后 `mindform restart`。`mindform status` 的
+  `login` 一行说它用的是哪一个。

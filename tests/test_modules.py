@@ -335,9 +335,10 @@ class TimeRepeats(unittest.TestCase):
         self.assertEqual(following(old, old["at"], berlin), at(berlin, 2026, 10, 25, 7, 0))
 
 
-def turn(cost=1.0, output=100, ago=0):
+def turn(cost=1.0, output=100, ago=0, billing=None):
     tokens = {"input": 10, "output": output, "cache_read": 1000, "cache_write": 50}
-    return jsonsig({"event": "turn", "kind": "awake", "ok": True, "seconds": 3, "cost_usd": cost, "tokens": tokens, "models": ["m"]}, time=time.time() - ago)
+    data = {"event": "turn", "kind": "awake", "ok": True, "seconds": 3, "cost_usd": cost, "tokens": tokens, "models": ["m"]}
+    return jsonsig({**data, **({"billing": billing} if billing else {})}, time=time.time() - ago)
 
 
 def limits(status="allowed", ago=0, **windows):
@@ -442,6 +443,42 @@ class Resource(ModuleCase):
         await self.until(lambda: self.of("alert"))
         self.assertEqual(self.of("alert")[0]["id"], "day")
 
+
+    async def test_on_an_api_key_there_are_no_windows(self):
+        """An API key has no subscription windows: the limits of the subscription before it are dropped, window
+        alerts stay quiet, alerts on the mind's own cost ring, and the usage says how it is billed."""
+        self.peer.send("agent", limits(seven_day=0.5))
+        self.peer.send("agent", turn(cost=1, billing="subscription"))
+        usage = await self.ask()
+        self.assertEqual((usage["billing"], usage["limits"]["unifiedWindows"]["seven_day"]["utilization"]), ("subscription", 0.5))
+        self.peer.send("set", jsonsig({"id": "day", "own": "cost_usd", "hours": 24, "above": 3}))
+        self.peer.send("agent", turn(cost=2.5, billing="api"))
+        await self.until(lambda: self.of("alert"))
+        self.assertEqual([(a["id"], a["value"]) for a in self.of("alert")], [("day", 3.5)])
+        usage = await self.ask()
+        self.assertEqual((usage["billing"], usage["limits"]), ("api", None))
+        self.assertIn("API key", usage["notes"])
+        self.peer.send("agent", limits(seven_day=0.95))  # should the provider say anything of windows: no alert on them
+        await asyncio.sleep(0.3)
+        self.assertEqual([a["id"] for a in self.of("alert")], ["day"])
+        await self.stop_module()  # it remembers how the turns are billed
+        self.got.clear()
+        await self.start_module()
+        usage = await self.ask()
+        self.assertEqual((usage["billing"], usage["limits"]), ("api", None))
+        self.assertEqual(usage["own"]["last_hour"]["cost_usd"], 3.5)
+
+    async def test_turns_that_do_not_say_how_they_are_billed(self):
+        """From a kernel older than API keys: as before, a subscription's."""
+        self.peer.send("agent", limits(seven_day=0.25))
+        self.peer.send("agent", turn(cost=1))
+        usage = await self.ask()
+        self.assertIsNone(usage["billing"])
+        self.assertEqual(usage["limits"]["unifiedWindows"]["seven_day"]["utilization"], 0.25)
+        self.assertIn("a subscription is not billed by it", usage["notes"])
+        self.peer.send("agent", turn(cost=1, billing="subscription"))  # a newer kernel: the limits are kept
+        usage = await self.ask()
+        self.assertEqual((usage["billing"], usage["limits"]["unifiedWindows"]["seven_day"]["utilization"]), ("subscription", 0.25))
 
     async def test_a_line_cut_short_by_a_power_cut_is_skipped(self):
         self.peer.send("agent", turn(cost=1))

@@ -244,7 +244,16 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 ```
 
 每条消息是标准输入上的一行 JSON，带一个标记；工作目录是本体。进程在第一条消息要写出时启动。环境变量：`CLAUDE_CONFIG_DIR=.mindform/claude`、
-`CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`、`MINDFORM_HOME`，`PATH` 前加 `bin/`。
+登录用的一个密钥、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`、`MINDFORM_HOME`，`PATH` 前加 `bin/`。
+
+登录（`kernel/agent.py` 的 `credential`）：Claude 订阅的 OAuth token（密钥 `CLAUDE_CODE_OAUTH_TOKEN`，`claude setup-token`
+给出，`mindform auth` 存入），或者 Anthropic 的 API key（密钥 `ANTHROPIC_API_KEY`，`mindform auth --api-key`），按 token 计费。
+`[agent] auth` 是 `"oauth"` 或 `"api_key"` 时用那一个（它的密钥没有设时回合登录失败，`doctor` 和 `start` 先指出来）；为空时
+token 设了就用 token，否则用 API key。只有选中的那个进入 Agent 的环境；内核自己环境里的 `CLAUDE_CODE_OAUTH_TOKEN`、
+`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN` 不传下去。`mindform auth` 存入一个时，另一个也设着（或 `auth` 指着另一个），
+就把 `auth` 设为刚存入的这个：最后存入的就是用的。内核在每个回合的报告（输出 `agent`）里带上 `billing`
+（`subscription` 或 `api`），`pb status` 里有 `auth`。API key 没有订阅的窗口：资源模块的 `limits` 为空，窗口告警不响（见
+`modules/resource/README.md`）。
 
 ## Session 与身份层
 
@@ -533,12 +542,12 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | 命令 | 作用 |
 |---|---|
 | `mindform init DIR` | 向导，建立本体（见“向导”）。`--answers FILE` 和 `--name`、`--description`、`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file` 给出答案；`--no-test` 不测连接；`--kit NAMES` 装哪些身体（默认 `pet`，`""` 不装）。 |
-| `mindform auth` | 设置 Agent 底座的 OAuth token。 |
+| `mindform auth [--api-key]` | 设置 Agent 登录用的 OAuth token，或 `--api-key` 的 Anthropic API key（见“Agent 的调用”的登录）。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
 | `mindform build [--local \| --pull]` | 取得镜像 `mindform:<版本>`：拉取和这份代码相符的发布镜像并打上这个标签，否则在本机构建（见“镜像”）。 |
 | `mindform start` / `stop` / `restart` | 启停容器。`start` 和 `restart` 接受 `--root`/`--no-root`、`--host`/`--no-host`、`--recreate`（见“授权”）。 |
-| `mindform status` | 容器、锁、session、梦、模块、待处理信号。 |
+| `mindform status` | 容器、锁、登录用的是哪一个（不显示它的值）、session、梦、模块、待处理信号。 |
 | `mindform chat` | 在容器里运行控制台。 |
 | `mindform say TEXT` | 说一句话，打印回答，直到 Mindform 再次空闲。 |
 | `mindform dream` | 让它去睡。 |
@@ -547,7 +556,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体（见“升级”）。 |
 | `mindform repair` | 放回出厂代码。 |
 | `mindform kit list` / `add NAME [--off]` / `remove NAME` | MindKit 的身体：有哪些、本体装了哪些；装上（`modules/<名字>/` 和带 `embodiment = true` 的 `[modules.<名字>]`，并启用，`--off` 不启用）；拿走（模块和设置收进 `.mindform/removed/`，`look/` 不动）。见 `mindkit/README.md`。 |
-| `mindform doctor` | 检查 Docker、镜像、设置、token、密钥。 |
+| `mindform doctor` | 检查 Docker、镜像、设置、登录（用哪一个、是否设了；用 API key 时本体的内核是否认得它）、密钥。 |
 | `mindform identity init\|show\|delegate\|revoke\|rotate` | Mindform 的 Nostr 密钥和主人的证书（见“身份与 Gate”）。 |
 
 除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体。
@@ -560,7 +569,7 @@ boot 工具不提供直接运行 Agent 底座的命令。
 ### 向导
 
 `mindform init` 依次问五件事：Claude Code 的长期 token（`claude setup-token`；这种 token 读不到订阅的用量接口，
-资源模块只从回合里记账）→ 人格（名字、称呼、性格、语言、怎样称呼主人和自己、样子的描述和图、希望先帮忙的事）→
+资源模块只从回合里记账；也可以粘贴一个 API key，按前缀 `sk-ant-api` 认出来）→ 人格（名字、称呼、性格、语言、怎样称呼主人和自己、样子的描述和图、希望先帮忙的事）→
 主人（名字、时区、地址）→ 通道（Zulip、邮件、桌宠；控制台总在）→ 遥测。答案文件（TOML，路径相对于它自己）和
 命令行给出的不再问；缺的在终端里问，不在终端时取默认值，必需的缺了就报错。最后一个答案之前什么都不写；
 Ctrl-C 什么都不留下。
@@ -570,7 +579,7 @@ Ctrl-C 什么都不留下。
 | `[mind]` | `name` | `[mind]` |
 | `[persona]` | `called`、`character`、`description_file`、`language`、`address_owner`、`self_reference`、`appearance`、`image`、`hopes` | `creed/identity/seed.md`、`appearance.*` |
 | `[owner]` | `name`、`timezone`、`addresses` | `[owner]` |
-| `[auth]` | `token` 或 `token_file` | 密钥 `CLAUDE_CODE_OAUTH_TOKEN` |
+| `[auth]` | `token` 或 `token_file`；或者 `api_key` 或 `api_key_file`（`--api-key-file`） | 密钥 `CLAUDE_CODE_OAUTH_TOKEN`；或 `ANTHROPIC_API_KEY` |
 | `[zulip]` | `site`、`email`、`key`/`key_file`，可选 `deliver`、`presence`、`mark_read` | `[modules.zulip]`，密钥 `ZULIP_API_KEY` |
 | `[mail]` | `address`、`imap_host`、`smtp_host`、`smtp_port`、`password`/`password_file`，可选 `user`、`smtp_user`、`imap_port`、`name` | `[modules.mail]`，密钥 `MAIL_PASSWORD` |
 | `[pet]` | `publish`，可选 `settle_seconds`（300） | `[modules.pet]`，生成密钥 `PET_KEY` |
@@ -589,7 +598,7 @@ Ctrl-C 什么都不留下。
 
     python3 modules/pet/skin-src/generate.py --description 文字 [--image 图] --out 空目录
 
-（工作目录是本体，环境里有 `CLAUDE_CODE_OAUTH_TOKEN`，限时一小时）。它以 0 退出并在目录里写下 `skin.json`
+（工作目录是本体，环境里有登录用的那个密钥，限时一小时）。它以 0 退出并在目录里写下 `skin.json`
 （及其图片，格式见 `modules/pet/README.md`）时，这个目录替换 `look/`；否则保留出厂的形象：一只史莱姆
 （`skin-src/slime.py`，`skin-src/make.py` 画出，在仓库的 `body/look/`）。别的样子由 `skin-src/generate.py` 从描述画出（人形骨架在 `skin-src/chibi.py`）。
 

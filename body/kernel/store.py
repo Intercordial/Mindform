@@ -21,6 +21,7 @@ DEFAULTS = {
         "command": "claude",
         "model": "",
         "effort": "",
+        "auth": "",  # how the agent logs in: "oauth" | "api_key"; empty: the OAuth token if set, else the API key
         "disallowed_tools": [],
         "turn_timeout_minutes": 30,
         "retry_seconds": 30,
@@ -53,6 +54,8 @@ def load_config(home):
             raise ValueError(f"modules.{name}.embodiment must be true or false")
     if not isinstance(config["embodiment"]["start"], str):
         raise ValueError("embodiment.start must be the name of a module")
+    if config["agent"]["auth"] not in ("", "oauth", "api_key"):
+        raise ValueError('agent.auth must be "oauth", "api_key" or empty')
     parse_window(config["dream"]["window"])
     ZoneInfo(config["owner"]["timezone"])
     host, _, port = config["patchbay"]["listen"].rpartition(":")

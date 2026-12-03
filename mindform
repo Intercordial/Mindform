@@ -4,7 +4,8 @@ Mindform, and it does not expose the agent underneath.
 
     mindform init DIR [--answers FILE] [...]                 create the body of a new Mindform in DIR: a wizard that
                                                              asks in a terminal for what the file and flags leave out
-    mindform auth [--token-file FILE]                        set the OAuth token of the agent substrate
+    mindform auth [--api-key] [--token-file FILE]            set what the agent logs in with: the OAuth token of a
+                                                             Claude subscription, or an Anthropic API key
     mindform secret set NAME [--file FILE] | list            set a secret for a module
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
         (after `secret set` and `config set`, a running Mindform applies at once what it can: `pb reload`)
@@ -80,6 +81,10 @@ OWN = ("look",)
 # `repair` too, until `upgrade` moves it to look/.
 OLD_LOOK = "modules/pet/skin"
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# What the agent logs in with, by `[agent] auth` (the kernel has the same rule, in kernel/agent.py): the secret, and
+# what it is. Empty `auth`: the OAuth token when it is set, else the API key.
+CREDENTIALS = {"oauth": "CLAUDE_CODE_OAUTH_TOKEN", "api_key": "ANTHROPIC_API_KEY"}
+LOGINS = {"oauth": "the OAuth token (a Claude subscription)", "api_key": "the API key (billed per token)"}
 SCOPES = "chat"
 FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
 # one request on the kernel's control socket: `python3 -c CONTROL SOCKET REQUEST`. It does not depend on the `pb`
@@ -110,6 +115,8 @@ substrate = "claude-code"
 command = "claude"
 model = {model}                # an alias or a full model name; empty: the default of the account
 effort = {effort}              # low | medium | high | xhigh | max; empty: the default
+auth = {auth}                  # how it logs in: "oauth" (a Claude subscription's token, `mindform auth`) or "api_key"
+                               # (`mindform auth --api-key`); empty: the token when it is set, else the key
 disallowed_tools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"]
 turn_timeout_minutes = 30
 
@@ -346,6 +353,28 @@ def published(config):
     return wanted
 
 
+def credential(config, secrets):
+    """How the agent will log in: (the way, "oauth" or "api_key", or None when nothing is set; whether its secret
+    is set)."""
+    chosen = (config.get("agent") or {}).get("auth") or ""
+    if chosen:
+        return chosen, chosen in CREDENTIALS and bool(secrets.get(CREDENTIALS[chosen]))
+    kind = next((kind for kind, name in CREDENTIALS.items() if secrets.get(name)), None)
+    return kind, kind is not None
+
+
+def login_problem(config, secrets):
+    """What keeps the agent from logging in, as the owner should hear it; None when nothing does."""
+    kind, ok = credential(config, secrets)
+    if ok:
+        return None
+    if kind is None:
+        return "nothing for the agent to log in with: `mindform auth` (a Claude subscription's token) or `mindform auth --api-key`"
+    if kind not in CREDENTIALS:
+        return f'agent.auth is {kind!r}: it must be "oauth", "api_key" or empty'
+    return f'agent.auth is "{kind}", and its secret {CREDENTIALS[kind]} is not set: `mindform auth{" --api-key" if kind == "api_key" else ""}`'
+
+
 def trailing_comment(line):
     """The comment at the end of a TOML line, with the spaces before it."""
     quote = None
@@ -374,7 +403,8 @@ TOKEN_HELP = f"""\
   and paste here the long-lived token it prints. Without Claude Code on this machine, after `mindform build`:
   docker run --rm -it --entrypoint claude {IMAGE} setup-token
   Such a token cannot read the subscription's usage API: the Mindform knows its use only from what its own
-  turns report."""
+  turns report. An Anthropic API key (sk-ant-api…) works too: it has no subscription limits, and every token is
+  billed."""
 ZULIP_HELP = """\
   Zulip Cloud is the simplest: create an organization at https://zulip.com/new/, then in it Settings → Personal
   settings → Bots → Add a new bot, of the type "Generic bot". Copy the bot's email and its API key, and the
@@ -538,7 +568,8 @@ def init_answers(args):
     flags = {
         ("mind", "name"): args.name, ("persona", "description_file"): args.description, ("owner", "name"): args.owner,
         ("owner", "addresses"): args.owner_address, ("owner", "timezone"): args.timezone,
-        ("auth", "token_file"): args.oauth_token_file, ("agent", "model"): args.model, ("agent", "effort"): args.effort,
+        ("auth", "token_file"): args.oauth_token_file, ("auth", "api_key_file"): args.api_key_file,
+        ("agent", "model"): args.model, ("agent", "effort"): args.effort,
         ("agent", "heartbeat_minutes"): args.heartbeat,
     }  # fmt: skip
     for (section, key), value in flags.items():
@@ -547,13 +578,23 @@ def init_answers(args):
     return given
 
 
+def looks_like(value):
+    """What a credential looks like by its prefix: "oauth" (sk-ant-oat…), "api_key" (sk-ant-api…), or None."""
+    return "oauth" if value.startswith("sk-ant-oat") else "api_key" if value.startswith("sk-ant-api") else None
+
+
 def init_token(auth):
+    """What the agent logs in with: ("oauth" | "api_key", the secret), or None (later, with `mindform auth`). The
+    answers give `token`/`token_file` or `api_key`/`api_key_file`; in a terminal either may be pasted."""
+    if auth.get("api_key_file") or auth.get("api_key"):
+        return "api_key", secret_field(auth, "api_key", "the API key")
     if auth.get("token_file") or auth.get("token"):
-        return secret_field(auth, "token", "the token")
+        return "oauth", secret_field(auth, "token", "the token")
     if not talking():
         return None
     print(TOKEN_HELP)
-    return getpass.getpass("  The token (Enter: later, with `mindform auth`): ").strip() or None
+    value = getpass.getpass("  The token, or an API key (Enter: later, with `mindform auth`): ").strip()
+    return (looks_like(value) or "oauth", value) if value else None
 
 
 def init_persona(given):
@@ -726,10 +767,10 @@ def seed_text(persona, channels):
     return text
 
 
-def make_skin(home, appearance, image, token):
+def make_skin(home, appearance, image, login):
     """The Mindform's look from the appearance, by the pet's skin generator if the body has one
     (`modules/pet/skin-src/generate.py --description TEXT [--image FILE] --out DIR`, which writes a skin into the empty
-    DIR and exits with 0). Its output replaces the default look (`look/`) only when it succeeded and wrote a
+    DIR and exits with 0), with what the agent logs in with (`login`, as `init_token` gives it) in its environment. Its output replaces the default look (`look/`) only when it succeeded and wrote a
     `skin.json`."""
     generator = home / "modules" / "pet" / "skin-src" / "generate.py"
     if not (appearance or image):
@@ -740,7 +781,7 @@ def make_skin(home, appearance, image, token):
     out = Path(tempfile.mkdtemp(prefix="mindform-skin-"))
     argv = [sys.executable, str(generator), "--description", appearance, "--out", str(out)]
     argv += ["--image", str(image)] if image else []
-    env = dict(os.environ, **({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {}))
+    env = dict(os.environ, **({CREDENTIALS[login[0]]: login[1]} if login else {}))
     try:
         result = subprocess.run(argv, cwd=home, env=env, timeout=3600)
         if result.returncode != 0 or not (out / "skin.json").is_file():
@@ -763,10 +804,10 @@ def cmd_init(args):
         die(f"{home} exists and is not empty")
     given = init_answers(args)
     try:
-        persona, owner, token, plan = init_ask(home, given, args)
+        persona, owner, login, plan = init_ask(home, given, args)
     except (KeyboardInterrupt, EOFError):
         die("stopped; nothing was written")
-    create(home, given, persona, owner, token, plan)
+    create(home, given, persona, owner, login, plan)
 
 
 def init_kit(args):
@@ -785,8 +826,8 @@ def init_ask(home, given, args):
     heading = (lambda number, title: print(f"\n── {number}/5  {title}")) if talk else (lambda number, title: None)
     # the seed: where they talk, for the initial description; the kit: the bodies of MindKit it is born with
     plan = {"settings": [], "secrets": {}, "seed": [], "kit": init_kit(args)}
-    heading(1, "Its mind: a Claude Code token")
-    token = init_token(given["auth"])
+    heading(1, "Its mind: a Claude Code token (or an API key)")
+    login = init_token(given["auth"])
     heading(2, "Who it is")
     persona = init_persona(given)
     heading(3, "You, its owner")
@@ -805,10 +846,10 @@ def init_ask(home, given, args):
         print(f"\n{persona['called']} ({persona['name']}), of {owner['name']} ({owner['timezone']}); " + ("; ".join(told) or "the console only") + ".")
         if not ask_yes(f"Create the body in {home}?", True):
             die("nothing was written")
-    return persona, owner, token, plan
+    return persona, owner, login, plan
 
 
-def create(home, given, persona, owner, token, plan):
+def create(home, given, persona, owner, login, plan):
     shutil.copytree(TEMPLATE, home, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
     name = persona["name"]
     template = home / "CLAUDE.template.md"  # the manual; not named CLAUDE.md here, where agents work on Mindform itself
@@ -823,6 +864,7 @@ def create(home, given, persona, owner, token, plan):
             addresses=toml_value(owner["addresses"]),
             model=toml_value(agent.get("model", "")),
             effort=toml_value(agent.get("effort", "")),
+            auth=toml_value(""),
             heartbeat=agent.get("heartbeat_minutes", 30),
         )
     )
@@ -838,9 +880,9 @@ def create(home, given, persona, owner, token, plan):
         image = identity / f"appearance{Path(persona['image']).suffix.lower()}"
         shutil.copyfile(persona["image"], image)
     body = Body(home)
-    for key, value in (({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {}) | plan["secrets"]).items():
+    for key, value in (({CREDENTIALS[login[0]]: login[1]} if login else {}) | plan["secrets"]).items():
         body.set_secret(key, value)
-    skin = make_skin(home, persona["appearance"], image, token)
+    skin = make_skin(home, persona["appearance"], image, login)
     git = ["git", "-C", str(home)]
     run(*git, "init", "-q", "-b", "main")
     run(*git, "config", "user.name", name)
@@ -851,8 +893,8 @@ def create(home, given, persona, owner, token, plan):
     print(f"The body of {name} is in {home}" + (f", with {', '.join(plan['kit'])} from MindKit." if plan["kit"] else "."))
     if persona["appearance"] or image:
         print(f"Its look: {skin}.")
-    if not token:
-        print(f"Next: mindform -C {home} auth")
+    if not login:
+        print(f"Next: mindform -C {home} auth  (or auth --api-key)")
     print(f"Start it: mindform -C {home} start  (it is born at the first start, and writes who it is from what you said)")
     if plan.get("pet"):
         print(f"The pet app connects to {plan['pet']} with the key PET_KEY: sed -n 's/^PET_KEY=//p' {home}/.mindform/secrets.env")
@@ -866,18 +908,35 @@ def local_timezone():
 
 
 def cmd_auth(args):
+    """Store what the agent logs in with: the OAuth token (`claude setup-token`), or with --api-key an Anthropic API
+    key. The one set last is the one used: when the other is set too, `[agent] auth` is set to this one."""
     body = find_body(args)
+    kind = "api_key" if args.api_key else "oauth"
+    what = {"oauth": "the OAuth token", "api_key": "the API key"}[kind]
     if args.token_file:
-        token = Path(args.token_file).read_text()
+        value = Path(args.token_file).read_text()
     elif sys.stdin.isatty():
-        token = getpass.getpass("OAuth token of the agent substrate (`claude setup-token` prints one): ")
+        prompt = "Anthropic API key (sk-ant-api…): " if args.api_key else "OAuth token of the agent substrate (`claude setup-token` prints one): "
+        value = getpass.getpass(prompt)
     else:
-        token = sys.stdin.read()
-    if not token.strip():
-        die("the token is empty")
-    body.set_secret("CLAUDE_CODE_OAUTH_TOKEN", token)
-    body.notice("The owner replaced the OAuth token of the agent substrate with the boot tool.")
-    print("The token is stored in .mindform/secrets.env. It takes effect at the next turn after a restart.")
+        value = sys.stdin.read()
+    value = value.strip()
+    if not value:
+        die(f"{what} is empty")
+    if looks_like(value) not in (None, kind):
+        other = {"oauth": "an OAuth token (sk-ant-oat…)", "api_key": "an API key (sk-ant-api…)"}[looks_like(value)]
+        die(f"that is {other}, not {what}: " + ("`mindform auth` without --api-key" if args.api_key else "`mindform auth --api-key`"))
+    body.set_secret(CREDENTIALS[kind], value)
+    secrets, chosen = body.secrets(), body.config.get("agent", {}).get("auth") or ""
+    other = next(name for name in CREDENTIALS if name != kind)
+    told = ""
+    if chosen != kind and (chosen or secrets.get(CREDENTIALS[other])):
+        write_setting(body, "agent.auth", kind)
+        told = f' agent.auth = "{kind}": the agent logs in with it.'
+        if secrets.get(CREDENTIALS[other]):
+            told += f" {LOGINS[other][0].upper()}{LOGINS[other][1:]} stays; `mindform config set agent.auth {other}` goes back to it."
+    body.notice(f"The owner set {what} the agent logs in with, with the boot tool" + (f" (agent.auth = \"{kind}\")" if told else "") + ".")
+    print(f"{what[0].upper()}{what[1:]} is stored in .mindform/secrets.env.{told} It takes effect when the kernel restarts (`mindform restart`).")
 
 
 def cmd_secret(args):
@@ -1032,8 +1091,8 @@ def cmd_start(args):
         return print(f"{body.name} is already running.")
     if body.locked():
         die(f"another instance of {body.name} holds the lock of this body: {(body.runtime / 'pid').read_text()}")
-    if "CLAUDE_CODE_OAUTH_TOKEN" not in body.secrets():
-        die("no OAuth token for the agent substrate; run `mindform auth` first")
+    if problem := login_problem(body.config, body.secrets()):
+        die(problem)
     if not image_exists():
         cmd_build(argparse.Namespace())
     before = body.grants() if state != "absent" else {"root": False, "host": False}
@@ -1100,6 +1159,9 @@ def cmd_status(args):
     print(f"  lock       {'held' if body.locked() else 'free'}")
     base = body.runtime / "base.json"
     print(f"  code       " + (f"from the repository at {describe(json.loads(base.read_text()))}" if base.exists() else "from an unrecorded version of the repository (see `mindform upgrade`)"))
+    kind, _ = credential(body.config, body.secrets())
+    problem = login_problem(body.config, body.secrets())
+    print(f"  login      " + (f"PROBLEM: {problem}" if problem else LOGINS[kind]))
     state_path = body.runtime / "state.json"
     try:
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -1116,6 +1178,8 @@ def cmd_status(args):
         return
     session = state.get("session") or {}
     print(f"  status     {state.get('status')}" + ("" if state.get("born") else " · not born yet"))
+    if state.get("auth") in LOGINS and state["auth"] != kind:  # the reply of a running kernel says what it logs in with
+        print(f"             the running kernel still logs in with {LOGINS[state['auth']]}: `mindform restart`")
     print(f"  session    {session.get('turns', 0)} turns, context {session.get('context_tokens', 0)} tokens" if session else "  session    none (a new one starts at the next turn)")
     print(f"  dreams     {state.get('dreams', 0)}, last {state.get('last_dream') or 'never'}")
     print(f"  last turn  {state.get('last_turn') or 'never'}")
@@ -1125,6 +1189,9 @@ def cmd_status(args):
         print(f"             last error: {trouble.get('error') or '(none given)'}")
         hint = {"auth": "the agent cannot log in: run `mindform auth`", "limit": "the subscription's limit is reached: it tries again, and recovers when the limit resets",
                 "network": "the network or the provider cannot be reached: it tries again, at once when you speak to it"}.get(trouble.get("kind"))  # fmt: skip
+        if (state.get("auth") or kind) == "api_key":
+            hint = {"auth": "the agent cannot log in with the API key: check it, `mindform auth --api-key`",
+                    "limit": "the API key's rate limit, or its credit balance, is reached: it tries again"}.get(trouble.get("kind"), hint)  # fmt: skip
         if trouble.get("resting_until"):
             hint = f"the subscription's limit is reached: resting until {clock(trouble['resting_until'])}, when it has reset, and trying again then"
         if hint:
@@ -1639,7 +1706,7 @@ def upgrade_plan(base, ours, theirs, enabled, labels):
 def missing_settings(config, kits):
     """Sections and keys of the settings `init` and `kit add` write now that this body's mindform.toml does not
     have, for the bodies of MindKit `kits` it has."""
-    fresh = tomllib.loads(SETTINGS.format(name='"x"', owner='"x"', timezone='"UTC"', addresses="[]", model='""', effort='""', heartbeat=30))
+    fresh = tomllib.loads(SETTINGS.format(name='"x"', owner='"x"', timezone='"UTC"', addresses="[]", model='""', effort='""', auth='""', heartbeat=30))
     for name in kits:
         fresh["modules"][name] = kit_defaults(name)[1]
     missing = []
@@ -1880,7 +1947,14 @@ def cmd_doctor(args):
         ("docker is available", run("docker", "version", check=False, capture=True).returncode == 0),
         (f"the image {IMAGE} is there (`mindform build` pulls or builds it)", image_exists()),
         ("mindform.toml parses", bool(body.config)),
-        ("the OAuth token is set", "CLAUDE_CODE_OAUTH_TOKEN" in body.secrets()),
+    ]
+    kind, _ = credential(body.config, body.secrets())
+    problem = login_problem(body.config, body.secrets())
+    checks.append((problem or f"the agent logs in with {LOGINS[kind]}", not problem))
+    if kind == "api_key" and not problem:  # a kernel older than API keys passes on only the OAuth token
+        agent = body.home / "kernel" / "agent.py"
+        checks.append(("the body's kernel knows API keys (else `mindform upgrade`)", agent.exists() and "ANTHROPIC_API_KEY" in agent.read_text()))
+    checks += [
         ("the body is a git repository", (body.home / ".git").exists()),
         ("the kernel is in place", (body.home / "kernel" / "main.py").exists()),
         ("the identity layer is not empty", any((body.home / "creed" / "identity").glob("*.md"))),
@@ -2064,10 +2138,12 @@ def main():
     init.add_argument("--effort")
     init.add_argument("--heartbeat", type=float, help="minutes between heartbeats (30)")
     init.add_argument("--oauth-token-file")
+    init.add_argument("--api-key-file", help="an Anthropic API key instead of the OAuth token")
     init.add_argument("--no-test", action="store_true", help="do not test the connections")
     init.add_argument("--kit", metavar="NAMES", help="the bodies of MindKit to install, comma-separated (default: pet; \"\": none)")
     auth = sub.add_parser("auth")
-    auth.add_argument("--token-file")
+    auth.add_argument("--api-key", action="store_true", help="an Anthropic API key (ANTHROPIC_API_KEY), not the OAuth token")
+    auth.add_argument("--token-file", help="read it from this file")
     secret = sub.add_parser("secret")
     secret.add_argument("action", choices=["set", "list"])
     secret.add_argument("name", nargs="?")

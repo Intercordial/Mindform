@@ -1,6 +1,10 @@
 """The agent substrate. The kernel asks it for one thing: keep a session running, take in the messages written
 to it, and report what happens.
 
+It logs in with one secret (`credential`): the OAuth token of a Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN`,
+from `claude setup-token`), or an Anthropic API key (`ANTHROPIC_API_KEY`), billed per token. `[agent] auth` chooses
+("oauth" or "api_key"); empty, the token when it is set, else the key. Only the chosen one reaches the agent.
+
 `ClaudeCode` drives the Claude Code CLI as one process per session, with streaming input: a message written while
 the agent works is read by it after the tool call in progress, or at the end of its answer; a message written
 while it is idle starts a turn. Its state (transcripts, credentials) lives in `.mindform/claude`, inside the body,
@@ -39,12 +43,32 @@ KEEP_TRANSCRIPTS = json.dumps({"cleanupPeriodDays": 36500})
 CONTENT_MAX = 16000  # UTF-16 units of one attribute: CJK takes 3 bytes each, and Loki takes 64 KB of metadata per line
 TELEMETRY_ENV = ("OTEL_", "CLAUDE_CODE_ENABLE_TELEMETRY", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "CLAUDE_CODE_OTEL_")
 PERSISTED = re.compile(r"Full output saved to: (\S+)")
+# the secret each way of logging in takes, in the order an empty `[agent] auth` tries them
+CREDENTIALS = {"oauth": "CLAUDE_CODE_OAUTH_TOKEN", "api_key": "ANTHROPIC_API_KEY"}
+BILLING = {"oauth": "subscription", "api_key": "api"}
+# what Claude Code would also log in with, were it in the kernel's environment: never passed on
+LOGINS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+
+def credential(config, secrets):
+    """How the agent logs in: ("oauth" | "api_key", the name of its secret), or (None, None) when there is nothing to
+    log in with. `[agent] auth` names one, even when its secret is missing (the turns then fail to log in, and say so);
+    empty, the first of CREDENTIALS that is set."""
+    chosen = config.get("auth") or ""
+    if chosen:
+        return chosen, CREDENTIALS[chosen]
+    for kind, name in CREDENTIALS.items():
+        if secrets.get(name):
+            return kind, name
+    return None, None
 
 
 class ClaudeCode:
     def __init__(self, config, home, secrets, telemetry=None, mind=""):
         self.config, self.home = config, Path(home)
-        self.token = secrets.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+        self.auth, self.secret = credential(config, secrets)
+        self.token = secrets.get(self.secret, "") if self.secret else ""
+        self.billing = BILLING.get(self.auth)
         self.telemetry, self.mind = telemetry or {}, mind
         self.telemetry_token = secrets.get(self.telemetry.get("token_env") or "", "")
         self.proc = self.reader = self.on_event = None
@@ -66,7 +90,7 @@ class ClaudeCode:
 
     def env(self):
         runtime = self.home / ".mindform"
-        env = {k: v for k, v in os.environ.items() if not k.startswith(TELEMETRY_ENV)}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(TELEMETRY_ENV) and k not in LOGINS}
         env.update(
             HOME=str(runtime / "home"),
             CLAUDE_CONFIG_DIR=str(runtime / "claude"),
@@ -76,7 +100,7 @@ class ClaudeCode:
             PATH=f"{self.home / 'bin'}:{env.get('PATH', '')}",
         )
         if self.token:
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = self.token
+            env[self.secret] = self.token
         env.update(self.telemetry_env())
         return env
 
