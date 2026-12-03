@@ -109,6 +109,9 @@ public final class Skin {
     public let cell: (w: Int, h: Int)
     public let scale: Int
     public let touch: [Double]
+    /// Whether the skin set `touch` itself (else it is the whole cell). Where it is set, the Mac divides the pet by it:
+    /// pressing there strokes, pressing elsewhere carries.
+    public let touchSet: Bool
     public let bubble: [Double]
     public let note: [Double]
     public let states: [String: Animation]
@@ -117,13 +120,14 @@ public final class Skin {
     /// Warnings about animations left out.
     public private(set) var warnings: [String] = []
 
-    init(hash: String, name: String, cell: (Int, Int), scale: Int, touch: [Double], bubble: [Double], note: [Double],
+    init(hash: String, name: String, cell: (Int, Int), scale: Int, touch: [Double], touchSet: Bool = true, bubble: [Double], note: [Double],
          states: [String: Animation], expressions: [String: Animation], reactions: [String: Animation]) {
         self.hash = hash
         self.name = name
         self.cell = cell
         self.scale = scale
         self.touch = touch
+        self.touchSet = touchSet
         self.bubble = bubble
         self.note = note
         self.states = states
@@ -146,7 +150,8 @@ public final class Skin {
             guard let list = manifest[key] as? [NSNumber], list.count == n else { return nil }
             return list.map(\.doubleValue)
         }
-        let touch = numbers("touch", 4) ?? [0, 0, Double(size.0), Double(size.1)]
+        let touchGiven = numbers("touch", 4)
+        let touch = touchGiven ?? [0, 0, Double(size.0), Double(size.1)]
         let bubble = numbers("bubble", 2) ?? [Double(size.0) / 2, 0]
         let note = numbers("note", 2) ?? bubble
         var warnings: [String] = []
@@ -178,7 +183,7 @@ public final class Skin {
         let states = group("states")
         guard states["idle"] != nil else { throw SkinError("the state idle is missing or unreadable") }
         let skin = Skin(hash: payload["hash"] as? String ?? "", name: manifest["name"] as? String ?? "", cell: size, scale: scale,
-                        touch: touch, bubble: bubble, note: note, states: states, expressions: group("expressions"), reactions: group("reactions"))
+                        touch: touch, touchSet: touchGiven != nil, bubble: bubble, note: note, states: states, expressions: group("expressions"), reactions: group("reactions"))
         skin.warnings = warnings
         return skin
     }

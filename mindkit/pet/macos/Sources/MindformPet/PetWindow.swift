@@ -69,8 +69,10 @@ final class RoundButton: NSButton {
 }
 
 protocol PetViewDelegate: AnyObject {
-    func pressed(onPet: Bool)
-    func clicked(seconds: Double, onPet: Bool)
+    /// Whether a press on the part that is stroked would stroke it now (it is here, out, awake to touch).
+    var strokable: Bool { get }
+    func pressed(onPet: Bool, stroking: Bool)
+    func clicked(seconds: Double, onPet: Bool, stroking: Bool)
     func dragBegan()
     func dragMoved()
     func dragEnded()
@@ -107,9 +109,11 @@ final class PetView: NSView {
     private let rings = CALayer()
 
     // the press in progress
-    private var press: (at: NSPoint, origin: NSPoint, time: Date, onPet: Bool)?
+    private var press: (at: NSPoint, origin: NSPoint, time: Date, onPet: Bool, stroking: Bool)?
     private(set) var dragging = false
     var pressing: Bool { press != nil }
+    /// Whether the press in progress strokes the pet (it began on the part that is stroked), rather than carrying it.
+    var stroking: Bool { press?.stroking ?? false }
 
     init(envelope: RoundButton) {
         self.envelope = envelope
@@ -232,6 +236,24 @@ final class PetView: NSView {
         return anim.opaque(frame: frameIndex, x: x, y: y)
     }
 
+    /// Whether a point of the view is on the part of the pet that is stroked (the skin's `touch`). With no such part
+    /// set, the whole pet is.
+    func onStrokeArea(_ p: NSPoint) -> Bool {
+        guard onPet(p), let (x, y) = cellPoint(p) else { return false }
+        guard let strokeArea else { return true }
+        return strokeArea.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5))
+    }
+
+    /// The pointer over a point of the view: a pointing hand where a press strokes the pet, an open hand where it
+    /// carries it, a closed hand while carrying; nil off the pet.
+    func cursor(at p: NSPoint, strokable: Bool) -> NSCursor? {
+        if dragging { return .closedHand }
+        if pressing { return stroking ? .pointingHand : .closedHand }
+        guard onPet(p) else { return nil }
+        if strokeArea == nil { return .pointingHand } // no part set: a click strokes, a drag carries, anywhere
+        return strokable && onStrokeArea(p) ? .pointingHand : .openHand
+    }
+
     /// Whether the window should take the pointer at a point of the view: a control that shows, or the pet's picture.
     func solid(at p: NSPoint, wholePet: Bool) -> Bool {
         if pressing { return true }
@@ -302,6 +324,9 @@ final class PetView: NSView {
     }
 
     var noteAt = CGPoint.zero // the skin's `note`, in image pixels
+    /// The skin's `touch`, in image pixels (y from the top): pressing there strokes the pet, pressing elsewhere on it
+    /// carries it. Nil when the skin does not set it: then a click anywhere strokes and a drag anywhere carries.
+    var strokeArea: CGRect?
     var bubbleAt = CGPoint.zero // the skin's `bubble`, in image pixels
 
     /// The point the bubble points at, in the view.
@@ -387,13 +412,16 @@ final class PetView: NSView {
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         let on = onPet(p)
-        press = (NSEvent.mouseLocation, window?.frame.origin ?? .zero, Date(), on)
+        // a press on the part that is stroked strokes it however the pointer moves; with no part set, it strokes
+        // only if it does not become a drag (so it is not counted as stroking while it may still)
+        let stroking = on && strokeArea != nil && onStrokeArea(p) && (delegate?.strokable ?? false)
+        press = (NSEvent.mouseLocation, window?.frame.origin ?? .zero, Date(), on, stroking)
         dragging = false
-        delegate?.pressed(onPet: on)
+        delegate?.pressed(onPet: on, stroking: stroking || (on && strokeArea == nil))
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let press, let window else { return }
+        guard let press, let window, !press.stroking else { return }
         let now = NSEvent.mouseLocation
         let dx = now.x - press.at.x
         let dy = now.y - press.at.y
@@ -413,7 +441,8 @@ final class PetView: NSView {
             dragging = false
             delegate?.dragEnded()
         } else {
-            delegate?.clicked(seconds: max(0.1, (Date().timeIntervalSince(press.time) * 10).rounded() / 10), onPet: press.onPet)
+            let seconds = max(0.1, (Date().timeIntervalSince(press.time) * 10).rounded() / 10)
+            delegate?.clicked(seconds: seconds, onPet: press.onPet, stroking: press.stroking || (press.onPet && strokeArea == nil))
         }
     }
 

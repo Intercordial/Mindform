@@ -82,6 +82,7 @@ func skin(_ states: [String: Any]) throws -> Skin {
         #expect(idle.frame(at: 0.15) == 1)
         #expect(idle.frame(at: 0.35) == 0) // it loops
         #expect(s.touch == [0, 0, 4, 3])
+        #expect(!s.touchSet)
     }
 
     @Test func aSkinWithoutIdleIsRefused() {

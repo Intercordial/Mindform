@@ -330,6 +330,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         animator.setSkin(next)
         if let awaited, awaited.until > Date(), animator.express(awaited.name) { self.awaited = nil }
         view.noteAt = CGPoint(x: next.note[0], y: next.note[1])
+        view.strokeArea = next.touchSet ? CGRect(x: next.touch[0], y: next.touch[1], width: next.touch[2], height: next.touch[3]) : nil
         view.bubbleAt = CGPoint(x: next.bubble[0], y: next.bubble[1])
         view.fit(cell: next.cell, scale: CGFloat(settings.scale > 0 ? settings.scale : next.scale))
         if view.window != nil, panel.isVisible { keepOnScreen() } // a larger cell stays on the screen; tucked in, as this skin is
@@ -538,6 +539,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         let local = pointerInView()
         let solid = view.solid(at: local, wholePet: !settings.clickThrough)
         if panel.ignoresMouseEvents == solid { panel.ignoresMouseEvents = !solid }
+        showCursor(solid ? view.cursor(at: local, strokable: strokable) : nil)
         if tuck == .tucked || tuck == .tucking {
             let near = !gone && !view.pressing && view.near(local)
             if !near { popArmed = true }
@@ -566,19 +568,22 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         }
     }
 
-    func pressed(onPet: Bool) {
-        note("press onPet=\(onPet)")
-        guard !away, onPet, tuck == .out else { return }
+    var strokable: Bool { !away && tuck == .out }
+
+    func pressed(onPet: Bool, stroking: Bool) {
+        note("press onPet=\(onPet) stroking=\(stroking)")
+        guard !away, stroking, tuck == .out else { return }
         animator.react("petted") // at once, without asking anyone
         draw()
     }
 
-    /// A click on the pet is petting it: one `touch` with how long the press lasted.
-    func clicked(seconds: Double, onPet: Bool) {
-        note("click \(seconds)s onPet=\(onPet)")
+    /// A press on the part that is stroked (the skin's `touch`, the head) is petting it: one `touch` with how long
+    /// the press lasted. A click elsewhere on it does nothing; a drag there carries it.
+    func clicked(seconds: Double, onPet: Bool, stroking: Bool) {
+        note("click \(seconds)s onPet=\(onPet) stroking=\(stroking)")
         animator.stopReaction("petted")
         if tuck != .out { return onPet ? popOut() : draw() } // a click on it tucked in brings it out
-        guard !away, onPet else { return draw() }
+        guard !away, stroking else { return draw() }
         animator.react("petted", seconds: 0.9)
         draw()
         if currentStatus() != "offline" { link.send("touch", "application/json", ["kind": "pet", "seconds": seconds]) }
@@ -861,6 +866,19 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         guard let screen = Geometry.screen(of: r, among: screens) else { return nil }
         let body = skin.states["idle"]?.drawn ?? CGRect(origin: .zero, size: cellSize)
         return Geometry.edge(at: r, body: body, cell: cellSize, visible: screen.visible)
+    }
+
+    /// The pointer over the pet tells what a press does there (stroke or carry). It is set again as the pointer
+    /// moves, for the app is seldom the active one; off the pet it is given back as an arrow, once.
+    private var cursorShown: NSCursor?
+    func showCursor(_ cursor: NSCursor?) {
+        if let cursor {
+            cursor.set()
+            cursorShown = cursor
+        } else if cursorShown != nil {
+            NSCursor.arrow.set()
+            cursorShown = nil
+        }
     }
 
     func pointerInView() -> NSPoint {
