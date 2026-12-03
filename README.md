@@ -66,9 +66,9 @@ docker run --rm -v "$PWD":/src:ro -w /src/tests --entrypoint python3 mindform:$(
 
 ## 许可
 
-代码以 Apache-2.0 发布（`LICENSE`）。文档和像素画以 CC BY 4.0 发布（`LICENSE-CC-BY-4.0`）：文档是 `docs/`、`CHANGELOG.md`
-和各处的 `README.md`；像素画是仓库里的 PNG 图片（包括出厂的形象 `body/look/`），以及 `mindkit/pet/module/skin-src/`
-里的皮肤源数据（写成文字的 sprite、调色板、`examples/` 里的样例），画它们的代码仍是 Apache-2.0。详见 `NOTICE`。
+代码以 Apache-2.0 发布（`LICENSE`），包括 `mindkit/pet/module/skin-src/` 的全部（代码和写成文字的 sprite、调色板、样例）。
+文档和像素画以 CC BY 4.0 发布（`LICENSE-CC-BY-4.0`）：文档是 `docs/`、`CHANGELOG.md` 和各处的 `README.md`；像素画是仓库里的
+PNG 图片（包括 `skin-src/` 画出的出厂形象 `body/look/`）。详见 `NOTICE`。
 
 ## English
 
@@ -95,7 +95,7 @@ and `upgrade` updates them from there. The Mindform's look is its own folder `lo
 
 ### License
 
-Code: Apache-2.0 (`LICENSE`). Documentation and pixel art: CC BY 4.0 (`LICENSE-CC-BY-4.0`). The documentation is
-`docs/`, `CHANGELOG.md` and the `README.md` files; the pixel art is every PNG in the repository (the default look in
-`body/look/` among them) and the skin source data in `mindkit/pet/module/skin-src/` (the sprites written as text, the
-palettes, the example specs in `examples/`); the code there that draws them is Apache-2.0. See `NOTICE`.
+Code: Apache-2.0 (`LICENSE`), including all of `mindkit/pet/module/skin-src/` (code, sprites written as text,
+palettes, example specs). Documentation and pixel art: CC BY 4.0 (`LICENSE-CC-BY-4.0`). The documentation is `docs/`,
+`CHANGELOG.md` and the `README.md` files; the pixel art is every PNG in the repository (among them the default look in
+`body/look/`, which `skin-src/` draws). See `NOTICE`.
