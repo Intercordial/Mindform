@@ -7,6 +7,12 @@
 - 安装说明 `docs/Install.md`：Mac 笔记本和 Linux 服务器上从零安装的每一步，token，桌宠（构建、连到服务器），
   网络和代理，升级，备份和移除，故障排查，已知的限制；来自一次照着公开文档从零安装的演练。README 和 Guide 指向它，
   并写出仓库的地址。
+- 持续集成：GitHub Actions 在每次推送和 pull request 时跑测试（`.github/workflows/test.yml`：在镜像里跑整套测试，
+  桌宠网页在无头 Chrome 里）；推到 main 和打 `v<VERSION>` 标签时，测试通过后把镜像发布到 `ghcr.io/intercordial/mindform`
+  （`.github/workflows/image.yml`；linux/amd64 和 linux/arm64，标签 `<VERSION>`、`latest`、`sha-<提交>`）。
+- `mindform build` 先拉取和这份代码相符的发布镜像（这个提交的，或镜像内容相同的这个版本的），标成 `mindform:<VERSION>`；
+  拉不到或对不上时在本机构建。`--local` 只构建，`--pull` 只拉取；`MINDFORM_REGISTRY` 换仓库，为空时从不拉取。
+  `start` 没有镜像时也这样取得它。
 - 许可：代码 Apache-2.0（`LICENSE`，包括整个 `skin-src/`），文档和 PNG 像素画 CC BY 4.0（`LICENSE-CC-BY-4.0`）；见 `NOTICE` 和 README。
 - `mindform upgrade [--dry-run] [--base 提交] [--restart]`：把仓库里新的内核、`lib/`、`bin/`、模块三方合并进已有本体，
   保留本体自己的改动；冲突不写进正在运行的代码，放在 `.mindform/upgrade/`；合并结果先过启动器的检查；

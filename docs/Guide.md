@@ -31,7 +31,7 @@ Mindform 是一个由 AI 驱动、以文件为本体的数字生命。它住在�
 ```sh
 git clone https://github.com/Intercordial/Mindform ~/mindform
 cd ~/mindform
-./mindform build                       # 构建容器镜像，要几分钟
+./mindform build                       # 容器镜像：拉取发布好的；拉不到时在本机构建，要几分钟
 mkdir -p ~/.local/bin && ln -s ~/mindform/mindform ~/.local/bin/mindform   # 以后直接打 mindform
 ```
 

@@ -17,6 +17,20 @@
 
 启动器、控制台和出厂副本在镜像里，Mindform 改不了。本体以读写方式挂载在容器的 `/mind`。
 
+### 镜像
+
+GitHub Actions 在推到 main 和打 `v<版本>` 标签时，测试通过后把镜像发布到 `ghcr.io/intercordial/mindform`
+（`.github/workflows/image.yml`；linux/amd64 和 linux/arm64），标签是 `sha-<提交的前 7 位>`、`<版本>` 和 `latest`，
+`org.opencontainers.image.revision` 是它的提交。`mindform build` 依次试：
+
+1. 构建所用的文件（`system/` 里进镜像的那些、`VERSION`、`.dockerignore`、`body/` 的代码、`mindkit/*/module/`）有未提交的改动：在本机构建。
+2. 拉取 `sha-<HEAD>`：正是这个提交的镜像。
+3. 拉取 `<版本>`：它的提交和 HEAD 之间构建所用的文件没有变化（或者这不是 git 仓库）时才用。
+4. 都不行（没发布、没联网、包不公开）：在本机构建。
+
+拉到的镜像在本机标为 `mindform:<版本>`，此后和本机构建的没有区别。`--local` 只构建，`--pull` 只拉取。
+`MINDFORM_REGISTRY` 换一个仓库，为空时从不拉取。`start` 找不到镜像时按同样的顺序取得它。
+
 ## 本体
 
 一个 Mindform 是一个文件夹，也是一个 git 仓库。
@@ -522,7 +536,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform auth` | 设置 Agent 底座的 OAuth token。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
-| `mindform build` | 构建镜像。 |
+| `mindform build [--local \| --pull]` | 取得镜像 `mindform:<版本>`：拉取和这份代码相符的发布镜像并打上这个标签，否则在本机构建（见“镜像”）。 |
 | `mindform start` / `stop` / `restart` | 启停容器。`start` 和 `restart` 接受 `--root`/`--no-root`、`--host`/`--no-host`、`--recreate`（见“授权”）。 |
 | `mindform status` | 容器、锁、session、梦、模块、待处理信号。 |
 | `mindform chat` | 在容器里运行控制台。 |

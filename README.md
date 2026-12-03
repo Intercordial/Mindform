@@ -15,13 +15,15 @@ and memories as documents. It runs in a Docker container on Claude Code. English
 - Linux 或 macOS，Docker（在 Engine 29.4 上验证过；Mac 上是 Docker Desktop），git，Python 3.11 以上
   （boot 工具只用标准库；Mac 自带的 `python3` 是 3.9，不够）。
 - Claude 订阅（Pro 或 Max）的长期 OAuth token：在任何装了 Claude Code 的机器上运行 `claude setup-token`。
-- 镜像在构建时从网络取 Node 基础镜像、Debian 包和 Claude Code（版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）；
+- 镜像：`mindform build` 从 GitHub Container Registry 拉取发布好的镜像（`ghcr.io/intercordial/mindform`，
+  linux/amd64 和 linux/arm64，Apple Silicon 上的 Docker Desktop 也能用），拉不到或和这份代码对不上时在本机构建
+  （从网络取 Node 基础镜像、Debian 包和 Claude Code；版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）；
   网络到不了这些地方时，见 `docs/Install.md` 的“网络和代理”。
 
 ```sh
 git clone https://github.com/Intercordial/Mindform && cd Mindform
 ./mindform --version                     # mindform 0.1.0 (提交)
-./mindform build                         # 镜像 mindform:<VERSION>；start 时没有也会自动构建
+./mindform build                         # 镜像 mindform:<VERSION>：拉取发布的，或在本机构建；start 时没有也会自动做
 
 echo "你叫 Aki。你的主人是……" > seed.md   # 初始描述：它从这里写出自己
 ./mindform init ~/mindforms/aki --name aki --description seed.md \
@@ -55,6 +57,11 @@ git pull
 ./mindform build && ./mindform restart --recreate   # system/ 或 Dockerfile 变了时：新镜像
 ```
 
+`mindform build` 先找这个提交发布的镜像（`sha-<提交>`），再找这个版本的（`<VERSION>`，只在它的来源提交和这份代码的
+镜像内容一样时才用），拉下来标成 `mindform:<VERSION>`；都不行就在本机构建。`--local` 总在本机构建（改了 `system/`
+或 Dockerfile 时就会这样，不必加），`--pull` 只拉取、拉不到就报错。环境变量 `MINDFORM_REGISTRY` 换一个仓库
+（比如 fork 自己发布的），设为空就从不拉取。
+
 本体的代码会被 Mindform 自己改。`upgrade` 只合并 `kernel/`、`lib/`、`modules/`、`bin/`，冲突时本体的版本不动，
 带标记的合并结果放在 `.mindform/upgrade/` 由它自己取舍；它的记忆、手册、设置和样子（`look/`）不动。
 本体装着的身体（如桌宠）从 `mindkit/` 升级；MindKit 之前建立的本体，升级时把样子从 `modules/pet/skin/` 原样挪到 `look/`。
@@ -64,8 +71,13 @@ git pull
 ## 测试
 
 ```sh
-docker run --rm -v "$PWD":/src:ro -w /src/tests --entrypoint python3 mindform:$(cat VERSION) -m unittest discover -p 'test_*.py'
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src:ro -w /src/tests --entrypoint python3 \
+    mindform:$(cat VERSION) -B -m unittest discover -p 'test_*.py'          # 一个文件：-m unittest test_boot
 ```
+
+桌宠的网页另有测试（Node 22 和 Chrome，见 `mindkit/pet/web-dev/README.md`）。GitHub Actions 在每次推送和 pull request
+时跑这两组测试（`.github/workflows/test.yml`）；推到 main 和打 `v<VERSION>` 标签时，测试通过后发布镜像
+（`.github/workflows/image.yml`）。
 
 ## 许可
 
@@ -81,7 +93,10 @@ troubleshooting: [`docs/Install.md`](docs/Install.md) (Chinese, with an English 
 Prerequisites: Linux or macOS with Docker (verified on Engine 29.4; Docker Desktop on a Mac), git, Python 3.11+ on
 the host (macOS's own `python3` is 3.9), and a long-lived Claude OAuth token (`claude setup-token`, with a Pro or Max
 subscription). The image pins its Node base image by digest, Claude Code (2.1.331) and the Python packages the kernel
-needs.
+needs. `./mindform build` pulls the published image (`ghcr.io/intercordial/mindform`, linux/amd64 and linux/arm64)
+when one matches the checkout, and builds it locally otherwise; `--local` always builds, `--pull` only pulls, and
+`MINDFORM_REGISTRY` names another registry (empty: never pull). CI runs the tests on every push and pull request and
+publishes the image from main and from tags `v<VERSION>`.
 
 ```sh
 git clone https://github.com/Intercordial/Mindform && cd Mindform

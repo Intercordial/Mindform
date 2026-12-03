@@ -8,7 +8,8 @@ Mindform, and it does not expose the agent underneath.
     mindform secret set NAME [--file FILE] | list            set a secret for a module
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
         (after `secret set` and `config set`, a running Mindform applies at once what it can: `pb reload`)
-    mindform build                                           build the container image
+    mindform build [--local | --pull]                        get the container image: pull the published one that
+                                                             matches this checkout, else build it here
     mindform start | stop | restart                          run the Mindform in its container
         --root / --no-root                                   give or take root inside the container (sudo)
         --host / --no-host                                   give or take root on the host (`host COMMAND`)
@@ -57,6 +58,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 REPO = Path(__file__).resolve().parent
 VERSION = (REPO / "VERSION").read_text().strip()
 IMAGE = f"mindform:{VERSION}"
+# Where `build` takes the image from when it does not build it here: the one this repository publishes for linux/amd64
+# and linux/arm64 (.github/workflows/image.yml), tagged sha-<commit>, <VERSION> and latest. MINDFORM_REGISTRY names
+# another (a fork's); empty, it never pulls.
+REGISTRY = os.environ.get("MINDFORM_REGISTRY", "ghcr.io/intercordial/mindform").strip()
+# what goes into the image (system/Dockerfile, .dockerignore): a checkout with changes to them is built, not pulled
+IMAGE_INPUTS = (
+    "system/Dockerfile", "system/launcher.py", "system/console.py", "system/entry.sh", "system/host", "VERSION",
+    ".dockerignore", "body/kernel", "body/lib", "body/modules", "body/bin", ":(glob)mindkit/*/module/**",
+)  # fmt: skip
 TEMPLATE = REPO / "body"
 # MindKit: the bodies a Mindform can be in. Each is mindkit/<name>/module/, installed into a body as modules/<name>/
 # (`mindform kit add`), with the settings of mindkit/<name>/module/defaults.toml; and the front ends on devices.
@@ -948,7 +958,65 @@ def write_setting(body, dotted, value):
 
 
 def cmd_build(args):
+    """The image mindform:<VERSION>: pulled from the registry when a published image matches this checkout, else
+    built here. --local always builds; --pull only pulls."""
+    how = "local" if getattr(args, "local", False) else "pull" if getattr(args, "pull", False) else "auto"
+    if how != "local":
+        pulled, why = pull_image()
+        if pulled:
+            return print(f"{IMAGE} is {pulled}.")
+        if how == "pull":
+            die(f"no published image to pull: {why}")
+        print(f"Building {IMAGE} here: {why}.")
+    build_image()
+
+
+def build_image():
     run("docker", "build", "-t", IMAGE, "--build-arg", f"MINDFORM_VERSION={VERSION}", "-f", str(REPO / "system" / "Dockerfile"), str(REPO))
+
+
+def git_out(*argv):
+    """A git command on this repository: its output, or None when it fails or there is no git."""
+    if not shutil.which("git"):
+        return None
+    result = run("git", "-C", str(REPO), *argv, check=False, capture=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def same_image(commit, head):
+    """Is the image of `commit` made of what this checkout's (at `head`) is made of?"""
+    if commit == head:
+        return True
+    diff = run("git", "-C", str(REPO), "diff", "--quiet", commit, head, "--", *IMAGE_INPUTS, check=False, capture=True)
+    return diff.returncode == 0  # 1: they differ; 128: the commit is not in this clone
+
+
+def pull_image():
+    """Pull the published image that matches this checkout and tag it mindform:<VERSION>. -> (what was pulled, None),
+    or (None, why not). The image of this commit is taken first, then that of this version, when the commit it was
+    made from has the same image inputs as this checkout (or this is no git checkout)."""
+    if not REGISTRY:
+        return None, "MINDFORM_REGISTRY is empty"
+    head = git_out("rev-parse", "HEAD")
+    if head is not None and git_out("status", "--porcelain", "--", *IMAGE_INPUTS):
+        return None, "this checkout has changes to what goes into the image (system/, body/ code, VERSION)"
+    tags = ([f"sha-{head[:7]}"] if head else []) + [VERSION]
+    errors = []
+    for tag in tags:
+        name = f"{REGISTRY}:{tag}"
+        print(f"Pulling {name}…")
+        result = run("docker", "pull", "-q", name, check=False, capture=True)
+        if result.returncode != 0:
+            errors.append(f"{name}: {(result.stderr.strip().splitlines() or ['failed'])[-1]}")
+            continue
+        made = run("docker", "image", "inspect", "-f", '{{index .Config.Labels "org.opencontainers.image.revision"}}', name, check=False, capture=True)
+        commit = made.stdout.strip()
+        if head is not None and tag == VERSION and not (commit and same_image(commit, head)):
+            errors.append(f"{name} was made from {commit[:12] or 'an unknown commit'}, whose image differs from this checkout's")
+            continue
+        run("docker", "tag", name, IMAGE, capture=True)
+        return f"{name}" + (f" (commit {commit[:12]})" if commit else ""), None
+    return None, "; ".join(errors)
 
 
 def image_exists():
@@ -967,7 +1035,7 @@ def cmd_start(args):
     if "CLAUDE_CODE_OAUTH_TOKEN" not in body.secrets():
         die("no OAuth token for the agent substrate; run `mindform auth` first")
     if not image_exists():
-        cmd_build(args)
+        cmd_build(argparse.Namespace())
     before = body.grants() if state != "absent" else {"root": False, "host": False}
     grants = {name: before[name] if getattr(args, name, None) is None else getattr(args, name) for name in before}
     grants["root"] = grants["root"] or grants["host"]  # root on the host includes root in the container
@@ -1810,7 +1878,7 @@ def cmd_doctor(args):
     body = find_body(args)
     checks = [
         ("docker is available", run("docker", "version", check=False, capture=True).returncode == 0),
-        (f"the image {IMAGE} is built", image_exists()),
+        (f"the image {IMAGE} is there (`mindform build` pulls or builds it)", image_exists()),
         ("mindform.toml parses", bool(body.config)),
         ("the OAuth token is set", "CLAUDE_CODE_OAUTH_TOKEN" in body.secrets()),
         ("the body is a git repository", (body.home / ".git").exists()),
@@ -2008,8 +2076,12 @@ def main():
     config.add_argument("action", choices=["get", "set"])
     config.add_argument("key", nargs="?")
     config.add_argument("value", nargs="?")
-    for name in ("build", "stop", "status", "chat", "dream", "doctor"):
+    for name in ("stop", "status", "chat", "dream", "doctor"):
         sub.add_parser(name)
+    build = sub.add_parser("build")
+    how = build.add_mutually_exclusive_group()
+    how.add_argument("--local", action="store_true", help="build the image here, do not pull it")
+    how.add_argument("--pull", action="store_true", help="only pull the published image; fail rather than build")
     for name in ("start", "restart"):
         start = sub.add_parser(name)
         start.add_argument("--root", action=argparse.BooleanOptionalAction, help="root inside the container (sudo)")
