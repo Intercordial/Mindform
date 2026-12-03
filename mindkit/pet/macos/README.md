@@ -16,9 +16,10 @@ And what is new:
 
 | | |
 |---|---|
-| Click on her | petting: one `touch` `{"kind": "pet", "seconds"}` (how long the press lasted), and the skin's `petted` |
-| Press and drag | carries her (the skin's `lifted`: picked up by the collar, feet dangling); `land` plays once when she is set down, inside the visible part of the screen; then `where` |
+| Press on her head (the skin's `touch`) | petting, however the pointer moves meanwhile: one `touch` `{"kind": "pet", "seconds"}` (how long the press lasted), and the skin's `petted`. A skin without `touch`: a click anywhere on her |
+| Press and drag on the rest of her | carries her (the skin's `lifted`: picked up by the collar, feet dangling); `land` plays once when she is set down, inside the visible part of the screen; then `where` |
 | The pointer near her | round buttons fade in beside her: 说话 (a line to type in; Enter sends, Escape puts it away), 信 (the letters), 记录 (the conversation record: what she and the owner said), 送走 (one click sends her away at once), 设置; where she is not, 呼唤 and 设置; they fade out when it leaves |
+| The pointer over her | a pointing hand over her head, an open hand over the rest of her, a closed hand while carrying her (set also while another app is active) |
 | The pointer on a transparent pixel | goes through to what is underneath (the alpha of the frame being shown) |
 | Right-click on her, or the menu-bar item | 呼唤 or 送走, 说话…, 信件, 对话记录, 允许看桌面, 允许看摄像头, 登录时启动, 设置…, 重新连接, 退出 |
 | `move` from the Mindform | she walks there (the skin's `walk`, mirrored to the left), not a jump, inside the visible part of the screen; then `where` |
