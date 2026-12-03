@@ -106,6 +106,19 @@ SCOPES = "chat"
 FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
 # one request on the kernel's control socket: `python3 -c CONTROL SOCKET REQUEST`. It does not depend on the `pb`
 # of the image or of the body, which may be older than the kernel
+# whether the launcher holds its lock: `python3 -c LOCK_PROBE PATH` exits with 0 when it does, 1 when it does not
+LOCK_PROBE = (
+    "import fcntl, sys\n"
+    "try:\n"
+    "    handle = open(sys.argv[1])\n"
+    "except OSError:\n"
+    "    sys.exit(1)\n"
+    "try:\n"
+    "    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+    "except OSError:\n"
+    "    sys.exit(0)\n"
+    "sys.exit(1)\n"
+)
 CONTROL = (
     "import socket, sys\n"
     "s = socket.socket(socket.AF_UNIX)\n"
@@ -297,8 +310,22 @@ class Body:
                 f"need two containers: give this one another name for its container (`mindform config set mind.container "
                 f"mindform-{self.name}-2`), or another name ([mind] name)")  # fmt: skip
 
+    def kernel_runs(self):
+        """Where a kernel of this body runs: "container", "here" (a launcher started by hand on this machine, as the
+        tests do), or None. The launcher holds a lock on `.mindform/lock` for as long as it runs. When the container
+        runs, the lock is tried inside it, where the launcher took it: on Docker Desktop (a Mac) the body is shared
+        into Docker's Linux VM, and a lock taken there is not seen from the Mac. Else it is tried here, which sees the
+        lock of a container on a Linux host too."""
+        if self.container_state() == "running":
+            probe = run("docker", "exec", "--user", ":".join(map(str, self.user())), self.container,
+                        "python3", "-c", LOCK_PROBE, "/mind/.mindform/lock", check=False, capture=True)  # fmt: skip
+            if probe.returncode in (0, 1):
+                return "container" if probe.returncode == 0 else None
+            # it could not be asked (the container just stopping, say): what can be seen from here
+        return "here" if self.locked() else None
+
     def locked(self):
-        """Is an instance alive? The launcher holds a lock on `.mindform/lock` for as long as it runs."""
+        """Is the lock on `.mindform/lock` held, as seen from this machine? See `kernel_runs`."""
         path = self.runtime / "lock"
         if not path.exists():
             return False
@@ -360,12 +387,14 @@ def control_argv(request, socket_path="/mind/.mindform/kernel.sock"):
     return ["python3", "-c", CONTROL, socket_path, json.dumps(request, ensure_ascii=False)]
 
 
-def ask_kernel(body, request):
+def ask_kernel(body, request, where=False):
     """One request to the running kernel: its reply, {"error": ...}, or None when no kernel runs. A kernel runs in
-    the container, or, when there is none, as a launcher started by hand on this machine (as the tests do)."""
-    if not body.locked():
+    the container, or, when there is none, as a launcher started by hand on this machine (as the tests do). `where`
+    is what `Body.kernel_runs` said, when it was asked already."""
+    where = body.kernel_runs() if where is False else where
+    if where is None:
         return None
-    if body.container_state() == "running":
+    if where == "container":
         result = body.exec(*control_argv(request), check=False, capture=True)
     else:
         argv = control_argv(request, str(body.runtime / "kernel.sock"))
@@ -1378,7 +1407,8 @@ def cmd_status(args):
     print(f"  container  {container}" + (f" (the owner granted: {', '.join(grants)})" if grants else ""))
     if container in ("foreign", "moved"):
         print(f"             {body.foreign() if container == 'foreign' else 'made for ' + str(body.container_found()[1]) + ', where this body was; `mindform start` makes a new one'}")
-    print(f"  lock       {'held' if body.locked() else 'free'}")
+    where = body.kernel_runs()
+    print("  kernel     " + {"container": "running, in its container", "here": "running, on this machine (a launcher outside a container)"}.get(where, "not running"))
     base = body.runtime / "base.json"
     print(f"  code       " + (f"from the repository at {describe(json.loads(base.read_text()))}" if base.exists() else "from an unrecorded version of the repository (see `mindform upgrade`)"))
     kind, _ = credential(body.config, body.secrets())
@@ -2095,11 +2125,12 @@ def upgrade(body, args, scratch):
             do()
     record_base(body, new)
     hot = [f"{tree}/" for tree in ("kernel", "lib") if tree in changed]
-    running = body.locked()
+    runs = body.kernel_runs()
+    running = runs is not None
     layout = [what for what, _, _ in layout]
     notice = upgrade_notice(told, manual, settings, hot, running, running and args.restart, old, new, shown, bool(changed), layout)
     (where / "report.md").write_text("\n".join(lines) + "\n\nWhat the mind is told:\n\n" + notice + "\n")
-    reply = ask_kernel(body, {"cmd": "reload", "notice": notice}) if running else None
+    reply = ask_kernel(body, {"cmd": "reload", "notice": notice}, runs) if running else None
     if reply is None or "error" in reply:
         body.notice(notice)
         print("The mind is told when its kernel starts." if reply is None else f"The running kernel could not reload ({reply['error'].strip()}); the mind is told when its kernel starts.")
@@ -2107,7 +2138,7 @@ def upgrade(body, args, scratch):
         done = [f"{key} {', '.join(reply[key])}" for key in ("started", "stopped", "restarted") if reply.get(key)]
         print("The running kernel reloaded" + (f": {'; '.join(done)}." if done else ".") + " The mind is told now.")
         if hot and args.restart:
-            ask_kernel(body, {"cmd": "restart", "reason": "the owner upgraded the code"})
+            ask_kernel(body, {"cmd": "restart", "reason": "the owner upgraded the code"}, runs)
             print("The kernel restarts when the current turn ends.")
         elif hot:
             print(f"{' and '.join(hot)} take effect when the kernel restarts (`mindform upgrade --restart` next time, `mindform restart`, or the mind's `pb restart`).")

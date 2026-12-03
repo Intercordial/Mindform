@@ -5,6 +5,7 @@ real."""
 import argparse
 import ast
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -41,6 +42,10 @@ class Docker:
         self.containers = {}  # name -> {"status", "labels", "ports": {"8716/tcp": [{"HostIp", "HostPort"}]}}
         self.calls = []
         self.fail_run = None  # what `docker run` fails with, after it made the container (as Docker does)
+        self.daemon = None  # what `docker version` complains of: None (it answers), or what Docker says
+        self.lock_probe = 1  # how the lock probe in a running container exits: 0 the launcher holds the lock, 1 not
+        self.kernel = []  # the requests the kernel in the container was sent, on its control socket
+        self.reply = {"started": [], "stopped": [], "restarted": [], "applied": [], "needs_restart": []}
         self.real = mf.run
 
     def __call__(self, *argv, check=True, capture=False, **kw):
@@ -55,7 +60,21 @@ class Docker:
     def handle(self, argv):
         verb = argv[0]
         if verb == "version":
-            return 0, "29.4\n", ""
+            return (1, "", self.daemon) if self.daemon else (0, "29.4\n", "")
+        if verb == "exec":
+            rest = argv[1:]
+            while rest[0].startswith("-"):
+                rest = rest[2:] if rest[0] == "--user" else rest[1:]
+            name, command = rest[0], rest[1:]
+            if self.containers.get(name, {}).get("status") != "running":
+                return 1, "", f"Error response from daemon: container {name} is not running"
+            if command[:3] == ["python3", "-c", mf.LOCK_PROBE]:
+                assert command[3] == "/mind/.mindform/lock", command
+                return self.lock_probe, "", "" if self.lock_probe in (0, 1) else "OCI runtime exec failed"
+            if command[:3] == ["python3", "-c", mf.CONTROL]:
+                self.kernel.append(json.loads(command[4]))
+                return 0, json.dumps(self.reply) + "\n", ""
+            return 0, json.dumps({"status": "idle", "born": True}) + "\n", ""
         if verb == "pull":
             name = argv[-1]
             if name not in self.registry:
@@ -537,6 +556,59 @@ class ImageName(Bodies):
         self.assertEqual(run[-1], "mindform:rehearsal")
         self.assertIn("the image mindform:rehearsal is there", out)
         self.assertNotIn(f"mindform:{mf.VERSION}", self.docker.images)
+
+
+class IsItRunning(Bodies):
+    """Whether the mind runs, for status, go, the hot reload after config set, secret set and kit, and upgrade. The
+    launcher's lock is tried inside a running container, where it was taken: on Docker Desktop (a Mac) a lock taken in
+    Docker's VM is not seen on the Mac. Here: no lock is seen from the host, as there."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "token").write_text("sk-ant-oat01-t\n")
+        self.home = self.make("aki", "--oauth-token-file", str(self.tmp / "token"), "--kit", "")
+        self.box("mindform-aki", self.home)
+
+    def notices(self):
+        return list((self.home / ".mindform" / "notices").glob("*.md"))
+
+    def test_held_in_the_container_unseen_from_here(self):
+        self.docker.lock_probe = 0
+        self.assertFalse(mf.Body(self.home).locked())  # as on a Mac
+        self.assertEqual(mf.Body(self.home).kernel_runs(), "container")
+        out, _ = self.boot("-C", str(self.home), "status")
+        self.assertIn("kernel     running, in its container", out)
+        out, error = self.boot("-C", str(self.home), "config", "set", "dream.window", "01:00-06:00")
+        self.assertIsNone(error, out)
+        self.assertIn("The running kernel reloaded; nothing of it needed applying.", out)
+        self.assertEqual(self.docker.kernel[-1]["cmd"], "reload")
+        self.assertEqual(self.notices(), [])
+        self.docker.reply = {"here": "pet@mbp", "moved": True}
+        out, _ = self.boot("-C", str(self.home), "go", "pet@mbp")
+        self.assertIn("aki is in pet@mbp", out)
+        self.assertEqual(self.docker.kernel[-1], {"cmd": "go", "to": "pet@mbp", "by": "owner"})
+
+    def test_free_in_the_container(self):
+        self.docker.lock_probe = 1  # the container runs, its launcher does not hold the lock (yet)
+        self.assertIsNone(mf.Body(self.home).kernel_runs())
+        out, _ = self.boot("-C", str(self.home), "config", "set", "dream.window", "01:00-06:00")
+        self.assertIn("It takes effect when the kernel starts.", out)
+        self.assertEqual(len(self.notices()), 1)
+        _, error = self.boot("-C", str(self.home), "go")
+        self.assertIn("aki is not running", error)
+        self.assertEqual(self.docker.kernel, [])
+
+    def test_seen_from_here(self):
+        (self.home / ".mindform" / "lock").touch()
+        with open(self.home / ".mindform" / "lock") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.docker.lock_probe = 126  # the probe could not run: what is seen from here counts
+            self.assertEqual(mf.Body(self.home).kernel_runs(), "here")
+            del self.docker.containers["mindform-aki"]  # a launcher started by hand, no container
+            self.assertEqual(mf.Body(self.home).kernel_runs(), "here")
+            out, _ = self.boot("-C", str(self.home), "status")
+            self.assertIn("kernel     running, on this machine", out)
+        self.assertIsNone(mf.Body(self.home).kernel_runs())
 
 
 if __name__ == "__main__":
