@@ -347,7 +347,7 @@ class Pet(PetCase):
         self.assertEqual(toward_face.peer_id, "pet")
         self.assertEqual(
             (sorted(toward_face.peer_inputs), sorted(toward_face.peer_outputs)),
-            (sorted(FACE_OUTPUTS + MOBILE_OUTPUTS), sorted(set(FACE_INPUTS + ABLE_INPUTS + MOBILE_INPUTS))),
+            (sorted(FACE_OUTPUTS + MOBILE_OUTPUTS + DESK_OUTPUTS), sorted(set(FACE_INPUTS + ABLE_INPUTS + MOBILE_INPUTS))),
         )
         self.assertEqual({name for name, port in toward_face.peer_outputs.items() if port.retain}, {"digest", "letters", "presence", "said", "skin", "state"})
         elsewhere = await self.face(place="phone", here=False)  # the Mindform is at mac: the phone is offered presence and the look
@@ -357,9 +357,9 @@ class Pet(PetCase):
         self.assertEqual(
             (sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)),
             (["express", "go", "letters", "locate", "look", "move", "say", "see", "state", "tap"],
-             ["call", "error", "location", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
+             ["call", "company", "error", "heard", "location", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
         )
-        self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"places", "where"})
+        self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"company", "places", "where"})
 
     async def test_a_face_receives_the_retained_skin_and_state(self):
         early = await self.face()
