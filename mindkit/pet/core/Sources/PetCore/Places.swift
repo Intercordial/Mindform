@@ -50,6 +50,22 @@ public enum Address {
         return parts.url
     }
 
+    /// Whether an address is on a tailnet (Tailscale's 100.64.0.0/10, or a MagicDNS name under `.ts.net`): reached
+    /// directly, never through a proxy of the system (one in China, Clash and the like, cannot reach it: 502).
+    public static func isTailnet(_ address: String) -> Bool {
+        guard let host = URLComponents(string: split(address).url)?.host?.lowercased() else { return false }
+        if host.hasSuffix(".ts.net") || host.hasSuffix(".ts.net.") { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+        return parts.count == 4 && host.split(separator: ".").count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+    }
+
+    /// A session's configuration that ignores the system's proxies (for a tailnet).
+    public static func directConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.default
+        config.connectionProxyDictionary = [:] // empty: no proxy (nil: the system's)
+        return config
+    }
+
     /// A device's name as the name of a place: `Alices-MacBook-Pro.local` -> `alices-macbook-pro`.
     public static func defaultPlace(_ hostname: String?) -> String? {
         var name = (hostname ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

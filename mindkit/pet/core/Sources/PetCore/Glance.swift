@@ -82,6 +82,21 @@ public struct GlanceView {
     }
 }
 
+/// What `POST /act` answered: `{"passed", "here", "why"?}`. A 2xx without `"passed": true` did not reach her: the
+/// module took the request and dropped the input (a `text` from where she is not, a call again within 10 seconds,
+/// her node not connected), and a face shows it as not delivered.
+public struct ActAnswer: Equatable {
+    public let passed: Bool
+    public let here: String?
+    public let why: String?
+
+    public init(_ answer: [String: Any]) {
+        passed = answer["passed"] as? Bool == true
+        here = answer["here"] as? String
+        why = answer["why"] as? String ?? (passed ? nil : "the module did not say it passed")
+    }
+}
+
 public final class Glance {
     /// The longest a long poll may wait, in seconds (the module's limit).
     public static let longestWait = 30
@@ -162,6 +177,11 @@ public final class Glance {
         req.httpBody = try JSONSerialization.data(withJSONObject: message)
         let (_, body) = try await send(req)
         return body as? [String: Any] ?? [:]
+    }
+
+    /// `act`, read: whether the input reached her.
+    public func deliver(place: String, _ input: Input, _ data: Any = [String: Any]()) async throws -> ActAnswer {
+        ActAnswer(try await act(place: place, input, data))
     }
 
     // -- underneath

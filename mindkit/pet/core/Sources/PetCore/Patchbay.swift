@@ -10,9 +10,10 @@
 // and asks for `skin` and `letters` only when they differ: docs/Mobile.md). With `lazyOnlyWith` set, they are lazy
 // only with a peer that offers that output: a module from before `digest` gets every input subscribed, as before.
 // `hello` holds what else goes into this node's hello (attributes outside the specification start with `x-`); it is
-// read each time a connection is made. Every callback comes on the main queue.
+// read each time a connection is made. `headers` go with each handshake: a native app sends the key as
+// `Authorization: Bearer <key>` rather than in the address (docs/Mobile.md). Every callback comes on the main queue.
 //
-// The key is in the address (the contract of the pet module): nothing here prints the address.
+// The key may be in the address (the contract of the pet module): nothing here prints the address or the headers.
 
 import Foundation
 
@@ -114,6 +115,11 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
 
     public let id: String
     public var hello: [String: Any] = [:]
+    /// Sent with each handshake (`Authorization`, …); read each time a connection is made.
+    public var headers: [String: String] = [:]
+    /// Connect directly, not through the system's proxies (a tailnet: `Address.isTailnet`); read each time a
+    /// connection is made.
+    public var direct = false
     public let inputs: [(String, String)]
     public let outputs: [(String, String)]
     public var timing = LinkTiming()
@@ -133,6 +139,7 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
 
     private var url: URL?
     private var session: URLSession!
+    private lazy var directSession = URLSession(configuration: Address.directConfiguration(), delegate: self, delegateQueue: .main)
     var conn: Conn?
     private var delay = 1.0
     private var retry: Timer?
@@ -224,10 +231,18 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
 
     // -- connecting
 
+    /// The request of a handshake: the address, the subprotocol, and `headers`.
+    static func handshake(_ url: URL, headers: [String: String]) -> URLRequest {
+        var req = URLRequest(url: url)
+        for (name, value) in headers { req.setValue(value, forHTTPHeaderField: name) }
+        req.setValue(Link.subprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        return req
+    }
+
     private func open() {
         guard let url else { return }
         attempts += 1
-        let real = session.webSocketTask(with: url, protocols: [Link.subprotocol])
+        let real = (direct ? directSession : session).webSocketTask(with: Link.handshake(url, headers: headers))
         real.maximumMessageSize = Link.maxSize
         let conn = Conn(task: real)
         self.conn = conn
