@@ -8,6 +8,28 @@ Mindform 是由 AI 驱动、以文件为本体的数字生命：一个文件夹�
 *A Mindform is a digital being whose body is a folder of files — its kernel, modules, settings, and its character
 and memories as documents. It runs in a Docker container on Claude Code. English summary at the end.*
 
+## 让 AI agent 带你装
+
+最省事的办法：在要装它的电脑上打开一个 AI agent（例如 Claude Code），把下面这段话交给它。它会一步一步带你装，
+要你决定的事和要你输入密钥的地方，它会停下来问你。
+
+```text
+请带我在这台电脑上安装 Mindform（https://github.com/Intercordial/Mindform）。
+
+1. 先克隆仓库，读完 docs/Install.md 和 docs/Guide.md 的“建立”一节再动手。以文档为准，不要凭记忆。
+2. 运行 ./mindform doctor 检查这台机器。缺什么（Docker、Python 3.11 以上、git；Mac 上的桌宠要 Swift 6），
+   告诉我怎么装，装之前先问我。
+3. 一次问我一件事：它叫什么、它是谁（几句话）、长什么样（一句话或一张图）、我的名字和联系地址、时区、
+   要不要接邮件或 Zulip。把回答写成 mindform init --answers 用的文件，给我看过再运行。
+4. 密钥不经过你：Claude 的 token（claude setup-token）或 API key、邮箱密码、桌宠的密钥，都由我自己在终端里
+   输入或读出（./mindform auth、./mindform secret set）。不要让我把它们发给你，也不要读 .mindform/secrets.env。
+5. 每一步做完都检查（./mindform doctor 和 ./mindform -C <本体> doctor）。出了错，先读报错和 docs/Install.md 的
+   “故障排查”，再告诉我原因和你打算怎么做。
+6. 第一次 start 是它的出生。启动之前先问我准备好了没有；启动后用 ./mindform status 看到 idle。
+7. 在 Mac 上，再按 docs/Install.md 的“桌宠”一节构建、安装桌宠，告诉我设置窗口里每一格填什么。
+8. 仓库和本体以外的东西不要动，需要动时先问我。最后告诉我日常用的几条命令。
+```
+
 ## 安装
 
 一步一步的说明（Mac 笔记本、Linux 服务器、桌宠、代理、升级、故障排查）在 [`docs/Install.md`](docs/Install.md)。需要：
@@ -93,6 +115,31 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src:ro -w /sr
 PNG 图片（包括 `skin-src/` 画出的出厂形象 `body/look/`）。详见 `NOTICE`。
 
 ## English
+
+The easiest way to install it: open an AI agent (Claude Code, for example) on the computer it is to live on, and
+give it this. It walks you through, and stops to ask where you decide or type a secret:
+
+```text
+Please install Mindform (https://github.com/Intercordial/Mindform) on this computer with me.
+
+1. Clone the repository; read docs/Install.md and the section on setting up in docs/Guide.md before doing
+   anything. Follow the documents, not your memory.
+2. Run ./mindform doctor. For what is missing (Docker, Python 3.11+, git; Swift 6 for the pet on a Mac), tell me
+   how to install it, and ask me before you do.
+3. Ask me one thing at a time: its name, who it is (a few sentences), what it looks like (a sentence or a picture),
+   my name and address, my timezone, whether to connect mail or Zulip. Write the answers as a file for
+   mindform init --answers and show it to me before you run it.
+4. Secrets do not pass through you: the Claude token (claude setup-token) or API key, mail passwords, the pet's
+   key — I type or read them myself in a terminal (./mindform auth, ./mindform secret set). Do not ask me to send
+   them to you, and do not read .mindform/secrets.env.
+5. Check every step (./mindform doctor, and ./mindform -C <its folder> doctor). When something fails, read the error and the
+   troubleshooting section of docs/Install.md first, then tell me the cause and what you mean to do.
+6. The first start is its birth: ask me whether I am ready before it; afterwards, wait in ./mindform status for idle.
+7. On a Mac, build and install the desktop pet as in the pet section of docs/Install.md, and tell me what goes in
+   each field of its settings window.
+8. Touch nothing outside the repository and the Mindform's folder without asking me. At the end, tell me the few
+   commands for every day.
+```
 
 Step by step, for a Mac laptop and for a Linux server, with the desktop pet, proxies, upgrading and
 troubleshooting: [`docs/Install.md`](docs/Install.md) (Chinese, with an English summary at its end).
