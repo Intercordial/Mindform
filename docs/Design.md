@@ -554,12 +554,12 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | 命令 | 作用 |
 |---|---|
 | `mindform init DIR` | 向导，建立本体（见“向导”）。`--answers FILE` 和 `--name`、`--description`、`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file` 给出答案；`--no-test` 不测连接；`--kit NAMES` 装哪些身体（默认 `pet`，`""` 不装）。 |
-| `mindform auth [--api-key]` | 设置 Agent 登录用的 OAuth token，或 `--api-key` 的 Anthropic API key（见“Agent 的调用”的登录）。 |
+| `mindform auth [--api-key] [--check]` | 设置 Agent 登录用的 OAuth token，或 `--api-key` 的 Anthropic API key（见“Agent 的调用”的登录）。样子不像（前缀、字符、长度）时警告，照样存入；`--check` 先问 Claude 的 API（`GET /v1/models`，不花钱）收不收它，被拒（401）就不存。都不显示它的值。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
-| `mindform build [--local \| --pull]` | 取得镜像 `mindform:<版本>`：拉取和这份代码相符的发布镜像并打上这个标签，否则在本机构建（见“镜像”）。 |
+| `mindform build [--local \| --pull]` | 取得镜像 `mindform:<版本>`（或 `MINDFORM_IMAGE` 给的名字，`start`、`doctor`、`upgrade` 也用它）：拉取和这份代码相符的发布镜像并打上这个标签，否则在本机构建（见“镜像”）。 |
 | `mindform start` / `stop` / `restart` | 启停容器。`start` 和 `restart` 接受 `--root`/`--no-root`、`--host`/`--no-host`、`--recreate`（见“授权”）。 |
-| `mindform status` | 容器、锁、登录用的是哪一个（不显示它的值）、session、梦、模块、待处理信号。 |
+| `mindform status` | 容器、内核是否在运行、登录用的是哪一个（不显示它的值）、session、梦、模块、待处理信号。 |
 | `mindform chat` | 在容器里运行控制台。 |
 | `mindform say TEXT` | 说一句话，打印回答，直到 Mindform 再次空闲。 |
 | `mindform dream` | 让它去睡。 |
@@ -568,11 +568,17 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体（见“升级”）。 |
 | `mindform repair` | 放回出厂代码。 |
 | `mindform kit list` / `add NAME [--off]` / `remove NAME` | MindKit 的身体：有哪些、本体装了哪些；装上（`modules/<名字>/` 和带 `embodiment = true` 的 `[modules.<名字>]`，并启用，`--off` 不启用）；拿走（模块和设置收进 `.mindform/removed/`，`look/` 不动）。见 `mindkit/README.md`。 |
-| `mindform doctor` | 检查 Docker、镜像、设置、登录（用哪一个、是否设了；用 API key 时本体的内核是否认得它）、密钥。 |
+| `mindform doctor` | 检查这台机器：Python、git、Docker（装了没有、在不在运行、能不能用）、镜像（有没有，没有时仓库到不到得了）、到不到得了 Claude 的 API；有本体时再查设置、登录（用哪一个、是否设了；用 API key 时本体的内核是否认得它）、密钥、端口。没有本体时提示 `init`。 |
 | `mindform identity init\|show\|delegate\|revoke\|rotate` | Mindform 的 Nostr 密钥和主人的证书（见“身份与 Gate”）。 |
 
-除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体。
-`secret set`、`config set` 之后，若有内核在运行（锁被持有），boot 工具让它重新加载（`{"cmd": "reload"}`，
+除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体（`doctor` 没有本体时只查这台机器）。
+要用 Docker 的命令先问一次 `docker version`：没装、没在运行、没有权限时说出是哪一种、怎么办，不做别的。
+Python 低于 3.11 时，工具在导入任何东西之前说出要哪个版本、怎样装（整个文件要让 3.8 以上的 Python 读得懂）。
+
+内核是否在运行，看启动器的锁（见“单例”）：容器在运行时在容器里试这把锁（`docker exec`），否则在这台机器上试。
+在 Mac 的 Docker Desktop 上，本体经文件共享挂进 Docker 的 Linux 虚拟机，锁是在虚拟机里加的，Mac 这边看不见它；
+在容器里试，各个平台上都一样。`status`、`go`、`upgrade`，以及下面的重新加载，都这样判断。
+`secret set`、`config set` 之后，若有内核在运行，boot 工具让它重新加载（`{"cmd": "reload"}`，
 在容器里经 `docker exec` 发到 `kernel.sock`），并把这句话随信号 `kernel/reload` 交给 Mindform。
 没有内核在运行、重新加载失败，或改动的一节（或密钥）在 `needs_restart` 里时，也在 `notices/` 留一句话。
 `kit add`、`kit remove` 也一样。`auth`、`repair` 只在 `notices/` 留一句话；`upgrade` 见“升级”。`notices/` 里的话，Mindform 在下次内核启动时得知。

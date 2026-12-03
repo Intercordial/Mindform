@@ -203,8 +203,8 @@ mindform -C ~/minds/midori start         # 每条命令都用 -C 指明是哪一
 | `mindform dream` | 让它现在去睡。 |
 | `mindform secret set 名字` / `secret list` | 设一个密钥（粘贴，不显示），列出有哪些密钥。 |
 | `mindform config get 键` / `config set 键 值` | 读、改设置，例如 `config set modules.time.heartbeat_minutes 60`。改完它会立刻知道。 |
-| `mindform auth` | 换 Claude Code 的 token；`--api-key` 改用 API key。最后存入的那个就是它登录用的（`[agent] auth`）。 |
-| `mindform doctor` | 检查 Docker、镜像、设置、它用什么登录（token 还是 API key）和各模块的密钥是否齐全。 |
+| `mindform auth` | 换 Claude Code 的 token；`--api-key` 改用 API key。最后存入的那个就是它登录用的（`[agent] auth`）。`--check` 先问 Claude 的 API 收不收它。 |
+| `mindform doctor` | 检查 Python、Docker、镜像、网络，和本体的设置、它用什么登录（token 还是 API key）、各模块的密钥是否齐全。还没有本体时也能用。 |
 | `mindform repair` | 它把自己的代码改坏、又没能自己恢复时，放回出厂的代码；它改过的版本留在 `.mindform/broken/`。 |
 
 ## 隐私

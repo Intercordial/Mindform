@@ -23,16 +23,19 @@
 | 网络 | 拉取镜像时要能到 ghcr.io（拉不到时在本机构建，要能到 Docker Hub、Debian 的源、npm）；运行时要能到 Claude 的 API | 同左 |
 | 订阅 | Claude Pro 或 Max（或者一个 Anthropic API key，见下） | 同左 |
 
-检查：
+检查：取得仓库（下面第 1 步的 `git clone`）以后，在仓库里运行
 
 ```sh
-docker version          # Client 和 Server 都要有输出；只有 Client 说明 Docker 没在运行或你没有权限
-python3 --version       # 3.11 以上
-git --version
+./mindform doctor       # 还没有本体时，它检查这台机器：Python、git、Docker、镜像、网络
 ```
 
-`python3` 版本不够时，启动工具一开始就会失败：`ModuleNotFoundError: No module named 'tomllib'`。
-这时用新的那个 Python 显式运行它，例如 `python3.12 ./mindform …`（下文的 `./mindform` 都可以这样替换）。
+每一项是 `ok`、`WARN`（可以继续，但要知道）或 `FAIL`（先解决）。它会说：
+
+- Python 不够新时：要 3.11 以上，以及怎样装（不再是一个 `tomllib` 的报错）。装好以后用新的那个 Python 显式运行它，
+  例如 `python3.12 ./mindform …`（下文的 `./mindform` 都可以这样替换）。
+- Docker 没装、没在运行、或你没有权限用它时：是哪一种，怎么办。
+- 镜像还没有（`WARN`，`build` 或第一次 `start` 会取得它），以及 ghcr.io 到不到得了：到不了时 `build` 在本机构建。
+- 这台机器到不到得了 Claude 的 API（`WARN`：容器里的代理设置可能不同，见“网络和代理”）。
 
 Linux 上把自己加进 `docker` 组：`sudo usermod -aG docker $USER`，然后重新登录。不要用 root 操作 Mindform
 （见 Guide 的“踩过的坑”）。Ubuntu 上用 Docker 官方的 apt 源安装，不要用 snap 版：snap 版的 Docker 只能挂载
@@ -53,7 +56,9 @@ Mindform 用 Claude Code 思考，用你订阅的额度。它需要一个长期�
 token 在建立本体时粘贴进向导，或者以后用 `./mindform -C 本体 auth` 粘贴（不显示）。它存在本体的
 `.mindform/secrets.env` 里（只有你的用户能读），不进 git。换 token：`auth`，然后 `restart`。
 
-工具不会在粘贴时检验 token：填错了，要到启动后才看得出来（`mindform status` 显示 `TROUBLE … (auth)`）。
+粘贴时工具看一眼它的样子（`sk-ant-oat01-…`，一百个字符左右，中间没有空格）：不像时警告，但照样存入。
+`./mindform -C 本体 auth --check` 再问一次 Claude 的 API 收不收它（列出模型的请求，不花钱、不占额度）：被拒绝时不存；
+问不到（断网、代理）时照样存入并说明。不加 `--check` 时，填错的 token 要到启动后才看得出来（`mindform status` 显示 `TROUBLE … (auth)`）。
 这种 token 读不到订阅的用量页面，Mindform 只能从自己的回合里知道自己用了多少。
 
 没有订阅，或者不想让它和你共用额度时，也可以用一个 Anthropic 的 API key（`sk-ant-api…`，在 Anthropic 的控制台里建）：
@@ -94,10 +99,11 @@ mindform init ~/minds/aki
 
 向导问五件事（token、它是谁、你、在哪里说话、遥测），每一项的含义见 [Guide.md](Guide.md) 的“建立”。在 Mac 上：
 
-- **时区**：Mac 上向导给的默认值可能是 `UTC`，填你自己的，例如 `Asia/Shanghai`。
+- **时区**：向导从这台 Mac 的设置里读出时区作为默认值（例如 `Asia/Shanghai`），读不出来时请你填写。
 - **桌宠**：回答 `Y`，地址用默认的 `127.0.0.1:8716`（桌宠和 Docker 在同一台 Mac 上）。
 - Zulip、邮件都可以先不要，以后再加（`config set`，见 Guide）。
-- 你给了“它长什么样”的描述时，向导当场在本机画出它的样子（不联网，几秒钟）；只认 PNG 图。
+- 你给了“它长什么样”的描述时，向导当场在本机画出它的样子（不联网，几秒钟）。给一张图时，PNG 直接用；JPEG、GIF、WebP
+  先转成 PNG（Mac 上用系统自带的 `sips`；别处用 Pillow 或 ImageMagick，都没有时向导请你先转成 PNG）。
 
 最后它打印下一步要做的事。目录必须是新的或空的。
 
@@ -178,8 +184,9 @@ open "/Applications/Mindform Pet (Swift).app"
 - **密钥**：在本体所在的机器上运行 `sed -n 's/^PET_KEY=//p' ~/minds/aki/.mindform/secrets.env`。
 - **位置**：空着就是这台 Mac 的名字。
 
-Mac 上开着 Clash 之类的系统代理时，代理的“绕过”列表里要有桌宠的地址：`127.0.0.1` 通常本来就在；
-私有网络的地址（Tailscale 是 `100.64.0.0/10`）通常不在，不加的话连接会被送进代理，连不上。
+Mac 上开着 Clash 之类的系统代理时：`127.0.0.1` 通常本来就在代理的“绕过”列表里；私有网络 Tailscale 的地址
+（`100.64.0.0/10`、`*.ts.net`）桌宠自己直连，不经过系统代理（和 iPhone App 一样）。别的地址不在“绕过”列表里时
+要加进去，不然连接会被送进代理，连不上。
 
 ### 手机
 
@@ -228,7 +235,9 @@ mindform build && mindform restart --recreate         # 碰了：取得新镜像
 ```
 
 - 镜像的名字是 `mindform:<VERSION>`。`build` 会覆盖同一个版本号的镜像；同一台机器上的其他 Mindform 在下次
-  `restart --recreate` 时也会用上它。
+  `restart --recreate` 时也会用上它。不想这样时（演练、测试、先试新版本），用环境变量换一个名字：
+  `MINDFORM_IMAGE=mindform:rehearsal mindform build`。`start`、`doctor`、`upgrade` 用同一个变量，每条命令都要带上它
+  （或者 `export`）。
 - `restart` 不带 `--recreate` 时，容器还是原来那个，用的还是原来的镜像。
 - 桌宠：`mindkit/pet/macos/` 或 `mindkit/pet/core/` 变了时，在 Mac 上再 `scripts/bundle.sh --install`
   （macOS 会再问一次屏幕和摄像头的授权）。
@@ -255,34 +264,36 @@ mindform build && mindform restart --recreate         # 碰了：取得新镜像
 
 | 你看到的 | 原因 | 怎么办 |
 |---|---|---|
-| `ModuleNotFoundError: No module named 'tomllib'` | Python 低于 3.11 | 见“准备”：装新的 Python，用它运行 `mindform` |
-| `FileNotFoundError: … 'docker'` | 没装 Docker，或不在 `PATH` 里 | 装 Docker；Mac 上打开一次 Docker Desktop |
-| `doctor` 里 `FAIL docker is available` | Docker 没在运行，或你没有权限 | `docker version` 看原因：Mac 上打开 Docker Desktop；Linux 上把自己加进 `docker` 组、重新登录 |
-| `… is not the body of a Mindform (no mindform.toml); use -C DIR` | 命令找不到本体（`doctor` 也是：它检查的是一个本体） | 加 `-C ~/minds/aki`，或 `export MINDFORM_HOME=~/minds/aki` |
+| `this tool needs Python 3.11 or newer` | Python 低于 3.11 | 照它说的装新的 Python，用它运行 `mindform`（见“准备”） |
+| ``Docker is not installed, or `docker` is not on your PATH`` | 没装 Docker，或不在 `PATH` 里 | 装 Docker；Mac 上打开一次 Docker Desktop |
+| `Docker is not running` | Docker Desktop 没开，或 Linux 上 `dockerd` 没在运行 | Mac 上打开 Docker Desktop，等它说在运行；Linux 上 `sudo systemctl start docker` |
+| `you may not use Docker` | Linux 上你不在 `docker` 组里 | `sudo usermod -aG docker $USER`，重新登录 |
+| `… is not the body of a Mindform (no mindform.toml); use -C DIR` | 命令找不到本体 | 加 `-C ~/minds/aki`，或 `export MINDFORM_HOME=~/minds/aki`（`doctor` 不需要本体：没有时只查这台机器） |
 | `… exists and is not empty` | `init` 只往新的或空的目录里建 | 换一个目录 |
-| `mindform start` 打印出构建的输出后失败 | 还没有镜像，`start` 自己去构建，构建失败了 | 看构建输出里的错误：多半是网络（见“网络和代理”）或者 Docker 没在运行 |
+| `building mindform:… failed` | 还没有镜像，拉不到，在本机构建也失败了 | 看上面构建输出里的错误：多半是网络（见“网络和代理”）；`mindform doctor` 说 ghcr.io 到不到得了 |
 | 构建卡在 `FROM node…`、`apt-get`、`npm install` | 连不上 Docker Hub、Debian 的源或 npm | 见“网络和代理” |
 | `nothing for the agent to log in with` | 没有 token，也没有 API key | `mindform auth`（或 `mindform auth --api-key`） |
 | `… cannot publish its ports on this host: modules.pet.publish = …: … publishes it` | 端口被别的程序或别的 Mindform 占了 | 照它给出的命令换一个空着的端口（`mindform config set modules.pet.publish 127.0.0.1:8717`），再 `mindform start --recreate`；桌宠的地址跟着改 |
 | `the container mindform-aki belongs to another Mindform` | 另一个本体用着同一个名字（比如复制出来的本体） | 见 [Guide.md](Guide.md) 的“同一台机器上的两个 Mindform”：`mindform config set mind.container mindform-aki-2` |
 | `status` 一直是 `birth` | 出生要几分钟 | 等；`mindform logs -f` 看它在做什么 |
-| `status` 显示 `TROUBLE … (auth)` | token 错了或失效了 | `mindform auth`，`mindform restart` |
+| `status` 显示 `TROUBLE … (auth)` | token 错了或失效了 | `mindform auth --check`，`mindform restart` |
+| `Warning: the OAuth token looks odd` | 粘贴的不像一个 token（不全、多了空格、粘成了别的） | 再粘贴一次；不确定时加 `--check` |
 | `status` 显示 `TROUBLE … (network)` | 容器里连不上 Claude 的 API | 见“网络和代理”；改了代理设置要 `restart --recreate` |
 | 桌宠一直连不上 | 地址、key 不对；端口没发布；隧道没开；系统代理截走了连接 | 核对地址和 key；`docker port mindform-aki` 看发布了什么；见“连上它”里关于代理的一段 |
 | `unknown timezone` / 每个时区都不认 | 机器上没有时区数据 | Linux 上装 `tzdata` |
 
 ## 已知的限制
 
-这次从零安装的演练中发现、还没有在代码里解决的：
-
-- `mindform doctor` 只能检查一个已经建立的本体；建立之前没有一个检查 Docker、Python、网络的命令。
-- 启动工具不检查 Python 的版本，版本不够时只有一个 `tomllib` 的报错。
-- 镜像的名字固定是 `mindform:<VERSION>`，不能另取；构建也不接受额外的 `--build-arg`（比如换一个基础镜像的源）。
-  拉取的来源可以换（`MINDFORM_REGISTRY`），设为空就只在本机构建。
-- 在 Mac 的 Docker Desktop 上还没有跑过一个完整的 Mindform。启动工具用文件锁（`.mindform/lock`）判断内核是否在运行；
-  这个锁在 Mac 和 Docker 的虚拟机之间是否可见，没有验证过。如果 `mindform status` 在它运行时仍显示 `lock free`，
-  那么 `config set`、`secret set`、`kit` 的改动不会立刻生效，`mindform go` 会说它没在运行：这时用 `mindform restart`。
-- Mac 的桌宠对私有网络（Tailscale）的地址不绕过系统代理（iPhone App 绕过）。
+- 构建不接受额外的 `--build-arg`（比如换一个基础镜像的源）。拉取的来源可以换（`MINDFORM_REGISTRY`），设为空就只在
+  本机构建；镜像的名字可以换（`MINDFORM_IMAGE`）。
+- 在 Mac 的 Docker Desktop 上还没有跑过一个完整的 Mindform。启动工具判断内核是否在运行时，在容器里试启动器的文件锁
+  （`.mindform/lock`），因为锁是在 Docker 的虚拟机里加的，Mac 这边看不见；这在 Linux 上测过，在真的 Mac 上还没有。
+  如果 `mindform status` 在它运行时显示 `kernel     not running`，那么 `config set`、`secret set`、`kit` 的改动不会立刻生效，
+  `mindform go` 会说它没在运行：这时用 `mindform restart`，并告诉我们。内核的控制套接字（`.mindform/kernel.sock`）
+  也在共享进虚拟机的本体里，容器里用它，Mac 上没有验证过。
+- Mac 的桌宠对 Tailscale 地址直连、不走系统代理，这一处改动和 iPhone App 用的是同一段已经编译过的代码，但 Mac App 本身
+  还没有在改动后重新构建验证过。
+- 向导在 Mac 上读时区、把 JPEG 等图转成 PNG（`sips`）的做法，在 Linux 上用假的 Mac 文件布局测过，没有在真的 Mac 上跑过。
 
 ## English
 
@@ -293,9 +304,15 @@ git, **Python 3.11+** (macOS's own `python3` is 3.9: `brew install python`; Ubun
 Max subscription (or an Anthropic API key), and a network that reaches ghcr.io (or, to build the image locally,
 Docker Hub, Debian's mirrors and npm) and Claude's API.
 
+**Check first.** `./mindform doctor` works before there is a body: it checks Python (3.11+; an older one is told
+which it needs and how to get it), git, Docker (missing, not running, or not yours to use: each said plainly), the
+image, and whether ghcr.io and Claude's API can be reached.
+
 **The token.** `claude setup-token` on any machine with Claude Code, or, after the build,
 `docker run --rm -it --entrypoint claude mindform:$(cat VERSION) setup-token`. Paste it into the wizard or
-`mindform auth`. It is not checked when you paste it; a wrong one shows as `TROUBLE … (auth)` in `mindform status`.
+`mindform auth`. Its shape is looked at (a warning, never a refusal); `mindform auth --check` also asks Claude's API
+whether it takes it, and stores nothing when it is refused. Unchecked, a wrong one shows as `TROUBLE … (auth)` in
+`mindform status`.
 An Anthropic API key (`sk-ant-api…`) works instead: paste it into the wizard or `mindform auth --api-key`; it is
 billed per token and has no subscription limits. When both are set, the one stored last is used (`[agent] auth`).
 
@@ -304,7 +321,8 @@ billed per token and has no subscription limits. When both are set, the one stor
 ```sh
 git clone https://github.com/Intercordial/Mindform ~/mindform && cd ~/mindform
 ./mindform build                       # image mindform:<VERSION>, about 800 MB: pulled from ghcr.io, else built
-./mindform init ~/minds/aki            # the wizard; on a Mac type your timezone, its default may be UTC
+./mindform doctor                      # this machine: Python, Docker, the image, the network
+./mindform init ~/minds/aki            # the wizard
 export MINDFORM_HOME=~/minds/aki
 ./mindform doctor && ./mindform start  # the first start is its birth: a few minutes
 ./mindform chat
@@ -320,8 +338,8 @@ signed ad hoc: use it on the Mac that built it; each rebuild makes macOS ask aga
 Address `ws://127.0.0.1:8716/` when the Mindform runs on this Mac; for a server, an SSH tunnel
 (`ssh -N -L 8716:127.0.0.1:8716 alice@server.example.org`, same address) or a private network address published
 with `config set modules.pet.publish ADDRESS:8716` and `restart --recreate`. The key:
-`sed -n 's/^PET_KEY=//p' ~/minds/aki/.mindform/secrets.env`. With Clash or another system proxy, put the pet's
-address in the proxy's bypass list.
+`sed -n 's/^PET_KEY=//p' ~/minds/aki/.mindform/secrets.env`. With Clash or another system proxy, the pet reaches
+Tailscale addresses (100.64.0.0/10, `*.ts.net`) directly; put any other private address in the proxy's bypass list.
 
 **Proxies.** The boot tool passes none; use Docker's: Clash's TUN mode on a Mac, or `proxies` in
 `~/.docker/config.json` (on Docker Desktop, `http://host.docker.internal:7890`), which Docker passes to builds and
@@ -329,13 +347,15 @@ to new containers (`restart --recreate` after changing it). Pulling the base ima
 proxy settings, or `dockerd`'s on Linux. Not walked through on a Mac in this rehearsal.
 
 **Upgrade.** `git pull`, `mindform upgrade --dry-run`, `mindform upgrade`; when `system/` or `VERSION` changed,
-`mindform build && mindform restart --recreate`; when `mindkit/pet/macos/` or `mindkit/pet/core/` changed, rebuild
+`mindform build && mindform restart --recreate` (`MINDFORM_IMAGE=mindform:other` names another image, for a
+rehearsal that must not overwrite the one in use); when `mindkit/pet/macos/` or `mindkit/pet/core/` changed, rebuild
 the pet.
 
 **Remove.** `mindform stop`, `docker rm mindform-aki`, `docker image rm mindform:<VERSION>`. The body folder is the
 Mindform itself; back it up (it holds its secrets in `.mindform/`) or delete it as you choose.
 
-**Known limits.** `doctor` needs a body; the Python version is not checked; the image tag is fixed and takes no
-build arguments; a whole Mindform has not yet run on Docker Desktop (whether the lock on `.mindform/lock` is seen
-across the VM is unverified: if `status` says `lock free` while it runs, use `mindform restart` after a change);
-the Mac pet does not bypass the system proxy for tailnet addresses.
+**Known limits.** The build takes no build arguments. A whole Mindform has not yet run on Docker Desktop: whether
+it runs is now told by trying the launcher's lock inside the container (a lock taken in Docker's VM is not seen from
+the Mac), tested on Linux only; if `status` says `kernel     not running` while it runs, use `mindform restart` after
+a change, and tell us. The Mac pet's direct connection to tailnet addresses, the wizard's timezone on macOS and its
+conversion of pictures with `sips` have not been tried on a real Mac.

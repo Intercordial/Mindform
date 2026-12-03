@@ -4,6 +4,29 @@
 
 ## 未发布
 
+- 启动工具，照从零安装的演练修的：
+  - Python 低于 3.11 时，在导入任何东西之前说出要哪个版本、怎样装（macOS、Ubuntu 22.04），不再是 `tomllib` 的报错；
+    文件的语法让 3.8 以上的 Python 读得懂。
+  - `mindform doctor` 不需要本体：先查这台机器（Python、git、Docker、镜像有没有和仓库到不到得了、到不到得了
+    Claude 的 API；`ok`、`WARN`、`FAIL`），没有本体时提示 `init`；有本体时接着查本体，Mac 上还查本体在不在 Docker Desktop
+    共享的文件夹里。
+  - Docker 没装、没在运行、没有权限时，要用它的命令（`build`、`start`、`stop`、`chat`、`say`、`dream` 等）先说出是哪一种、
+    怎么办，不再是 Python 的 traceback，`start` 也不再掉进一次注定失败的构建；构建失败时指向网络。`status` 显示
+    `container  unknown` 和原因。
+  - `auth` 看一眼粘贴的 token 或 API key 的样子（前缀、字符、长度、中间的空格），不像时警告、照样存入；
+    `auth --check` 问 Claude 的 API（`GET /v1/models`，不花钱）收不收它，被拒绝时不存。都不显示它的值。向导里粘贴时也警告。
+  - 向导在 macOS 上读出时区（`/etc/localtime` 指向 `/var/db/timezone/zoneinfo/…`），也看 `$TZ` 和 Debian 的
+    `/etc/timezone`；读不出来时不再默认 `UTC`，请主人填写。
+  - 向导收下的 JPEG、GIF、WebP 先转成 PNG 再画样子（Pillow、macOS 的 `sips` 或 ImageMagick）；都没有时说清楚并请主人给 PNG。
+    原图照样放进身份层给 Mindform 看。
+  - `MINDFORM_IMAGE` 换掉镜像的名字（默认 `mindform:<VERSION>`），`build`、`start`、`doctor`、`upgrade` 都用它：
+    演练和测试不会覆盖正在用的镜像。
+  - 内核是否在运行（`status`、`go`，`config set`、`secret set`、`kit` 之后的重新加载，`upgrade`）：容器在运行时在容器里
+    试启动器的锁，不再只在宿主机上试。在 Mac 的 Docker Desktop 上，锁是在 Docker 的虚拟机里加的，Mac 上看不见；
+    这在 Linux 上测过，真的 Mac 上还没有。`status` 的 `lock` 一行换成 `kernel`（在容器里运行、在这台机器上运行、没有运行）。
+- Mac 的桌宠对 Tailscale 的地址（`100.64.0.0/10`、`*.ts.net`）直连，不走系统代理，和 iPhone App 一样（PetCore 的
+  `Address.isTailnet`、`Link.direct`）。
+
 - 安装说明 `docs/Install.md`：Mac 笔记本和 Linux 服务器上从零安装的每一步，token，桌宠（构建、连到服务器），
   网络和代理，升级，备份和移除，故障排查，已知的限制；来自一次照着公开文档从零安装的演练。README 和 Guide 指向它，
   并写出仓库的地址。

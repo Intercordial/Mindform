@@ -24,13 +24,14 @@ and memories as documents. It runs in a Docker container on Claude Code. English
 ```sh
 git clone https://github.com/Intercordial/Mindform && cd Mindform
 ./mindform --version                     # mindform 0.1.0 (提交)
+./mindform doctor                        # 这台机器：Python、Docker、镜像、网络
 ./mindform build                         # 镜像 mindform:<VERSION>：拉取发布的，或在本机构建；start 时没有也会自动做
 
 echo "你叫 Aki。你的主人是……" > seed.md   # 初始描述：它从这里写出自己
 ./mindform init ~/mindforms/aki --name aki --description seed.md \
     --owner "主人的名字" --owner-address owner@example.org --timezone Asia/Tokyo
 ./mindform -C ~/mindforms/aki auth       # 粘贴 token（API key：auth --api-key）
-./mindform -C ~/mindforms/aki doctor     # 检查 Docker、镜像、设置、登录（要先有本体）
+./mindform -C ~/mindforms/aki doctor     # 再查一遍，连同本体的设置、登录
 ./mindform -C ~/mindforms/aki start      # 第一次启动是它的出生
 ```
 
@@ -65,7 +66,8 @@ git pull
 `mindform build` 先找这个提交发布的镜像（`sha-<提交>`），再找这个版本的（`<VERSION>`，只在它的来源提交和这份代码的
 镜像内容一样时才用），拉下来标成 `mindform:<VERSION>`；都不行就在本机构建。`--local` 总在本机构建（改了 `system/`
 或 Dockerfile 时就会这样，不必加），`--pull` 只拉取、拉不到就报错。环境变量 `MINDFORM_REGISTRY` 换一个仓库
-（比如 fork 自己发布的），设为空就从不拉取。
+（比如 fork 自己发布的），设为空就从不拉取。`MINDFORM_IMAGE` 换掉镜像的名字（`build` 打的标签、`start` 运行的、
+`doctor` 找的、`upgrade` 检查代码用的），例如 `MINDFORM_IMAGE=mindform:rehearsal`：演练或测试不会覆盖一个正在用的镜像。
 
 本体的代码会被 Mindform 自己改。`upgrade` 只合并 `kernel/`、`lib/`、`modules/`、`bin/`，冲突时本体的版本不动，
 带标记的合并结果放在 `.mindform/upgrade/` 由它自己取舍；它的记忆、手册、设置和样子（`look/`）不动。
