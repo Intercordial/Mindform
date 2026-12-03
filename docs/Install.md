@@ -20,8 +20,8 @@
 | Docker | Docker Desktop，开着 | Docker Engine（在 29.4 上验证过），你的用户在 `docker` 组里 |
 | git | Command Line Tools 自带（`xcode-select --install`） | 2.28 以上（`git init -b`） |
 | Python | **3.11 以上**。Mac 自带的 `python3` 是 3.9，不够：`brew install python` | **3.11 以上**。Debian 12、Ubuntu 24.04 自带；Ubuntu 22.04 是 3.10，要另装 `python3.11` |
-| 网络 | 构建镜像时要能到 Docker Hub、Debian 的源、npm；运行时要能到 Claude 的 API | 同左 |
-| 订阅 | Claude Pro 或 Max | 同左 |
+| 网络 | 拉取镜像时要能到 ghcr.io（拉不到时在本机构建，要能到 Docker Hub、Debian 的源、npm）；运行时要能到 Claude 的 API | 同左 |
+| 订阅 | Claude Pro 或 Max（或者一个 Anthropic API key，见下） | 同左 |
 
 检查：
 
@@ -56,6 +56,11 @@ token 在建立本体时粘贴进向导，或者以后用 `./mindform -C 本体 
 工具不会在粘贴时检验 token：填错了，要到启动后才看得出来（`mindform status` 显示 `TROUBLE … (auth)`）。
 这种 token 读不到订阅的用量页面，Mindform 只能从自己的回合里知道自己用了多少。
 
+没有订阅，或者不想让它和你共用额度时，也可以用一个 Anthropic 的 API key（`sk-ant-api…`，在 Anthropic 的控制台里建）：
+向导里直接粘贴它（工具按前缀认出来），或者以后 `./mindform -C 本体 auth --api-key`。它没有订阅的限额，每个 token 都付钱；
+Mindform 知道这一点，记账时的 `cost_usd` 就是真的花费。两个都设了时，最后存入的那个是它用的（`[agent] auth`），
+`mindform status` 的 `login` 一行和 `mindform doctor` 说它用的是哪一个。
+
 ## 在 Mac 上
 
 ### 1. 取得仓库，构建镜像
@@ -64,10 +69,12 @@ token 在建立本体时粘贴进向导，或者以后用 `./mindform -C 本体 
 git clone https://github.com/Intercordial/Mindform ~/mindform
 cd ~/mindform
 ./mindform --version                   # mindform 0.1.0 (提交)
-./mindform build                       # 镜像 mindform:<VERSION>，第一次要几分钟，约 800 MB
+./mindform build                       # 镜像 mindform:<VERSION>，约 800 MB：拉取发布好的，拉不到时在本机构建（几分钟）
 ```
 
-在中国大陆的网络上，构建常常卡在拉取基础镜像或 `apt-get`、`npm install` 上：先看下面的“网络和代理”。
+`build` 先从 `ghcr.io/intercordial/mindform` 拉取和这份代码相符的镜像（Apple 芯片和 Intel 都有），拉不到或对不上时
+在本机构建；`--local` 总在本机构建，`--pull` 只拉取。在中国大陆的网络上，拉取和构建常常卡住（ghcr.io、基础镜像、
+`apt-get`、`npm install`）：先看下面的“网络和代理”。
 
 想以后直接打 `mindform`：
 
@@ -182,8 +189,8 @@ Mac 上开着 Clash 之类的系统代理时，代理的“绕过”列表里要
 
 ## 网络和代理
 
-镜像在构建时从 Docker Hub 拉 Node 基础镜像，从 Debian 的源装包，从 npm 装 Claude Code；运行时 Claude Code
-要连 Claude 的 API。在连不上这些地方的网络上（例如中国大陆），需要代理。启动工具不传任何代理设置，
+`mindform build` 先从 ghcr.io 拉取发布好的镜像；在本机构建时从 Docker Hub 拉 Node 基础镜像，从 Debian 的源装包，
+从 npm 装 Claude Code；运行时 Claude Code 要连 Claude 的 API。在连不上这些地方的网络上（例如中国大陆），需要代理。启动工具不传任何代理设置，
 用的是 Docker 自己的机制：
 
 - **Clash 的 TUN 模式（增强模式）**：Mac 上最省事。Docker Desktop 虚拟机的流量也走它，不用另外设置。
@@ -205,7 +212,7 @@ Mac 上开着 Clash 之类的系统代理时，代理的“绕过”列表里要
   在 Mac 的 Docker Desktop 里，`host.docker.internal` 是你的 Mac（7890 换成你的代理端口；连不上时打开 Clash 的
   “允许局域网连接”）。在 Linux 服务器上，写一个容器能到的代理地址（不是 `127.0.0.1`，那是容器自己）。
   已经存在的容器不会换上新的环境变量：改了以后 `mindform restart --recreate`。
-- **拉取镜像本身**（`FROM node:…`）由 Docker 守护进程做：Docker Desktop 在 Settings › Resources › Proxies
+- **拉取镜像本身**（ghcr.io 上的发布镜像，`FROM node:…`）由 Docker 守护进程做：Docker Desktop 在 Settings › Resources › Proxies
   里设代理（默认跟随系统代理）；Linux 上要给 `dockerd` 设代理（systemd 的 drop-in）或配一个 registry mirror。
 
 这些是 Docker 的功能，不是 Mindform 的：在这次安装演练里没有在 Mac 上实际走通，遇到问题请告诉我们。
@@ -217,7 +224,7 @@ cd ~/mindform && git pull
 mindform upgrade --dry-run             # 每个文件会怎样：取仓库的、合并、冲突
 mindform upgrade                       # 合并进本体，保留它自己的改动；它会被告知（--restart：内核也重启）
 git diff --stat ORIG_HEAD HEAD -- system/ VERSION     # 这次拉下来的改动碰了 system/ 或 VERSION 吗？
-mindform build && mindform restart --recreate         # 碰了：构建新镜像，用它建一个新容器
+mindform build && mindform restart --recreate         # 碰了：取得新镜像（拉取或构建），用它建一个新容器
 ```
 
 - 镜像的名字是 `mindform:<VERSION>`。`build` 会覆盖同一个版本号的镜像；同一台机器上的其他 Mindform 在下次
@@ -255,8 +262,9 @@ mindform build && mindform restart --recreate         # 碰了：构建新镜像
 | `… exists and is not empty` | `init` 只往新的或空的目录里建 | 换一个目录 |
 | `mindform start` 打印出构建的输出后失败 | 还没有镜像，`start` 自己去构建，构建失败了 | 看构建输出里的错误：多半是网络（见“网络和代理”）或者 Docker 没在运行 |
 | 构建卡在 `FROM node…`、`apt-get`、`npm install` | 连不上 Docker Hub、Debian 的源或 npm | 见“网络和代理” |
-| `no OAuth token for the agent substrate` | 没有 token | `mindform auth` |
-| `docker run -d … failed: … port is already allocated` | 端口被别的程序或别的 Mindform 占了 | `mindform config set modules.pet.publish 127.0.0.1:8726`，再 `mindform start --recreate`（失败的那次已经留下一个带旧端口的容器；桌宠的地址跟着改） |
+| `nothing for the agent to log in with` | 没有 token，也没有 API key | `mindform auth`（或 `mindform auth --api-key`） |
+| `… cannot publish its ports on this host: modules.pet.publish = …: … publishes it` | 端口被别的程序或别的 Mindform 占了 | 照它给出的命令换一个空着的端口（`mindform config set modules.pet.publish 127.0.0.1:8717`），再 `mindform start --recreate`；桌宠的地址跟着改 |
+| `the container mindform-aki belongs to another Mindform` | 另一个本体用着同一个名字（比如复制出来的本体） | 见 [Guide.md](Guide.md) 的“同一台机器上的两个 Mindform”：`mindform config set mind.container mindform-aki-2` |
 | `status` 一直是 `birth` | 出生要几分钟 | 等；`mindform logs -f` 看它在做什么 |
 | `status` 显示 `TROUBLE … (auth)` | token 错了或失效了 | `mindform auth`，`mindform restart` |
 | `status` 显示 `TROUBLE … (network)` | 容器里连不上 Claude 的 API | 见“网络和代理”；改了代理设置要 `restart --recreate` |
@@ -270,6 +278,7 @@ mindform build && mindform restart --recreate         # 碰了：构建新镜像
 - `mindform doctor` 只能检查一个已经建立的本体；建立之前没有一个检查 Docker、Python、网络的命令。
 - 启动工具不检查 Python 的版本，版本不够时只有一个 `tomllib` 的报错。
 - 镜像的名字固定是 `mindform:<VERSION>`，不能另取；构建也不接受额外的 `--build-arg`（比如换一个基础镜像的源）。
+  拉取的来源可以换（`MINDFORM_REGISTRY`），设为空就只在本机构建。
 - 在 Mac 的 Docker Desktop 上还没有跑过一个完整的 Mindform。启动工具用文件锁（`.mindform/lock`）判断内核是否在运行；
   这个锁在 Mac 和 Docker 的虚拟机之间是否可见，没有验证过。如果 `mindform status` 在它运行时仍显示 `lock free`，
   那么 `config set`、`secret set`、`kit` 的改动不会立刻生效，`mindform go` 会说它没在运行：这时用 `mindform restart`。
@@ -281,17 +290,20 @@ A short version of the above.
 
 **Prerequisites.** Docker (Docker Desktop on a Mac; Docker Engine on Linux, with your user in the `docker` group),
 git, **Python 3.11+** (macOS's own `python3` is 3.9: `brew install python`; Ubuntu 22.04 has 3.10), a Claude Pro or
-Max subscription, and a network that reaches Docker Hub, Debian's mirrors, npm and Claude's API.
+Max subscription (or an Anthropic API key), and a network that reaches ghcr.io (or, to build the image locally,
+Docker Hub, Debian's mirrors and npm) and Claude's API.
 
 **The token.** `claude setup-token` on any machine with Claude Code, or, after the build,
 `docker run --rm -it --entrypoint claude mindform:$(cat VERSION) setup-token`. Paste it into the wizard or
 `mindform auth`. It is not checked when you paste it; a wrong one shows as `TROUBLE … (auth)` in `mindform status`.
+An Anthropic API key (`sk-ant-api…`) works instead: paste it into the wizard or `mindform auth --api-key`; it is
+billed per token and has no subscription limits. When both are set, the one stored last is used (`[agent] auth`).
 
 **Install (Mac or Linux).**
 
 ```sh
 git clone https://github.com/Intercordial/Mindform ~/mindform && cd ~/mindform
-./mindform build                       # image mindform:<VERSION>, about 800 MB
+./mindform build                       # image mindform:<VERSION>, about 800 MB: pulled from ghcr.io, else built
 ./mindform init ~/minds/aki            # the wizard; on a Mac type your timezone, its default may be UTC
 export MINDFORM_HOME=~/minds/aki
 ./mindform doctor && ./mindform start  # the first start is its birth: a few minutes
