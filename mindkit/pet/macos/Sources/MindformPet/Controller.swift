@@ -163,6 +163,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
             return event
         }
         pointerTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.pointer() }
+        Self.letCursorBeSetInBackground()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.link.nudge() }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.keepOnScreen()
@@ -866,6 +867,19 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         guard let screen = Geometry.screen(of: r, among: screens) else { return nil }
         let body = skin.states["idle"]?.drawn ?? CGRect(origin: .zero, size: cellSize)
         return Geometry.edge(at: r, body: body, cell: cellSize, visible: screen.visible)
+    }
+
+    /// An app that is not the active one may not set the pointer: the window server puts the arrow back. The pet is
+    /// seldom active, so it asks the window server to let it (a private call that apps living over others' windows
+    /// use; looked up at run time, and without it the pointer only stays the arrow).
+    static func letCursorBeSetInBackground() {
+        typealias DefaultConnection = @convention(c) () -> Int32
+        typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        guard let handle = dlopen(nil, RTLD_NOW),
+              let connection = dlsym(handle, "_CGSDefaultConnection"),
+              let setProperty = dlsym(handle, "CGSSetConnectionProperty") else { return }
+        let cid = unsafeBitCast(connection, to: DefaultConnection.self)()
+        _ = unsafeBitCast(setProperty, to: SetProperty.self)(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
     }
 
     /// The pointer over the pet tells what a press does there (stroke or carry). It is set again as the pointer
