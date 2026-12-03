@@ -116,12 +116,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // --------------------------------------------------------------------------------- what passes between them
 
+    /// Two guests connected to one module are one Mindform (added twice): it is not told of itself, nor hears
+    /// itself, nor what the owner typed twice.
+    func same(_ a: Guest, _ b: Guest) -> Bool {
+        a === b || a.settings.endpoint != nil && a.settings.endpoint == b.settings.endpoint
+    }
+
+    /// One guest of each Mindform among `list`, the first.
+    func distinct(_ list: [Guest]) -> [Guest] {
+        var one: [Guest] = []
+        for g in list where !one.contains(where: { same($0, g) }) { one.append(g) }
+        return one
+    }
+
     /// The owner typed to `guest`: to every guest here, each on her own `text`. Why not, when it reached none.
     func ownerTyped(_ words: String, at guest: Guest) -> String? {
         relay.owner()
+        let to = distinct([guest] + guests.filter(\.present))
         var reached = false
         var why: String?
-        for g in guests where g.present || g === guest {
+        for g in to {
             let problem = g.hear(words)
             if problem == nil { reached = true } else if g === guest { why = problem }
         }
@@ -136,14 +150,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `speaker` said something (her bubble): to the others here, as `heard`, unless they have talked long enough
     /// without the owner.
     func said(_ words: String, by speaker: Guest) {
-        let listeners = guests.filter { $0 !== speaker && $0.present }
+        let here = distinct(guests.filter(\.present))
+        guard here.contains(where: { $0 === speaker }) else { return } // her Mindform's words, from another guest of it
+        let listeners = here.filter { $0 !== speaker }
         switch relay.said(listeners: listeners.count) {
         case .pass:
             let data = Company.heard(from: speaker.speakerName, text: words)
             listeners.forEach { $0.heard(data) }
         case .pause:
             NSLog("pet: %d words passed between the guests without the owner; no more until he speaks or touches one", relay.limit)
-            guests.filter(\.present).forEach { $0.heard(Company.paused) }
+            here.forEach { $0.heard(Company.paused) }
         case .hold, .alone:
             break
         }
@@ -162,7 +178,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func tellCompany() {
         let started = guests.filter { $0.view != nil && $0.link != nil }
         for guest in started where guest.present {
-            let others = started.filter { $0 !== guest && $0.link.online }.map { $0.asOther() }
+            let others = distinct(started.filter { !same($0, guest) && $0.link.online }).map { $0.asOther() }
             guest.tell(company: Company.data(others))
         }
     }
