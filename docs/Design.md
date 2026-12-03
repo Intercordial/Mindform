@@ -146,7 +146,9 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 3. Agent 读到一条消息时回显它的标记。回合成功结束后，这个回合读到的消息所含的信号从 `inbox/` 删除。
 4. 回合失败（Agent 报错、进程退出，或 `agent.turn_timeout_minutes` 内没有任何输出）时，已写出而未删除的信号全部恢复为未写出，
    内核结束 Agent 进程，在 `agent.retry_seconds` 后重新启动并重写，间隔每次加倍，至多 600 秒。
-   因此一个信号至少被交付一次，可能多于一次。
+   因此一个信号至少被交付一次，可能多于一次。Agent 在失败的回合里读到过的信号，重写时带 `shown`（此前读到过几次），
+   模板 `again` 接在它的标题行后面，告诉 Agent 它要的事可能已经做过了。
+   “没有任何输出”按单调时钟计：主机睡着的时间不算沉默（见下面的 `kernel/slept`）。
 
 一条消息由模板拼成：`turn`，然后每个信号一份 `signal`。
 
@@ -155,6 +157,12 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 
 内核启动时向自己发一个信号 `kernel/boot`，带上 `notices/` 里的内容。内核自己的信号还有 `kernel/module`
 （模块接连崩溃与恢复，见“模块”）、`kernel/embodied`（换了身体或位置，见“身体”）和 `kernel/reload`（boot 工具触发的重新加载，见“boot 工具”）。
+
+主机睡着（笔记本合盖、挂起）时内核和一切一起停下。内核每 10 秒有一次脉搏（`.mindform/alive`），一次脉搏比上一次晚到
+超过 2 分钟（墙上时钟或单调时钟），就是内核在这段时间里没有运行：主机睡着了，或进程被暂停。这时内核在 `inbox/` 放一个
+`kernel/slept`：`{"from", "to", "minutes"}`（按 `owner.timezone`），带 `flush`：它不单独开始回合，随下一个回合交给 Mindform；
+几次还没交出的睡眠合成一个（`from` 取最早的，`minutes` 相加，`times` 是次数）。正在进行的回合不因这段沉默失败，从醒来时重新计时。
+内核启动时，若上一次脉搏在 2 分钟以前，`kernel/boot` 带上 `"down": {"from", "to", "minutes"}`。
 
 ## 模板与环境事实
 
@@ -165,9 +173,10 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 |---|---|
 | `system` | 每个 session 的系统提示词开头，其后是身份层。它说明 Mindform 是什么、主人是谁，并写明它可以修改自己的内核、模板、模块和设置。 |
 | `turn` | 写给 Agent 的每条消息的第一行。 |
-| `signal` | 每个信号。另有 `{node}`、`{output}`、`{type}`、`{time}`、`{data}`。 |
+| `signal` | 每个信号。另有 `{node}`、`{output}`、`{type}`、`{time}`、`{data}`、`{again}`。 |
 | `birth` | 出生回合，接在 `turn` 之后。 |
 | `dream` | 做梦回合，接在 `turn` 之后。另有 `{reason}`。 |
+| `again` | 接在 `signal` 的标题行后（`{again}`），只用于 Agent 在失败的回合里读到过的信号；其余信号的 `{again}` 为空。 |
 
 环境事实：
 

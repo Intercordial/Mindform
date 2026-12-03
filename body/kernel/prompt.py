@@ -77,4 +77,6 @@ def signal(home, item, facts, when):
         path.write_bytes(base64.b64decode(data))
         body = f"({kind}, {path.stat().st_size} bytes, saved to {path.relative_to(home)})"
     fields = {"node": item["node"], "output": item["output"], "type": kind, "time": f"{when:%m-%d %H:%M:%S}", "data": body}
+    # a signal the agent read in a turn that failed: the template `again` says so, in the header
+    fields["again"] = " " + render("again", facts).strip() if item.get("shown") and (PROMPTS / "again.md").exists() else ""
     return render("signal", {**facts, **fields})

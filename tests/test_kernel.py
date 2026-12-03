@@ -589,6 +589,9 @@ class Life(unittest.TestCase):
         failed, retried = self.calls()[2:4]
         self.assertIn("这句不能丢", failed["prompt"])
         self.assertIn("这句不能丢", retried["prompt"])
+        self.assertNotIn("又一次", failed["prompt"])
+        self.assertIn("── console/text · ", retried["prompt"])
+        self.assertIn("· 又一次：上一个回合读到过它", retried["prompt"])  # it was read in the turn that failed
         self.assertEqual(self.pb("status")["pending"], 0)
         turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
         self.assertEqual([turn["ok"] for turn in turns], [True, True, False, True])
@@ -600,9 +603,14 @@ class Life(unittest.TestCase):
         inbox = store.Inbox(self.home / ".mindform")
         inbox.put("mail", "mail", {"type": "application/json", "data": {"sender": "owner@example.org", "subject": "离线时到的信"}})
         inbox.put("mail", "mail", {"type": "application/json", "data": {"sender": "stranger@example.net", "subject": "陌生人"}})
+        five_hours_ago = time.time() - 5 * 3600
+        os.utime(self.home / ".mindform" / "alive", (five_hours_ago, five_hours_ago))  # the last pulse before it stopped
         self.start()
         self.idle_after(3)
         prompt = self.calls()[2]["prompt"]
+        boot = json.loads(prompt[prompt.index("── kernel/boot"):].split("\n", 1)[1].split("\n──")[0])
+        self.assertEqual(boot["down"]["minutes"], 300)
+        self.assertLess(datetime_at(boot["down"]["from"]), datetime_at(boot["down"]["to"]))
         self.assertIn("离线时到的信", prompt)
         self.assertIn("陌生人", prompt)
         self.assertEqual(prompt.count("── mail/mail · "), 2)
@@ -1213,6 +1221,58 @@ class Pieces(unittest.TestCase):
             self.assertEqual([item["data"] for _, item in inbox.pending()], ["kept"])
         self.assertEqual(len(list((tmp / "inbox").glob("*.broken-*"))), 1)
         shutil.rmtree(tmp)
+
+    def mind(self):
+        """A Mind of a body made by `mindform init`, not running: for its pieces."""
+        import main
+
+        tmp = Path(tempfile.mkdtemp(prefix="mindform-pieces-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "seed.md").write_text("测试\n")
+        boot = [sys.executable, str(REPO / "mindform"), "init", str(tmp / "body"), "--name", "p", "--description", str(tmp / "seed.md"), "--owner", "o", "--timezone", "Asia/Shanghai"]
+        subprocess.run(boot, check=True, capture_output=True, env=dict(os.environ, HOME=str(tmp)), stdin=subprocess.DEVNULL)
+        (tmp / "body" / ".mindform" / "logs").mkdir(parents=True)
+        return main.Mind(tmp / "body")
+
+    def pending(self, mind, output=None):
+        return [item for _, item in mind.inbox.pending() if output is None or item["output"] == output]
+
+    def test_a_sleep_of_the_host_is_no_silence(self):
+        mind = self.mind()
+        wall, mono = time.time(), 1000.0
+        mind.state.update(session={"id": "s", "started": "2026-12-01T00:00:00+08:00", "turns": 1, "context_tokens": 0})
+        mind.turn = {"started": wall, "prompts": [], "said": [], "context": 0}
+        mind.sent = {"tag": {"paths": [], "text": "x", "read": True}}
+        mind.last_event = mono - 60
+        # two hours with the lid closed: the wall clock jumped, the monotonic clock stood still
+        mind.took_pulse(wall + 7210, mono + 10, wall, mono)
+        self.assertTrue(mind.sent)  # the turn goes on
+        self.assertEqual(mind.last_event, mono + 10)  # with time afresh
+        (slept,) = self.pending(mind, "slept")
+        self.assertEqual((slept["node"], slept["data"]["minutes"], slept["flush"]), ("kernel", 120, True))
+        self.assertTrue(slept["data"]["from"].endswith("+08:00"))  # in the owner's time
+        self.assertFalse(mind.wake.is_set())  # it does not start a turn by itself
+        # a host whose monotonic clock ran on through the sleep (a VM), or a kernel that was stopped
+        mind.took_pulse(wall + 9000, mono + 1800, wall + 7210, mono + 10)
+        (slept,) = self.pending(mind, "slept")  # taken together with the one not yet told
+        self.assertEqual((slept["data"]["minutes"], slept["data"]["times"]), (120 + 30, 2))
+        self.assertEqual(mind.last_event, mono + 1800)
+        # a pulse on time is no sleep; an agent silent for longer than the timeout is given up
+        mind.took_pulse(wall + 9010, mono + 1810, wall + 9000, mono + 1800)
+        self.assertTrue(mind.sent)
+        mind.last_event = mono + 1810 - 31 * 60
+        mind.took_pulse(wall + 9020, mono + 1820, wall + 9010, mono + 1810)
+        self.assertFalse(mind.sent)
+        self.assertEqual(len(self.pending(mind, "slept")), 1)
+
+    def test_how_long_the_kernel_was_down(self):
+        mind = self.mind()
+        self.assertIsNone(mind.downtime())  # never started
+        alive = mind.runtime / "alive"
+        alive.touch()
+        self.assertIsNone(mind.downtime())  # a restart
+        os.utime(alive, (time.time() - 5 * 3600, time.time() - 5 * 3600))
+        self.assertEqual(mind.downtime()["minutes"], 300)
 
     def test_inbox_flush(self):
         tmp = Path(tempfile.mkdtemp())

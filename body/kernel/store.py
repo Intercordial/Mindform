@@ -171,6 +171,15 @@ class Inbox:
                 log.error("a pending signal cannot be read (%s); it is kept as %s", exc, broken)
         return items
 
+    def mark_shown(self, path):
+        """The agent read a signal in a turn that failed: it is written again, marked (`shown`: how often before)."""
+        try:
+            item = durable.read_json(path)
+            item["shown"] = item.get("shown", 0) + 1
+            durable.write_json(path, item)
+        except (OSError, ValueError) as exc:
+            log.warning("a pending signal cannot be marked as shown: %s", exc)
+
     def ack(self, batch):
         for path, _ in batch:
             path.unlink(missing_ok=True)

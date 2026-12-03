@@ -64,6 +64,8 @@ EARLY = 60  # seconds: a module that dies sooner died early; one that stays up t
 FAILING = 3  # early deaths in a row after which the mind is told
 ARRIVE = 10  # seconds a body has to report that it is at the place it was asked to go to
 BODY = "body"  # the node that stands for the body the mind is in
+PULSE = 10  # seconds between the kernel's pulses
+SLEPT = 120  # seconds a pulse may come late before the kernel takes the gap for a sleep of the host (or a stop)
 log = logging.getLogger("kernel")
 
 
@@ -187,7 +189,7 @@ class Mind:
         self.turn = None  # what the turn in progress has read and said
         self.failures, self.retry_at = 0, 0.0
         self.heard = 0
-        self.last_event = time.time()
+        self.last_event = time.monotonic()  # the agent's last sign of life; monotonic, so that a sleep of the host is no silence
         self.restart_requested = False
         self.dream_request = None
         self.dream_retry_at = 0.0
@@ -195,6 +197,7 @@ class Mind:
         self.closing = set()  # the URLs of the modules being stopped: nothing more is sent to them
         self.changing = asyncio.Lock()  # one reload or restart of a module at a time
         self.booted = {"code": self.code(), "secrets": dict(self.secrets)}
+        self.down = None  # how long the kernel was down before it started: {"from", "to", "minutes"}
         self.tasks = []
 
     # ----------------------------------------------------------------------------------------- telemetry
@@ -950,7 +953,7 @@ class Mind:
         if not self.sent:
             if self.turn is None:  # not a turn the agent began by itself
                 self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
-            self.last_event = time.time()
+            self.last_event = time.monotonic()
             self.set_status({"dream": "dreaming", "birth": "birth"}.get(kind, "awake"))
         tag = self.agent.send(text)
         self.sent[tag] = {"paths": list(paths), "text": text, "read": False}
@@ -966,7 +969,7 @@ class Mind:
         self.wake.set()
 
     def handle(self, event, data):
-        self.last_event = time.time()
+        self.last_event = time.monotonic()
         if self.turn is None and event in ("text", "context", "result"):
             # a turn nobody wrote for: the agent went on by itself, e.g. when a helper it left in the background
             # finished. It is a turn like any other; its last words are said aloud.
@@ -1020,6 +1023,12 @@ class Mind:
             self.state.update(session=session, last_turn=self.now().isoformat())
             (self.runtime / "healthy").touch()
         else:
+            # what the agent read in the turn that failed is written again; it is marked, since the agent may have
+            # done what it asked already (a failed turn's work is not undone, and a resumed session remembers it)
+            for message in self.sent.values():
+                if message["read"]:
+                    for path in message["paths"]:
+                        self.inbox.mark_shown(path)
             self.sent.clear()
             if session and session["turns"] == 0:
                 self.state.update(session=None)  # a session that never completed a turn cannot be resumed
@@ -1168,6 +1177,8 @@ class Mind:
         if self.state.restored:
             notices.append(self.state.restored)
         data = {"event": "the kernel started", "notices": notices}
+        if self.down is not None:
+            data["down"] = self.down
         wire = {"type": "application/json", "data": data, "flush": True}
         self.inbox.put("kernel", "boot", wire)
         self.record_signal("kernel", "boot", wire)
@@ -1189,14 +1200,62 @@ class Mind:
                     self.ended.append(("awake", False))
                 self.wake.set()
 
+    def downtime(self):
+        """How long the kernel was down before this start, from the last pulse of the one before (`alive`): a span
+        like that of `kernel/slept`, or None for a short restart or a first start."""
+        try:
+            last = (self.runtime / "alive").stat().st_mtime
+        except OSError:
+            return None
+        return self.span(last, time.time()) if time.time() - last > SLEPT else None
+
+    def span(self, began, ended):
+        when = lambda t: datetime.fromtimestamp(t, self.zone).isoformat(timespec="seconds")  # noqa: E731
+        return {"from": when(began), "to": when(ended), "minutes": round((ended - began) / 60)}
+
+    def tell_slept(self, began, ended):
+        """The host slept (or the kernel was stopped) from `began` to `ended`, wall-clock seconds. The mind is told
+        with its next turn: a state (`flush`) that does not start a turn by itself. Sleeps it has not been told of
+        yet are taken together."""
+        data, times = self.span(began, ended), 1
+        for path, item in self.inbox.pending():
+            if (item["node"], item["output"]) == ("kernel", "slept") and isinstance(item.get("data"), dict):
+                before = item["data"]
+                data["from"] = min(before.get("from", data["from"]), data["from"])
+                data["minutes"] += before.get("minutes", 0)
+                times += before.get("times", 1)
+        if times > 1:
+            data["times"] = times
+        log.info("the host slept: %s", json.dumps(data))
+        self.record("slept", json.dumps(data), {"slept.minutes": data["minutes"]})
+        wire = {"type": "application/json", "data": data, "time": ended, "flush": True}
+        self.inbox.put("kernel", "slept", wire)
+        self.record_signal("kernel", "slept", wire)
+
+    def took_pulse(self, wall, mono, last_wall, last_mono):
+        """One pulse. A pulse that comes much later than PULSE after the last one means the kernel did not run in
+        between: the host slept (the wall clock jumped, the monotonic clock stood still or jumped with it) or the
+        process was stopped. Then the mind is told, and a turn in progress is given time afresh: its silence was the
+        sleep's. Otherwise a turn whose agent has been silent for too long is given up."""
+        gap = max(wall - last_wall, mono - last_mono) - PULSE
+        if gap > SLEPT:
+            self.tell_slept(wall - gap, wall)
+            if self.sent:
+                self.last_event = mono
+        if self.sent and mono - self.last_event > self.config["agent"]["turn_timeout_minutes"] * 60:
+            self.settle(False, "the agent was silent for too long")
+            self.wake.set()
+
     async def pulse(self):
-        """Show that the kernel is alive, and give up on an agent that has been silent for too long."""
+        """Show that the kernel is alive (`alive`), notice when the host slept, and give up on an agent that has
+        been silent for too long."""
+        wall, mono = time.time(), time.monotonic()
         while True:
             (self.runtime / "alive").touch()
-            if self.sent and time.time() - self.last_event > self.config["agent"]["turn_timeout_minutes"] * 60:
-                self.settle(False, "the agent was silent for too long")
-                self.wake.set()
-            await asyncio.sleep(10)
+            now_wall, now_mono = time.time(), time.monotonic()
+            self.took_pulse(now_wall, now_mono, wall, mono)
+            wall, mono = now_wall, now_mono
+            await asyncio.sleep(PULSE)
 
     def stop(self):
         self.exit_code = 0 if self.exit_code is None else self.exit_code
@@ -1213,6 +1272,7 @@ class Mind:
         socket_path = self.runtime / "kernel.sock"
         socket_path.unlink(missing_ok=True)
         server = await asyncio.start_unix_server(self.control, path=str(socket_path))
+        self.down = self.downtime()  # before the first pulse touches `alive`
         self.tasks.append(asyncio.create_task(self.pulse()))
         self.enter(self.choose_body(self.config))
         for name, letter in self.letters.untold:  # opened while a body module kept the letters, and never told
