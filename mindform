@@ -1741,6 +1741,15 @@ def cmd_go(args):
         print(f"  {row['body']:<14} {row['state']}{'  (here)' if row['here'] else ''}" + (f"; places: {places}" if places else ""))
 
 
+def written(turn):
+    """What a turn of `turns.jsonl` wrote (the agent's own thinking) and said aloud. Before speaking was `pb say`,
+    a turn had only `said`: everything the agent wrote, of which the last piece was said, unless in a dream."""
+    if "wrote" in turn:
+        return turn["wrote"], turn.get("said") or []
+    wrote = turn.get("said") or []
+    return wrote, wrote[-1:] if turn.get("ok") and turn.get("kind") != "dream" else []
+
+
 def cmd_logs(args):
     body = find_body(args)
     if args.turns is not None:
@@ -1751,7 +1760,10 @@ def cmd_logs(args):
             print(f"━━ {turn['time']} {turn['kind']} {'ok' if turn['ok'] else 'FAILED: ' + turn['error']} ({turn['seconds']}s, context {turn['context_tokens']})")
             for index, text in enumerate(turn.get("prompts") or [turn.get("prompt", "")]):
                 print(("" if index == 0 else "\n… read during the turn:\n") + text.rstrip())
-            for words in turn["said"]:
+            wrote, said = written(turn)
+            for text in wrote:
+                print(f"\n… {text.rstrip()}")
+            for words in said:
                 print(f"\n» {words.rstrip()}")
             print()
         return

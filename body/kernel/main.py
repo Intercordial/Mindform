@@ -291,7 +291,7 @@ class Mind:
         self.sent = {}  # tag -> a message written to the agent and not settled: {"paths", "text", "read"}
         self.special = None  # "birth" or "dream" while that turn runs; nothing else is written then
         self.ended = []  # (kind, ok) of the turns that have ended and that `step` has not followed up
-        self.turn = None  # what the turn in progress has read and said
+        self.turn = None  # what the turn in progress has read, written (its thinking) and said (`pb say`)
         self.failures, self.retry_at = 0, 0.0  # turns failed in a row; when (monotonic) to try again
         self.failed_at = 0.0  # when the last turn failed (wall clock, as `received` of a signal)
         self.nudged = set()  # the signals from a person that have cut a wait for a retry short, once each
@@ -989,6 +989,8 @@ class Mind:
         heard = sorted(conn.peer_id for conn in self.node.conns if conn.peer_id and conn.subscribers("say") and conn.url not in self.closing)
         self.node.send("say", patchbay.text(words))
         self.record("said", words, {"said.heard": heard})
+        if self.turn is not None:
+            self.turn["said"].append(words)
         return {"ok": True, "heard": heard}
 
     def emit(self, req):
@@ -1099,7 +1101,7 @@ class Mind:
             await self.agent.start(session["id"], session["turns"] > 0, system, self.on_agent)
         if not self.sent:
             if self.turn is None:  # not a turn the agent began by itself
-                self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+                self.turn = {"started": time.time(), "prompts": [], "wrote": [], "said": [], "context": 0}
             self.last_event = time.monotonic()
             self.set_status({"dream": "dreaming", "birth": "birth"}.get(kind, "awake"))
         tag = self.agent.send(text)
@@ -1120,7 +1122,7 @@ class Mind:
         if self.turn is None and event in ("text", "context", "result"):
             # a turn nobody wrote for: the agent went on by itself, e.g. when a helper it left in the background
             # finished. It is a turn like any other.
-            self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+            self.turn = {"started": time.time(), "prompts": [], "wrote": [], "said": [], "context": 0}
             self.set_status("awake")
         if event == "block":
             self.record_block(data)
@@ -1130,7 +1132,7 @@ class Mind:
                 self.turn["prompts"].append(self.sent[data]["text"])
         elif event == "text":
             if self.turn is not None:  # the agent's own thinking, kept in the record; it says only what it says with `pb say`
-                self.turn["said"].append(data)
+                self.turn["wrote"].append(data)
         elif event == "context":
             if self.turn is not None:
                 self.turn["context"] = data
@@ -1185,16 +1187,17 @@ class Mind:
             "tokens": report.get("tokens") or {},
             "error": error,
             "prompts": turn["prompts"],
-            "said": turn["said"],
+            "wrote": turn["wrote"],  # what the agent wrote: its own thinking, heard by nobody
+            "said": turn["said"],  # what it said with `pb say`
         }
         told = {k: record[k] for k in ("kind", "ok", "seconds", "context_tokens", "cost_usd", "tokens")}
         attrs = {f"turn.{k}": v for k, v in told.items() if k != "tokens"}
         attrs.update({f"turn.tokens.{k}": v for k, v in record["tokens"].items()})
         attrs.update({"turn.number": number, "turn.error": error or None, "turn.models": report.get("models") or None})
-        attrs.update({"turn.prompts": len(turn["prompts"]), "turn.said": len(turn["said"])})
+        attrs.update({"turn.prompts": len(turn["prompts"]), "turn.wrote": len(turn["wrote"]), "turn.said": len(turn["said"])})
         if session:
             attrs["session.id"] = session["id"]
-        self.record("turn", "\n\n".join(turn["said"]), attrs, "INFO" if ok else "ERROR")
+        self.record("turn", "\n\n".join(turn["wrote"]), attrs, "INFO" if ok else "ERROR")
         if not ok:
             self.record("failure", error, {"failure.kind": "turn", "turn.number": number}, "ERROR")
         billing = getattr(self.agent, "billing", None)  # what the resource module accounts the turn against
@@ -1205,7 +1208,7 @@ class Mind:
         self.ended.append((kind, ok))
         self.rested_at = time.monotonic()
         if self.sent:  # written during the agent's last answer: it goes straight on with it
-            self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+            self.turn = {"started": time.time(), "prompts": [], "wrote": [], "said": [], "context": 0}
         else:
             self.turn = None
             self.set_status("idle")
@@ -1343,7 +1346,7 @@ class Mind:
         if batch:
             facts = self.facts()
             # someone talks to the mind: the template `asked` reminds it that only `pb say` answers
-            if any(self.from_a_person(item) for _, item in batch) and (prompt.PROMPTS / "asked.md").exists():
+            if any(self.from_a_person(item, words=True) for _, item in batch) and (prompt.PROMPTS / "asked.md").exists():
                 facts["asked"] = prompt.render("asked", facts).strip()
             parts = [prompt.render("turn", facts)]
             for _, item in batch:
@@ -1351,16 +1354,17 @@ class Mind:
                 parts.append(prompt.signal(self.home, item, facts, when))
             await self.write("\n".join(parts), [path for path, _ in batch])
 
-    def from_a_person(self, item):
-        """Is a pending signal someone talking to the mind directly: the console, or the owner at the body it is in
-        (what he types, a touch, a call)? States (`flush`) are not."""
+    def from_a_person(self, item, words=False):
+        """Is a pending signal someone turning to the mind directly: the console, or the owner at the body it is in
+        (what he types, a touch, a call)? With `words`, only someone talking to it: what is typed, not a touch or a
+        call, which want no answer in words. States (`flush`) are not."""
         if item.get("flush"):
             return False
         if item["node"] == "console":
             return True
         conn = self.body_conn()
         bodies = set(store.bodies(self.config)) | ({conn.peer_id} if conn is not None else set())
-        return item["node"] in bodies and item["output"] in ("text", "touch", "call")
+        return item["node"] in bodies and item["output"] in (("text",) if words else ("text", "touch", "call"))
 
     def person_waiting(self, since=None):
         """The path of a pending signal from a person (`from_a_person`), or None. With `since`, only one received
@@ -1469,7 +1473,7 @@ class Mind:
                 log.error("the agent is not reachable: %s", exc)
                 self.record("failure", f"the agent is not reachable: {type(exc).__name__}: {exc}", {"failure.kind": "agent"}, "ERROR")
                 if self.sent or self.special:
-                    self.turn = self.turn or {"started": time.time(), "prompts": [], "said": [], "context": 0}
+                    self.turn = self.turn or {"started": time.time(), "prompts": [], "wrote": [], "said": [], "context": 0}
                     self.settle(False, f"{type(exc).__name__}: {exc}")
                 else:
                     self.ended.append(("awake", False))

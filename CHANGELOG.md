@@ -7,8 +7,9 @@
 - **说话是一个动作**（2026-12-04 主人定）：Agent 写出的文字只是 Mindform 自己的思考，记进遥测和 `turns.jsonl`，
   不再把回合的最后一段送到 `say`。要说话，它用 `pb say "…"`（或从标准输入读）：内核把这句话从 `say` 发出去，
   控制台和所在的身体听得到，回复说哪些节点收到了；一个回合可以说零句、一句或几句；空白的话、做梦时拒绝。
-  消息里有人直接对它说话（控制台、所在身体的 `text`、`touch`、`call`）时，`turn` 后面多一行（新模板 `asked`）：要回答，用 `pb say`。
-  `mindform say` 在它什么都没说时注明一句。**升级后的 Mindform 要自己更新手册**（它的 `CLAUDE.md` 是它自己的，升级不覆盖）：
+  消息里有人直接对它说话（控制台、所在身体的 `text`；摸和呼唤不用答话，不算）时，`turn` 后面多一行（新模板 `asked`）：要回答，用 `pb say`。
+  `mindform say` 在它什么都没说时注明一句。`turns.jsonl` 的回合多了 `wrote`（写出的文字，即思考），`said` 只装 `pb say` 说出的话；
+  `mindform logs --turns` 和 `tools/backfill.py` 两种记录都认（旧记录没有 `wrote`，`said` 是写出的全部，醒着时最后一段被说出）。**升级后的 Mindform 要自己更新手册**（它的 `CLAUDE.md` 是它自己的，升级不覆盖）：
   把“只有回合最后的那段话会被说出来”换成新的规则，可以照 `body/CLAUDE.template.md` 的“醒着”。
 
 - Mac 的桌宠成了一张桌面，可以站几位住客（`docs/Embodiment.md` 的“一张桌面，几位住客”）：每个连接是一位住客，

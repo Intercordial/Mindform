@@ -8,7 +8,8 @@ Sources, all in the body:
 
     .mindform/logs/turns.jsonl      every turn: mindform.turn; the messages the kernel wrote (mindform.prompt) and the
                                     signals in them (mindform.signal, parsed back out of the prompt); the words said
-                                    aloud (mindform.said)
+                                    aloud (mindform.said: what `pb say` said; in a turn of before `pb say`, which
+                                    has no `wrote`, the last piece the agent wrote)
     .mindform/claude/projects/      Claude Code's transcripts, the helpers' (subagents/) included: what the agent said
                                     (mindform.text), every tool call (mindform.tool_use) and what it returned
                                     (mindform.tool_result, long outputs read back from tool-results/), and the
@@ -171,14 +172,18 @@ class Backfill:
                 if when > end + 86400:  # a signal from December read in January
                     when = datetime.fromtimestamp(when).replace(year=year - 1).timestamp()
                 self.add(when, "mindform.signal", data, {**base, "signal.node": node, "signal.output": output, "signal.parsed": True})
-        said = turn.get("said") or []
+        if "wrote" in turn:  # since speaking is `pb say`: what the agent wrote, and apart from it what it said
+            wrote, said = turn["wrote"] or [], turn.get("said") or []
+        else:  # before: `said` held everything it wrote, and the last piece was said, unless in a dream
+            wrote = turn.get("said") or []
+            said = wrote[-1:] if turn.get("ok") and kind != "dream" else []
         tokens = {f"turn.tokens.{k}": v for k, v in (turn.get("tokens") or {}).items()}
         attrs = {**base, "turn.kind": kind, "turn.ok": turn.get("ok"), "turn.seconds": turn.get("seconds"), "turn.cost_usd": turn.get("cost_usd")}
         attrs.update({"turn.context_tokens": turn.get("context_tokens"), "turn.error": turn.get("error") or None, **tokens})
-        attrs.update({"turn.prompts": len(turn.get("prompts") or []), "turn.said": len(said)})
-        self.add(end, "mindform.turn", "\n\n".join(said), attrs, "INFO" if turn.get("ok") else "ERROR")
-        if said and turn.get("ok") and kind != "dream":
-            self.add(end + 0.001, "mindform.said", said[-1], base)
+        attrs.update({"turn.prompts": len(turn.get("prompts") or []), "turn.wrote": len(wrote), "turn.said": len(said)})
+        self.add(end, "mindform.turn", "\n\n".join(wrote), attrs, "INFO" if turn.get("ok") else "ERROR")
+        for i, words in enumerate(said):  # when in the turn is not kept: in order, at its end
+            self.add(end + 0.001 * (i + 1), "mindform.said", words, base)
         if not turn.get("ok"):
             self.add(end + 0.001, "mindform.failure", turn.get("error") or "", {**base, "failure.kind": "turn"}, "ERROR")
 

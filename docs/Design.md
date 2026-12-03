@@ -71,7 +71,7 @@ GitHub Actions 在推到 main 和打 `v<版本>` 标签时，测试通过后把�
 | `base/`、`base.json` | 本体的代码来自仓库的哪个版本：那时仓库 `body/` 的副本，和版本、提交。`init`、`repair`、`upgrade` 写入。 |
 | `upgrade/<时间>/` | 一次升级留下的：`report.md`、冲突文件的合并结果、模板的改动、升级前的代码（`before/`）。 |
 | `notices/` | 启动器和 boot 工具留给 Mindform 的话，下次内核启动时交给它。 |
-| `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合读到的消息、Agent 写出的文字、结果）。 |
+| `logs/` | `kernel.log`、各模块的日志、`turns.jsonl`（每个回合读到的消息（`prompts`）、Agent 写出的文字即它的思考（`wrote`）、用 `pb say` 说出的话（`said`）、结果）。`pb say` 以前的记录没有 `wrote`，`said` 装的是写出的全部文字，醒着时最后一段被说出。 |
 | `kernel.sock` | 内核的控制接口。 |
 | `alive`、`healthy` | 内核每 10 秒更新 `alive`；完成一个回合后创建 `healthy`。 |
 
@@ -231,7 +231,7 @@ Agent 写出的文字是 Mindform 自己的思考：记进遥测和 `turns.jsonl
 | `birth` | 出生回合，接在 `turn` 之后。 |
 | `dream` | 做梦回合，接在 `turn` 之后。另有 `{reason}`。 |
 | `again` | 接在 `signal` 的标题行后（`{again}`），只用于 Agent 在失败的回合里读到过的信号；其余信号的 `{again}` 为空。 |
-| `asked` | 填进 `turn` 的 `{asked}`，只用于含有人直接对 Mindform 说话的信号（见“回合”第 4 条）的消息：提醒它要回答就用 `pb say`；其余消息的 `{asked}` 为空。 |
+| `asked` | 填进 `turn` 的 `{asked}`，只用于含有人直接对 Mindform 说话的信号（见“回合”第 4 条）的消息，且只算话：控制台的信号、身体的 `text`；摸（`touch`）和呼唤（`call`）不用答话，不算。提醒它要回答就用 `pb say`；其余消息的 `{asked}` 为空。 |
 
 环境事实：
 

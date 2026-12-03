@@ -498,7 +498,8 @@ class Life(unittest.TestCase):
             seen += console.stdout.readline()
         self.assertNotIn("想", seen)
         turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
-        self.assertEqual(turns[-1]["said"], ["只是想想", "又想了想"])  # what it wrote is kept in the record
+        self.assertEqual(turns[-1]["wrote"], ["只是想想", "又想了想"])  # what it wrote is kept in the record
+        self.assertEqual(turns[-1]["said"], ["第一句", "第二句"])  # and apart from it, what it said
         # `pb say` by itself: its words, or stdin; it says who got them, and refuses nothing to say
         self.assertEqual(self.pb("say", "外面", "说的").strip(), "said to console")
         while "外面 说的" not in seen:
@@ -565,7 +566,7 @@ class Life(unittest.TestCase):
         turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
         self.assertEqual(len(turns), 3)  # birth, boot, and one turn that read both messages
         self.assertEqual(len(turns[2]["prompts"]), 2)
-        self.assertEqual(turns[2]["said"], ["插进来的话", "原来的事做完了"])
+        self.assertEqual(turns[2]["wrote"], ["插进来的话", "原来的事做完了"])
         self.assertEqual(self.pb("status")["pending"], 0)
 
     def test_a_turn_the_agent_begins_by_itself(self):
@@ -575,7 +576,7 @@ class Life(unittest.TestCase):
         records = lambda: [json.loads(line) for line in turns.read_text().splitlines()]  # noqa: E731
         self.until(lambda: len(records()) == 4, what="the turn the helper began")  # birth, boot, the message, the helper
         last = records()[-1]
-        self.assertEqual((last["ok"], last["prompts"], last["said"]), (True, [], ["帮手回来了"]))
+        self.assertEqual((last["ok"], last["prompts"], last["wrote"], last["said"]), (True, [], ["帮手回来了"], []))
         out = self.say("SPEAK: 还听得见")  # the kernel still hears the agent
         self.assertIn("还听得见", out)
         self.assertEqual(self.pb("status")["pending"], 0)
@@ -591,7 +592,7 @@ class Life(unittest.TestCase):
         self.assertEqual(first.wait(10), 0)
         first.stdout.close()
         turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
-        self.assertEqual([turn["said"] for turn in turns[2:]], [["长回答写完了"], ["等到写完才看到"]])
+        self.assertEqual([turn["wrote"] for turn in turns[2:]], [["长回答写完了"], ["等到写完才看到"]])
 
     def test_a_state_waits_until_the_agent_is_idle(self):
         self.set("modules.time.heartbeat_minutes", 0.02)  # a heartbeat every 1.2 seconds; heartbeats carry `flush`
@@ -829,7 +830,7 @@ class Life(unittest.TestCase):
         agent, session = self.calls()[-1]["pid"], self.state()["session"]["id"]
         self.edit("[modules.time]\nenabled = true", "[modules.time]\nenabled = false")
         self.say("RUN: pb reload\nRUN: pb ports\nSAY: 关了")
-        said = json.loads((self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()[-1])["said"]
+        said = json.loads((self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()[-1])["wrote"]
         reply = json.loads(said[0])
         self.assertNotIn("time", said[1])
         self.assertEqual((reply["stopped"], reply["started"], reply["unchanged"]), (["time"], [], ["resource"]))
@@ -934,8 +935,8 @@ class Life(unittest.TestCase):
         self.assertRegex(self.pb("modules"), r"(?m)^mail +stopped +restarts 0$")
         self.assertEqual(self.calls()[-1]["pid"], turn["pid"])
         turns = [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
-        self.assertIn("the module time has been restarted", turns[2]["said"][0])
-        self.assertIn("sent to time/set", turns[2]["said"][1])
+        self.assertIn("the module time has been restarted", turns[2]["wrote"][0])
+        self.assertIn("sent to time/set", turns[2]["wrote"][1])
         bad = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "restart", "nothing"], env=self.env, capture_output=True, text=True)
         self.assertIn("no module 'nothing' is running", bad.stderr)
 
@@ -1387,15 +1388,17 @@ class Pieces(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         # what the agent writes is its own thinking: it is kept for the record of the turn, and not said
         mind.special = None
-        mind.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
+        mind.turn = {"started": time.time(), "prompts": [], "wrote": [], "said": [], "context": 0}
         mind.handle("text", "想一想")
-        self.assertEqual((mind.turn["said"], len(sent)), (["想一想"], 2))
+        self.assertEqual((mind.turn["wrote"], mind.turn["said"], len(sent)), (["想一想"], [], 2))
+        say("说出口")  # what it says in a turn is that turn's, apart from what it wrote
+        self.assertEqual((mind.turn["wrote"], mind.turn["said"]), (["想一想"], ["说出口"]))
 
     def test_a_sleep_of_the_host_is_no_silence(self):
         mind = self.mind()
         wall, mono = time.time(), 1000.0
         mind.state.update(session={"id": "s", "started": "2026-12-01T00:00:00+08:00", "turns": 1, "context_tokens": 0})
-        mind.turn = {"started": wall, "prompts": [], "said": [], "context": 0}
+        mind.turn = {"started": wall, "prompts": [], "wrote": [], "said": [], "context": 0}
         mind.sent = {"tag": {"paths": [], "text": "x", "read": True}}
         mind.last_event = mono - 60
         # two hours with the lid closed: the wall clock jumped, the monotonic clock stood still
@@ -1480,6 +1483,13 @@ class Pieces(unittest.TestCase):
         mind.config["modules"]["pet"] = {"enabled": True, "embodiment": True, "port": 1}
         mind.inbox.put("pet", "touch", {"type": "application/json", "data": {"kind": "pet"}})
         self.assertIsNone(mind.dream_due())
+        # a touch or a call is a person, but nobody is talking: the reminder `asked` is for words
+        (touch,) = [item for _, item in mind.inbox.pending()]
+        self.assertTrue(mind.from_a_person(touch))
+        self.assertFalse(mind.from_a_person(touch, words=True))
+        self.assertFalse(mind.from_a_person({**touch, "output": "call"}, words=True))
+        self.assertTrue(mind.from_a_person({**touch, "output": "text"}, words=True))
+        self.assertTrue(mind.from_a_person({"node": "console", "output": "text"}, words=True))
         self.assertEqual(mind.person_waiting(since=time.time() + 1), None)  # nothing new since then
 
     def test_awake_is_the_time_the_kernel_ran(self):
@@ -1810,6 +1820,10 @@ class Telemetry(unittest.TestCase):
              "tokens": {"input": 1, "output": 2}, "error": "", "prompts": [prompt], "said": ["想一想", "你好呀"]},
             {"time": "2026-11-30T10:10:00+01:00", "kind": "awake", "ok": False, "seconds": 1.0, "context_tokens": 0, "cost_usd": 0.0,
              "tokens": {}, "error": "overloaded", "prompts": ["x"], "said": []},
+            {"time": "2026-11-30T10:20:00+01:00", "kind": "dream", "ok": True, "seconds": 1.0, "context_tokens": 0, "cost_usd": 0.0,
+             "tokens": {}, "error": "", "prompts": [], "said": ["梦里写的"]},  # before `pb say`: a dream said nothing
+            {"time": "2026-11-30T10:30:00+01:00", "kind": "awake", "ok": True, "seconds": 2.0, "context_tokens": 0, "cost_usd": 0.0,
+             "tokens": {}, "error": "", "prompts": [], "wrote": ["只是想想", "想完了"], "said": ["你好", "再见"]},  # since
         ]  # fmt: skip
         (runtime / "logs" / "turns.jsonl").write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in turns))
 
@@ -1832,14 +1846,14 @@ class Telemetry(unittest.TestCase):
         tool = REPO / "tools" / "backfill.py"
         dry = subprocess.run([sys.executable, "-I", str(tool), "--home", str(home), "--dry-run"], capture_output=True, text=True, check=True).stdout
         counts = dict(re.findall(r"^  (mindform\.\w+)\s+(\d+)$", dry, re.M))
-        expected = {"mindform.emit": "1", "mindform.failure": "1", "mindform.prompt": "2", "mindform.said": "1", "mindform.signal": "2",
-                    "mindform.text": "3", "mindform.tool_result": "2", "mindform.tool_use": "2", "mindform.turn": "2"}  # fmt: skip
+        expected = {"mindform.emit": "1", "mindform.failure": "1", "mindform.prompt": "2", "mindform.said": "3", "mindform.signal": "2",
+                    "mindform.text": "3", "mindform.tool_result": "2", "mindform.tool_use": "2", "mindform.turn": "4"}  # fmt: skip
         self.assertEqual(counts, expected)
         collector = self.fake.Collector()
         self.addCleanup(collector.close)
         subprocess.run([sys.executable, "-I", str(tool), "--home", str(home), "--endpoint", collector.url, "--pause", "0"], capture_output=True, text=True, check=True)
         records = collector.records()
-        self.assertEqual(len(records), 16)
+        self.assertEqual(len(records), 20)
         self.assertEqual({r["resource"]["service.instance.id"] for r in records}, {"backfill"})
         self.assertEqual([r["time"] for r in records], sorted(r["time"] for r in records))
         self.assertTrue(all(r["attrs"]["backfill"] for r in records))
@@ -1855,6 +1869,10 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(read["body"], "整个输出 " * 1000)  # read back from the file Claude Code put it in
         turn = [r for r in records if r["attrs"]["event.name"] == "mindform.turn"][0]
         self.assertEqual((turn["attrs"]["session.id"], turn["attrs"]["turn.cost_usd"], turn["body"]), ("s1", 0.1, "想一想\n\n你好呀"))
+        # before `pb say`, the last piece written was said, unless in a dream; since, `said` is what was said
+        self.assertEqual([r["body"] for r in records if r["attrs"]["event.name"] == "mindform.said"], ["你好呀", "你好", "再见"])
+        last = [r for r in records if r["attrs"]["event.name"] == "mindform.turn"][-1]
+        self.assertEqual((last["body"], last["attrs"]["turn.wrote"], last["attrs"]["turn.said"]), ("只是想想\n\n想完了", 2, 2))
         helper = [r for r in records if r["body"] == "助手的话"][0]
         self.assertTrue(helper["attrs"]["agent.helper"])
 
