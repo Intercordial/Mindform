@@ -798,8 +798,17 @@ def init_persona(given):
     return out
 
 
+def login_name():
+    """The login name of who runs the tool, as a default for the owner's name; empty when the system has none for this
+    user (a container run with a bare uid)."""
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return ""
+
+
 def init_owner(owner):
-    name = owner["name"] if "name" in owner else ask_text("Your name", getpass.getuser())
+    name = owner["name"] if "name" in owner else ask_text("Your name", login_name())
     timezone = owner.get("timezone") or ask_text("Your timezone", local_timezone())
     while True:
         try:

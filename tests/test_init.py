@@ -240,7 +240,7 @@ class Wizard(unittest.TestCase):
             "黑色长发，红色缎带。", "",  # the appearance
             "",  # no picture
             "",  # no hopes
-            "",  # the owner's name: the default
+            "Alice",  # the owner's name (the default is the login name, which a bare uid does not have)
             "Europe/Berlin",
             "me@example.org, zulip:me",
             "",  # Zulip: yes (the default)
