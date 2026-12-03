@@ -104,7 +104,8 @@ class Vectors(unittest.TestCase):
         pk = nostr.public_key(sk)
         self.assertEqual(nostr.pubkey_hex(nostr.npub(pk)), pk)
         self.assertEqual(nostr.pubkey_hex(pk.upper()), pk)
-        for bad in ("npub1xyz", nostr.npub(pk)[:-1] + "q", nostr.nsec(sk), "00" * 32, ""):
+        typo = nostr.npub(pk)[:-1] + ("p" if nostr.npub(pk).endswith("q") else "q")  # another last letter: a bad checksum
+        for bad in ("npub1xyz", typo, nostr.nsec(sk), "00" * 32, ""):
             with self.assertRaises(ValueError):
                 nostr.pubkey_hex(bad)
 

@@ -1258,10 +1258,12 @@ class Mobile(PetCase):
         self.peer.send("letters", jsonsig({"letters": [letter]}))
         await self.until(lambda: face.seen("digest")[-1]["letters"] and face.seen("letters"))
         self.assertEqual(face.seen("letters")[-1], {"letters": [letter], "hash": face.seen("digest")[-1]["letters"]})
+        # one at a time: `letters` is a state (`flush`), and of two queued for the face only the latter is sent
         self.peer.send("letters", jsonsig({"letters": [letter]}))  # the same letters: the same fingerprint
+        await self.until(lambda: len(face.seen("letters")) == 2)
+        self.assertEqual(face.seen("letters")[1]["hash"], face.seen("letters")[0]["hash"])
         self.peer.send("letters", jsonsig({"letters": [{**letter, "read": 2.0}]}))
         await self.until(lambda: len(face.seen("letters")) == 3)
-        self.assertEqual(face.seen("letters")[1]["hash"], face.seen("letters")[0]["hash"])
         self.assertNotEqual(face.seen("letters")[2]["hash"], face.seen("letters")[0]["hash"])
         elsewhere = await self.face(place="phone", mobile=True, here=False)  # every face has it
         await self.until(lambda: elsewhere.seen("digest") == face.seen("digest")[-1:])
