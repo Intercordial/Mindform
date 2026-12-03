@@ -1,0 +1,18 @@
+Mindform
+Copyright 2026 The Mindform Authors
+
+The code in this repository is licensed under the Apache License, Version 2.0
+(see LICENSE).
+
+The documentation and the pixel art are licensed under the Creative Commons
+Attribution 4.0 International License (see LICENSE-CC-BY-4.0):
+
+  - documentation: docs/, CHANGELOG.md and the README.md files;
+  - pixel art: every PNG image in the repository (among them the default look,
+    body/look/), and the skin source data in mindkit/pet/module/skin-src/: the
+    sprites written as text, the palettes and the example specs (examples/).
+    The code there that draws them is Apache-2.0.
+
+The templates a Mindform's body is made from (body/, including
+body/CLAUDE.template.md, body/kernel/prompts/ and body/templates/) are part of
+the software and are licensed under the Apache License, Version 2.0.

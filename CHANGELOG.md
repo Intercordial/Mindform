@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- 许可：代码 Apache-2.0（`LICENSE`），文档和像素画 CC BY 4.0（`LICENSE-CC-BY-4.0`）；哪些路径是哪种见 `NOTICE` 和 README。
 - `mindform upgrade [--dry-run] [--base 提交] [--restart]`：把仓库里新的内核、`lib/`、`bin/`、模块三方合并进已有本体，
   保留本体自己的改动；冲突不写进正在运行的代码，放在 `.mindform/upgrade/`；合并结果先过启动器的检查；
   模块热重载，内核在 Mindform 同意或 `--restart` 时重启；手册模板和设置的变化只报告。本体记着它的代码来自哪个版本

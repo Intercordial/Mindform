@@ -64,6 +64,12 @@ git pull
 docker run --rm -v "$PWD":/src:ro -w /src/tests --entrypoint python3 mindform:$(cat VERSION) -m unittest discover -p 'test_*.py'
 ```
 
+## 许可
+
+代码以 Apache-2.0 发布（`LICENSE`）。文档和像素画以 CC BY 4.0 发布（`LICENSE-CC-BY-4.0`）：文档是 `docs/`、`CHANGELOG.md`
+和各处的 `README.md`；像素画是仓库里的 PNG 图片（包括出厂的形象 `body/look/`），以及 `mindkit/pet/module/skin-src/`
+里的皮肤源数据（写成文字的 sprite、调色板、`examples/` 里的样例），画它们的代码仍是 Apache-2.0。详见 `NOTICE`。
+
 ## English
 
 Prerequisites: Linux or macOS with Docker (verified on Engine 29.4), git, Python 3.11+ on the host, and a long-lived
@@ -86,3 +92,10 @@ the Mindform what changed. A body made before `upgrade` existed needs `--base <c
 can be in (the desktop pet, for now) are in `mindkit/`; `init` installs the pet, `./mindform kit` adds or removes one,
 and `upgrade` updates them from there. The Mindform's look is its own folder `look/`, which upgrades never touch. Rebuild the image
 (`./mindform build`, then `restart --recreate`) when `system/` or the Dockerfile changed.
+
+### License
+
+Code: Apache-2.0 (`LICENSE`). Documentation and pixel art: CC BY 4.0 (`LICENSE-CC-BY-4.0`). The documentation is
+`docs/`, `CHANGELOG.md` and the `README.md` files; the pixel art is every PNG in the repository (the default look in
+`body/look/` among them) and the skin source data in `mindkit/pet/module/skin-src/` (the sprites written as text, the
+palettes, the example specs in `examples/`); the code there that draws them is Apache-2.0. See `NOTICE`.
