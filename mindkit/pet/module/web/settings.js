@@ -9,7 +9,7 @@
 
 const KEY = 'pet.settings';
 // worked: this address and key have connected at least once.
-const DEFAULTS = { url: '', key: '', scale: 0, place: '', clickThrough: true, worked: false };
+const DEFAULTS = { url: '', key: '', scale: 0, place: '', worked: false };
 /** The name of a place, as the module and the kernel take it. */
 export const PLACE = /^[A-Za-z0-9._:-]{1,64}$/;
 
@@ -34,10 +34,10 @@ export function loadSettings() {
 }
 
 export function saveSettings(settings) {
-  const { url, key, scale, place, clickThrough, worked } = settings;
+  const { url, key, scale, place, worked } = settings;
   settings.transient = false;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ url, key, scale, place, clickThrough, worked }));
+    localStorage.setItem(KEY, JSON.stringify({ url, key, scale, place, worked }));
   } catch (error) {
     console.warn('pet: settings could not be saved:', error.message);
   }

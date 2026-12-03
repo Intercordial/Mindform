@@ -104,11 +104,10 @@ export function setupMenu(root, frame, { actions, describe }) {
 
 // ------------------------------------------------------------------------------------------------ the settings
 
-/** `onSave(changes)` receives {url, key, scale, place, clickThrough}; `describe()` gives the line about the
+/** `onSave(changes)` receives {url, key, scale, place}; `describe()` gives the line about the
  *  connection; `place()` the name of the place this face is at when none is set (the device's). */
 export function setupSettings(root, { settings, host, onSave, describe, place = () => 'browser' }) {
   const field = (name) => root.elements[name];
-  for (const el of root.querySelectorAll('.app-only')) show(el, host.tauri);
 
   const api = {
     get isOpen() {
@@ -121,12 +120,10 @@ export function setupSettings(root, { settings, host, onSave, describe, place = 
       field('place').value = settings.place;
       field('place').placeholder = place();
       field('place').setCustomValidity('');
-      field('clickThrough').checked = settings.clickThrough;
       api.refresh();
       show(root, true);
       host.focus();
       (settings.url ? field('key') : field('url')).focus();
-      if (host.autostart) field('autostart').checked = (await host.autostart.get()) === true;
     },
     close() {
       show(root, false);
@@ -151,9 +148,7 @@ export function setupSettings(root, { settings, host, onSave, describe, place = 
       key: address.key ?? field('key').value,
       scale: Number(field('scale').value) || 0,
       place: field('place').value.trim(),
-      clickThrough: field('clickThrough').checked,
     };
-    if (host.autostart) host.autostart.set(field('autostart').checked);
     api.close();
     onSave(changes);
   });

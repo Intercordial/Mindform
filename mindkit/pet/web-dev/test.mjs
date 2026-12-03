@@ -343,7 +343,7 @@ test('the menu, the conversation record, the settings', async () => {
   const menu = page.locator('#menu');
   await menu.waitFor({ state: 'visible' });
   assert.match(await menu.locator('.head').innerText(), /Aki.*空闲/);
-  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '对话记录', '信件', '重新连接', '送走'], 'no "quit" in a browser; where it is, 送走');
+  assert.deepEqual(await menu.locator('button:visible').allInnerTexts(), ['设置…', '对话记录', '信件', '重新连接', '送走'], 'where it is, 送走');
   await shot('06-menu');
 
   await menu.getByText('对话记录').click();
@@ -365,7 +365,6 @@ test('the menu, the conversation record, the settings', async () => {
   assert.equal(await settings.locator('[name=url]').inputValue(), `ws://127.0.0.1:${petPort}/`);
   assert.equal(await settings.locator('[name=key]').getAttribute('type'), 'password');
   assert.match(await settings.locator('.state').innerText(), /已连接 Aki/);
-  assert.equal(await settings.locator('.app-only:visible').count(), 0, 'what only the app can do is not offered in a browser');
   assert.deepEqual([await settings.locator('[name=place]').inputValue(), await settings.locator('[name=place]').getAttribute('placeholder')], ['', 'browser'], 'the place: none set, the default shown');
   await shot('08-settings');
   await settings.locator('[data-do=cancel]').click();

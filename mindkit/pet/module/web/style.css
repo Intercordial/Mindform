@@ -271,11 +271,6 @@ input {
   gap: 8px;
   color: var(--soft);
 }
-#settings label.check {
-  display: flex;
-  gap: 6px;
-  color: var(--ink);
-}
 #settings input[type='text'],
 #settings input[type='password'],
 #settings select {

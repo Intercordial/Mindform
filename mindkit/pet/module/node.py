@@ -135,7 +135,7 @@ EDGES = ("left", "right", "top")  # the edges of the screen the pet can tuck in 
 SIGHT_KINDS = {"look": "screen", "see": "camera"}
 WEB = Path(__file__).resolve().parent / "web"  # the page of a face, served to a browser on face_listen
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
-WEB_CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:"  # the app's, without Tauri's
+WEB_CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:"  # what the page may load and connect to
 POCKET = 43200.0  # seconds a carried place stays without a word from it (`pocket_seconds`): twelve hours
 SAID = "said.json"  # in the data folder: what the Mindform said at each place, the last SAID_KEEP within SAID_SECONDS
 SAID_KEEP = 20

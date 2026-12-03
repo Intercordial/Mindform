@@ -78,6 +78,7 @@
   （`mindkit/pet/macos/`）。face 的页面（`mindkit/pet/module/web/`）还在模块里，给手机的浏览器用。
 - face 页面的开发服务器、假 pet 模块、测试皮肤和浏览器测试搬到 `mindkit/pet/web-dev/`（不装进本体、不进镜像），去掉了只属于
   Tauri App 的那一项测试；页面在测试里用模块实际给它的 Content-Security-Policy。
+- face 的页面不再带 Tauri App 的部分（`web/host.js` 只剩浏览器）：去掉了点穿、登录时启动、退出、菜单栏项这些只有 App 才有的设置和菜单项。
 
 Claude Code 2.1.331。
 

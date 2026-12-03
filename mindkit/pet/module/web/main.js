@@ -16,7 +16,7 @@ import { Bubble, History } from './bubble.js';
 import { Letters, setupLetters, keyOf } from './letters.js';
 import { watchPet } from './gesture.js';
 import { createHost } from './host.js';
-import { loadSettings, saveSettings, endpoint, placeOf, defaultPlace } from './settings.js';
+import { loadSettings, saveSettings, endpoint, placeOf } from './settings.js';
 import { setupAsk, setupMenu, setupSettings, setupHistory } from './ui.js';
 import { Caller, passage, hasAwayLook, awayNote } from './presence.js';
 
@@ -42,12 +42,11 @@ let skinTurn = 0;
 let awaited = null; // an expression that came before a skin that has it: {name, until}
 let building = false; // a skin that arrived is being read
 let asked = new Set(); // the letters whose `read` went out on this connection
-let hostname = null; // the device's name, once the app has said it
 let presence = null; // the last `presence`: {here, name}, where the Mindform is
 let away = loadAway(); // the Mindform is at another place: here is what is there while it is not (or nothing)
 
 /** The place this face is at. */
-const place = () => placeOf(settings, hostname);
+const place = () => placeOf(settings);
 
 function loadAway() {
   try {
@@ -73,10 +72,8 @@ if (query.has('log')) {
   }, 1000);
 }
 
-if (!host.tauri) {
-  document.documentElement.classList.add('browser');
-  if (query.has('bg')) document.documentElement.style.setProperty('--backdrop', query.get('bg'));
-}
+document.documentElement.classList.add('browser');
+if (query.has('bg')) document.documentElement.style.setProperty('--backdrop', query.get('bg'));
 
 // ----------------------------------------------------------------------------------------------- connection
 
@@ -157,7 +154,6 @@ function whereLine() {
 /** Whether the skin's `away` is drawn here now: the Mindform is elsewhere, and nothing is passing. */
 const figure = () => away && hasAwayLook(skin?.states) && !player.passing;
 
-let told = null; // what the menu-bar item was last told
 function refresh() {
   player.setStatus(away && hasAwayLook(skin?.states) ? 'away' : status());
   // nothing of it here: fade out, unless the skin has something to draw (away) or it is still going (leave)
@@ -174,12 +170,6 @@ function refresh() {
     host.setTitle(title);
   }
   const canCall = away && link.online && caller.phase === 'idle';
-  const canSendOff = !away && link.online;
-  const menuBar = JSON.stringify([where, canCall, caller.label, canSendOff]);
-  if (told !== menuBar) {
-    told = menuBar;
-    host.setPresence(where, { call: canCall, callText: caller.label, sendOff: canSendOff });
-  }
   for (const button of document.querySelectorAll('[data-do=call]')) {
     button.disabled = !canCall;
     button.textContent = caller.label;
@@ -188,7 +178,7 @@ function refresh() {
   const card = $('away');
   card.querySelector('.where').textContent = where;
   card.classList.toggle('figure', hasAwayLook(skin?.states)); // the note by the figure says it and calls: the settings alone here
-  card.hidden = !away || host.tauri || Boolean(player.passing);
+  card.hidden = !away || Boolean(player.passing);
   if (settingsPanel.isOpen) settingsPanel.refresh();
 }
 
@@ -332,7 +322,7 @@ const settingsPanel = setupSettings($('settings'), {
   settings,
   host,
   describe,
-  place: () => defaultPlace(hostname) || 'browser',
+  place: () => 'browser',
   onSave(changes) {
     const moved = changes.url !== settings.url || changes.key !== settings.key;
     const placed = changes.place !== settings.place;
@@ -394,13 +384,11 @@ const actions = {
   },
   reconnect: connect,
 };
-if (host.quit) actions.quit = host.quit;
 
 const menu = setupMenu($('menu'), frame, {
   actions,
   describe: () => ({ name: mindName(), status: link.online ? STATUS[status()] || status() : '未连接' }),
 });
-host.onMenu((id) => actions[id]?.());
 $('away').querySelector('[data-do=call]').addEventListener('click', call);
 $('note').querySelector('[data-do=call]').addEventListener('click', call);
 $('away').querySelector('[data-do=settings]').addEventListener('click', () => actions.settings());
@@ -429,21 +417,6 @@ const gesture = watchPet(canvas, {
 // No menu of the browser's own anywhere in the window.
 document.addEventListener('contextmenu', (event) => !event.target.closest('input') && event.preventDefault());
 
-host.watchCursor({
-  // Not while a panel, the menu or the line to type in is open: then the whole window takes the pointer, so that
-  // the settings can always be reached (from the menu-bar item) to turn this off, should it ever misjudge.
-  enabled: () => settings.clickThrough && !panelOpen() && !menu.isOpen && !ask.isOpen,
-  away: () => away && !figure() && !panelOpen() && !menu.isOpen, // nothing shown: every click goes through
-  busy: () => gesture.busy,
-  solidAt(x, y) {
-    const el = document.elementFromPoint(x, y);
-    if (!el || el === frame || el === document.body || el === document.documentElement) return false;
-    if (el !== canvas) return true;
-    const box = canvas.getBoundingClientRect();
-    return player.opaqueAt(x - box.left, y - box.top);
-  },
-});
-
 // The network came back, or the window is looked at again: make sure the connection is alive.
 window.addEventListener('online', () => link.nudge());
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && link.nudge());
@@ -468,13 +441,11 @@ window.pet = {
     shown: player.shown && { layer: player.shown.layer, name: player.shown.name, frame: player.shown.frame },
     gone: frame.classList.contains('gone'),
     describe: describe(),
-    host: host.debug(),
   }),
 };
 
 (async function start() {
   frame.classList.toggle('away', away);
-  hostname = await host.hostname();
   let cached = null;
   try {
     const payload = await loadCached();
