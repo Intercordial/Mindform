@@ -53,7 +53,7 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `where` | output, `retain` | `application/json` | Where the pet is on the screen: `{"place", "x", "y", "w", "h", "screen", "screens", "peek", "by"}`, sent with `flush`. See [The screen and the eyes](#the-screen-and-the-eyes). |
 | `sight` | output | `application/json` | A picture asked for with `look` or `see`: `{"kind": "screen" \| "camera", "path", "w", "h", "at", "place"}`; or a photo the owner showed the Mindform (`show` on a face): `{"kind": "photo", "by": "owner", "note"?, "path", "w", "h", "at", "place"}`. The JPEG is a file at `path`, in the module's data folder; the signal carries only the path. |
 | `location` | output | `application/json` | The answer to `locate`: `{"place", "lat", "lon", "accuracy", "area"?, "at"}`. WGS-84, to two decimals (about a kilometre); `accuracy` in metres; `area` the district as the device names it ("東京都港区"). |
-| `heard` | output | `application/json` | Another Mindform on the same desktop (a guest of the same Mac app) said something: `{"place", "from": "Aki", "text"}`; or `{"place", "paused": true}`: the guests talked on without the owner and the face passes no more of their words until he types or touches one. See [Several on one desktop](#several-on-one-desktop). |
+| `heard` | output | `application/json` | Another Mindform on the same desktop (a guest of the same Mac app) said something: `{"place", "from": "Aki", "text"}`; See [Several on one desktop](#several-on-one-desktop). |
 | `company` | output, `retain` | `application/json` | Who else is on the same desktop: `{"place", "others": [{"name", "here", "x", "y", "w", "h"}]}`, sent with `flush`. See [Several on one desktop](#several-on-one-desktop). |
 | `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it; a `move`, `look`, `see`, `locate` or `tap` no face could carry out (also because the place is in the pocket), or that the owner has not allowed, with `request` `{"look": {}}` and so on). |
 
@@ -139,10 +139,8 @@ Mindform is there, each on its own `text`, as before. Two outputs of such a face
 them on only from the place where the Mindform is, as `text` and `touch`:
 
 - **`heard`**: what another guest said (its bubble), `{"from", "text"}` from the face, passed on with the place;
-  `from` is the other Mindform's name, cut to 64 characters, `text` cut to 4000. A face stops passing the guests'
-  words on after 8 in a row with no word or touch of the owner's on any guest, and says so once with
-  `{"paused": true}` (passed on as `{"place", "paused": true}`); it passes them again once he types or touches one.
-  The module passes on what it is given and counts nothing. Each one is a signal of its own (not retained): it
+  `from` is the other Mindform's name, cut to 64 characters, `text` cut to 4000. Nothing counts or stops the
+  guests' words: how long to talk is each Mindform's to judge. Each one is a signal of its own (not retained): it
   wakes the Mindform, which need not answer.
 - **`company`** (retained, with `flush`): `{"others": [{"name", "here", "x", "y", "w", "h"}]}` from the face, at most
   32, passed on with the place: the other guests that are connected, whether each one's Mindform is there (`here`;
@@ -284,7 +282,7 @@ subscriptions ended.
 | `sight` | input | `application/json` | The answer to `look` or `see`: `{"id", "kind", "jpeg", "w", "h"}` (a JPEG, base64) or `{"id", "kind", "error"}`. |
 | `show` | input | `application/json` | `{"jpeg": "<base64>", "w", "h", "note"?}`: the owner shows the Mindform a photo; from the place where it is only. |
 | `location` | input | `application/json` | The answer to `locate`: `{"id", "lat", "lon", "accuracy", "area"?}` or `{"id", "error"}`. |
-| `heard` | input | `application/json` | `{"from", "text"}` or `{"paused": true}`: another guest of a desktop said something; from the place where the Mindform is only. See [Several on one desktop](#several-on-one-desktop). |
+| `heard` | input | `application/json` | `{"from", "text"}`: another guest of a desktop said something; from the place where the Mindform is only. See [Several on one desktop](#several-on-one-desktop). |
 | `company` | input | `application/json` | `{"others": [{"name", "here", "x", "y", "w", "h"}]}`: the other guests of a desktop; from the place where the Mindform is only. |
 
 A face subscribes each of its inputs to the output of the same name, as modules and the console do. The app's node ID

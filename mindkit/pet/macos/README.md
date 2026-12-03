@@ -48,9 +48,6 @@ her letters, record and settings (with several guests their titles carry her nam
   and into each one's record; the line to type in says 对 大家 说… when there are several. What a guest says (her
   bubble) goes to the others here on `heard` `{"from": her name, "text"}`; her name is her Mindform's as the module
   gives it (`state`, `presence`), else the skin's. A guest at another place (her chair) hears neither.
-- **Not talking on for ever**: after 8 words passed between guests in a row with no word or touch of the owner's (on
-  any guest), nothing more is passed on, and every guest here hears `heard` `{"paused": true}` once; the owner's next
-  word, stroke or carry lets them talk again. The count is PetCore's `Relay` (tested in `PetCoreTests`, OneDesktop).
 - **Company**: each guest here is told on `company` who else is on the desktop: `{"others": [{"name", "here", "x",
   "y", "w", "h"}]}`, the other guests that are connected, whether each one's Mindform is here, and where each stands
   (as in `where`). It is sent when it changes (someone added, removed, connected, here or not, renamed, set down or
@@ -183,8 +180,7 @@ scripts/                bundle.sh, test.sh, Info.plist, entitlements.plist
     Glance.swift        the module over HTTP for what keeps no WebSocket (the Watch, widgets): `GET /glance` (and
                         its long poll), `GET /skin`, `POST /act`, async, the key in an `Authorization` header
     Cache.swift         what a face keeps: the skin, the letters, `said`, the last `presence`, the outbox
-    Desk.swift          several guests on one desktop: `Relay` (how many words have passed between them),
-                        `heard` and `company`
+    Desk.swift          several guests on one desktop: `heard` and `company`
   Tests/PetCoreTests/   Swift Testing (the HTTP against a stubbed URLProtocol)
 ```
 
@@ -203,7 +199,7 @@ second (never the key; the first guest at the top, every guest in `guests`, and 
 
 Several guests (2026-12-04): built (debug and release) and PetCore's tests run on the owner's Mac; the move of the
 old settings and files to the first guest was run in a separate home. Not yet run as the app: two guests on the
-desktop, typing to all, `heard` and its pause, `company`, 添加住客… and 请她离开…, the first launch over the owner's
+desktop, typing to all, `heard`, `company`, 添加住客… and 请她离开…, the first launch over the owner's
 real settings.
 
 Checked on the owner's Mac (macOS 26, Apple silicon) against a test module: it builds without warnings that matter,

@@ -5,9 +5,8 @@
 //
 // - What the owner types to any guest goes to every guest whose Mindform is here (not an empty chair), each on her
 //   own `text`.
-// - What a guest says (her bubble) goes to the others here as `heard` `{"from", "text"}`; after `Relay.limit` in a
-//   row with no word or touch of the owner's, nothing more is passed on until there is one, and every guest here
-//   hears `{"paused": true}` once.
+// - What a guest says (her bubble) goes to the others here as `heard` `{"from", "text"}`, every time: a Mindform
+//   need not answer, and guests may talk as long as they like.
 // - Each guest here is told who else is on the desktop: `company` `{"others": [{"name", "here", "x", "y", "w", "h"}]}`,
 //   when it changes (the module passes on a change of where they stand at most every `where_seconds`).
 
@@ -19,7 +18,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem!
     var pointerTimer: Timer?
     var companyTimer: Timer?
-    var relay = Relay()
 
     // ------------------------------------------------------------------------------------------------- starting
 
@@ -70,7 +68,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let each = guests.map { $0.dump() }
         var info = each.first ?? [:]
         info["guests"] = each
-        info["relay"] = ["passed": relay.passed, "paused": relay.paused]
         if let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: URL(fileURLWithPath: path)) }
     }
 
@@ -131,7 +128,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The owner typed to `guest`: to every guest here, each on her own `text`. Why not, when it reached none.
     func ownerTyped(_ words: String, at guest: Guest) -> String? {
-        relay.owner()
         let to = distinct([guest] + guests.filter(\.present))
         var reached = false
         var why: String?
@@ -142,27 +138,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return reached ? nil : why
     }
 
-    /// The owner stroked or carried a guest: the guests may talk again.
-    func ownerTouched() {
-        relay.owner()
-    }
-
-    /// `speaker` said something (her bubble): to the others here, as `heard`, unless they have talked long enough
-    /// without the owner.
+    /// `speaker` said something (her bubble): to the others here, as `heard`.
     func said(_ words: String, by speaker: Guest) {
         let here = distinct(guests.filter(\.present))
         guard here.contains(where: { $0 === speaker }) else { return } // her Mindform's words, from another guest of it
-        let listeners = here.filter { $0 !== speaker }
-        switch relay.said(listeners: listeners.count) {
-        case .pass:
-            let data = Company.heard(from: speaker.speakerName, text: words)
-            listeners.forEach { $0.heard(data) }
-        case .pause:
-            NSLog("pet: %d words passed between the guests without the owner; no more until he speaks or touches one", relay.limit)
-            here.forEach { $0.heard(Company.paused) }
-        case .hold, .alone:
-            break
-        }
+        let data = Company.heard(from: speaker.speakerName, text: words)
+        here.filter { $0 !== speaker }.forEach { $0.heard(data) }
     }
 
     /// Someone came or went, is here or not, or stands somewhere else: tell the guests here (soon, once for many).

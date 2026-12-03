@@ -598,7 +598,7 @@ final class Guest: NSObject, PetViewDelegate {
         return nil
     }
 
-    /// Another guest here said something (or, `paused`, the guests' words are no longer passed on).
+    /// Another guest here said something.
     func heard(_ data: [String: Any]) {
         guard present else { return }
         link.send("heard", "application/json", data)
@@ -672,7 +672,6 @@ final class Guest: NSObject, PetViewDelegate {
         guard !away, stroking else { return draw() }
         animator.react("petted", seconds: 0.9)
         draw()
-        desk?.ownerTouched()
         if currentStatus() != "offline" { link.send("touch", "application/json", ["kind": "pet", "seconds": seconds]) }
     }
 
@@ -686,7 +685,6 @@ final class Guest: NSObject, PetViewDelegate {
         if !away { animator.carry(true) }
         view.hover(false)
         draw()
-        desk?.ownerTouched()
     }
 
     func dragMoved() {}

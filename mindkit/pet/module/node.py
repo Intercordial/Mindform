@@ -30,7 +30,7 @@ Toward the Mindform, on 127.0.0.1:<port>:
                                      "note"?), kept in the data folder: {"kind", "path", "w", "h", "at", "place"}
     out location  application/json   the answer to `locate`: {"place", "lat", "lon", "accuracy", "area"?, "at"}, two decimals
     out heard     application/json   another Mindform on the same desktop said something, where the Mindform is:
-                                     {"place", "from", "text"}; or {"place", "paused": true}: the face passes no more
+                                     {"place", "from", "text"}
     out company   application/json   retained: who else is on the same desktop, where the Mindform is:
                                      {"place", "others": [{"name", "here", "x", "y", "w", "h"}]}
     out error     application/json   a request that could not be carried out: {"error", "request"}
@@ -62,7 +62,7 @@ names its place in its hello (`"x-place"`); without one, its node ID is its plac
     in  sight     application/json   the answer to `look` or `see`: {"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}
     in  show      application/json   {"jpeg", "w", "h", "note"?}: the owner shows the Mindform a photo, from where it is
     in  location  application/json   the answer to `locate`: {"id", "lat", "lon", "accuracy", "area"?} or {"id", "error"}
-    in  heard     application/json   {"from", "text"} | {"paused": true}: another guest of the face said something
+    in  heard     application/json   {"from", "text"}: another guest of the face said something
     in  company   application/json   {"others": [{"name", "here", "x", "y", "w", "h"}]}: the other guests of the face
 
 A face that is carried (a phone, a watch) says `"x-carried": true` in its hello: when the last face at its place has
@@ -83,8 +83,8 @@ module once, on request, never as a stream; the module keeps it as a file in its
 A face can be a desktop with several Mindforms on it (the Mac app: each connection is a guest). What another guest
 says reaches the Mindform as `heard`, and who else is there as `company`; both only from the place where the
 Mindform is, as `text` and `touch`. A change of who is there (or of who is here) is passed on at once, a change of
-where they stand at most once in `where_seconds`, as `where`. The face stops passing words between guests that talk
-on with no word or touch of the owner's (`heard` `{"paused": true}`); the module passes on what it is given.
+where they stand at most once in `where_seconds`, as `where`. Guests may talk as long as they like: nothing counts
+their words, and a Mindform need not answer.
 
 A place the owner sent the Mindform away from (`send_off`) is not where the first face to come brings it: it comes
 back there when it goes there itself. The module keeps that place in its data folder, across a restart.
@@ -403,12 +403,10 @@ def where_of(data):
 
 
 def heard_of(data):
-    """A face's `heard`, checked: {"from", "text"}, the name cut to 64 characters and the words to TEXT_LIMIT; or
-    {"paused": true}. None when malformed."""
+    """A face's `heard`, checked: {"from", "text"}, the name cut to 64 characters and the words to TEXT_LIMIT. None
+    when malformed."""
     if not isinstance(data, dict):
         return None
-    if data.get("paused") is True and "text" not in data:
-        return {"paused": True}
     who, words = data.get("from"), data.get("text")
     if not (isinstance(who, str) and who.strip() and isinstance(words, str) and words.strip()):
         return None
@@ -619,8 +617,7 @@ class Pet:
                 Port("heard", ["application/json"], doc='another Mindform on the same desktop as you (a guest of the same Mac app) said '
                      'something, which you hear: {"place", "from": its name, "text"}. Words the owner typed come on `text`, not here. '
                      "You need not answer; an answer you say is heard by them in turn, and every exchange spends the usage of both "
-                     'of you. {"place", "paused": true}: the guests have talked on without the owner (8 in a row), and their words '
-                     "are not passed on until he types or touches one of you"),
+                     "of you: how long to talk is yours to judge"),
                 Port("company", ["application/json"], retain=True, doc='who else is on the same desktop where you are: {"place", '
                      '"others": [{"name", "here": whether that Mindform is at this place (else its empty chair), "x", "y", "w", "h" '
                      "(where it stands, as in `where`)}]}. Sent when someone comes or goes, at most every few minutes when they only "
@@ -665,7 +662,7 @@ class Pet:
                 Port("sight", ["application/json"], doc='{"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}: the answer to look or see'),
                 Port("show", ["application/json"], doc='{"jpeg", "w", "h", "note"?}: the owner shows the mind a photo'),
                 Port("location", ["application/json"], doc='{"id", "lat", "lon", "accuracy", "area"?} or {"id", "error"}: the answer to locate'),
-                Port("heard", ["application/json"], doc='{"from", "text"} or {"paused": true}: another guest of this face said something'),
+                Port("heard", ["application/json"], doc='{"from", "text"}: another guest of this face said something'),
                 Port("company", ["application/json"], doc='{"others": [{"name", "here", "x", "y", "w", "h"}]}: the other guests of this face'),
             ],
             outputs=self.present,
@@ -875,7 +872,7 @@ class Pet:
         if input_id == "heard":
             heard = heard_of(data)
             if heard is None:
-                return dropped('malformed: a heard is {"from", "text"} or {"paused": true}')
+                return dropped('malformed: a heard is {"from", "text"}')
             if not self.mind.send("heard", jsonsig({"place": place, **heard}, time=now)):
                 return dropped("the Mindform is not connected: a heard is lost")
             return None

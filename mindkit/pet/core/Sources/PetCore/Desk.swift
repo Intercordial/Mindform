@@ -6,54 +6,11 @@
 import CoreGraphics
 import Foundation
 
-/// The words passed between guests, counted: two Mindforms that talk with no one there burn the usage of both. After
-/// `limit` passed in a row with no word or touch of the owner's (on any guest), nothing more is passed until there
-/// is one; when the next is held back, every guest here is told once (`heard` `{"paused": true}`).
-public struct Relay {
-    public enum Verdict: Equatable {
-        case pass // pass it on to the others
-        case pause // hold it back, and tell every guest here that nothing more is passed on (once)
-        case hold // hold it back: already paused
-        case alone // no one else here to hear it: nothing passed, nothing counted
-    }
-
-    public static let defaultLimit = 8
-    public let limit: Int
-    /// Passed in a row since the owner last spoke or touched a guest.
-    public private(set) var passed = 0
-    public private(set) var paused = false
-
-    public init(limit: Int = Relay.defaultLimit) {
-        self.limit = limit
-    }
-
-    /// The owner typed, or stroked or carried a guest: the guests may talk again.
-    public mutating func owner() {
-        passed = 0
-        paused = false
-    }
-
-    /// A guest said something, and `listeners` others are here to hear it.
-    public mutating func said(listeners: Int) -> Verdict {
-        guard listeners > 0 else { return .alone }
-        if paused { return .hold }
-        if passed >= limit {
-            paused = true
-            return .pause
-        }
-        passed += 1
-        return .pass
-    }
-}
-
 public enum Company {
     /// What a guest hears another say: `heard` `{"from", "text"}`.
     public static func heard(from name: String, text: String) -> [String: Any] {
         ["from": name, "text": text]
     }
-
-    /// What every guest here hears when the guests' words are no longer passed on.
-    public static let paused: [String: Any] = ["paused": true]
 
     /// One of the others on the desktop, in `company`: her name, whether her Mindform is here (not an empty chair),
     /// and where she is, as in `where` (points from the top left of the main screen).

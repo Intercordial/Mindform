@@ -292,39 +292,6 @@ func skin(_ states: [String: Any]) throws -> Skin {
 }
 
 @Suite struct OneDesktop {
-    @Test func eightWordsInARowAreRelayedThenTheGuestsArePaused() {
-        var relay = Relay()
-        #expect(relay.limit == 8)
-        for _ in 0..<8 { #expect(relay.said(listeners: 1) == .pass) }
-        #expect(relay.said(listeners: 2) == .pause) // the ninth is held back, and everyone here is told once
-        #expect(relay.paused)
-        #expect(relay.said(listeners: 1) == .hold)
-        #expect(relay.said(listeners: 1) == .hold)
-        relay.owner() // he typed, or stroked or carried one of them
-        #expect(!relay.paused)
-        for _ in 0..<8 { #expect(relay.said(listeners: 1) == .pass) }
-        #expect(relay.said(listeners: 1) == .pause)
-    }
-
-    @Test func theOwnerInBetweenStartsTheCountAgain() {
-        var relay = Relay(limit: 3)
-        for _ in 0..<3 { #expect(relay.said(listeners: 1) == .pass) }
-        relay.owner()
-        #expect(relay.passed == 0)
-        for _ in 0..<3 { #expect(relay.said(listeners: 1) == .pass) }
-        #expect(relay.said(listeners: 1) == .pause)
-    }
-
-    @Test func wordsNoOneElseHearsAreNotCounted() {
-        var relay = Relay(limit: 2)
-        for _ in 0..<5 { #expect(relay.said(listeners: 0) == .alone) }
-        #expect(relay.passed == 0)
-        #expect(relay.said(listeners: 1) == .pass)
-        #expect(relay.said(listeners: 1) == .pass)
-        #expect(relay.said(listeners: 0) == .alone) // paused or not, no one to tell
-        #expect(relay.said(listeners: 1) == .pause)
-    }
-
     @Test func companyIsWhereTheOthersAreAsInWhere() {
         let other = Company.other(name: "Aki", here: false, rect: CGRect(x: 100, y: 50, width: 200, height: 220), top: 982)
         #expect(other["name"] as? String == "Aki")
@@ -337,7 +304,6 @@ func skin(_ states: [String: Any]) throws -> Skin {
         #expect(!Company.same(nil, one))
         #expect(!Company.same(one, Company.data([])))
         #expect(Company.heard(from: "Aki", text: "早") as NSDictionary == ["from": "Aki", "text": "早"] as NSDictionary)
-        #expect(Company.paused as NSDictionary == ["paused": true] as NSDictionary)
     }
 
     @Test func aGuestGoesByTheMindformsNameElseTheSkins() {

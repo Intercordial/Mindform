@@ -1003,16 +1003,14 @@ class Desk(PetCase):
         self.assertEqual(self.of("heard"), [{"place": "mac", "from": "Aki", "text": "早上好"}])
         self.assertFalse([signal for name, signal in self.got if name == "heard"][0].flush)  # each one counts
         phone.send("heard", jsonsig({"from": "Aki", "text": "elsewhere"}))  # not where the Mindform is: dropped
-        for bad in ({"from": "Aki"}, {"text": "who?"}, {"from": "", "text": "x"}, {"paused": False}, {"paused": True, "text": "x"}, "Aki: hi"):
+        for bad in ({"from": "Aki"}, {"text": "who?"}, {"from": "", "text": "x"}, {"paused": True}, "Aki: hi"):
             mac.send("heard", jsonsig(bad))
         mac.send("heard", jsonsig({"from": "A" * 100, "text": "长" * (5000)}))
-        mac.send("heard", jsonsig({"paused": True}))
-        await self.until(lambda: len(self.of("heard")) == 3)
+        await self.until(lambda: len(self.of("heard")) == 2)
         await asyncio.sleep(0.3)
-        long, paused = self.of("heard")[1:]
+        long = self.of("heard")[1]
         self.assertEqual((len(long["from"]), len(long["text"]), long["text"][-1]), (64, 4000, "…"))
-        self.assertEqual(paused, {"place": "mac", "paused": True})
-        self.assertEqual(len(self.of("heard")), 3)
+        self.assertEqual(len(self.of("heard")), 2)
         self.assertEqual(self.of("text"), [])  # what a guest says is not the owner's
 
     async def test_company_tells_who_else_is_on_the_desktop(self):
