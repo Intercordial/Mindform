@@ -15,8 +15,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -726,6 +728,97 @@ class IsItRunning(Bodies):
             out, _ = self.boot("-C", str(self.home), "status")
             self.assertIn("kernel     running, on this machine", out)
         self.assertIsNone(mf.Body(self.home).kernel_runs())
+
+
+class Credentials(Bodies):
+    """What `auth` takes: a cheap look at its shape, and with --check Claude's API asked. The secret is never shown."""
+
+    TOKEN = "sk-ant-oat01-" + "Ab3_-" * 19
+    KEY = "sk-ant-api03-" + "Zy9-_" * 19
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.make("aki", "--kit", "")
+        self.asked = []
+        self.answer = (200, {"data": []})
+        test = self
+
+        class API(BaseHTTPRequestHandler):
+            def do_GET(self):
+                test.asked.append((self.path, {key.lower(): value for key, value in self.headers.items()}))
+                code, body = test.answer
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), API)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        patch = unittest.mock.patch.object(mf, "CLAUDE_API", f"http://127.0.0.1:{server.server_port}/v1/models")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def auth(self, value, *argv):
+        (self.tmp / "secret").write_text(value + "\n")
+        return self.boot("-C", str(self.home), "auth", "--token-file", str(self.tmp / "secret"), *argv)
+
+    def stored(self):
+        path = self.home / ".mindform" / "secrets.env"
+        return path.read_text() if path.exists() else ""
+
+    def test_the_shape(self):
+        self.assertEqual(mf.credential_doubts("oauth", self.TOKEN), [])
+        self.assertEqual(mf.credential_doubts("api_key", self.KEY), [])
+        out, error = self.auth("sk-ant-oat01-short")
+        self.assertIsNone(error)
+        self.assertIn("Warning: the OAuth token looks odd: it is 18 characters long, and an OAuth token is about 100: is it whole?", out)
+        self.assertIn("It is stored all the same; `mindform auth --check`", out)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-short", self.stored())
+        out, _ = self.auth("my token " + "x" * 80, "--api-key")
+        self.assertIn("it has spaces or line breaks inside", out)
+        self.assertIn("it does not begin as an API key does (sk-ant-api…)", out)
+        out, _ = self.auth(self.TOKEN)
+        self.assertNotIn("Warning", out)
+        self.assertEqual(self.asked, [])  # not without --check
+        for text in (out,):
+            self.assertNotIn(self.TOKEN, text)
+
+    def test_checked_online(self):
+        out, error = self.auth(self.KEY, "--api-key", "--check")
+        self.assertIsNone(error)
+        self.assertIn("Claude's API takes it.", out)
+        path, headers = self.asked[-1]
+        self.assertEqual((path, headers.get("x-api-key"), headers.get("anthropic-version")), ("/v1/models", self.KEY, "2023-06-01"))
+        self.assertNotIn("authorization", headers)
+        out, _ = self.auth(self.TOKEN, "--check")
+        path, headers = self.asked[-1]
+        self.assertEqual((headers.get("authorization"), headers.get("anthropic-beta")), (f"Bearer {self.TOKEN}", "oauth-2025-04-20"))
+        self.assertNotIn("x-api-key", headers)
+        self.assertIn(f"CLAUDE_CODE_OAUTH_TOKEN={self.TOKEN}", self.stored())
+
+        other = "sk-ant-oat01-" + "Qq" * 48
+        self.answer = (401, {"type": "error", "error": {"type": "authentication_error", "message": f"invalid x-api-key {other}"}})
+        out, error = self.auth(other, "--check")
+        self.assertIn("Claude's API refuses it (HTTP 401: invalid x-api-key …): it is wrong, expired or revoked. Nothing was stored.", error)
+        self.assertNotIn(other, out + error + self.stored())
+        self.answer = (403, {"type": "error", "error": {"type": "permission_error", "message": "not allowed"}})
+        out, error = self.auth(other, "--check")
+        self.assertIsNone(error)
+        self.assertIn("does not let it list the models (HTTP 403: not allowed). It is stored all the same.", out)
+        self.assertIn(other, self.stored())
+        self.answer = (401, {"type": "error", "error": {"type": "authentication_error", "message": "OAuth authentication is currently not supported."}})
+        self.assertIsNone(mf.check_credential("oauth", other)[0])
+        with unittest.mock.patch.object(mf, "CLAUDE_API", "http://127.0.0.1:1/v1/models"):
+            ok, said = mf.check_credential("oauth", other)
+        self.assertIsNone(ok)
+        self.assertIn("cannot be reached from here", said)
 
 
 if __name__ == "__main__":

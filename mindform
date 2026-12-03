@@ -4,8 +4,9 @@ Mindform, and it does not expose the agent underneath.
 
     mindform init DIR [--answers FILE] [...]                 create the body of a new Mindform in DIR: a wizard that
                                                              asks in a terminal for what the file and flags leave out
-    mindform auth [--api-key] [--token-file FILE]            set what the agent logs in with: the OAuth token of a
-                                                             Claude subscription, or an Anthropic API key
+    mindform auth [--api-key] [--token-file FILE] [--check]  set what the agent logs in with: the OAuth token of a
+                                                             Claude subscription, or an Anthropic API key; --check
+                                                             asks Claude's API whether it takes it
     mindform secret set NAME [--file FILE] | list            set a secret for a module
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
         (after `secret set` and `config set`, a running Mindform applies at once what it can: `pb reload`)
@@ -862,6 +863,55 @@ def looks_like(value):
     return "oauth" if value.startswith("sk-ant-oat") else "api_key" if value.startswith("sk-ant-api") else None
 
 
+# What a credential looks like: sk-ant-oat01-… (an OAuth token, `claude setup-token`) or sk-ant-api03-… (an API key),
+# about a hundred characters of letters, digits, - and _. Only a warning when it does not: the formats may change.
+CREDENTIAL_PREFIX = {"oauth": "sk-ant-oat", "api_key": "sk-ant-api"}
+CREDENTIAL_SHAPE = re.compile(r"^sk-ant-[a-z]{3}\d{2}-[A-Za-z0-9_-]+$")
+
+
+def credential_doubts(kind, value):
+    """What looks wrong with a credential of this kind, as warnings that never show it: [] when nothing does."""
+    what = {"oauth": "an OAuth token", "api_key": "an API key"}[kind]
+    doubts = []
+    if re.search(r"\s", value):
+        doubts.append("it has spaces or line breaks inside: was it pasted in pieces?")
+    if not value.startswith(CREDENTIAL_PREFIX[kind]):
+        doubts.append(f"it does not begin as {what} does ({CREDENTIAL_PREFIX[kind]}…)")
+    elif not CREDENTIAL_SHAPE.match(value):
+        doubts.append(f"it has characters {what} does not (letters, digits, - and _ only)")
+    if not 60 <= len(value) <= 400:
+        doubts.append(f"it is {len(value)} characters long, and {what} is about 100: is it whole?")
+    return doubts
+
+
+def check_credential(kind, value, timeout=20):
+    """Ask Claude's API whether it takes the credential (GET /v1/models, which costs nothing). -> (True: it does,
+    False: it refuses it, None: it cannot tell; what it said). Nothing it says contains the secret."""
+    headers = {"anthropic-version": "2023-06-01", "User-Agent": "mindform-auth"}
+    if kind == "api_key":
+        headers["x-api-key"] = value
+    else:
+        headers.update({"Authorization": f"Bearer {value}", "anthropic-beta": "oauth-2025-04-20"})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(CLAUDE_API, headers=headers), timeout=timeout):
+            return True, "Claude's API takes it"
+    except urllib.error.HTTPError as exc:
+        try:
+            message = str((json.loads(exc.read() or b"{}").get("error") or {}).get("message") or "")
+        except (ValueError, AttributeError, OSError):
+            message = ""
+        message = message.replace(value, "…")[:200]
+        if exc.code == 401 and "oauth" in message.lower() and "not supported" in message.lower():
+            return None, f"Claude's API does not check OAuth tokens this way (HTTP 401: {message})"
+        if exc.code == 401:
+            return False, f"Claude's API refuses it (HTTP 401{': ' + message if message else ''}): it is wrong, expired or revoked"
+        if exc.code == 403:  # known, but not allowed this: what the agent does may still be allowed
+            return None, f"Claude's API knows it, but does not let it list the models (HTTP 403{': ' + message if message else ''})"
+        return None, f"Claude's API answered HTTP {exc.code}{': ' + message if message else ''}"
+    except (OSError, ValueError) as exc:
+        return None, f"Claude's API cannot be reached from here ({getattr(exc, 'reason', None) or exc})"
+
+
 def init_token(auth):
     """What the agent logs in with: ("oauth" | "api_key", the secret), or None (later, with `mindform auth`). The
     answers give `token`/`token_file` or `api_key`/`api_key_file`; in a terminal either may be pasted."""
@@ -873,7 +923,12 @@ def init_token(auth):
         return None
     print(TOKEN_HELP)
     value = getpass.getpass("  The token, or an API key (Enter: later, with `mindform auth`): ").strip()
-    return (looks_like(value) or "oauth", value) if value else None
+    if not value:
+        return None
+    kind = looks_like(value) or "oauth"
+    if doubts := credential_doubts(kind, value):
+        print(f"  Warning: it looks odd: {'; '.join(doubts)}. It is kept all the same; `mindform auth --check` can test it later.")
+    return kind, value
 
 
 def init_persona(given):
@@ -1226,6 +1281,14 @@ def cmd_auth(args):
     if looks_like(value) not in (None, kind):
         other = {"oauth": "an OAuth token (sk-ant-oat…)", "api_key": "an API key (sk-ant-api…)"}[looks_like(value)]
         die(f"that is {other}, not {what}: " + ("`mindform auth` without --api-key" if args.api_key else "`mindform auth --api-key`"))
+    if doubts := credential_doubts(kind, value):
+        print(f"Warning: {what} looks odd: {'; '.join(doubts)}." + ("" if args.check else
+              f" It is stored all the same; `mindform auth{' --api-key' if args.api_key else ''} --check` asks Claude's API whether it takes it."))  # fmt: skip
+    if args.check:
+        ok, said = check_credential(kind, value)
+        if ok is False:
+            die(f"{said}. Nothing was stored.")
+        print(f"{said}." + ("" if ok else " It is stored all the same."))
     body.set_secret(CREDENTIALS[kind], value)
     secrets, chosen = body.secrets(), body.config.get("agent", {}).get("auth") or ""
     other = next(name for name in CREDENTIALS if name != kind)
@@ -2539,6 +2602,7 @@ def main():
     auth = sub.add_parser("auth")
     auth.add_argument("--api-key", action="store_true", help="an Anthropic API key (ANTHROPIC_API_KEY), not the OAuth token")
     auth.add_argument("--token-file", help="read it from this file")
+    auth.add_argument("--check", action="store_true", help="ask Claude's API whether it takes it (costs nothing), before storing it")
     secret = sub.add_parser("secret")
     secret.add_argument("action", choices=["set", "list"])
     secret.add_argument("name", nargs="?")
