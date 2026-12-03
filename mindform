@@ -10,8 +10,12 @@ Mindform, and it does not expose the agent underneath.
     mindform secret set NAME [--file FILE] | list            set a secret for a module
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
         (after `secret set` and `config set`, a running Mindform applies at once what it can: `pb reload`)
-    mindform build [--local | --pull]                        get the container image: pull the published one that
-                                                             matches this checkout, else build it here
+    mindform build [--local | --pull]                        get this checkout's container image: pull the published
+                                                             one that matches it, else build it here; nothing to do
+                                                             when it is here already
+    mindform images [--prune]                                the images of the Mindforms on this host, and which bodies
+                                                             and containers use each; --prune removes those of
+                                                             `build` that nothing uses
     mindform start | stop | restart                          run the Mindform in its container
         --root / --no-root                                   give or take root inside the container (sudo)
         --host / --no-host                                   give or take root on the host (`host COMMAND`)
@@ -23,7 +27,8 @@ Mindform, and it does not expose the agent underneath.
     mindform go [BODY[@PLACE] | @PLACE]                      move it to another of its bodies, or to a place in the
                                                              one it is in; without an argument, say where it is
     mindform logs [-f] [--turns [N]]                         the kernel's log, or the last turns
-    mindform upgrade [--dry-run] [--base COMMIT] [--restart] merge this repository's code into the body, keeping its changes
+    mindform upgrade [--dry-run] [--base COMMIT] [--restart] merge this repository's code into the body, keeping its
+                                                             changes, and move it to this checkout's image
     mindform repair                                          put the factory code back into the body
     mindform kit list | add NAME [--off] | remove NAME       the bodies of MindKit (mindkit/): which there are, which
                                                              the Mindform has; install one, or take it out
@@ -32,10 +37,12 @@ Mindform, and it does not expose the agent underneath.
     mindform doctor                                          check this machine (Python, Docker, the image, the
                                                              network) and the body, when there is one
 
-Every command but `init` and `build` acts on the body in -C DIR, else $MINDFORM_HOME, else the current directory
-(`doctor` checks this machine without one). The containers run the image mindform:<VERSION>, or the one
-$MINDFORM_IMAGE names (e.g. for a rehearsal beside a live Mindform). The tool needs Python 3.11 or newer, and uses
-only its standard library and Docker.
+Every command but `init`, `build` and `images` acts on the body in -C DIR, else $MINDFORM_HOME, else the current
+directory (`doctor` checks this machine without one). This checkout's image is mindform:<VERSION>-<hash>, named for
+what goes into it, so that checkouts with other code make other images beside it; or the one $MINDFORM_IMAGE names
+(e.g. for a rehearsal beside a live Mindform). Each body keeps the image it runs (in .mindform/image.json) until
+`mindform upgrade` moves it to this checkout's: several Mindforms on one host, each on its own version. The tool
+needs Python 3.11 or newer, and uses only its standard library and Docker.
 """
 
 import sys
@@ -56,6 +63,7 @@ import errno
 import fcntl
 import functools
 import getpass
+import hashlib
 import imaplib
 import json
 import os
@@ -76,20 +84,80 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REPO = Path(__file__).resolve().parent
 VERSION = (REPO / "VERSION").read_text().strip()
-# The image the containers run: mindform:<VERSION>, or the one MINDFORM_IMAGE names, for `build` to make, `start` to
-# run, `doctor` to look for and `upgrade` to check code in. Another name keeps a rehearsal, or the tests, from
-# overwriting the image a live Mindform runs.
-IMAGE = os.environ.get("MINDFORM_IMAGE", "").strip() or f"mindform:{VERSION}"
-IMAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9._/:-]*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$")
-# Where `build` takes the image from when it does not build it here: the one this repository publishes for linux/amd64
-# and linux/arm64 (.github/workflows/image.yml), tagged sha-<commit>, <VERSION> and latest. MINDFORM_REGISTRY names
-# another (a fork's); empty, it never pulls.
-REGISTRY = os.environ.get("MINDFORM_REGISTRY", "ghcr.io/intercordial/mindform").strip()
-# what goes into the image (system/Dockerfile, .dockerignore): a checkout with changes to them is built, not pulled
+# what goes into the image (system/Dockerfile, .dockerignore): a checkout with changes to them is built, not pulled,
+# and its image has another name
 IMAGE_INPUTS = (
     "system/Dockerfile", "system/launcher.py", "system/console.py", "system/entry.sh", "system/host", "VERSION",
     ".dockerignore", "body/kernel", "body/lib", "body/modules", "body/bin", ":(glob)mindkit/*/module/**",
 )  # fmt: skip
+
+
+def glob_pattern(pattern):
+    """A pattern of .dockerignore as a regular expression: `*` and `?` within a folder, `**` across folders."""
+    out, index = "", 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            out, index = out + "(.*/)?", index + 3
+        elif pattern.startswith("**", index):
+            out, index = out + ".*", index + 2
+        else:
+            out += {"*": "[^/]*", "?": "[^/]"}.get(pattern[index], re.escape(pattern[index]))
+            index += 1
+    return re.compile(out)
+
+
+def inputs_hash(root):
+    """What goes into the image, as 12 hex digits: the files of IMAGE_INPUTS under `root` that .dockerignore lets into
+    the build (and the Dockerfile and .dockerignore themselves), without what Python leaves behind: each by its path,
+    whether it is executable, and its content, in the order of the paths. The same in every clone of a commit, and
+    without git."""
+    root = Path(root)
+    try:
+        lines = (root / ".dockerignore").read_text().splitlines()
+    except OSError:
+        lines = []
+    rules = [(line.startswith("!"), glob_pattern(line.lstrip("!").strip().strip("/"))) for line in map(str.strip, lines) if line and not line.startswith("#")]
+
+    def ignored(path):  # the last rule that matches the path, or a folder it is in, decides
+        out, parts = False, path.split("/")
+        for keep, rule in rules:
+            if any(rule.fullmatch("/".join(parts[:end])) for end in range(1, len(parts) + 1)):
+                out = not keep
+        return out
+
+    files = {}
+    for spec in IMAGE_INPUTS:
+        pattern = spec.removeprefix(":(glob)").removesuffix("/**")
+        for top in sorted(root.glob(pattern)) if any(sign in pattern for sign in "*?[") else [root / pattern]:
+            found = [top] if top.is_file() or top.is_symlink() else []
+            for folder, dirs, names in os.walk(top):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                found += [Path(folder) / name for name in names if not name.endswith(".pyc")]
+            for path in found:
+                rel = path.relative_to(root).as_posix()
+                if rel in ("system/Dockerfile", ".dockerignore") or not ignored(rel):
+                    files[rel] = path
+    digest = hashlib.sha256()
+    for rel, path in sorted(files.items()):
+        mode = path.lstat().st_mode
+        data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+        digest.update(f"{rel}\0{'x' if mode & 0o111 else '-'}\0{hashlib.sha256(data).hexdigest()}\n".encode())
+    return digest.hexdigest()[:12]
+
+
+# The image the containers run, for `build` to make, a new body to take at its first start, `upgrade` to move a body
+# to, and `doctor` to look for: mindform:<VERSION>-<hash>, named for what goes into it (`inputs_hash`), so that
+# another checkout on this host, with other code, makes another image beside it instead of overwriting it. Or the one
+# MINDFORM_IMAGE names (e.g. for a rehearsal), which `build` makes anew each time. Each body keeps the image it runs
+# (`Body.image`) until `mindform upgrade` moves it to this one.
+IMAGE = os.environ.get("MINDFORM_IMAGE", "").strip() or f"mindform:{VERSION}-{inputs_hash(REPO)}"
+IMAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9._/:-]*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$")
+# the names `build` gives (mindform:<VERSION>-<hash>): what `images --prune` may remove
+CONTENT_NAMED = re.compile(r"^mindform:[A-Za-z0-9_.]+-[0-9a-f]{12}$")
+# Where `build` takes the image from when it does not build it here: the one this repository publishes for linux/amd64
+# and linux/arm64 (.github/workflows/image.yml), tagged sha-<commit>, <VERSION> and latest. MINDFORM_REGISTRY names
+# another (a fork's); empty, it never pulls.
+REGISTRY = os.environ.get("MINDFORM_REGISTRY", "ghcr.io/intercordial/mindform").strip()
 TEMPLATE = REPO / "body"
 # MindKit: the bodies a Mindform can be in. Each is mindkit/<name>/module/, installed into a body as modules/<name>/
 # (`mindform kit add`), with the settings of mindkit/<name>/module/defaults.toml; and the front ends on devices.
@@ -417,6 +485,46 @@ class Body:
             for port, bindings in (ports or {}).items()
             for binding in bindings or []
         )
+
+    # -- its image
+
+    def image(self, record=True):
+        """The image this body runs, which only `mindform upgrade` changes: {"name", "id", "since"}, from
+        `.mindform/image.json`. Its container is made from the ID, which no new image by the name can change; the
+        name is for people. A body from before images were recorded has the one its container runs now (the name a
+        tag of it has, else mindform:<VERSION>), recorded here when `record`. None when it has neither (a body that
+        has not started yet: its first start takes this checkout's image), or Docker cannot be used to look."""
+        path = self.runtime / "image.json"
+        try:
+            pinned = json.loads(path.read_text())
+            if isinstance(pinned, dict) and pinned.get("id"):
+                return pinned
+        except (OSError, ValueError):
+            pass
+        if self.container_state() in ("absent", "foreign", "unknown"):
+            return None
+        found = run("docker", "inspect", "-f", "{{.Image}} {{.Created}} {{.Config.Image}}", self.container, check=False, capture=True)
+        if found.returncode != 0 or not found.stdout.split():
+            return None
+        image, created, named, *_ = found.stdout.split() + ["", ""]
+        tags = image_tags(image)
+        name = named if named in tags else next((tag for tag in tags if tag.startswith("mindform:")), tags[0] if tags else f"mindform:{VERSION}")
+        pinned = {"name": name, "id": image, "since": created.split(".")[0].removesuffix("Z") + "Z" if created else time.strftime("%FT%T%z")}
+        if record:
+            self.pin(pinned)
+        return pinned
+
+    def pin(self, image):
+        """Record the image this body runs ({"name", "id"}; "since" is now, unless given)."""
+        self.runtime.mkdir(exist_ok=True)
+        fresh = self.runtime / "image.json.new"
+        fresh.write_text(json.dumps({"name": image["name"], "id": image["id"], "since": image.get("since") or time.strftime("%FT%T%z")}, indent=2) + "\n")
+        fresh.replace(self.runtime / "image.json")
+
+    def container_image(self):
+        """The ID of the image the container that exists runs, or None."""
+        found = run("docker", "inspect", "-f", "{{.Image}}", self.container, check=False, capture=True)
+        return (found.stdout.strip() or None) if found.returncode == 0 else None
 
     def user(self):
         """The user the Mindform runs as: whoever runs the tool, or, for root, the owner of the body. The agent
@@ -1480,18 +1588,27 @@ def write_setting(body, dotted, value):
 
 
 def cmd_build(args):
-    """The image (IMAGE: mindform:<VERSION>, or $MINDFORM_IMAGE): pulled from the registry when a published image
-    matches this checkout, else built here. --local always builds; --pull only pulls."""
+    """This checkout's image (IMAGE: mindform:<VERSION>-<hash>, or $MINDFORM_IMAGE): pulled from the registry when a
+    published image matches this checkout, else built here. --local always builds; --pull only pulls. An image named
+    for what goes into it is not made again: it is the same. The bodies keep theirs until `mindform upgrade`."""
     need_docker()
-    how = "local" if getattr(args, "local", False) else "pull" if getattr(args, "pull", False) else "auto"
+    if CONTENT_NAMED.match(IMAGE) and image_exists():
+        return print(f"{IMAGE} is here already: it is made of what this checkout puts into the image. Nothing to do.")
+    print(get_image("local" if getattr(args, "local", False) else "pull" if getattr(args, "pull", False) else "auto"))
+    print("A body moves to it with `mindform upgrade`; until then it runs the image it has (`mindform images`).")
+
+
+def get_image(how="auto"):
+    """Make IMAGE: pull it (`how` "auto" or "pull"), else build it here ("auto" or "local"). -> what was done."""
     if how != "local":
         pulled, why = pull_image()
         if pulled:
-            return print(f"{IMAGE} is {pulled}.")
+            return f"{IMAGE} is {pulled}."
         if how == "pull":
             die(f"no published image to pull: {why}")
         print(f"Building {IMAGE} here: {why}.")
     build_image()
+    return f"{IMAGE} is built."
 
 
 def build_image():
@@ -1549,12 +1666,113 @@ def image_exists():
     return run("docker", "image", "inspect", IMAGE, check=False, capture=True).returncode == 0
 
 
+def image_id(name):
+    """The ID of an image (by its name or its ID) on this host, or None when it is not here."""
+    found = run("docker", "image", "inspect", "-f", "{{.Id}}", name, check=False, capture=True)
+    return (found.stdout.strip() or None) if found.returncode == 0 else None
+
+
+def image_tags(image):
+    """The names (tags) an image on this host has."""
+    found = run("docker", "image", "inspect", "-f", "{{json .RepoTags}}", image, check=False, capture=True)
+    if found.returncode != 0:
+        return []
+    try:
+        return json.loads(found.stdout) or []
+    except ValueError:
+        return []
+
+
+def short(image_id):
+    """An image ID as people read it: sha256:63cd798f7816."""
+    return (image_id or "?")[:19]
+
+
+def pinned_gone(body, pinned):
+    """What to say when the image a body runs is no longer on this host."""
+    return (f"{body.name} runs the image {pinned['name']} ({short(pinned['id'])}), which is no longer on this host. "
+            f"`mindform upgrade` moves it to this checkout's image, {IMAGE}: it gets that image as `mindform build` does, "
+            "and moves the body once its code passes the launcher's check in it")  # fmt: skip
+
+
+def cmd_images(args):
+    """The images of the Mindforms on this host, and who uses each: those `build` names for what goes into them
+    (mindform:<VERSION>-<hash>), and any other a body runs or a Mindform's container is made from. The bodies are
+    those it can find: of the containers of Mindforms on this host, and the one in -C DIR, $MINDFORM_HOME or here.
+    --prune removes the images named for their contents that no body runs, no container (of a Mindform or not,
+    running or stopped) is made from, and that are not this checkout's."""
+    need_docker()
+    form = "{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.CreatedSince}}\t{{.Size}}"
+    images = {}  # ID -> {"tags", "made", "size"}
+    for line in run("docker", "image", "ls", "--no-trunc", "--format", form, capture=True).stdout.splitlines():
+        tag, image, made, size = (line.split("\t") + ["", "", ""])[:4]
+        entry = images.setdefault(image, {"tags": [], "made": made, "size": size})
+        entry["tags"] += [] if tag.endswith(":<none>") else [tag]
+    users, boxes = {}, set()  # ID -> [the containers made from it]; the IDs Mindforms' containers are made from
+    homes = {}  # a body's folder -> the image it runs: its own, else (not recorded yet) its container's
+    ids = run("docker", "ps", "-aq", capture=True).stdout.split()
+    form = "[{{json .Name}}, {{json .Image}}, {{json .State.Status}}, {{json .Config.Labels}}]"
+    for line in run("docker", "inspect", "-f", form, *ids, check=False, capture=True).stdout.splitlines() if ids else []:
+        try:
+            name, image, status, labels = json.loads(line)
+        except ValueError:
+            continue
+        users.setdefault(image, []).append(f"the container {name.lstrip('/')} ({status})")
+        if (labels or {}).get("mindform.home"):
+            boxes.add(image)
+        if (labels or {}).get("mindform.home") and is_body(labels["mindform.home"]):
+            homes.setdefault(labels["mindform.home"], {"name": labels.get("mindform.image") or "?", "id": image})
+    here = Path(args.C or os.environ.get("MINDFORM_HOME") or os.getcwd()).resolve()
+    if is_body(here):
+        homes.setdefault(str(here), None)
+    for home in homes:
+        try:
+            homes[home] = json.loads((Path(home) / ".mindform" / "image.json").read_text())
+        except (OSError, ValueError):  # not recorded yet, or another user's: its container's is what it runs
+            pass
+    run_by = {}  # ID -> the bodies that run it
+    for home, pinned in homes.items():
+        if pinned:
+            run_by.setdefault(pinned["id"], []).append(home)
+    shown = sorted(
+        (entry["tags"] or ["<none>"], image) for image, entry in images.items()
+        if image in run_by or image in boxes or IMAGE in entry["tags"] or any(CONTENT_NAMED.match(tag) for tag in entry["tags"])
+    )  # fmt: skip
+    spare = []  # named for their contents, and nothing uses them
+    for tags, image in shown:
+        entry, mine = images[image], IMAGE in tags
+        print(f"{', '.join(tags)}  {short(image)}  {entry['made']}  {entry['size']}" + ("  (this checkout's)" if mine else ""))
+        who = [f"the body in {home} runs it" for home in run_by.get(image, [])] + users.get(image, [])
+        if who:
+            print(f"    {'; '.join(who)}")
+        elif mine:
+            print("    no body runs it yet: `mindform upgrade` moves a body to it; a new body takes it at its first start")
+        else:
+            print("    nothing uses it" + ("" if args.prune else ": `mindform images --prune` removes it"))
+            spare.append(image)
+    for home, pinned in homes.items():
+        if pinned and pinned["id"] not in images:
+            print(f"{pinned['name']}  {short(pinned['id'])}  NOT ON THIS HOST\n    the body in {home} runs it: `mindform upgrade` moves it to this checkout's image")
+    if not shown:
+        print("No images of Mindforms on this host.")
+    if not args.prune:
+        return
+    for image in spare:  # its tags by those names, and those `build` pulled it by: other names keep it
+        tags = [tag for tag in images[image]["tags"] if CONTENT_NAMED.match(tag) or (REGISTRY and tag.startswith(f"{REGISTRY}:"))]
+        removed = run("docker", "image", "rm", *tags, check=False, capture=True)
+        print(f"Removed {', '.join(tags)} ({short(image)})." if removed.returncode == 0 else f"Could not remove {', '.join(tags)}: {removed.stderr.strip()}")
+    if not spare:
+        print("Nothing to remove.")
+
+
 def cmd_start(args):
     """Start the container. One that exists is started again as it is, with whatever was changed inside it,
-    unless a grant changes or --recreate asks for a new one."""
+    unless a grant changes or --recreate asks for a new one. A new one runs the body's image (`Body.image`); a body's
+    first takes this checkout's, getting it when it is not here."""
     body = find_body(args)
     need_docker()
     state = body.container_state()
+    pinned = body.image()  # a body from before images were recorded: the one its container runs, before it goes
     if state == "running":
         return print(f"{body.name} is already running.")
     if state == "foreign":
@@ -1563,9 +1781,6 @@ def cmd_start(args):
         die(f"another instance of {body.name} holds the lock of this body: {(body.runtime / 'pid').read_text()}")
     if problem := login_problem(body.config, body.secrets()):
         die(problem)
-    if not image_exists():
-        print(f"There is no image {IMAGE} yet: getting it, as `mindform build` does.")
-        cmd_build(argparse.Namespace())
     before = body.grants() if state != "absent" else {"root": False, "host": False}
     grants = {name: before[name] if getattr(args, name, None) is None else getattr(args, name) for name in before}
     grants["root"] = grants["root"] or grants["host"]  # root on the host includes root in the container
@@ -1576,10 +1791,20 @@ def cmd_start(args):
         check_ports(body, [(settings.get(host_side(binding)), binding) for binding in body.bound()])
         run("docker", "start", body.container, capture=True)
         print(f"{body.name} is starting in its container as it was.")
+        if pinned and body.container_image() not in (None, pinned["id"]):
+            print(f"Its container runs another image than the body's, {pinned['name']} (`mindform upgrade` moved it there): a container keeps")
+            print("the image it was made from. `mindform restart --recreate` makes a new one from it; what was changed inside the container is lost.")
         if sorted(port.replace("[", "").replace("]", "") for port in published(body.config)) != body.bound():
             print("The settings publish other ports than this container does: a container keeps the ports it was made with.")
             print("`mindform restart --recreate` makes a new one with them; what was changed inside the container is lost.")
         return
+    if pinned is None:  # its first container: this checkout's image, from now on its own
+        if not image_exists():
+            print(f"There is no image {IMAGE} yet: getting it, as `mindform build` does.")
+            print(get_image())
+        pinned = {"name": IMAGE, "id": image_id(IMAGE)}
+    elif image_id(pinned["id"]) is None:
+        die(pinned_gone(body, pinned))
     config = body.config
     # before the container that exists is taken away; one made for where this body was may still hold its ports
     check_ports(body, published_by(config), {host_side(binding) for binding in body.bound()} if state == "moved" else ())
@@ -1592,15 +1817,18 @@ def cmd_start(args):
     argv += ["--restart", "unless-stopped", "-e", f"MINDFORM_UID={uid}", "-e", f"MINDFORM_GID={gid}"]
     argv += ["-v", f"{body.home}:/mind", "-e", "HOME=/mind/.mindform/home"]
     argv += ["-e", f"TZ={config.get('owner', {}).get('timezone', 'UTC')}", "--label", f"mindform.home={body.home}"]
+    argv += ["--label", f"mindform.image={pinned['name']}"]
     for name, flags in (("root", []), ("host", ["--privileged", "--pid=host"])):
         if grants[name]:
             argv += ["-e", f"MINDFORM_{name.upper()}=1", "--label", f"mindform.{name}=1", *flags]
     for port in published(config):
         argv += ["-p", port]
-    made = run(*argv, IMAGE, check=False, capture=True)
+    made = run(*argv, pinned["id"], check=False, capture=True)  # by its ID: a new image by the name changes nothing
     if made.returncode != 0:  # e.g. a port taken between the check and now: no container is left half made
         run("docker", "rm", "-f", body.container, check=False, capture=True)
         die(f"the container could not be made:\n{made.stderr.strip()}")
+    if "since" not in pinned:
+        body.pin(pinned)
     if grants != before:
         told = {
             "root": "root inside your container: `sudo` works without a password. What you install or change in the "
@@ -1613,7 +1841,8 @@ def cmd_start(args):
             body.notice("The owner gave you " + "; and ".join(given) + ".")
         if taken:
             body.notice("The owner took back: " + ", ".join(f"root on the host" if name == "host" else "root inside the container" for name in taken) + ".")
-    print(f"{body.name} is starting in a new container" + (f" with {', '.join(n for n in grants if grants[n])}" if any(grants.values()) else "") + ".")
+    print(f"{body.name} is starting in a new container" + (f" with {', '.join(n for n in grants if grants[n])}" if any(grants.values()) else "")
+          + f", from the image {pinned['name']} ({short(pinned['id'])}).")
 
 
 def cmd_stop(args):
@@ -1646,6 +1875,13 @@ def cmd_status(args):
     print("  kernel     " + {"container": "running, in its container", "here": "running, on this machine (a launcher outside a container)"}.get(where, "not running"))
     base = body.runtime / "base.json"
     print(f"  code       " + (f"from the repository at {describe(json.loads(base.read_text()))}" if base.exists() else "from an unrecorded version of the repository (see `mindform upgrade`)"))
+    pinned = body.image()
+    if pinned:
+        runs = body.container_image() if container not in ("absent", "foreign", "unknown") else None
+        print(f"  image      {pinned['name']} ({short(pinned['id'])})"
+              + (f"; its container still runs {short(runs)}: `mindform restart --recreate`" if runs and runs != pinned["id"] else ""))
+    elif container != "unknown":
+        print(f"  image      none yet: its first start takes this checkout's, {IMAGE}")
     kind, _ = credential(body.config, body.secrets())
     problem = login_problem(body.config, body.secrets())
     print(f"  login      " + (f"PROBLEM: {problem}" if problem else LOGINS[kind]))
@@ -2084,8 +2320,6 @@ def is_text(data):
 
 
 def git_blob(data):
-    import hashlib
-
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
@@ -2236,18 +2470,26 @@ def template_changes(base, theirs, name):
     return paths, "".join(diff)
 
 
-def check_code(body, folder):
+def check_code(body, folder, image=None):
     """The launcher's check (`kernel/main.py --check`) on the code and settings in `folder`, a folder inside the
-    body, run where the kernel runs: in the container when it is up, else in a new one from the image, else here."""
+    body: in `image` when it is given (the one the body moves to), else where the kernel runs: in the container when
+    it is up, else in a new one from the body's image, else here."""
     inside = f"/mind/{folder.relative_to(body.home).as_posix()}"
-    if body.container_state() == "running":
+    if image is None and body.container_state() == "running":
         result = body.exec("python3", f"{inside}/kernel/main.py", "--home", inside, "--check", check=False, capture=True)
-    elif docker_usable() and image_exists():
+    elif docker_usable() and (image := image or body_image(body)):
         argv = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{body.home}:/mind", "--entrypoint", "python3"]
-        result = run(*argv, IMAGE, f"{inside}/kernel/main.py", "--home", inside, "--check", check=False, capture=True)
+        result = run(*argv, image, f"{inside}/kernel/main.py", "--home", inside, "--check", check=False, capture=True)
     else:
         result = run(sys.executable, str(folder / "kernel" / "main.py"), "--home", str(folder), "--check", check=False, capture=True)
     return result.returncode == 0, (result.stderr or result.stdout).strip()[-1500:]
+
+
+def body_image(body):
+    """The ID of the image the body's container is made from, when it is on this host: the body's own, else (a body
+    that has not started yet) this checkout's; None when it is not here."""
+    pinned = body.image()
+    return image_id(pinned["id"] if pinned else IMAGE)
 
 
 def as_the_owner(body):
@@ -2296,6 +2538,10 @@ def upgrade(body, args, scratch):
     while where.exists():
         where = where.with_name(where.name + "+")
     shown = where.relative_to(body.home).as_posix()
+    move = fresh = None  # the image the body runs, when it moves to this checkout's; the ID of this checkout's
+    if docker_usable():
+        pinned, fresh = body.image(), image_id(IMAGE)
+        move = pinned if pinned and pinned["id"] != fresh else None
 
     lines = [f"Upgrade of {body.name}: {describe(old)} → {describe(new)}"]
     for entry in plan:
@@ -2309,10 +2555,22 @@ def upgrade(body, args, scratch):
         lines.append(f"  Settings the repository's template has and mindform.toml does not (not added): {', '.join(settings)}")
     if layout:
         lines.append(f"  Into MindKit's layout: {'; '.join(what for what, _, _ in layout)}")
+    if move:
+        lines.append(f"  image     {move['name']} ({short(move['id'])}) → {IMAGE} "
+                     + (f"({short(fresh)})" if fresh else "(not on this host yet: the upgrade gets it, as `mindform build` does)"))
+    elif not docker_usable():
+        lines.append(f"  image     not looked at, so not changed: {docker_problem()}")
     print("\n".join(lines))
     if args.dry_run:
         return print("Nothing was changed (--dry-run).")
-    if not told and not manual and not layout:
+    if move and fresh is None:
+        print(f"There is no image {IMAGE} yet: getting it, as `mindform build` does.")
+        print(get_image())
+        fresh = image_id(IMAGE)
+    if move and fresh == move["id"]:  # the same image by another name (pulled from the same commit, say)
+        body.pin({"name": IMAGE, "id": fresh})
+        move = None
+    if not told and not manual and not layout and not move:
         record_base(body, new)
         return print("Nothing to take in; the version the body's code derives from is recorded.")
 
@@ -2351,10 +2609,10 @@ def upgrade(body, args, scratch):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(entry["data"])
                 os.chmod(target, entry["mode"] & 0o777)
-        ok, error = check_code(body, stage)
+        ok, error = check_code(body, stage, fresh if move else None)
         if not ok:
-            (where / "report.md").write_text("\n".join(lines) + f"\n\nThe merged code does not pass the launcher's check; nothing was changed.\n\n{error}\n")
-            die(f"the merged code does not pass the launcher's check, so nothing was changed:\n{error}\nThe merged code is in {stage}/.")
+            (where / "report.md").write_text("\n".join(lines) + f"\n\nThe merged code does not pass the launcher's check{in_image(move)}; nothing was changed.\n\n{error}\n")
+            die(f"the merged code does not pass the launcher's check{in_image(move)}, so nothing was changed:\n{error}\nThe merged code is in {stage}/.")
         now = code_files(body.home)
         if now.keys() != seen.keys() or any(file.read_bytes() != seen[path] for path, file in now.items()):
             shutil.rmtree(where)
@@ -2368,15 +2626,33 @@ def upgrade(body, args, scratch):
             (stage / tree).rename(body.home / tree)
         shutil.rmtree(stage)
     else:
+        if move:  # only the image changes: the body's code as it is, in the new image
+            ok, error = check_code(body, body.home, fresh)
+            if not ok:
+                (where / "report.md").write_text("\n".join(lines) + f"\n\nThe body's code does not pass the launcher's check{in_image(move)}; nothing was changed.\n\n{error}\n")
+                die(f"the body's code does not pass the launcher's check{in_image(move)}, so nothing was changed:\n{error}")
         for _, do, _ in layout:
             do()
+    if move:
+        body.pin({"name": IMAGE, "id": fresh})
     record_base(body, new)
     hot = [f"{tree}/" for tree in ("kernel", "lib") if tree in changed]
     runs = body.kernel_runs()
-    running = runs is not None
+    box = body.container_state() if move else None
+    recreate = bool(move) and args.restart and box == "running"  # a new container from the new image, now
+    running = runs is not None and not recreate
     layout = [what for what, _, _ in layout]
-    notice = upgrade_notice(told, manual, settings, hot, running, running and args.restart, old, new, shown, bool(changed), layout)
+    image = (move["name"], IMAGE, "now" if recreate else "absent" if box in ("absent", "moved", "foreign") else "later") if move else None
+    notice = upgrade_notice(told, manual, settings, hot, running, running and args.restart, old, new, shown, bool(changed), layout, image)
     (where / "report.md").write_text("\n".join(lines) + "\n\nWhat the mind is told:\n\n" + notice + "\n")
+    if recreate:
+        body.notice(notice)
+        print(f"{body.name} runs {IMAGE} from now on. Its container is made anew from it; the mind is told when its kernel starts.")
+        cmd_restart(argparse.Namespace(C=str(body.home), root=None, host=None, recreate=True))
+        return print(f"The report is in {where}/" + (", with the code as it was before in before/." if changed else "."))
+    if move:
+        print(f"{body.name} runs {IMAGE} from now on" + (": its container still runs the old one, until `mindform restart --recreate` makes a new one "
+              "(what was changed inside the container is lost; `mindform upgrade --restart` does it at once)." if box not in ("absent", "moved", "foreign") else "."))  # fmt: skip
     reply = ask_kernel(body, {"cmd": "reload", "notice": notice}, runs) if running else None
     if reply is None or "error" in reply:
         body.notice(notice)
@@ -2392,8 +2668,13 @@ def upgrade(body, args, scratch):
     print(f"The report is in {where}/" + (", with the code as it was before in before/." if changed else "."))
 
 
-def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, shown, changed, layout=()):
-    """What the mind is told of an upgrade."""
+def in_image(move):
+    return f" in the image {IMAGE}" if move else ""
+
+
+def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, shown, changed, layout=(), image=None):
+    """What the mind is told of an upgrade. `image`: (the image it ran, the one it runs now, when its container is
+    made from it: "now", "later" or "absent", when it has none), when that changed."""
     told = [f"The owner upgraded your code from the Mindform repository with the boot tool (`mindform upgrade`): {describe(old)} → {describe(new)}."]
     groups = {
         "merged": "Merged with your own changes",
@@ -2438,6 +2719,14 @@ def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, s
             ("The modules whose code changed were restarted (`pb reload`). " if running else "Your kernel and modules start with the new code. ")
             + f"The code as it was before is in {shown}/before/. The change is in your working tree, not committed: your next dream commits it."
         )
+    if image:
+        was, now, when = image
+        told.append(
+            f"The image your container is made from moved with it, from {was} to {now}; your code passed the launcher's check in it. "
+            + {"now": "Your container was made anew from it: what was installed or changed inside the container, outside your body, is gone.",
+               "later": "Your container runs the old one until the owner makes it anew (`mindform restart --recreate`).",
+               "absent": "Your next container is made from it."}[when]  # fmt: skip
+        )
     return "\n".join(told)
 
 
@@ -2464,13 +2753,25 @@ def registry_url(registry):
     return f"https://{host if '.' in host or ':' in host or host == 'localhost' else 'registry-1.docker.io'}/v2/"
 
 
-def preflight(with_body):
-    """What this machine needs, before and after `init`: [("ok" | "WARN" | "FAIL", what)]."""
+def preflight(body=None):
+    """What this machine needs, before `init` and, for `body`, after: [("ok" | "WARN" | "FAIL", what)]. A body that
+    has an image (`Body.image`) needs that one; this checkout's only for `upgrade`."""
+    pinned = body.image() if body and docker_usable() else None
     checks = [("ok", f"Python {sys.version_info[0]}.{sys.version_info[1]} ({sys.executable})")]
     checks.append(("ok", "git is installed") if shutil.which("git") else ("FAIL", "git is not installed: the body of a Mindform is a git repository"))
     problem = docker_problem()
     if problem:
         checks.append(("FAIL", problem))
+    elif pinned:
+        there = image_id(pinned["id"]) is not None
+        checks.append(("ok", f"Docker runs, and you may use it; the body's image {pinned['name']} ({short(pinned['id'])}) is there") if there else
+                      ("FAIL", pinned_gone(body, pinned)))  # fmt: skip
+        fresh = image_id(IMAGE)
+        if fresh == pinned["id"]:
+            checks.append(("ok", f"it is this checkout's image too ({IMAGE})"))
+        else:
+            checks.append(("ok", f"this checkout's image is another, {IMAGE}" + ("" if fresh else " (not on this host yet)")
+                           + ": `mindform upgrade` would move the body to it"))  # fmt: skip
     elif image_exists():
         checks.append(("ok", f"Docker runs, and you may use it; the image {IMAGE} is there"))
     else:
@@ -2479,7 +2780,7 @@ def preflight(with_body):
         told = (f"the image {IMAGE} is not there yet: `mindform build` pulls it from {REGISTRY}" if why is None else
                 f"the image {IMAGE} is not there yet, and {REGISTRY or 'no registry'} cannot be reached ({why}): `mindform build` builds it "
                 "here, which needs Docker Hub, Debian's mirrors and npm (see the network and proxies in docs/Install.md)")  # fmt: skip
-        checks.append(("FAIL" if with_body else "WARN", told + ("" if with_body else "; `mindform start` would do it too")))
+        checks.append(("FAIL" if body else "WARN", told + ("" if body else "; `mindform start` would do it too")))
     why = reachable(CLAUDE_API)
     checks.append(("ok", "Claude's API (api.anthropic.com) can be reached from here") if why is None else
                    ("WARN", f"Claude's API (api.anthropic.com) cannot be reached from here ({why}): the Mindform thinks with it, from "
@@ -2492,7 +2793,7 @@ def cmd_doctor(args):
     given = args.C or os.environ.get("MINDFORM_HOME")
     home = Path(given or os.getcwd()).resolve()
     there = is_body(home)
-    checks = preflight(there)
+    checks = preflight(Body(home) if there else None)
     if not there:
         if given:
             checks.append(("FAIL", f"{home} is not the body of a Mindform (no mindform.toml)"))
@@ -2524,6 +2825,10 @@ def cmd_doctor(args):
     state = body.container_state()
     if state == "foreign":
         found.append((body.foreign(), False))
+    pinned = body.image() if state not in ("absent", "foreign", "moved", "unknown") else None
+    if pinned and body.container_image() not in (None, pinned["id"]):
+        checks.append(("WARN", f"its container runs another image ({short(body.container_image())}) than the body's, {pinned['name']}: "
+                               "`mindform restart --recreate` makes a new one from it (what was changed inside the container is lost)"))  # fmt: skip
     wanted = published_by(body.config)
     if wanted:
         own = {host_side(binding) for binding in body.bound()} if state in ("running", "moved") else set()
@@ -2729,6 +3034,8 @@ def main():
     how = build.add_mutually_exclusive_group()
     how.add_argument("--local", action="store_true", help="build the image here, do not pull it")
     how.add_argument("--pull", action="store_true", help="only pull the published image; fail rather than build")
+    images = sub.add_parser("images")
+    images.add_argument("--prune", action="store_true", help="remove the images named for their contents that nothing uses")
     for name in ("start", "restart"):
         start = sub.add_parser(name)
         start.add_argument("--root", action=argparse.BooleanOptionalAction, help="root inside the container (sudo)")
@@ -2745,7 +3052,7 @@ def main():
     upgrade = sub.add_parser("upgrade")
     upgrade.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
     upgrade.add_argument("--base", metavar="COMMIT", help="the commit of this repository the body's code came from (for a body that does not record it)")
-    upgrade.add_argument("--restart", action="store_true", help="restart a running kernel when kernel/ or lib/ changed")
+    upgrade.add_argument("--restart", action="store_true", help="restart a running kernel when kernel/ or lib/ changed; make a running container anew when the image changed")
     sub.add_parser("repair")
     kit = sub.add_parser("kit")
     kit.add_argument("action", choices=["list", "add", "remove"])

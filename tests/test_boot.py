@@ -6,6 +6,7 @@ import argparse
 import ast
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import io
 import json
@@ -40,8 +41,12 @@ class Docker:
 
     def __init__(self):
         self.images = {}  # name -> labels
+        self.ids = {}  # name -> the ID of the image it names (made when first asked for)
+        self.untagged = set()  # the IDs of images that lost their name to a newer one, still here
         self.registry = {}  # name -> labels
-        self.containers = {}  # name -> {"status", "labels", "ports": {"8716/tcp": [{"HostIp", "HostPort"}]}}
+        self.containers = {}  # name -> {"status", "labels", "ports": {"8716/tcp": [{"HostIp", "HostPort"}]}, "image": ID}
+        self.check = (0, "")  # how the launcher's check exits in a new container (`docker run --rm`), and what it says
+        self.checked = []  # the images the check ran in
         self.calls = []
         self.fail_run = None  # what `docker run` fails with, after it made the container (as Docker does)
         self.daemon = None  # what `docker version` complains of: None (it answers), or what Docker says
@@ -58,6 +63,24 @@ class Docker:
         if check and code:
             mf.die(f"`{' '.join(argv[:3])} …` failed:\n{err}")
         return subprocess.CompletedProcess(argv, code, out, err)
+
+    def new_id(self, seed=None):
+        return "sha256:" + hashlib.sha256((seed or f"image {len(self.ids)} {len(self.untagged)} {len(self.calls)}").encode()).hexdigest()
+
+    def id_of(self, name):
+        """The ID of the image by this name or ID, or None when there is none."""
+        if name in self.images:
+            return self.ids.setdefault(name, self.new_id(f"{name} {len(self.ids)}"))
+        if name in self.untagged or name in self.ids.values():
+            return name
+        return None
+
+    def named(self, name, image=None):
+        """Give the name to an image (a new one when not given): an image that had the name keeps its ID."""
+        if name in self.ids and self.ids[name] != image:
+            self.untagged.add(self.ids[name])
+        self.ids[name] = image or self.new_id()
+        self.untagged.discard(self.ids[name])
 
     def handle(self, argv):
         verb = argv[0]
@@ -82,20 +105,43 @@ class Docker:
             if name not in self.registry:
                 return 1, "", f"Error response from daemon: manifest for {name} not found: manifest unknown"
             self.images[name] = dict(self.registry[name])
+            self.named(name, self.new_id(f"{name} {json.dumps(self.registry[name], sort_keys=True)}"))  # the same each pull
             return 0, name + "\n", ""
         if verb == "build":
-            self.images[argv[argv.index("-t") + 1]] = {}
+            name = argv[argv.index("-t") + 1]
+            self.images[name] = {}
+            self.named(name)
             return 0, "", ""
         if verb == "tag":
-            self.images[argv[2]] = dict(self.images[argv[1]])
+            self.images[argv[2]] = dict(self.images.get(argv[1], {}))
+            self.named(argv[2], self.id_of(argv[1]))
             return 0, "", ""
         if verb == "image" and argv[1] == "inspect":
-            name = argv[-1]
-            if name not in self.images:
+            name, image = argv[-1], self.id_of(argv[-1])
+            if image is None:
                 return 1, "", f"Error: No such image: {name}"
+            if "{{.Id}}" in argv:
+                return 0, image + "\n", ""
+            if "{{json .RepoTags}}" in argv:
+                return 0, json.dumps([tag for tag in self.images if self.id_of(tag) == image]) + "\n", ""
             if self.REVISION in argv:
-                return 0, self.images[name].get("org.opencontainers.image.revision", "") + "\n", ""
+                return 0, self.images.get(name, {}).get("org.opencontainers.image.revision", "") + "\n", ""
             return 0, "[]\n", ""
+        if verb == "image" and argv[1] == "ls":
+            seen = {self.id_of(name): name for name in self.images}
+            lines = [f"{name}\t{self.id_of(name)}\t2 days ago\t768MB" for name in self.images]
+            lines += [f"<none>:<none>\t{image}\t9 days ago\t768MB" for image in self.untagged if image not in seen]
+            return 0, "".join(line + "\n" for line in lines), ""
+        if verb == "image" and argv[1] == "rm":
+            for name in argv[2:]:
+                image = self.id_of(name)
+                if image is None:
+                    return 1, "", f"Error response from daemon: No such image: {name}"
+                last = [tag for tag in self.images if self.id_of(tag) == image] == [name]
+                if last and any(box.get("image") == image for box in self.containers.values()):
+                    return 1, "", f"Error response from daemon: conflict: unable to remove repository reference \"{name}\": container is using its referenced image"
+                del self.images[name], self.ids[name]
+            return 0, "", ""
         if verb == "inspect":
             form = argv[argv.index("-f") + 1]
             names = argv[argv.index("-f") + 2 :]
@@ -105,18 +151,30 @@ class Docker:
             for name in names:
                 box = self.containers[name]
                 labels, ports = json.dumps(box.get("labels", {})), json.dumps(box.get("ports", {}))
+                image = box.get("image") or self.id_of("mindform:0.1.0")
                 lines.append({
                     "{{.State.Status}} {{json .Config.Labels}}": f"{box['status']} {labels}",
                     "{{json .Config.Labels}}": labels,
                     "{{json .HostConfig.PortBindings}}": ports,
+                    "{{.Image}}": image,
+                    "{{.Image}} {{.Created}} {{.Config.Image}}": f"{image} 2026-11-25T08:12:34.123456789Z {box.get('config_image') or image}",
                 }.get(form) or form.replace("{{json .Name}}", json.dumps("/" + name)).replace("{{json .Config.Labels}}", labels)
-                    .replace("{{json .State.Status}}", json.dumps(box["status"])).replace("{{json .HostConfig.PortBindings}}", ports))  # fmt: skip
+                    .replace("{{json .State.Status}}", json.dumps(box["status"])).replace("{{json .HostConfig.PortBindings}}", ports)
+                    .replace("{{json .Image}}", json.dumps(image)))  # fmt: skip
             return 0, "".join(line + "\n" for line in lines), ""
         if verb == "ps":
-            assert argv[1:] == ["-aq", "--filter", "label=mindform.home"], argv
-            return 0, "".join(name + "\n" for name, box in self.containers.items() if "mindform.home" in box.get("labels", {})), ""
+            assert argv[1:] in (["-aq", "--filter", "label=mindform.home"], ["-aq"]), argv
+            return 0, "".join(name + "\n" for name, box in self.containers.items() if "mindform.home" in box.get("labels", {}) or len(argv) == 2), ""
+        if verb == "run" and "--rm" in argv:  # the launcher's check, in a new container
+            image = argv[argv.index("--entrypoint") + 2]
+            if self.id_of(image) is None:
+                return 125, "", f"Unable to find image '{image}' locally"
+            self.checked.append(image)
+            return self.check[0], "", self.check[1]
         if verb == "run":
             name = argv[argv.index("--name") + 1]
+            if self.id_of(argv[-1]) is None:
+                return 125, "", f"Unable to find image '{argv[-1]}' locally"
             if name in self.containers:
                 return 125, "", f'Error response from daemon: Conflict. The container name "/{name}" is already in use'
             if self.fail_run:
@@ -129,7 +187,7 @@ class Docker:
                     host, _, inner = argv[i + 1].rpartition(":")
                     address, _, port = host.rpartition(":")
                     ports.setdefault(f"{inner}/tcp", []).append({"HostIp": address.strip("[]"), "HostPort": port})
-            self.containers[name] = {"status": "running", "labels": labels, "ports": ports}
+            self.containers[name] = {"status": "running", "labels": labels, "ports": ports, "image": self.id_of(argv[-1]), "config_image": argv[-1]}
             return 0, "abc123\n", ""
         if verb in ("start", "stop"):
             self.containers[argv[-1]]["status"] = "running" if verb == "start" else "exited"
@@ -285,6 +343,63 @@ class Image(WithDocker):
         self.assertEqual(self.docker.calls[0], ["pull", "-q", "ghcr.io/example/mindform:9.9.9"])
 
 
+class ContentName(Image):
+    """The name of this checkout's image, mindform:<VERSION>-<hash>: the same for the same files in every clone, and
+    without git; another when what goes into the image changes, and only then."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copy2(REPO / ".dockerignore", self.repo / ".dockerignore")
+        (self.repo / "system" / "entry.sh").write_text("#!/bin/sh\n")
+        self.commit("the image's inputs")
+
+    def test_the_hash_follows_what_goes_into_the_image(self):
+        first = mf.inputs_hash(self.repo)
+        self.assertRegex(first, r"^[0-9a-f]{12}$")
+        self.assertTrue(mf.CONTENT_NAMED.match(f"mindform:9.9.9-{first}"))
+        self.assertFalse(mf.CONTENT_NAMED.match("mindform:9.9.9"))
+        self.assertFalse(mf.CONTENT_NAMED.match(f"example.org/mindform:9.9.9-{first}"))
+        clone = self.tmp / "clone"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        self.assertEqual(mf.inputs_hash(clone), first)  # another clone of the commit
+        plain = self.tmp / "plain"
+        shutil.copytree(self.repo, plain, ignore=shutil.ignore_patterns(".git"))
+        self.assertEqual(mf.inputs_hash(plain), first)  # no git
+        for path, text in (("body/kernel/__pycache__/main.cpython-311.pyc", "x"), ("body/lib/stray.pyc", "x"), ("body/creed/README.md", "other\n"),
+                           ("mindkit/pet/macos/App.swift", "2\n"), ("README.md", "x\n"), ("system/relay/relay.py", "x\n")):  # fmt: skip
+            (plain / path).parent.mkdir(parents=True, exist_ok=True)
+            (plain / path).write_text(text)
+            self.assertEqual(mf.inputs_hash(plain), first, path)  # not in the image
+        for path in ("body/kernel/main.py", "mindkit/pet/module/node.py", "system/Dockerfile", "VERSION", ".dockerignore"):
+            changed = self.tmp / f"changed-{path.replace('/', '-')}"
+            shutil.copytree(plain, changed)
+            (changed / path).write_text((changed / path).read_text() + "# changed\n")
+            self.assertNotEqual(mf.inputs_hash(changed), first, path)
+        (plain / "body" / "bin").mkdir()
+        (plain / "body" / "bin" / "pb").write_text("new\n")  # a new file
+        second = mf.inputs_hash(plain)
+        self.assertNotEqual(second, first)
+        (plain / "body" / "bin" / "pb").chmod(0o755)  # what may run is part of the image
+        self.assertNotEqual(mf.inputs_hash(plain), second)
+
+    def test_build_does_nothing_when_the_image_is_here(self):
+        named = f"mindform:9.9.9-{mf.inputs_hash(self.repo)}"
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.publish(f"sha-{head[:7]}", head)
+        with unittest.mock.patch.object(mf, "IMAGE", named):
+            out, error = self.build()
+            self.assertIsNone(error, out)
+            self.assertIn(f"{named} is ghcr.io/example/mindform:sha-{head[:7]}", out)
+            self.assertIn("A body moves to it with `mindform upgrade`", out)
+            self.assertEqual(self.docker.images[named]["org.opencontainers.image.revision"], head)  # pulled, by its name
+            self.docker.calls.clear()
+            for flags in ({}, {"local": True}, {"pull": True}):
+                out, error = self.build(**flags)
+                self.assertIsNone(error, out)
+                self.assertIn(f"{named} is here already", out)
+            self.assertEqual(self.docker.calls, [["image", "inspect", named]] * 3)  # no pull, no build
+
+
 class Bodies(WithDocker):
     """Bodies made with `mindform init`, and the boot tool's commands on them."""
 
@@ -301,12 +416,16 @@ class Bodies(WithDocker):
         self.boot_out = out
         return home
 
-    def box(self, name, home, status="running", ports=(), **labels):
-        """A container of a Mindform, as `mindform start` makes it: ports as ("127.0.0.1", 8716)."""
+    def box(self, name, home, status="running", ports=(), image="mindform:0.1.0", **labels):
+        """A container of a Mindform, as `mindform start` makes it: ports as ("127.0.0.1", 8716); made from the image
+        by that name (there before images were named for their contents), made here when it is not."""
         bindings = {}
         for address, port in ports:
             bindings.setdefault(f"{port}/tcp", []).append({"HostIp": address, "HostPort": str(port)})
-        self.docker.containers[name] = {"status": status, "labels": {"mindform.home": str(home), **labels}, "ports": bindings}
+        if self.docker.id_of(image) is None:
+            self.docker.images[image] = {}
+        made = {"image": self.docker.id_of(image), "config_image": image}
+        self.docker.containers[name] = {"status": status, "labels": {"mindform.home": str(home), **labels}, "ports": bindings, **made}
 
     def secrets(self, home):
         return dict(line.split("=", 1) for line in (home / ".mindform" / "secrets.env").read_text().splitlines())
@@ -649,8 +768,8 @@ class Doctor(Bodies):
 
 
 class ImageName(Bodies):
-    """MINDFORM_IMAGE: the image that build makes, start runs and doctor looks for, so that a rehearsal leaves the
-    image of a live Mindform alone."""
+    """The image of this checkout is named for what goes into it; MINDFORM_IMAGE names another, which build makes, a
+    new body starts on, and doctor looks for, so that a rehearsal leaves the image of a live Mindform alone."""
 
     def test_from_the_environment(self):
         code = "import importlib.util, sys\nfrom importlib.machinery import SourceFileLoader\n" \
@@ -659,7 +778,7 @@ class ImageName(Bodies):
         env = dict(os.environ, MINDFORM_IMAGE="mindform:rehearsal")
         self.assertEqual(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip(), "mindform:rehearsal")
         env.pop("MINDFORM_IMAGE")
-        self.assertEqual(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip(), f"mindform:{mf.VERSION}")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip(), f"mindform:{mf.VERSION}-{mf.inputs_hash(REPO)}")
         env["MINDFORM_IMAGE"] = "Not An Image"
         result = subprocess.run([sys.executable, str(REPO / "mindform"), "doctor"], env=env, capture_output=True, text=True)
         self.assertIn("MINDFORM_IMAGE='Not An Image' is not a name for an image", result.stderr)
@@ -672,9 +791,179 @@ class ImageName(Bodies):
             out, _ = self.boot("-C", str(home), "doctor")
         self.assertIn(["build", "-t", "mindform:rehearsal"], [call[:3] for call in self.docker.calls])
         run = next(call for call in self.docker.calls if call[0] == "run")
-        self.assertEqual(run[-1], "mindform:rehearsal")
-        self.assertIn("the image mindform:rehearsal is there", out)
-        self.assertNotIn(f"mindform:{mf.VERSION}", self.docker.images)
+        self.assertEqual(run[-1], self.docker.id_of("mindform:rehearsal"))  # by its ID
+        self.assertIn("mindform.image=mindform:rehearsal", run)
+        self.assertIn(f"the body's image mindform:rehearsal ({self.docker.id_of('mindform:rehearsal')[:19]}) is there", out)
+        self.assertEqual(list(self.docker.images), ["mindform:rehearsal"])
+
+
+class Pins(Bodies):
+    """Each body keeps the image it runs (.mindform/image.json), by its ID, whatever this checkout's image is now
+    and whatever a name comes to mean; only `mindform upgrade` moves it, once its code passes the check there."""
+
+    A, B, C = (f"mindform:0.1.0-{c * 12}" for c in "abc")
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "token").write_text("sk-ant-oat01-t\n")
+        self.home = self.make("aki", "--oauth-token-file", str(self.tmp / "token"), "--kit", "")
+        for patch in (unittest.mock.patch.object(mf, "REGISTRY", ""), unittest.mock.patch.object(mf, "IMAGE", self.A)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def checkout(self, name):
+        """This checkout's image is another now: its code changed."""
+        patch = unittest.mock.patch.object(mf, "IMAGE", name)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def pinned(self):
+        return json.loads((self.home / ".mindform" / "image.json").read_text())
+
+    def runs(self):
+        """The images the containers were made from: the last argument of `docker run`."""
+        return [call[-1] for call in self.docker.calls if call[0] == "run" and "--rm" not in call]
+
+    def test_the_first_container_pins_the_image_and_a_new_one_keeps_it(self):
+        out, error = self.boot("-C", str(self.home), "start")
+        self.assertIsNone(error, out)
+        first = self.docker.id_of(self.A)
+        self.assertIn(f"There is no image {self.A} yet: getting it", out)
+        self.assertIn(f"from the image {self.A} ({first[:19]})", out)
+        self.assertEqual(self.pinned()["name"], self.A)
+        self.assertEqual(self.pinned()["id"], first)
+        self.assertEqual(self.runs(), [first])
+        self.checkout(self.B)
+        self.boot("build")
+        self.docker.handle(["build", "-t", self.A])  # and the old name made anew ($MINDFORM_IMAGE, say): no matter
+        self.assertNotEqual(self.docker.id_of(self.A), first)
+        since = self.pinned()["since"]
+        out, error = self.boot("-C", str(self.home), "restart", "--recreate")
+        self.assertIsNone(error, out)
+        self.assertEqual(self.runs(), [first, first])
+        self.assertEqual(self.pinned(), {"name": self.A, "id": first, "since": since})
+        out, _ = self.boot("-C", str(self.home), "status")
+        self.assertIn(f"image      {self.A} ({first[:19]})", out)
+        out, _ = self.boot("-C", str(self.home), "doctor")
+        self.assertIn(f"ok    Docker runs, and you may use it; the body's image {self.A} ({first[:19]}) is there", out)
+        self.assertIn(f"ok    this checkout's image is another, {self.B}: `mindform upgrade` would move the body to it", out)
+
+    def test_a_pinned_image_that_is_gone(self):
+        self.boot("-C", str(self.home), "start")
+        gone = self.docker.id_of(self.A)
+        del self.docker.images[self.A], self.docker.ids[self.A]
+        self.docker.calls.clear()
+        _, error = self.boot("-C", str(self.home), "restart", "--recreate")
+        self.assertIn(f"aki runs the image {self.A} ({gone[:19]}), which is no longer on this host. `mindform upgrade` moves it", error)
+        self.assertNotIn(["rm", "-f", "mindform-aki"], self.docker.calls)  # refused before its container went
+        self.assertEqual(self.runs(), [])
+        out, error = self.boot("-C", str(self.home), "doctor")
+        self.assertIn(f"FAIL  aki runs the image {self.A}", out)
+        self.assertEqual(error, "1")
+
+    def test_a_body_from_before_keeps_what_its_container_runs(self):
+        self.box("mindform-aki", self.home, status="exited", image="mindform:0.1.0")
+        old = self.docker.id_of("mindform:0.1.0")
+        self.docker.handle(["build", "-t", self.A])
+        out, error = self.boot("-C", str(self.home), "start")  # as it was: nothing about its container changes
+        self.assertIsNone(error, out)
+        self.assertEqual(self.runs(), [])
+        self.assertNotIn(["rm", "-f", "mindform-aki"], self.docker.calls)
+        self.assertEqual(self.pinned()["name"], "mindform:0.1.0")
+        self.assertEqual(self.pinned()["id"], old)
+        self.assertEqual(self.pinned()["since"], "2026-11-25T08:12:34Z")  # when its container was made
+        self.docker.handle(["build", "-t", "mindform:0.1.0"])  # `mindform build` of an older tool, in another checkout
+        self.boot("-C", str(self.home), "restart", "--recreate")
+        self.assertEqual(self.runs(), [old])
+        self.assertEqual(self.docker.containers["mindform-aki"]["image"], old)
+
+    def test_a_body_from_before_whose_image_lost_its_name(self):
+        self.box("mindform-aki", self.home, image="mindform:0.1.0")
+        old = self.docker.id_of("mindform:0.1.0")
+        self.docker.handle(["build", "-t", "mindform:0.1.0"])  # the name went to a newer image
+        self.docker.handle(["tag", "mindform:0.1.0", "mindform:other"])
+        out, _ = self.boot("-C", str(self.home), "status")
+        self.assertEqual(self.pinned()["id"], old)
+        self.assertEqual(self.pinned()["name"], "mindform:0.1.0")  # none of its own left: the name it had
+        self.assertIn(f"image      mindform:0.1.0 ({old[:19]})", out)
+        (self.home / ".mindform" / "image.json").unlink()
+        self.docker.handle(["tag", old, "mindform:kept"])
+        self.boot("-C", str(self.home), "status")
+        self.assertEqual(self.pinned(), {"name": "mindform:kept", "id": old, "since": "2026-11-25T08:12:34Z"})
+
+    def test_upgrade_moves_it_only_when_the_check_passes(self):
+        self.boot("-C", str(self.home), "start")
+        first = self.docker.id_of(self.A)
+        self.checkout(self.B)
+        self.docker.calls.clear()
+        out, error = self.boot("-C", str(self.home), "upgrade", "--dry-run")
+        self.assertIsNone(error, out)
+        self.assertIn(f"image     {self.A} ({first[:19]}) → {self.B} (not on this host yet: the upgrade gets it, as `mindform build` does)", out)
+        self.assertIn("Nothing was changed (--dry-run).", out)
+        self.assertEqual([call for call in self.docker.calls if call[0] in ("build", "pull", "run")], [])
+        self.docker.check = (1, "kernel: the settings do not parse")
+        out, error = self.boot("-C", str(self.home), "upgrade")
+        self.assertIn(f"the body's code does not pass the launcher's check in the image {self.B}, so nothing was changed", error)
+        self.assertIn("kernel: the settings do not parse", error)
+        self.assertEqual(self.pinned()["id"], first)
+        second = self.docker.id_of(self.B)
+        self.assertEqual(self.docker.checked, [second])  # in the new image, not in the running container
+        self.docker.check = (0, "")
+        self.docker.calls.clear()
+        out, error = self.boot("-C", str(self.home), "upgrade")
+        self.assertIsNone(error, out)
+        self.assertIn(f"image     {self.A} ({first[:19]}) → {self.B} ({second[:19]})", out)
+        self.assertIn(f"aki runs {self.B} from now on: its container still runs the old one, until `mindform restart --recreate`", out)
+        self.assertNotIn("build", [call[0] for call in self.docker.calls])  # it was there
+        self.assertEqual(self.pinned()["name"], self.B)
+        self.assertEqual(self.pinned()["id"], second)
+        self.assertEqual(self.docker.containers["mindform-aki"]["image"], first)  # until it is made anew
+        notices = "".join(path.read_text() for path in sorted((self.home / ".mindform" / "notices").glob("*.md")))
+        self.assertIn(f"The image your container is made from moved with it, from {self.A} to {self.B}", notices)
+        self.assertIn("Your container runs the old one until the owner makes it anew", notices)
+        out, _ = self.boot("-C", str(self.home), "doctor")
+        self.assertIn(f"WARN  its container runs another image ({first[:19]}) than the body's, {self.B}", out)
+        self.assertIn(f"ok    it is this checkout's image too ({self.B})", out)
+        out, _ = self.boot("-C", str(self.home), "upgrade")
+        self.assertIn("Nothing to take in", out)
+        self.checkout(self.C)
+        self.docker.handle(["build", "-t", self.C])
+        out, error = self.boot("-C", str(self.home), "upgrade", "--restart")
+        self.assertIsNone(error, out)
+        self.assertIn(f"aki runs {self.C} from now on. Its container is made anew from it", out)
+        self.assertEqual(self.docker.containers["mindform-aki"]["image"], self.docker.id_of(self.C))
+        self.assertEqual(self.runs()[-1], self.docker.id_of(self.C))
+
+    def test_images_and_what_prune_leaves(self):
+        self.boot("-C", str(self.home), "start")  # aki: A, pinned, its container runs it
+        bea = self.make("bea", "--oauth-token-file", str(self.tmp / "token"), "--kit", "")
+        self.box("mindform-bea", bea, status="exited", image="mindform:0.1.0")  # bea: from before, its container stopped
+        mf.Body(bea).pin({"name": self.B, "id": self.docker.id_of(self.B) or self.docker.handle(["build", "-t", self.B]) and self.docker.id_of(self.B)})
+        for name in (self.C, "mindform:0.1.0-dddddddddddd", "mindform:0.1.0-eeeeeeeeeeee", "mindform:public", "mindform:0.1.0-ffffffffffff"):
+            self.docker.handle(["build", "-t", name])
+        self.docker.handle(["tag", "mindform:0.1.0-eeeeeeeeeeee", "ghcr.io/example/mindform:sha-1234567"])  # pulled by that name
+        self.docker.containers["other"] = {"status": "exited", "labels": {}, "image": self.docker.id_of("mindform:0.1.0-dddddddddddd")}
+        self.checkout("mindform:0.1.0-ffffffffffff")  # this checkout's, which nothing uses yet
+        with unittest.mock.patch.object(mf, "REGISTRY", "ghcr.io/example/mindform"):
+            out, error = self.boot("images")
+            self.assertIsNone(error, out)
+            self.assertIn(f"{self.A}  {self.docker.id_of(self.A)[:19]}", out)
+            self.assertIn(f"the body in {self.home} runs it; the container mindform-aki (running)", out)
+            self.assertIn(f"the body in {bea} runs it", out)
+            self.assertIn("mindform:0.1.0  ", out)  # what bea's container runs
+            self.assertIn("the container mindform-bea (exited)", out)
+            self.assertIn("the container other (exited)", out)
+            self.assertIn("(this checkout's)", out)
+            self.assertIn("nothing uses it: `mindform images --prune` removes it", out)
+            self.assertNotIn("mindform:public", out)
+            out, error = self.boot("images", "--prune")
+            self.assertIsNone(error, out)
+        removed = [call[2:] for call in self.docker.calls if call[:2] == ["image", "rm"]]
+        self.assertEqual(removed, [[self.C], ["mindform:0.1.0-eeeeeeeeeeee", "ghcr.io/example/mindform:sha-1234567"]])
+        for name in (self.A, self.B, "mindform:0.1.0", "mindform:0.1.0-dddddddddddd", "mindform:public", "mindform:0.1.0-ffffffffffff"):
+            self.assertIn(name, self.docker.images)
+        out, _ = self.boot("images", "--prune")
+        self.assertIn("Nothing to remove.", out)
 
 
 class IsItRunning(Bodies):
