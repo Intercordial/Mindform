@@ -1195,7 +1195,8 @@ class Mind:
                 self.dream_request = None
                 return await self.begin("dream", reason=reason)
         written = {path for message in self.sent.values() for path in message["paths"]}
-        if self.trouble and not self.busy and any(path not in written for path, _ in self.inbox.pending()):
+        waiting = [path for path, item in self.inbox.pending() if path not in written and (item["node"], item["output"]) != ("kernel", "trouble")]
+        if self.trouble and not self.busy and waiting:
             self.tell_trouble()
         batch = [
             (path, item)
