@@ -856,5 +856,43 @@ class Timezone(unittest.TestCase):
         self.assertIsNone(mf.local_timezone(str(self.tmp / "nothing"), {}))
 
 
+class Picture(Bodies):
+    """The picture the wizard takes for the look: a PNG, or another kind turned into one when this machine can."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0 a jpeg")
+        (self.tmp / "fake.png").write_bytes(b"\xff\xd8\xff\xe0 a jpeg named png")
+        (self.tmp / "answers.toml").write_text('[persona]\nappearance = "silver hair"\nimage = "photo.jpg"\n')
+        self.drawn = []
+        patch = unittest.mock.patch.object(mf, "make_skin", lambda home, appearance, image, login: self.drawn.append(image and Path(image).read_bytes()) or "drawn")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_nothing_to_convert_with(self):
+        with unittest.mock.patch.object(mf, "png_converter", lambda: None):
+            self.assertIn("is not a PNG, and nothing on this machine turns it into one (Pillow, sips, ImageMagick): convert it to PNG first",
+                          mf.image_problem(self.tmp / "photo.jpg"))
+            (self.tmp / "seed.md").write_text("你叫 aki。\n")
+            _, error = self.boot("init", str(self.tmp / "aki"), "--name", "aki", "--description", str(self.tmp / "seed.md"), "--owner", "Aki",
+                                 "--timezone", "UTC", "--kit", "", "--answers", str(self.tmp / "answers.toml"))  # fmt: skip
+        self.assertIn("convert it to PNG first", error)
+        self.assertFalse((self.tmp / "aki").exists())
+        self.assertIn("is not a PNG inside", mf.image_problem(self.tmp / "fake.png"))
+        self.assertIn("is not an image file", mf.image_problem(self.tmp / "answers.toml"))
+
+    def test_converted(self):
+        def convert(source, target):
+            Path(target).write_bytes(mf.PNG + Path(source).read_bytes())
+
+        with unittest.mock.patch.object(mf, "png_converter", lambda: convert):
+            self.assertIsNone(mf.image_problem(self.tmp / "photo.jpg"))
+            home = self.make("aki", "--kit", "", "--answers", str(self.tmp / "answers.toml"))
+        identity = home / "creed" / "identity"
+        self.assertEqual((identity / "appearance.jpg").read_bytes(), b"\xff\xd8\xff\xe0 a jpeg")  # as given, for the mind
+        self.assertEqual(self.drawn, [mf.PNG + b"\xff\xd8\xff\xe0 a jpeg"])  # the look from the PNG
+        self.assertFalse((identity / "appearance.png").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

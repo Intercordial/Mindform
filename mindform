@@ -699,6 +699,60 @@ TELEMETRY_HELP = """\
   Everything it receives, says and does is then recorded in full and sent to your OpenTelemetry endpoint
   (OTLP/HTTP), for you alone to read. Secrets are blanked out before sending."""
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+# the look is drawn from a PNG: another picture is turned into one with the first of these that is there
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def png_converter():
+    """What turns a picture into a PNG on this machine: a function (source, target) -> None that raises OSError when
+    it fails, or None when nothing can. Pillow in this Python, macOS's `sips`, or ImageMagick."""
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        def pillow(source, target):
+            from PIL import Image
+
+            try:
+                with Image.open(source) as picture:
+                    picture.convert("RGBA").save(target, "PNG")
+            except Exception as exc:  # Pillow's errors are of many kinds
+                raise OSError(str(exc)) from None
+
+        return pillow
+    for argv in (["sips", "-s", "format", "png", "{source}", "--out", "{target}"], ["magick", "{source}", "{target}"], ["convert", "{source}", "{target}"]):
+        if shutil.which(argv[0]) and (argv[0] != "convert" or shutil.which("identify")):  # `convert` alone may be Windows' or another
+
+            def tool(source, target, argv=argv):
+                result = subprocess.run([a.format(source=source, target=target) for a in argv], capture_output=True, text=True)
+                if result.returncode != 0 or not Path(target).is_file():
+                    raise OSError((result.stderr or result.stdout).strip()[-300:] or f"{argv[0]} failed")
+
+            return tool
+    return None
+
+
+def is_png(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(8) == PNG
+    except OSError:
+        return False
+
+
+def image_problem(path):
+    """Why a picture cannot be taken for the look: None when it can (a PNG, or another kind with something here to
+    turn it into one)."""
+    path = Path(path).expanduser()
+    if not path.is_file() or path.suffix.lower() not in IMAGES:
+        return f"{path} is not an image file ({', '.join(IMAGES)})"
+    if is_png(path) or path.suffix.lower() != ".png" and png_converter():
+        return None
+    if path.suffix.lower() == ".png":
+        return f"{path} is not a PNG inside, though its name says so"
+    return (f"{path} is not a PNG, and nothing on this machine turns it into one (Pillow, sips, ImageMagick): "
+            "convert it to PNG first, or give another")  # fmt: skip
 
 
 class ProbeError(Exception):
@@ -953,10 +1007,10 @@ def init_persona(given):
     out["self_called"] = field(persona, "self_reference", "How it refers to itself", optional=True)
     out["appearance"] = persona.get("appearance") or ("" if "appearance" in persona else ask_lines("How it looks: a description for its picture on the desktop", optional=True)).strip()
     image = field(persona, "image", "A picture of it (the path of an image; Enter: none)", optional=True)
-    while image and (not Path(image).expanduser().is_file() or Path(image).suffix.lower() not in IMAGES):
+    while image and (problem := image_problem(image)):
         if not talking():
-            die(f"{image} is not an image ({', '.join(IMAGES)})")
-        image = ask_text(f"  {image} is not an image file ({', '.join(IMAGES)}); another path, or Enter for none", optional=True)
+            die(problem)
+        image = ask_text(f"  {problem}; another path, or Enter for none", optional=True)
     out["image"] = str(Path(image).expanduser().resolve()) if image else ""
     out["hopes"] = field(persona, "hopes", "What you would like it to help you with first (Enter: let it ask you)", optional=True)
     return out
@@ -1231,14 +1285,23 @@ def create(home, given, persona, owner, login, plan):
     identity = home / "creed" / "identity"  # empty in the template, so git does not keep it
     identity.mkdir(parents=True, exist_ok=True)
     (identity / "seed.md").write_text(seed_text(persona, plan["seed"]))
-    image = None
-    if persona["image"]:
-        image = identity / f"appearance{Path(persona['image']).suffix.lower()}"
+    image = drawn_from = None
+    if persona["image"]:  # the picture as it was given, for the mind to look at; the look is drawn from a PNG
+        image = drawn_from = identity / f"appearance{Path(persona['image']).suffix.lower()}"
         shutil.copyfile(persona["image"], image)
+        if not is_png(image):
+            drawn_from = Path(tempfile.mkdtemp(prefix="mindform-image-")) / "appearance.png"
+            try:
+                png_converter()(str(image), str(drawn_from))
+            except (OSError, TypeError) as exc:
+                print(f"The picture could not be turned into a PNG ({exc}): its look is drawn from the description alone.")
+                drawn_from = None
     body = Body(home)
     for key, value in (({CREDENTIALS[login[0]]: login[1]} if login else {}) | plan["secrets"]).items():
         body.set_secret(key, value)
-    skin = make_skin(home, persona["appearance"], image, login)
+    skin = make_skin(home, persona["appearance"], drawn_from, login)
+    if drawn_from is not None and drawn_from != image:
+        shutil.rmtree(drawn_from.parent, ignore_errors=True)
     git = ["git", "-C", str(home)]
     run(*git, "init", "-q", "-b", "main")
     run(*git, "config", "user.name", name)
