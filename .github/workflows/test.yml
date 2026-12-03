@@ -1,0 +1,62 @@
+# The tests. The suite runs inside the image it tests (as README.md, "测试", says), so the image is built first;
+# the face page of the pet is tested in a headless Chrome, as in mindkit/pet/web-dev/.
+#
+# Pushes to main and tags are tested by image.yml, which calls this workflow and publishes the image only when it
+# passes; here: pull requests, the other branches, and by hand.
+name: test
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+    tags-ignore: ["**"]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: suite (in the image)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # `upgrade` finds the commit a body came from in the history
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: system/Dockerfile
+          build-args: MINDFORM_VERSION=ci
+          tags: mindform:ci
+          load: true
+          cache-from: type=gha,scope=mindform-amd64
+          cache-to: type=gha,scope=mindform-amd64,mode=max
+      - name: Run the suite
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src:ro -w /src/tests \
+            --entrypoint python3 mindform:ci -B -m unittest discover -p 'test_*.py'
+
+  face:
+    name: pet face page (Chrome)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mindkit/pet/web-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mindkit/pet/web-dev/package-lock.json
+      - run: npm ci
+      - name: Run the tests
+        run: npm test
+        env:
+          PET_SHOTS: "0"
