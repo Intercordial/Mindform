@@ -510,5 +510,34 @@ class OldPython(unittest.TestCase):
         self.assertNotIn("tomllib", head.replace("(tomllib is 3.11's)", ""))
 
 
+class ImageName(Bodies):
+    """MINDFORM_IMAGE: the image that build makes, start runs and doctor looks for, so that a rehearsal leaves the
+    image of a live Mindform alone."""
+
+    def test_from_the_environment(self):
+        code = "import importlib.util, sys\nfrom importlib.machinery import SourceFileLoader\n" \
+               f"l = SourceFileLoader('m', {str(REPO / 'mindform')!r})\nm = importlib.util.module_from_spec(importlib.util.spec_from_loader('m', l))\n" \
+               "l.exec_module(m)\nprint(m.IMAGE)\n"  # fmt: skip
+        env = dict(os.environ, MINDFORM_IMAGE="mindform:rehearsal")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip(), "mindform:rehearsal")
+        env.pop("MINDFORM_IMAGE")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip(), f"mindform:{mf.VERSION}")
+        env["MINDFORM_IMAGE"] = "Not An Image"
+        result = subprocess.run([sys.executable, str(REPO / "mindform"), "doctor"], env=env, capture_output=True, text=True)
+        self.assertIn("MINDFORM_IMAGE='Not An Image' is not a name for an image", result.stderr)
+
+    def test_used_by_build_start_and_doctor(self):
+        (self.tmp / "token").write_text("sk-ant-oat01-t\n")
+        home = self.make("aki", "--oauth-token-file", str(self.tmp / "token"), "--kit", "")
+        with unittest.mock.patch.object(mf, "IMAGE", "mindform:rehearsal"), unittest.mock.patch.object(mf, "REGISTRY", ""):
+            self.boot("-C", str(home), "start")
+            out, _ = self.boot("-C", str(home), "doctor")
+        self.assertIn(["build", "-t", "mindform:rehearsal"], [call[:3] for call in self.docker.calls])
+        run = next(call for call in self.docker.calls if call[0] == "run")
+        self.assertEqual(run[-1], "mindform:rehearsal")
+        self.assertIn("the image mindform:rehearsal is there", out)
+        self.assertNotIn(f"mindform:{mf.VERSION}", self.docker.images)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -71,7 +71,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REPO = Path(__file__).resolve().parent
 VERSION = (REPO / "VERSION").read_text().strip()
-IMAGE = f"mindform:{VERSION}"
+# The image the containers run: mindform:<VERSION>, or the one MINDFORM_IMAGE names, for `build` to make, `start` to
+# run, `doctor` to look for and `upgrade` to check code in. Another name keeps a rehearsal, or the tests, from
+# overwriting the image a live Mindform runs.
+IMAGE = os.environ.get("MINDFORM_IMAGE", "").strip() or f"mindform:{VERSION}"
+IMAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9._/:-]*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$")
 # Where `build` takes the image from when it does not build it here: the one this repository publishes for linux/amd64
 # and linux/arm64 (.github/workflows/image.yml), tagged sha-<commit>, <VERSION> and latest. MINDFORM_REGISTRY names
 # another (a fork's); empty, it never pulls.
@@ -1253,7 +1257,7 @@ def same_image(commit, head):
 
 
 def pull_image():
-    """Pull the published image that matches this checkout and tag it mindform:<VERSION>. -> (what was pulled, None),
+    """Pull the published image that matches this checkout and tag it IMAGE. -> (what was pulled, None),
     or (None, why not). The image of this commit is taken first, then that of this version, when the commit it was
     made from has the same image inputs as this checkout (or this is no git checkout)."""
     if not REGISTRY:
@@ -2418,6 +2422,8 @@ def main():
     identity.add_argument("--reason", default="", help="revoke: why")
 
     args = parser.parse_args()
+    if not IMAGE_NAME.match(IMAGE):
+        die(f"MINDFORM_IMAGE={IMAGE!r} is not a name for an image (e.g. mindform:rehearsal, example.org/mindform:test)")
     globals()[f"cmd_{args.cmd}"](args)
 
 
