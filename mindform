@@ -447,12 +447,13 @@ def mindform_containers():
     return boxes
 
 
-def taken_by_mindforms(home=None):
+def taken_by_mindforms(body=None):
     """What the other Mindforms on this host publish: [((address, port), who)]: their containers' ports, and what the
-    settings of their bodies publish (a container keeps the ports it was made with until it is made anew)."""
+    settings of their bodies publish (a container keeps the ports it was made with until it is made anew). The
+    container by `body`'s name is its own (`start` refuses one that another body owns), even when made elsewhere."""
     taken = []
     for box in mindform_containers():
-        if home is not None and box["home"] and Path(box["home"]) == Path(home):
+        if body is not None and (box["name"] == body.container or (box["home"] and Path(box["home"]) == body.home)):
             continue
         who = f"the Mindform in {box['home'] or '?'} (container {box['name']}" + ("" if box["status"] == "running" else f", {box['status']}") + ")"
         taken += [(port, who) for port in box["ports"]]
@@ -506,8 +507,8 @@ def free_host_port(address, port, taken=()):
 
 def check_ports(body, wanted, own=()):
     """Refuse, with what to do, when what the container is to publish on the host is taken."""
-    taken = taken_by_mindforms(body.home)
-    conflicts = port_conflicts(wanted, [(port, who) for port, who in taken], own)
+    taken = taken_by_mindforms(body)
+    conflicts = port_conflicts(wanted, taken, own)
     if not conflicts:
         return
     lines = []
@@ -1293,7 +1294,8 @@ def cmd_start(args):
             print("`mindform restart --recreate` makes a new one with them; what was changed inside the container is lost.")
         return
     config = body.config
-    check_ports(body, published_by(config))  # before the container that exists is taken away
+    # before the container that exists is taken away; one made for where this body was may still hold its ports
+    check_ports(body, published_by(config), {host_side(binding) for binding in body.bound()} if state == "moved" else ())
     if state != "absent":
         run("docker", "rm", "-f", body.container, capture=True)
     for folder in ("home", "claude", "logs"):
@@ -2167,8 +2169,8 @@ def cmd_doctor(args):
         checks.append((body.foreign(), False))
     wanted = published_by(body.config)
     if wanted:
-        own = {host_side(binding) for binding in body.bound()} if state == "running" else set()
-        conflicts = port_conflicts(wanted, taken_by_mindforms(body.home), own)
+        own = {host_side(binding) for binding in body.bound()} if state in ("running", "moved") else set()
+        conflicts = port_conflicts(wanted, taken_by_mindforms(body), own)
         checks += [(f"{setting} {binding.rpartition(':')[0]}: {why}", False) for setting, binding, why in conflicts]
         if not conflicts:
             checks.append((f"the host ports it publishes are free, or its own: {', '.join(b.rpartition(':')[0] for _, b in wanted)}", True))

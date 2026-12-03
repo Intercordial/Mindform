@@ -415,13 +415,15 @@ class TwoOnOneHost(Bodies):
         self.assertEqual(self.runs()[-1][self.runs()[-1].index("--hostname") + 1], "aki")
 
     def test_a_body_that_was_moved_gets_a_new_container(self):
-        home = self.make("aki")
-        self.box("mindform-aki", self.tmp / "gone", status="exited", **{"mindform.root": "1"})
+        port = self.listen()  # the old container, still up, holds the pet's port
+        home = self.make("aki", pet=f"127.0.0.1:{port}")
+        self.box("mindform-aki", self.tmp / "gone", ports=[("127.0.0.1", port)], **{"mindform.root": "1"})
         out, error = self.boot("-C", str(home), "start")
         self.assertIsNone(error, out)
         self.assertIn(f"was made for {self.tmp / 'gone'}, where this body is no longer: a new one is made", out)
         self.assertEqual(self.docker.containers["mindform-aki"]["labels"]["mindform.home"], str(home))
         self.assertIn("MINDFORM_ROOT=1", self.runs()[-1])  # what the owner granted stays
+        self.assertIn(["rm", "-f", "mindform-aki"], self.docker.calls)
 
     def test_a_port_another_mindform_publishes(self):
         port = self.free()
