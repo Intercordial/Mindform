@@ -28,10 +28,13 @@ Mindform, and it does not expose the agent underneath.
                                                              the Mindform has; install one, or take it out
     mindform identity init | show | delegate | revoke | rotate   the Mindform's Nostr key and the owner's certificate
         (the owner's key stays on this machine: --owner-key FILE, $MINDFORM_OWNER_KEY, ~/.config/mindform/owner.nsec)
-    mindform doctor                                          check that everything needed is in place
+    mindform doctor                                          check this machine (Python, Docker, the image, the
+                                                             network) and the body, when there is one
 
-Every command but `init` and `build` acts on the body in -C DIR, else $MINDFORM_HOME, else the current directory.
-The tool uses only the Python standard library and Docker.
+Every command but `init` and `build` acts on the body in -C DIR, else $MINDFORM_HOME, else the current directory
+(`doctor` checks this machine without one). The containers run the image mindform:<VERSION>, or the one
+$MINDFORM_IMAGE names (e.g. for a rehearsal beside a live Mindform). The tool needs Python 3.11 or newer, and uses
+only its standard library and Docker.
 """
 
 import sys
@@ -50,6 +53,7 @@ import argparse
 import base64
 import errno
 import fcntl
+import functools
 import getpass
 import imaplib
 import json
@@ -214,10 +218,68 @@ def die(message):
 
 
 def run(*argv, check=True, capture=False, **kw):
-    result = subprocess.run(argv, text=True, capture_output=capture, **kw)
+    try:
+        result = subprocess.run(argv, text=True, capture_output=capture, **kw)
+    except FileNotFoundError:
+        die(docker_missing() if argv[0] == "docker" else f"`{argv[0]}` is not installed, or not on your PATH")
     if check and result.returncode != 0:
         die(f"`{' '.join(argv[:3])} …` failed" + (f":\n{result.stderr.strip()}" if capture else ""))
     return result
+
+
+# ------------------------------------------------------------------------------------------------- Docker
+# Whether Docker can be used, asked once (`docker version`): the commands that need it say why not, and what to do,
+# before they do anything; those that only look (status, the wizard's ports) take it for no containers.
+
+MAC = sys.platform == "darwin"
+
+
+def docker_missing():
+    return "Docker is not installed, or `docker` is not on your PATH: " + (
+        "install Docker Desktop (https://docs.docker.com/desktop/setup/install/mac-install/) and open it once" if MAC else
+        "install Docker Engine (https://docs.docker.com/engine/install/; on Ubuntu from Docker's apt repository, not the snap)")  # fmt: skip
+
+
+def docker_said(text):
+    """What Docker's complaint means, as the owner should hear it."""
+    lines = [line.strip() for line in (text or "").strip().splitlines() if line.strip()]
+    said = lines[-1] if lines else "no answer"
+    low = (text or "").lower()
+    if "permission denied" in low:
+        return (f"you may not use Docker: its socket refuses you ({said}). "
+                + ("Quit and reopen Docker Desktop." if MAC else
+                   "Add yourself to the `docker` group: `sudo usermod -aG docker $USER`, then log out and in again "
+                   "(or `newgrp docker`). Do not run mindform with sudo."))  # fmt: skip
+    if any(sign in low for sign in ("cannot connect to the docker daemon", "is the docker daemon running", "error during connect",
+                                    "connection refused", "no such file or directory", "docker desktop is not running")):  # fmt: skip
+        return (f"Docker is not running ({said}). "
+                + ("Open Docker Desktop, and wait until it says it is running." if MAC else
+                   "Start it: `sudo systemctl start docker` (and `sudo systemctl enable docker`, so that it starts at boot)."))  # fmt: skip
+    return f"Docker does not answer as it should: {said}"
+
+
+@functools.cache
+def docker_problem():
+    """Why Docker cannot be used now, as the owner should hear it; None when it can."""
+    if shutil.which("docker") is None:
+        return docker_missing()
+    try:
+        result = run("docker", "version", "--format", "{{.Server.Version}}", check=False, capture=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return "Docker does not answer (`docker version` took over 30 seconds): restart " + ("Docker Desktop" if MAC else "it (`sudo systemctl restart docker`)")
+    if result.returncode != 0 or not result.stdout.strip():
+        return docker_said(result.stderr or result.stdout)
+    return None
+
+
+def docker_usable():
+    return docker_problem() is None
+
+
+def need_docker():
+    """Stop, saying why and what to do, when Docker cannot be used."""
+    if problem := docker_problem():
+        die(problem)
 
 
 # ------------------------------------------------------------------------------------------------- the body
@@ -278,8 +340,8 @@ class Body:
 
     def container_found(self):
         """The container by this body's container name: (its status, the body it was made for, from its label
-        mindform.home, or None), or None when there is none."""
-        if shutil.which("docker") is None:
+        mindform.home, or None), or None when there is none, or Docker cannot be used."""
+        if not docker_usable():
             return None
         result = run("docker", "inspect", "-f", "{{.State.Status}} {{json .Config.Labels}}", self.container, check=False, capture=True)
         if result.returncode != 0:
@@ -294,7 +356,9 @@ class Body:
     def container_state(self):
         """"absent", the container's status ("running", "exited", ...), or, when the container by its name was
         made for another body: "foreign" (that body is still there: another Mindform has the name) or "moved" (it
-        is not: this body was moved, or copied and the original is gone)."""
+        is not: this body was moved, or copied and the original is gone); "unknown" when Docker cannot be used."""
+        if not docker_usable():
+            return "unknown"
         found = self.container_found()
         if found is None:
             return "absent"
@@ -364,6 +428,7 @@ class Body:
         return stat.st_uid, stat.st_gid
 
     def exec(self, *argv, tty=False, check=True, capture=False):
+        need_docker()
         state = self.container_state()
         if state == "foreign":
             die(self.foreign())
@@ -467,8 +532,8 @@ def overlap(one, other):
 
 def mindform_containers():
     """The containers of Mindforms on this host (those with the label mindform.home), stopped ones too:
-    [{"name", "home", "status", "ports": [(address, port)]}]."""
-    if shutil.which("docker") is None:
+    [{"name", "home", "status", "ports": [(address, port)]}]; none when Docker cannot be used."""
+    if not docker_usable():
         return []
     ids = run("docker", "ps", "-aq", "--filter", "label=mindform.home", check=False, capture=True)
     if ids.returncode != 0 or not ids.stdout.split():
@@ -1252,8 +1317,9 @@ def write_setting(body, dotted, value):
 
 
 def cmd_build(args):
-    """The image mindform:<VERSION>: pulled from the registry when a published image matches this checkout, else
-    built here. --local always builds; --pull only pulls."""
+    """The image (IMAGE: mindform:<VERSION>, or $MINDFORM_IMAGE): pulled from the registry when a published image
+    matches this checkout, else built here. --local always builds; --pull only pulls."""
+    need_docker()
     how = "local" if getattr(args, "local", False) else "pull" if getattr(args, "pull", False) else "auto"
     if how != "local":
         pulled, why = pull_image()
@@ -1266,7 +1332,10 @@ def cmd_build(args):
 
 
 def build_image():
-    run("docker", "build", "-t", IMAGE, "--build-arg", f"MINDFORM_VERSION={VERSION}", "-f", str(REPO / "system" / "Dockerfile"), str(REPO))
+    built = run("docker", "build", "-t", IMAGE, "--build-arg", f"MINDFORM_VERSION={VERSION}", "-f", str(REPO / "system" / "Dockerfile"), str(REPO), check=False)
+    if built.returncode != 0:
+        die(f"building {IMAGE} failed (the error is above). Most often the network: the build needs Docker Hub, Debian's mirrors "
+            "and npm; see the network and proxies in docs/Install.md")  # fmt: skip
 
 
 def git_out(*argv):
@@ -1321,6 +1390,7 @@ def cmd_start(args):
     """Start the container. One that exists is started again as it is, with whatever was changed inside it,
     unless a grant changes or --recreate asks for a new one."""
     body = find_body(args)
+    need_docker()
     state = body.container_state()
     if state == "running":
         return print(f"{body.name} is already running.")
@@ -1331,6 +1401,7 @@ def cmd_start(args):
     if problem := login_problem(body.config, body.secrets()):
         die(problem)
     if not image_exists():
+        print(f"There is no image {IMAGE} yet: getting it, as `mindform build` does.")
         cmd_build(argparse.Namespace())
     before = body.grants() if state != "absent" else {"root": False, "host": False}
     grants = {name: before[name] if getattr(args, name, None) is None else getattr(args, name) for name in before}
@@ -1385,6 +1456,7 @@ def cmd_start(args):
 def cmd_stop(args):
     """Stop the container. It stays, with whatever was changed inside it, for the next start."""
     body = find_body(args)
+    need_docker()
     state = body.container_state()
     if state == "foreign":
         return print(f"{body.name} is not running: {body.foreign()}.")
@@ -1403,8 +1475,8 @@ def cmd_status(args):
     body = find_body(args)
     container = body.container_state()
     print(f"{body.name}  ({body.home})")
-    grants = [name for name, given in body.grants().items() if given] if container not in ("absent", "foreign") else []
-    print(f"  container  {container}" + (f" (the owner granted: {', '.join(grants)})" if grants else ""))
+    grants = [name for name, given in body.grants().items() if given] if container not in ("absent", "foreign", "unknown") else []
+    print(f"  container  {container}" + (f" (the owner granted: {', '.join(grants)})" if grants else "") + (f": {docker_problem()}" if container == "unknown" else ""))
     if container in ("foreign", "moved"):
         print(f"             {body.foreign() if container == 'foreign' else 'made for ' + str(body.container_found()[1]) + ', where this body was; `mindform start` makes a new one'}")
     where = body.kernel_runs()
@@ -1494,7 +1566,7 @@ def cmd_go(args):
     body = find_body(args)
     reply = ask_kernel(body, {"cmd": "go", "to": args.where, "by": "owner"})
     if reply is None:
-        die(f"{body.name} is not running")
+        die(f"{body.name} is not running" + (f": {docker_problem()}" if docker_problem() else ""))
     if "error" in reply:
         die(reply["error"])
     if args.where:
@@ -1995,7 +2067,7 @@ def check_code(body, folder):
     inside = f"/mind/{folder.relative_to(body.home).as_posix()}"
     if body.container_state() == "running":
         result = body.exec("python3", f"{inside}/kernel/main.py", "--home", inside, "--check", check=False, capture=True)
-    elif shutil.which("docker") and image_exists():
+    elif docker_usable() and image_exists():
         argv = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{body.home}:/mind", "--entrypoint", "python3"]
         result = run(*argv, IMAGE, f"{inside}/kernel/main.py", "--home", inside, "--check", check=False, capture=True)
     else:
@@ -2194,20 +2266,73 @@ def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, s
     return "\n".join(told)
 
 
+# what `doctor` tries to reach: any HTTP answer, even a refusal, means the way there is open
+CLAUDE_API = "https://api.anthropic.com/v1/models"
+# the folders Docker Desktop shares with its VM by default (Settings › Resources › File sharing)
+MAC_SHARED = ("/Users", "/Volumes", "/private", "/tmp", "/var/folders")
+
+
+def reachable(url, timeout=6):
+    """Can this machine reach `url`? -> None, or why not. Any HTTP answer counts, even an error: the way is open."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "mindform-doctor"}), timeout=timeout):
+            return None
+    except urllib.error.HTTPError:
+        return None
+    except (OSError, ValueError) as exc:
+        return str(getattr(exc, "reason", None) or exc)
+
+
+def registry_url(registry):
+    """The address of a registry's API, for `reachable`: ghcr.io/owner/name -> https://ghcr.io/v2/."""
+    host = registry.split("/")[0]
+    return f"https://{host if '.' in host or ':' in host or host == 'localhost' else 'registry-1.docker.io'}/v2/"
+
+
+def preflight(with_body):
+    """What this machine needs, before and after `init`: [("ok" | "WARN" | "FAIL", what)]."""
+    checks = [("ok", f"Python {sys.version_info[0]}.{sys.version_info[1]} ({sys.executable})")]
+    checks.append(("ok", "git is installed") if shutil.which("git") else ("FAIL", "git is not installed: the body of a Mindform is a git repository"))
+    problem = docker_problem()
+    if problem:
+        checks.append(("FAIL", problem))
+    elif image_exists():
+        checks.append(("ok", f"Docker runs, and you may use it; the image {IMAGE} is there"))
+    else:
+        checks.append(("ok", "Docker runs, and you may use it"))
+        why = reachable(registry_url(REGISTRY)) if REGISTRY else "MINDFORM_REGISTRY is empty"
+        told = (f"the image {IMAGE} is not there yet: `mindform build` pulls it from {REGISTRY}" if why is None else
+                f"the image {IMAGE} is not there yet, and {REGISTRY or 'no registry'} cannot be reached ({why}): `mindform build` builds it "
+                "here, which needs Docker Hub, Debian's mirrors and npm (see the network and proxies in docs/Install.md)")  # fmt: skip
+        checks.append(("FAIL" if with_body else "WARN", told + ("" if with_body else "; `mindform start` would do it too")))
+    why = reachable(CLAUDE_API)
+    checks.append(("ok", "Claude's API (api.anthropic.com) can be reached from here") if why is None else
+                   ("WARN", f"Claude's API (api.anthropic.com) cannot be reached from here ({why}): the Mindform thinks with it, from "
+                            "inside its container (see the network and proxies in docs/Install.md)"))  # fmt: skip
+    return checks
+
+
 def cmd_doctor(args):
-    body = find_body(args)
-    checks = [
-        ("docker is available", run("docker", "version", check=False, capture=True).returncode == 0),
-        (f"the image {IMAGE} is there (`mindform build` pulls or builds it)", image_exists()),
-        ("mindform.toml parses", bool(body.config)),
-    ]
+    """Check this machine (Python, git, Docker, the image, the network), and, when there is one, the body."""
+    given = args.C or os.environ.get("MINDFORM_HOME")
+    home = Path(given or os.getcwd()).resolve()
+    there = is_body(home)
+    checks = preflight(there)
+    if not there:
+        if given:
+            checks.append(("FAIL", f"{home} is not the body of a Mindform (no mindform.toml)"))
+        show(checks)
+        print(f"\nThere is no body of a Mindform in {home}. `mindform init DIR` makes one; `mindform -C DIR doctor` checks one.")
+        sys.exit(1 if any(level == "FAIL" for level, _ in checks) else 0)
+    body = Body(home)
+    found = [("mindform.toml parses", bool(body.config))]
     kind, _ = credential(body.config, body.secrets())
     problem = login_problem(body.config, body.secrets())
-    checks.append((problem or f"the agent logs in with {LOGINS[kind]}", not problem))
+    found.append((problem or f"the agent logs in with {LOGINS[kind]}", not problem))
     if kind == "api_key" and not problem:  # a kernel older than API keys passes on only the OAuth token
         agent = body.home / "kernel" / "agent.py"
-        checks.append(("the body's kernel knows API keys (else `mindform upgrade`)", agent.exists() and "ANTHROPIC_API_KEY" in agent.read_text()))
-    checks += [
+        found.append(("the body's kernel knows API keys (else `mindform upgrade`)", agent.exists() and "ANTHROPIC_API_KEY" in agent.read_text()))
+    found += [
         ("the body is a git repository", (body.home / ".git").exists()),
         ("the kernel is in place", (body.home / "kernel" / "main.py").exists()),
         ("the identity layer is not empty", any((body.home / "creed" / "identity").glob("*.md"))),
@@ -2215,23 +2340,30 @@ def cmd_doctor(args):
     for name, cfg in body.config.get("modules", {}).items():
         if cfg.get("enabled"):
             missing = [s for s in cfg.get("secrets", []) if s not in body.secrets()]
-            checks.append((f"module {name} has its secrets", not missing))
+            found.append((f"module {name} has its secrets", not missing))
     telemetry = body.config.get("telemetry", {})
     if telemetry.get("enabled"):
-        checks.append(("telemetry has an endpoint and its token", bool(telemetry.get("endpoint")) and telemetry.get("token_env", "TELEMETRY_TOKEN") in body.secrets()))
+        found.append(("telemetry has an endpoint and its token", bool(telemetry.get("endpoint")) and telemetry.get("token_env", "TELEMETRY_TOKEN") in body.secrets()))
+    if MAC and not any(str(body.home) == root or str(body.home).startswith(root + "/") for root in MAC_SHARED):
+        checks.append(("WARN", f"Docker Desktop shares {', '.join(MAC_SHARED)} by default; {body.home} is elsewhere: add it in Settings › Resources › File sharing"))
     state = body.container_state()
     if state == "foreign":
-        checks.append((body.foreign(), False))
+        found.append((body.foreign(), False))
     wanted = published_by(body.config)
     if wanted:
         own = {host_side(binding) for binding in body.bound()} if state in ("running", "moved") else set()
         conflicts = port_conflicts(wanted, taken_by_mindforms(body), own)
-        checks += [(f"{setting} {binding.rpartition(':')[0]}: {why}", False) for setting, binding, why in conflicts]
+        found += [(f"{setting} {binding.rpartition(':')[0]}: {why}", False) for setting, binding, why in conflicts]
         if not conflicts:
-            checks.append((f"the host ports it publishes are free, or its own: {', '.join(b.rpartition(':')[0] for _, b in wanted)}", True))
-    for label, ok in checks:
-        print(f"  {'ok  ' if ok else 'FAIL'}  {label}")
-    sys.exit(0 if all(ok for _, ok in checks) else 1)
+            found.append((f"the host ports it publishes are free, or its own: {', '.join(b.rpartition(':')[0] for _, b in wanted)}", True))
+    checks += [("ok" if ok else "FAIL", label) for label, ok in found]
+    show(checks)
+    sys.exit(0 if all(level != "FAIL" for level, _ in checks) else 1)
+
+
+def show(checks):
+    for level, label in checks:
+        print(f"  {level:<4}  {label}")
 
 
 class ShowVersion(argparse.Action):

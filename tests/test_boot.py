@@ -143,13 +143,20 @@ class WithDocker(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="mindform-boot-test-"))
         self.docker = Docker()
         which = shutil.which
+        self.reach = {}  # the addresses `doctor` cannot reach -> why
         patches = [
             unittest.mock.patch.object(mf, "run", self.docker),
             unittest.mock.patch.object(mf.shutil, "which", lambda name, **kw: "/usr/bin/docker" if name == "docker" else which(name, **kw)),
+            unittest.mock.patch.object(mf, "reachable", lambda url, timeout=6: self.reach.get(url)),
+            unittest.mock.patch.object(mf, "MAC", False),
+            unittest.mock.patch.dict(os.environ),
         ]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
+        os.environ.pop("MINDFORM_HOME", None)
+        mf.docker_problem.cache_clear()  # asked once per run of the tool: once per test
+        self.addCleanup(mf.docker_problem.cache_clear)
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def quietly(self, call, *args):
@@ -180,6 +187,8 @@ class Image(WithDocker):
             patch = unittest.mock.patch.object(mf, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+        mf.docker_problem()  # asked once, before the calls these tests look at
+        self.docker.calls.clear()
 
     def commit(self, message):
         git(self.repo, "add", "-A")
@@ -527,6 +536,114 @@ class OldPython(unittest.TestCase):
         head = (REPO / "mindform").read_text().split("import argparse")[0]
         self.assertIn("if sys.version_info < (3, 11):", head)
         self.assertNotIn("tomllib", head.replace("(tomllib is 3.11's)", ""))
+
+
+class DockerProblems(Bodies):
+    """No docker, a daemon that is down, or one the user may not use: each said plainly, before anything is done."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "token").write_text("sk-ant-oat01-t\n")
+        self.home = self.make("aki", "--oauth-token-file", str(self.tmp / "token"), "--kit", "")
+        mf.docker_problem.cache_clear()
+
+    def test_no_docker(self):
+        with unittest.mock.patch.object(mf.shutil, "which", lambda name, **kw: None):
+            for command in ("start", "stop", "build", "chat", "dream"):
+                _, error = self.boot("-C", str(self.home), command)
+                self.assertIn("Docker is not installed, or `docker` is not on your PATH: install Docker Engine", error)
+            out, _ = self.boot("-C", str(self.home), "status")
+            self.assertIn("container  unknown: Docker is not installed", out)
+            self.assertIn("kernel     not running", out)
+            out, error = self.boot("-C", str(self.home), "doctor")
+            self.assertIn("FAIL  Docker is not installed", out)
+            self.assertEqual(error, "1")
+            with unittest.mock.patch.object(mf, "MAC", True):
+                mf.docker_problem.cache_clear()
+                self.assertIn("install Docker Desktop", mf.docker_problem())
+        self.assertEqual(self.docker.calls, [])
+        with self.assertRaises(SystemExit) as raised:
+            self.docker.real("docker-that-is-not-there-9", check=False)
+        self.assertIn("`docker-that-is-not-there-9` is not installed", str(raised.exception.code))
+
+    def test_a_daemon_that_is_down(self):
+        self.docker.daemon = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+        _, error = self.boot("-C", str(self.home), "start")
+        self.assertIn("Docker is not running (Cannot connect to the Docker daemon", error)
+        self.assertIn("sudo systemctl start docker", error)
+        self.assertEqual([call[0] for call in self.docker.calls], ["version"])  # no build that fails after
+        with unittest.mock.patch.object(mf, "MAC", True):
+            self.assertIn("Open Docker Desktop", mf.docker_said(self.docker.daemon))
+
+    def test_a_daemon_the_user_may_not_use(self):
+        self.docker.daemon = ("permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: "
+                              "Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version\": dial unix /var/run/docker.sock: connect: permission denied")  # fmt: skip
+        _, error = self.boot("-C", str(self.home), "build")
+        self.assertIn("you may not use Docker", error)
+        self.assertIn("sudo usermod -aG docker $USER", error)
+        out, _ = self.boot("-C", str(self.home), "doctor")
+        self.assertIn("FAIL  you may not use Docker", out)
+
+    def test_the_build_fails(self):
+        def failing(*argv, **kw):
+            if argv[:2] == ("docker", "build"):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return self.docker(*argv, **kw)
+
+        with unittest.mock.patch.object(mf, "run", failing), unittest.mock.patch.object(mf, "REGISTRY", ""):
+            out, error = self.boot("-C", str(self.home), "start")
+        self.assertIn(f"There is no image {mf.IMAGE} yet: getting it", out)
+        self.assertIn("failed (the error is above). Most often the network", error)
+
+
+class Doctor(Bodies):
+    """`mindform doctor` before `init`: this machine, and what to do next."""
+
+    def doctor(self, *argv, cwd=None):
+        with unittest.mock.patch.object(mf.os, "getcwd", lambda: str(cwd or self.tmp)):
+            return self.boot(*argv, "doctor")
+
+    def test_before_init(self):
+        out, error = self.doctor()
+        self.assertEqual(error, "0")
+        self.assertIn("ok    Python 3.", out)
+        self.assertIn("ok    Docker runs, and you may use it", out)
+        self.assertIn(f"WARN  the image {mf.IMAGE} is not there yet: `mindform build` pulls it from", out)
+        self.assertIn("ok    Claude's API (api.anthropic.com) can be reached from here", out)
+        self.assertIn(f"There is no body of a Mindform in {self.tmp}. `mindform init DIR` makes one", out)
+        self.assertNotIn("FAIL", out)
+
+    def test_what_cannot_be_reached(self):
+        self.reach[mf.registry_url(mf.REGISTRY)] = "timed out"
+        self.reach[mf.CLAUDE_API] = "Name or service not known"
+        out, _ = self.doctor()
+        self.assertIn("is not there yet, and ghcr.io/intercordial/mindform cannot be reached (timed out): `mindform build` builds it here", out)
+        self.assertIn("WARN  Claude's API (api.anthropic.com) cannot be reached from here (Name or service not known)", out)
+        self.docker.images[mf.IMAGE] = {}
+        out, _ = self.doctor()
+        self.assertIn(f"ok    Docker runs, and you may use it; the image {mf.IMAGE} is there", out)
+
+    def test_a_folder_named_that_is_no_body(self):
+        out, error = self.doctor("-C", str(self.tmp / "nowhere"))
+        self.assertIn(f"FAIL  {self.tmp / 'nowhere'} is not the body of a Mindform (no mindform.toml)", out)
+        self.assertEqual(error, "1")
+
+    def test_with_a_body(self):
+        (self.tmp / "token").write_text("sk-ant-oat01-t\n")
+        home = self.make("aki", "--oauth-token-file", str(self.tmp / "token"), "--kit", "")
+        out, error = self.doctor("-C", str(home))
+        self.assertIn("ok    Docker runs", out)
+        self.assertIn(f"FAIL  the image {mf.IMAGE} is not there yet", out)  # needed now
+        self.assertIn("ok    the agent logs in with", out)
+        self.assertNotIn("There is no body", out)
+        self.assertEqual(error, "1")
+        self.docker.images[mf.IMAGE] = {}
+        out, error = self.doctor("-C", str(home))
+        self.assertEqual(error, "0", out)
+        with unittest.mock.patch.object(mf, "MAC", True), unittest.mock.patch.object(mf, "MAC_SHARED", ("/Users", "/Volumes")):
+            out, error = self.doctor("-C", str(home))
+        self.assertIn(f"WARN  Docker Desktop shares /Users, /Volumes by default; {home} is elsewhere: add it in Settings", out)
+        self.assertEqual(error, "0")
 
 
 class ImageName(Bodies):
