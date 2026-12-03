@@ -21,8 +21,13 @@ At the place where it is, the owner can send it away (送走).
 
 ```
 Mindform node ── 127.0.0.1:<port> ── pet module ── <face_listen>/?key=… ── face at mbp   (the Mindform is here)
-                                                                        └─ face at phone (it knows it is at mbp)
+                                                                        ├─ face at phone (it knows it is at mbp)
+                                                                        └─ GET /glance, POST /act (a watch, a widget)
 ```
+
+A place can be **carried** (a phone, a watch): when it is not open, it is in the owner's pocket, and the Mindform
+can still be there; what it says there waits for him to take it out (see [Places](#places)). The design of the
+phone and the watch is `docs/Mobile.md`.
 
 ## Toward the Mindform
 
@@ -37,16 +42,19 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `go` | input | `application/json` | `{"place": "mbp"}`: be at another place of this body: one with a face, or left less than `settle_seconds` ago, whether `places` has told of it yet or not. A place there is not is an `error` with the places there are. See [Places](#places). |
 | `move` | input | `application/json` | Walk on the screen where the Mindform is: `{"x", "y"}` (its top left, in points from the top left of the main screen, as in `where`), `{"dx", "dy"}`, or `{"to": "left" \| "right" \| "center" \| "bottom"}` of the screen it is on. The face walks it there (the skin's `walk`) inside the visible part of the screen, and answers with `where`. `{"peek": "left" \| "right" \| "top"}`: it goes to that edge of the screen and tucks in behind it (the skin's `peek`); `{"peek": false}`: it comes out and stays out. See [The screen and the eyes](#the-screen-and-the-eyes). |
 | `look` | input | `application/json` | `{}`: one picture of the screen the pet is on, answered on `sight`; only if the owner has allowed it on that face, else `error`. |
-| `see` | input | `application/json` | `{}`: one picture from the camera of the face where the Mindform is, answered on `sight`; only if the owner has allowed it, else `error`. |
+| `see` | input | `application/json` | `{}` or `{"facing": "back" \| "front"}`: one picture from the camera of the face where the Mindform is, answered on `sight`; only if the owner has allowed it, else `error`. A phone takes `back` when `facing` is not given, and cannot while it is in the pocket. |
+| `locate` | input | `application/json` | `{}`: where the place where the Mindform is is, roughly, answered on `location`; only if the owner has allowed it on that face (允许知道大概位置, off by default), else `error`. See [The carried place](#the-carried-place). |
+| `tap` | input | `application/json` | `{}` or `{"pattern": "light" \| "double" \| "long"}` (`light` by default): touch the owner lightly, a tap on the wrist or in the hand, through the faces where the Mindform is that take it (a face takes it only while the owner allows it: 允许她碰我); else `error`. |
 | `text` | output | `text/plain` | What the owner typed to the pet, at the place where the Mindform is. |
 | `touch` | output | `application/json` | The owner touched the pet, at the place where the Mindform is: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. |
-| `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?}]}`. See [Places](#places). |
+| `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mbp" \| null, "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}`. See [Places](#places). |
 | `call` | output | `application/json` | `{"place": "phone"}`: someone at a place where the Mindform is not asked it to come (呼唤 on the face). The module does not move it. |
 | `sent_off` | output | `application/json` | `{"place": "mbp", "by": "owner"}`: someone at the place where the Mindform was sent it away (送走 on the face). It is at no place now; see [Places](#places). The kernel tells the Mindform as a move, `kernel/embodied` with `"by": "owner"` and `"sent_off": true`. |
 | `read` | output | `application/json` | The owner opened a letter for the first time: `{"id", "title", "time"}`, `time` when it was opened. |
 | `where` | output, `retain` | `application/json` | Where the pet is on the screen: `{"place", "x", "y", "w", "h", "screen", "screens", "peek", "by"}`, sent with `flush`. See [The screen and the eyes](#the-screen-and-the-eyes). |
-| `sight` | output | `application/json` | A picture asked for with `look` or `see`: `{"kind": "screen" \| "camera", "path", "w", "h", "at", "place"}`. The JPEG is a file at `path`, in the module's data folder; the signal carries only the path. |
-| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it; a `move`, `look` or `see` no face could carry out, or that the owner has not allowed, with `request` `{"look": {}}` and so on). |
+| `sight` | output | `application/json` | A picture asked for with `look` or `see`: `{"kind": "screen" \| "camera", "path", "w", "h", "at", "place"}`; or a photo the owner showed the Mindform (`show` on a face): `{"kind": "photo", "by": "owner", "note"?, "path", "w", "h", "at", "place"}`. The JPEG is a file at `path`, in the module's data folder; the signal carries only the path. |
+| `location` | output | `application/json` | The answer to `locate`: `{"place", "lat", "lon", "accuracy", "area"?, "at"}`. WGS-84, to two decimals (about a kilometre); `accuracy` in metres; `area` the district as the device names it ("東京都港区"). |
+| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it; a `move`, `look`, `see`, `locate` or `tap` no face could carry out (also because the place is in the pocket), or that the owner has not allowed, with `request` `{"look": {}}` and so on). |
 
 The kernel sends `letters` and `go`, and takes `places` and `read` (see the kernel's "身体" in `docs/Design.md`):
 the Mindform writes a letter with `pb emit body letter`, and moves with `pb go @phone`.
@@ -101,6 +109,21 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
   and only their `text`, `touch` and `where` are passed on: elsewhere it is not there to be seen or touched. Every face is offered `skin`:
   where the Mindform is not, the face draws the skin's `away`, and `arrive` and `leave` as it comes and goes. `read` counts from any face (a
   face may have opened a letter it kept from before).
+- **Carried** places (a face that says `"x-carried": true` in its hello has been there: the phone's app, the
+  watch) do not go when their faces have gone for `settle_seconds`: they are **in the pocket**. A place in the
+  pocket is still a place: `go` goes there, and the Mindform stays there; its entry in `places` has `pocket`, since
+  when (the time it was first told so). It goes, as other places go, after `pocket_seconds` (default 43200, twelve
+  hours) without a word from it: a face connecting there, a `POST /act` there, a `GET /glance` of it. Taking it
+  out of the pocket (a face connects) and putting it back are told like a place coming and going, once they have
+  stayed so for `settle_seconds`: the owner looking at his phone for a moment wakes no one. A place in the pocket
+  never brings the Mindform there by itself (it is not a face connecting), and a sent-off place stays sent-off.
+- What the Mindform says while its place is in the pocket reaches the faces there when they connect again (`said`,
+  below); without a push service, nothing wakes the phone: he reads it when he takes it out.
+- **`expires`**: a face may say in its hello when its app stops opening (`"x-expires"`, Unix time: an app signed with
+  a free account lasts seven days); the entry of its place carries what the latest hello said, so that the
+  Mindform can remind the owner to install it again. A change of it is told like other changes.
+- A place that came and went before the Mindform was ever told of it (a Mac in DarkWake shorter than
+  `settle_seconds`) goes at once, quietly: no `places` tells of it. Not a carried one: it is in the pocket.
 - When the module is stopped (the Mindform went to another body, or the module restarts), it first tells the faces
   that the Mindform is at no place, so that they play `leave` (or fade out) instead of showing it offline.
 
@@ -121,7 +144,8 @@ the Mindform is are asked, and only their `where` is passed on.
   `null`; then the rectangle is where it is tucked in, partly off the screen (a face that cannot tuck in leaves it
   out). `by` says why it was sent: `connect`, `arrive`, `move` (the answer to a
   `move`, once it has got there), `drag` (the owner carried it), `screens` (the screens changed). The module passes
-  it on when it differs from the last one passed on (`by` aside), at most once in `where_seconds` (default 300; one that follows the Mindform's own `move` is passed on at once); the
+  it on when it differs from the last one passed on (`by` aside, and the screens' `visible` areas, which change by a
+  point while the menu bar of a waking Mac shows and hides), at most once in `where_seconds` (default 300; one that follows the Mindform's own `move` is passed on at once); the
   newest one waiting is sent when that time is up. Each one wakes the Mindform, as `places` does.
 - **`move`**: the face computes where that is, keeps the pet inside the visible part of the screen it ends on (a
   point on another screen goes there), and walks it there at a steady pace (at most 8 seconds), drawn with the
@@ -170,19 +194,45 @@ letters waits for them.
 The pet before MindKit kept the letters itself, in `letters.json` in its data directory. The kernel takes that file
 over the first time it starts without letters of its own; the module leaves it where it is.
 
+## The carried place
+
+A phone (and a watch, the other face of the same place by default) is with the owner wherever he goes; its app is
+connected only while it is open. See [Places](#places) for the pocket, and `docs/Mobile.md` for the design.
+
+- **`locate`**: the module asks the faces where the Mindform is that subscribe to `locate` with `{"id"}`; the first
+  answer on `location` counts: `{"id", "lat", "lon", "accuracy", "area"?}`, or `{"id", "error"}` (the owner has not
+  turned on 允许知道大概位置; iOS does not allow it with the app in the background). The module rounds the
+  coordinates to two decimals and tells the Mindform on `location`. One answer per request, never a stream; the same
+  wait as for a picture (`sight_wait_seconds`). Where the owner is is his: the Mindform tells no one.
+- **`tap`**: `{"pattern"}` to the faces where the Mindform is that subscribe to `tap`. A face subscribes only while
+  the owner allows it (允许她碰我), so the Mindform hears on `error` both that no face can and that it is not allowed.
+- **`see` `{"facing"}`**: passed to the face as `{"id", "facing"}`; a phone looks through the back camera without it.
+- **`show`**: the owner shows the Mindform a photo from the face where it is (拍给她看, 选一张给她看), with a note if
+  he likes: `{"jpeg": "<base64>", "w", "h", "note"?}`. It is kept like a picture (`sight/photo-<time>.jpg`) and
+  told on `sight` with `"kind": "photo"` and `"by": "owner"`. It was not asked for and no switch is in the way: he
+  gives it. From elsewhere it is dropped, as `text` is.
+
 ## Toward a face
 
 The node `pet` again, listening on `face_listen`. A face connects to `ws://<host>:<port>/?key=<PET_KEY>` with the
-subprotocol `patchbay.v1`. A handshake without the right key is refused with HTTP 401; any `Origin` is accepted with
-it. Without the secret `PET_KEY` the module does not listen for faces at all. Any number of faces may be connected.
+subprotocol `patchbay.v1`, or without `?key=` and with the header `Authorization: Bearer <PET_KEY>` (a native app
+sends the header: a key in the address ends up in the logs of a reverse proxy). A handshake without the right key is
+refused with HTTP 401; any `Origin` is accepted with it. Without the secret `PET_KEY` the module does not listen for
+faces at all. Any number of faces may be connected.
+
+Every connection on `face_listen` first reaches a small HTTP front in the module: it answers the page and the three
+requests below itself, and passes a WebSocket handshake through, byte for byte, to the node's own server, which
+listens on 127.0.0.1 only (websockets answers only GET, and only within the time of a handshake).
 
 A face names its place in its `hello`, with the attribute `"x-place"`: 1 to 64 of `A-Z a-z 0-9 . _ : -` (the
 owner's choice; the app's default is the device's name, a browser's `browser`). A face whose hello has no such
 name is at the place named by its node ID. A face that says `hello` again with another place has moved there.
+A carried face says `"x-carried": true` (see [Places](#places)); a face whose app stops opening at some time says
+when, `"x-expires": <Unix time>`.
 
 The module describes itself to each face with the outputs that are that face's own (Patchbay lets a node describe
-itself per connection): to the faces where the Mindform is, every output below; to the others, `presence` and
-`skin`.
+itself per connection): to the faces where the Mindform is, every output below; to the others, `presence`,
+`skin` and `digest`.
 When the Mindform comes or goes, the module says `hello` again with the new outputs: a face that is offered `state`
 and the rest again subscribes again and receives the retained ones; a face that is no longer offered them has its
 subscriptions ended.
@@ -194,9 +244,13 @@ subscriptions ended.
 | `say` | output | `text/plain` | What the Mindform says. |
 | `express` | output | `text/plain` | The expression to show, or `none`. Only names the skin has are passed on. |
 | `skin` | output, `retain` | `application/json` | The skin, whole (see below), to every face. Sent again whenever the files change. |
-| `letters` | output, `retain` | `application/json` | The letters, whole, the oldest first: `{"letters": [{"id", "title", "body", "time", "read"}, …]}`. `time` is when the letter came, `read` when it was first opened, or `null`. Sent again whenever the kernel gives them. |
+| `digest` | output, `retain` | `application/json` | `{"skin": "<hash>" \| null, "letters": "<hash>" \| null}`, to every face: the `hash` of the skin (as in `skin`, and the ETag of `GET /skin`) and that of the letters (as in `letters`); `null` before there is a skin, before the kernel has given the letters. A face that keeps the skin and the letters subscribes to `digest` first and to `skin` or `letters` only when its hash differs from the one it keeps (a missing or `null` hash differs): on a slow line the skin is many seconds, and a phone reconnects many times a day. |
+| `letters` | output, `retain` | `application/json` | The letters, whole, the oldest first: `{"letters": [{"id", "title", "body", "time", "read"}, …], "hash"}`. `time` is when the letter came, `read` when it was first opened, or `null`; `hash` is the one `digest` gives (opaque: keep it with the letters). Sent again whenever the kernel gives them. |
+| `said` | output, `retain` | `application/json` | `{"said": [{"text", "time"}, …]}`: what the Mindform said **at this place**, the last 20 of the last 24 hours, the oldest first; `time` in Unix seconds. Sent with each new one, and to the faces of a place the Mindform comes to. A face that was not connected (a phone in the pocket) has what it missed when it connects again; words said at another place are not in it. The module keeps it in `said.json` in its data folder. |
 | `move` | output | `application/json` | Where to walk, as the Mindform's `move` (checked). Only a face that can subscribes. |
-| `look`, `see` | output | `application/json` | `{"id"}`: take one picture of the screen (`look`) or from the camera (`see`), if the owner allows it, and answer on `sight`. |
+| `look`, `see` | output | `application/json` | `{"id"}`: take one picture of the screen (`look`) or from the camera (`see`; `{"id", "facing": "back" \| "front"}` when the Mindform said which), if the owner allows it, and answer on `sight`. |
+| `locate` | output | `application/json` | `{"id"}`: say where the device is, roughly, if the owner allows it, and answer on `location`. Only a face that can subscribes. |
+| `tap` | output | `application/json` | `{"pattern": "light" \| "double" \| "long"}`: touch the owner (a haptic). Subscribe only while the owner allows it (允许她碰我). |
 | `text` | input | `text/plain` | What the owner typed. Passed on to the Mindform from the place where it is. |
 | `touch` | input | `application/json` | A gesture, as above. Passed on to the Mindform from the place where it is. |
 | `read` | input | `application/json` | `{"id"}`: the owner opened a letter. The first time counts; the module tells the kernel. An `id` that is not a letter is ignored. |
@@ -204,6 +258,8 @@ subscriptions ended.
 | `send_off` | input | `application/json` | Anything (`{}`): someone here sends the Mindform away (送走). From the place where it is only; see [Places](#places). |
 | `where` | input | `application/json` | `{"x", "y", "w", "h", "screen"?, "screens"?, "by"?}`: where the pet is on the screen; from the place where the Mindform is only. |
 | `sight` | input | `application/json` | The answer to `look` or `see`: `{"id", "kind", "jpeg", "w", "h"}` (a JPEG, base64) or `{"id", "kind", "error"}`. |
+| `show` | input | `application/json` | `{"jpeg": "<base64>", "w", "h", "note"?}`: the owner shows the Mindform a photo; from the place where it is only. |
+| `location` | input | `application/json` | The answer to `locate`: `{"id", "lat", "lon", "accuracy", "area"?}` or `{"id", "error"}`. |
 
 A face subscribes each of its inputs to the output of the same name, as modules and the console do. The app's node ID
 is `pet-face`. A face shows the state `offline` by itself while it has no connection to the module, unless the
@@ -230,6 +286,51 @@ line at the bottom of the page, or its corner when the skin has `away`), and 送
 not take `move`, `look` or `see`, and the Mindform hears on `error` that no face there can. The address and the key in
 the query are not stored by the page. To reach it from a phone, publish `face_listen` where the phone can reach it,
 best behind TLS (a reverse proxy on the host): the key is in the address.
+
+### HTTP: a glance, the skin, one act
+
+What cannot keep a WebSocket open (a watch, a widget, a background refresh, a shortcut) asks over HTTP, on
+`face_listen`, with the key (`Authorization: Bearer <PET_KEY>`, or `?key=`; else 401 `{"error": "unauthorized"}`).
+The paths count by their last part, so that a reverse proxy may keep a prefix: `wss://h/aki/` is a face at
+`https://h/aki/glance`. Answers are JSON (`application/json; charset=utf-8`) and close the connection. A glance is not
+a face: it does not make a place come and does not bring the Mindform anywhere; looking is not being there.
+
+`GET /glance?place=phone[&wait=25&etag=…]`:
+
+```json
+{"name": "Aki", "here": "phone", "place": "phone", "since": 1764660000.5, "pocket": 1764663000.1,
+ "skin": "<hash>", "etag": "3f2a…",
+ "state": {"status": "idle", "since": …, "name": "Aki"},
+ "said": [{"text": "我在你口袋里", "time": 1764663100.2}],
+ "letters": {"unread": 1, "latest": {"id": "l1", "title": "一封信", "time": 1764662000.0}}}
+```
+
+- Always `name`, `here` (a place or `null`), `skin` (the hash, or `null`) and `etag`. With `place`: `place`,
+  `since` (when the place came; `null` when there is no such place now), and `pocket` when it is in the pocket.
+- Only when `here` is `place`: `state` (as the faces have it, or `null`), `said` (the last 5 of `said`) and
+  `letters` (`unread`: letters not read and not opened on a face; `latest`: the newest of those, or `null`;
+  `null` instead of the object before the kernel has given the letters). Elsewhere a glance says where it is, as a
+  face elsewhere knows, and nothing more.
+- `etag` (also the `ETag` header, quoted) changes whenever the answer does. With `etag` and `wait` (seconds, at most
+  30) it is a long poll: the answer comes as soon as it differs from `etag`, or when `wait` is up, then with the
+  same `etag` (status 200 either way). Without `etag` it comes at once.
+- A glance of a place in the pocket is a word from it: it stays `pocket_seconds` more.
+- 400 for a `place` that is not the name of a place or a `wait` that is not a number of seconds.
+
+`GET /skin`: the data of the `skin` signal, `{"hash", "manifest", "files"}`, with `ETag: "<hash>"`;
+`If-None-Match` with that hash (quoted or not, `W/` or not) is answered 304 without a body. 404 before there is a skin.
+
+`POST /act` with `{"place", "input", "data"}` (`Content-Length` needed; a photo fits): one input, as a carried face
+at `place` that connects, sends it and leaves at once. `input` is `text` (`data` a string), `touch`
+(`{"kind", "seconds"}`), `call`, `send_off` (`data` may be left out: `{}`), `read` (`{"id"}`) or `show` (a photo,
+as above). The rules are a face's: the place comes if it was not there (in the pocket, since it is left at once;
+the Mindform is told before a `call` from it), the Mindform is brought there when it is at no place (unless it
+was sent away from there), a `text` from where it is not is dropped; a place in the pocket stays `pocket_seconds`
+more. The answer, 200: `{"passed": true, "here"}` when the input was passed on (or noted, for `read`), else
+`{"passed": false, "here", "why"}` (`why` in English, for the log: "a text from phone, where the Mindform is not,
+is dropped"; a call again within 10 seconds; the Mindform's node not connected). 400 `{"error"}` for a body that
+is not well-formed (the input's `data` too); 405 for another method; 411 without `Content-Length`; 413 above about
+16 MiB.
 
 ## The skin
 
@@ -335,4 +436,5 @@ default 3), `settle_seconds` (how long a place stays after its last face left, a
 same before the Mindform is told of a change; default 2), `say_limit` (the longest text the bubble shows, in
 characters; longer text is cut with "…"; 0: no limit; default 280), `where_seconds` (how often at most `where` is
 passed on; default 5), `sight_keep` (how many pictures are kept in `sight/`; default 20), `sight_wait_seconds` (how
-long a face has to answer `look` or `see`; default 90), `secrets = ["PET_KEY"]`.
+long a face has to answer `look`, `see` or `locate`; default 90), `pocket_seconds` (how long a carried place stays in
+the pocket without a word from it; default 43200, twelve hours), `secrets = ["PET_KEY"]`.

@@ -5,7 +5,8 @@
 enabled = false
 embodiment = true              # a body of MindKit: where the Mindform is seen and touched
 port = 8715
-face_listen = "0.0.0.0:8716"   # where the faces of the desktop pet connect, inside the container
+face_listen = "0.0.0.0:8716"   # where the faces connect (and a watch or a widget asks over HTTP), inside the container
 publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8716"; empty: not published
 skin = "look"                  # the Mindform's look, a folder of the body
+pocket_seconds = 43200         # a carried place (a phone) not open stays in his pocket this long without a word from it
 secrets = ["PET_KEY"]          # the key a face connects with; without it the module does not listen for faces

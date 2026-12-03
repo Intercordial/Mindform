@@ -15,16 +15,20 @@ Toward the Mindform, on 127.0.0.1:<port>:
     in  move      application/json   {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}: walk there;
                                      {"peek": "left" | "right" | "top"}: tuck in at that edge; {"peek": false}: come out
     in  look      application/json   {}: one picture of the screen the pet is on, if the owner allows it
-    in  see       application/json   {}: one picture from the camera, if the owner allows it
+    in  see       application/json   {} | {"facing": "back" | "front"}: one picture from the camera, if the owner allows it
+    in  locate    application/json   {}: where the place is, roughly, if the owner allows it
+    in  tap       application/json   {} | {"pattern": "light" | "double" | "long"}: a touch on his wrist or in his hand
     out text      text/plain         what the owner typed to the pet, where the Mindform is
     out touch     application/json   the owner touched the pet, where the Mindform is: {"kind": "pet", "seconds": 2.4}
-    out places    application/json   retained: {"here", "places": [{"place", "since", "last_contact"?}]}
+    out places    application/json   retained: {"here", "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}
     out call      application/json   someone at a place where the Mindform is not asks it to come: {"place"}
     out sent_off  application/json   the owner sent the Mindform away from the place where it was: {"place", "by": "owner"}
     out read      application/json   the owner opened a letter for the first time: {"id", "title", "time"}
     out where     application/json   retained: where the pet is on the screen: {"place", "screen", "x", "y", "w", "h", "screens",
                                      "peek", "by"}
-    out sight     application/json   a picture taken for `look` or `see`, kept in the data folder: {"kind", "path", "w", "h", "at", "place"}
+    out sight     application/json   a picture taken for `look` or `see`, or one the owner showed (`kind` "photo", "by": "owner",
+                                     "note"?), kept in the data folder: {"kind", "path", "w", "h", "at", "place"}
+    out location  application/json   the answer to `locate`: {"place", "lat", "lon", "accuracy", "area"?, "at"}, two decimals
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
 Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key. A face
@@ -32,14 +36,19 @@ names its place in its hello (`"x-place"`); without one, its node ID is its plac
 
     out presence  application/json   retained, to every face: {"here": place | null, "name"}
     out skin      application/json   retained, to every face: {"hash", "manifest", "files"}, the skin folder whole
+    out digest    application/json   retained, to every face: {"skin": hash | null, "letters": hash | null}: subscribe to
+                                     `skin` and `letters` only when they differ from what the face keeps
     out state     application/json   retained: the Mindform's state with its "name"; {"status": "offline", "name"}
                                      while the Mindform's node is not connected
     out say       text/plain         what the Mindform says
     out express   text/plain         a name the skin has, or `none`
-    out letters   application/json   retained: {"letters": [...]}, as the kernel gave them
+    out letters   application/json   retained: {"letters": [...], "hash"}, as the kernel gave them
+    out said      application/json   retained: {"said": [{"text", "time"}]}: the last words said at this place, oldest first
     out move      application/json   where to walk: as the Mindform's `move`
     out look      application/json   {"id"}: take one picture of the screen (a face may refuse: the owner's switch)
-    out see       application/json   {"id"}: take one picture from the camera (likewise)
+    out see       application/json   {"id", "facing"?}: take one picture from the camera (likewise)
+    out locate    application/json   {"id"}: say where the device is, roughly (likewise)
+    out tap       application/json   {"pattern"}: touch him (a face subscribes only while the owner allows it)
     in  text      text/plain         passed on to the Mindform, from the place where it is
     in  touch     application/json   passed on to the Mindform, from the place where it is
     in  read      application/json   {"id"}: the owner opened a letter
@@ -47,6 +56,12 @@ names its place in its hello (`"x-place"`); without one, its node ID is its plac
     in  send_off  application/json   anything: "go away from here", from the place where the Mindform is
     in  where     application/json   where the pet is on the screen, from the place where the Mindform is
     in  sight     application/json   the answer to `look` or `see`: {"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}
+    in  show      application/json   {"jpeg", "w", "h", "note"?}: the owner shows the Mindform a photo, from where it is
+    in  location  application/json   the answer to `locate`: {"id", "lat", "lon", "accuracy", "area"?} or {"id", "error"}
+
+A face that is carried (a phone, a watch) says `"x-carried": true` in its hello: when the last face at its place has
+gone for settle_seconds, the place is not gone but in the owner's pocket, and stays a place until `pocket_seconds`
+pass without a word from it. `"x-expires"` (Unix time) is when the app of a face stops opening; `places` carries it.
 
 Only the faces at the place where the Mindform is are offered state, say, express, letters, move, look and see: each face is
 described to with the outputs that are its own (Patchbay lets a node describe itself per connection), and a face
@@ -64,9 +79,14 @@ back there when it goes there itself. The module keeps that place in its data fo
 
 On the same address the module serves the page of a face (`web/`, the page the Mac app shows) to a browser: any
 request that is not a WebSocket handshake is for a file of it. Opened as `http(s)://<address>/?key=…&place=phone`,
-it connects back to where it came from: a phone's browser is a face too.
+it connects back to where it came from: a phone's browser is a face too. And three requests for what cannot keep a
+WebSocket open (a watch, a widget, a shortcut), with the key: `GET /glance` (where the Mindform is, at a glance; a
+long poll with `wait`), `GET /skin` (the skin, by its hash) and `POST /act` (one input, as a carried face that comes
+and goes at once). Every request comes to a small HTTP front on `face_listen`; a WebSocket handshake goes through it
+to the node's server, which listens on 127.0.0.1 only.
 
-The key comes from the environment variable PET_KEY; without it the module does not listen for faces. The skin is
+The key comes from the environment variable PET_KEY, in `Authorization: Bearer <key>` or `?key=`; without it the
+module does not listen for faces. The skin is
 a folder of the body, described in README.md; the module reads it again whenever its files change. The letters are
 the kernel's: the module keeps nothing of them on disk.
 """
@@ -116,6 +136,21 @@ SIGHT_KINDS = {"look": "screen", "see": "camera"}
 WEB = Path(__file__).resolve().parent / "web"  # the page of a face, served to a browser on face_listen
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
 WEB_CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:"  # the app's, without Tauri's
+POCKET = 43200.0  # seconds a carried place stays without a word from it (`pocket_seconds`): twelve hours
+SAID = "said.json"  # in the data folder: what the Mindform said at each place, the last SAID_KEEP within SAID_SECONDS
+SAID_KEEP = 20
+SAID_SECONDS = 24 * 3600
+GLANCE_SAID = 5  # the last words a glance carries
+GLANCE_WAIT = 30.0  # seconds a glance waits at most for a change (`wait`)
+PATTERNS = ("light", "double", "long")  # how the Mindform can touch him (`tap`)
+FACINGS = ("back", "front")  # the cameras of a phone (`see` {"facing"})
+NOTE_LIMIT = 500  # characters of the note the owner adds to a photo
+AREA_LIMIT = 100  # characters of the name of an area (`location`)
+ACTS = ("text", "touch", "call", "send_off", "read", "show")  # the inputs of a face that `POST /act` can give
+HEAD_LIMIT = 16 * 1024  # bytes of the head of an HTTP request
+HEAD_WAIT = 20.0  # seconds a client has to send the head of its request
+BODY_LIMIT = SIGHT_LIMIT * 4 // 3 + 64 * 1024  # bytes of the body of `POST /act`: a photo, in base64, and the rest
+BODY_WAIT = 300.0  # seconds a client has to send that body (a photo on a slow line)
 
 
 # ----------------------------------------------------------------------------------------------------- the skin
@@ -262,6 +297,37 @@ def page(path, folder=WEB):
     return 200, headers, body
 
 
+def parse_head(head):
+    """The head of an HTTP request: (method, target, headers with lower-case names), or None."""
+    lines = head.decode("latin-1").split("\r\n")
+    request = lines[0].split(" ")
+    if len(request) != 3 or not request[2].startswith("HTTP/1.") or not request[0].isalpha():
+        return None
+    headers = {}
+    for line in lines[1:]:
+        if line:
+            name, colon, value = line.partition(":")
+            if not colon or not name or name != name.strip():
+                return None
+            headers.setdefault(name.lower(), value.strip())
+    return request[0], request[1], headers
+
+
+def reply(status, data, headers=()):
+    """A JSON answer: (status, headers, body)."""
+    body = json.dumps(data, ensure_ascii=False).encode()
+    return status, [("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store"), *headers], body
+
+
+def respond(writer, status, headers, body, head_only=False):
+    """Write an HTTP answer; the connection closes after it."""
+    lines = [f"HTTP/1.1 {status} {http.HTTPStatus(status).phrase}", *(f"{name}: {value}" for name, value in headers)]
+    if status != 304:
+        lines.append(f"Content-Length: {len(body)}")
+    lines.append("Connection: close")
+    writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + (b"" if head_only or status == 304 else body))
+
+
 def reading_time(said):
     """How long a face keeps words in its bubble, in seconds (the face's `readingTime`): between 3.5 and 40."""
     return min(40.0, max(3.5, 1.5 + 0.13 * len(said)))
@@ -288,6 +354,18 @@ def move_request(data):
 def rect(value):
     """A rectangle as a face says it: {"x", "y", "w", "h"}, numbers."""
     return isinstance(value, dict) and all(number(value.get(k)) for k in ("x", "y", "w", "h"))
+
+
+def where_bare(shown):
+    """A `where` as the Mindform compares it: `by` aside, and the screens without their visible areas, which change
+    by a point when the menu bar or the Dock shows or hides (a Mac waking in the dark)."""
+    plain = lambda screen: {k: v for k, v in screen.items() if k != "visible"} if isinstance(screen, dict) else screen  # noqa: E731
+    bare = {k: v for k, v in shown.items() if k != "by"}
+    if "screen" in bare:
+        bare["screen"] = plain(bare["screen"])
+    if isinstance(bare.get("screens"), list):
+        bare["screens"] = [plain(screen) for screen in bare["screens"]]
+    return bare
 
 
 def where_of(data):
@@ -351,6 +429,43 @@ def key_of(letter):
     return f"{letter['id']}@{letter['time']}"
 
 
+def fingerprint(value):
+    """The sha256 of a JSON value, written one way: what `digest` compares."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------------------------- the carried place
+
+
+def location_of(data):
+    """A face's answer to `locate`, checked, as the Mindform hears it: {"lat", "lon", "accuracy", "area"?}, the
+    coordinates to two decimals (about a kilometre). None when malformed."""
+    lat, lon, accuracy = (data.get(k) for k in ("lat", "lon", "accuracy"))
+    if not (number(lat) and number(lon) and -90 <= lat <= 90 and -180 <= lon <= 180 and number(accuracy) and accuracy >= 0):
+        return None
+    shown = {"lat": round(lat, 2), "lon": round(lon, 2), "accuracy": round(accuracy)}
+    area = data.get("area")
+    if isinstance(area, str) and area.strip():
+        shown["area"] = " ".join(area.split())[:AREA_LIMIT]
+    return shown
+
+
+def kept_said(path, now):
+    """What the Mindform said at each place, as kept in the data folder: {place: [{"text", "time"}]}."""
+    try:
+        kept = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    said = {}
+    for place, words in kept.items() if isinstance(kept, dict) else ():
+        if isinstance(place, str) and NAME.match(place) and isinstance(words, list):
+            good = [{"text": w["text"], "time": w["time"]} for w in words if isinstance(w, dict) and isinstance(w.get("text"), str) and number(w.get("time"))]
+            fresh = [w for w in good if w["time"] > now - SAID_SECONDS][-SAID_KEEP:]
+            if fresh:
+                said[place] = fresh
+    return said
+
+
 # --------------------------------------------------------------------------------------------------- the module
 
 
@@ -362,6 +477,7 @@ class Pet:
         self.folder = self.home / config.get("skin", "look")
         self.key = os.environ.get("PET_KEY", "")
         self.settle = float(config.get("settle_seconds", 2))
+        self.pocket = float(config.get("pocket_seconds", POCKET))
         self.name = self.configured_name()  # the Mindform's node ID, as far as it is known
         self.source = None  # the connection the Mindform's state comes from
         self.skin = None  # the last good skin: the data of the `skin` signal
@@ -379,6 +495,13 @@ class Pet:
         self.sent_from = self.kept_sent_from()  # the place the owner sent the Mindform away from; not where a face brings it
         self.said = None  # (signal, until): the last words said, and until when a bubble would show them
         self.expressed = None  # (signal, until): the expression showing
+        self.carried = set()  # the places a carried face has been at: in the pocket when left, not gone
+        self.expiring = {}  # place -> the timer that takes a place in the pocket away after pocket_seconds without a word
+        self.said_at = kept_said(self.data / SAID, time.time())  # place -> the last words said there: [{"text", "time"}]
+        self.stirred = asyncio.Event()  # set (and replaced) whenever what a glance shows may have changed
+        self.glances = 0  # glances waiting for a change
+        self.inner = None  # the port of the node's own server for faces, on 127.0.0.1, behind the HTTP front
+        self.skin_body = None  # (hash, bytes): the answer to `GET /skin`, made once per skin
 
         # the letters
         self.letters = None  # as the kernel last gave them; None before it has
@@ -386,7 +509,7 @@ class Pet:
         self.early = {}  # letter id -> when: opened on a face before the kernel's letters were known
 
         # the screen and the eyes
-        self.asked = {}  # request id -> {"kind", "request", "place", "timer"}: a `look` or `see` a face has to answer
+        self.asked = {}  # request id -> {"port", "request", "place", "timer"}: a `look`, `see` or `locate` a face has to answer
         self.asks = 0
         self.where = None  # (data, when): the last `where` passed on to the Mindform
         self.where_next = None  # the `where` that waits for WHERE_GAP, and its timer
@@ -415,14 +538,23 @@ class Pet:
                 Port("look", ["application/json"], doc="{}: one picture of the screen you are on, as `sight` (a file to read). Only if "
                      "the owner has turned on 允许看桌面 on that face (off by default), else `error`. Once per request, never a stream; "
                      "the owner sees an eye above your head while it is taken"),
-                Port("see", ["application/json"], doc="{}: one picture from the camera of the face you are at, as `sight`. Only if the "
-                     "owner has turned on 允许看摄像头 (off by default), else `error`"),
+                Port("see", ["application/json"], doc='{} or {"facing": "back" | "front"}: one picture from the camera of the face you '
+                     "are at, as `sight` (a phone: `back` by default, what he looks at). Only if the owner has turned on "
+                     "允许看摄像头 (off by default), and on a phone only while it is open in his hand, else `error`"),
+                Port("locate", ["application/json"], doc="{}: where the place you are at is, roughly (a phone: to about a kilometre and "
+                     "the district), as `location`. Only if the owner has turned on 允许知道大概位置 (off by default), else `error`. "
+                     "Where he is is his: tell no one unless he wants you to"),
+                Port("tap", ["application/json"], doc='{} or {"pattern": "light" | "double" | "long"}: touch him lightly: a tap on his '
+                     "wrist (the watch) or in his hand (the phone). Only where a face can and the owner has turned on 允许她碰我, else `error`"),
             ],
             outputs=[
                 Port("text", ["text/plain"], doc="what the owner typed to the pet, at the place where you are"),
                 Port("touch", ["application/json"], doc='the owner touched the pet, at the place where you are: {"kind": "pet", "seconds": 2.4}'),
                 Port("places", ["application/json"], retain=True, doc='where faces show you, and where you are: {"here": "mbp" | null, '
-                     '"places": [{"place", "since", "last_contact"?}]}; sent when it has stayed the same for a while, and at once when you go'),
+                     '"places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}; sent when it has stayed the same for a '
+                     "while, and at once when you go. `pocket`: since when the place (his phone) has been in his pocket: you can be "
+                     "there, and what you say there he reads when he takes it out, not before. `expires`: when the app there stops "
+                     "opening until it is installed again"),
                 Port("call", ["application/json"], doc='someone at a place where you are not asks you to come: {"place"}. Going is yours to decide'),
                 Port("sent_off", ["application/json"], doc='the owner sent you away from the place where you were (送走): {"place", "by": "owner"}. '
                      "You are at no place now; you come back there when you go there"),
@@ -432,9 +564,12 @@ class Pet:
                      '"peek": null | "left" | "right" | "top" (the edge you are tucked in at), "by": "connect" | "move" | "drag" | '
                      '"screens"}; after you walked (`move`), after the owner carried you (a drag), at most every few seconds'),
                 Port("sight", ["application/json"], doc='a picture you asked for with `look` or `see`: {"kind": "screen" | "camera", "path", '
-                     '"w", "h", "at", "place"}; read the JPEG at `path`. The newest few are kept'),
+                     '"w", "h", "at", "place"}; or one the owner showed you: {"kind": "photo", "by": "owner", "note"?, …}. Read the JPEG '
+                     "at `path`. The newest few are kept"),
+                Port("location", ["application/json"], doc='where the place you are at is, as you asked with `locate`: {"place", "lat", "lon", '
+                     '"accuracy" (metres), "area"? (the district, as the device names it), "at"}'),
                 Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not; "
-                     "a move, look or see that could not be done (not allowed by the owner, no face that can)"),
+                     "a move, look, see, locate or tap that could not be done (not allowed by the owner, no face that can)"),
             ],
         )
         self.mind.on_hello = self.mind_hello
@@ -443,16 +578,22 @@ class Pet:
         self.away = [
             Port("skin", ["application/json"], retain=True, doc='{"hash", "manifest", "files"}'),
             Port("presence", ["application/json"], retain=True, doc='where the mind is: {"here": place | null, "name"}'),
+            Port("digest", ["application/json"], retain=True, doc='{"skin": hash | null, "letters": hash | null}: subscribe to `skin` '
+                 "and `letters` only when they differ from what you keep"),
         ]
         self.present = [
             Port("state", ["application/json"], retain=True, doc='the mind\'s state with its "name"; {"status": "offline", "name"} without the mind'),
             Port("say", ["text/plain"], doc="what the mind says"),
             Port("express", ["text/plain"], doc="the expression to show, or `none`"),
-            Port("letters", ["application/json"], retain=True, doc='{"letters": [{"id", "title", "body", "time", "read"}, …]}, the oldest first'),
+            Port("letters", ["application/json"], retain=True, doc='{"letters": [{"id", "title", "body", "time", "read"}, …], "hash"}, the oldest first'),
+            Port("said", ["application/json"], retain=True, doc='{"said": [{"text", "time"}, …]}: the last words the mind said at this place '
+                 "(at most 20, of the last 24 hours), the oldest first"),
             Port("move", ["application/json"], doc='walk there: {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}; '
                  'tuck in at an edge: {"peek": "left" | "right" | "top"}; come out: {"peek": false}'),
             Port("look", ["application/json"], doc='{"id"}: one picture of the screen, answered on `sight`, if the owner allows it'),
-            Port("see", ["application/json"], doc='{"id"}: one picture from the camera, answered on `sight`, if the owner allows it'),
+            Port("see", ["application/json"], doc='{"id", "facing"?}: one picture from the camera, answered on `sight`, if the owner allows it'),
+            Port("locate", ["application/json"], doc='{"id"}: where the device is, roughly, answered on `location`, if the owner allows it'),
+            Port("tap", ["application/json"], doc='{"pattern": "light" | "double" | "long"}: touch him; subscribe only while the owner allows it'),
             *self.away,
         ]
         self.faces = Node(
@@ -465,6 +606,8 @@ class Pet:
                 Port("send_off", ["application/json"], doc="someone here sends the mind away from here"),
                 Port("where", ["application/json"], doc='where the pet is: {"x", "y", "w", "h", "screen", "screens", "peek", "by"}'),
                 Port("sight", ["application/json"], doc='{"id", "kind", "jpeg", "w", "h"} or {"id", "kind", "error"}: the answer to look or see'),
+                Port("show", ["application/json"], doc='{"jpeg", "w", "h", "note"?}: the owner shows the mind a photo'),
+                Port("location", ["application/json"], doc='{"id", "lat", "lon", "accuracy", "area"?} or {"id", "error"}: the answer to locate'),
             ],
             outputs=self.present,
         )
@@ -494,6 +637,7 @@ class Pet:
                     self.name = conn.peer_id
                     self.tell_presence()
                 self.faces.send("state", jsonsig({**data, "name": self.name}, time=signal.time, flush=True))
+                self.stir()
         elif input_id == "say":
             if isinstance(data, str) and data.strip():
                 data, limit = data.strip(), int(self.config.get("say_limit", 280))
@@ -502,6 +646,7 @@ class Pet:
                 said = text(data, time=signal.time)
                 self.said = (said, now + reading_time(data))
                 self.faces.send("say", said)
+                self.remember_said(data, signal.time or now)
         elif input_id == "express":
             name = data.strip() if isinstance(data, str) else None
             if name == "none" or (name and name in expressions(self.skin)):
@@ -523,6 +668,10 @@ class Pet:
             self.move(data)
         elif input_id in SIGHT_KINDS:
             self.ask_sight(input_id, data)
+        elif input_id == "locate":
+            self.locate(data)
+        elif input_id == "tap":
+            self.tap(data)
 
     def mind_hello(self, conn):
         conn.patch_same_name()
@@ -536,6 +685,12 @@ class Pet:
 
     def offline(self):
         self.faces.send("state", jsonsig({"status": "offline", "name": self.name}, time=time.time(), flush=True))
+        self.stir()
+
+    def stir(self):
+        """What a glance shows may have changed: the glances that wait look again."""
+        self.stirred.set()
+        self.stirred = asyncio.Event()
 
     def error(self, message, request, **more):
         log.warning("%s", message)
@@ -543,12 +698,17 @@ class Pet:
 
     # -- the faces
 
-    def admit(self, path):
-        """Does a handshake carry the key? `path` is the path and query of its request."""
+    def admit(self, path, headers=None):
+        """Does a request carry the key? In `Authorization: Bearer <key>` (what a native app sends: a key in the
+        address ends up in the logs of a proxy), or as `?key=` in `path`, its path and query."""
+        key = self.key.encode()
+        given = (headers.get("authorization") or "") if headers is not None else ""
+        scheme, _, token = given.strip().partition(" ")
+        if scheme.lower() == "bearer" and token.strip() and hmac.compare_digest(token.strip().encode(), key):
+            return True
         given = [part[4:] for part in urllib.parse.urlsplit(path).query.split("&") if part.startswith("key=")]
         if len(given) != 1:
             return False
-        key = self.key.encode()
         plain = hmac.compare_digest(urllib.parse.unquote(given[0]).encode(), key)
         form = hmac.compare_digest(urllib.parse.unquote_plus(given[0]).encode(), key)  # a `+` that stands for a space
         return plain or form
@@ -561,11 +721,18 @@ class Pet:
 
     def face_hello(self, conn):
         place, before = self.place_named(conn), self.place_of.get(conn)
+        hello = getattr(conn, "peer_hello", None) or {}
         self.place_of[conn] = place
         if before is None:
             log.info("a face (%s) is connected at %s; %d connected", conn.peer_id, place, len(self.faces.conns))
         conn.patch_same_name()
+        if hello.get("x-carried") is True:
+            self.carried.add(place)
         self.arrive(place)
+        expires = hello.get("x-expires")
+        if number(expires) and expires > 0 and self.places[place].get("expires") != expires:
+            self.places[place]["expires"] = expires  # the latest hello says it: an app installed again lasts longer
+            self.changed()
         if before is not None and before != place:
             log.info("a face (%s) moved from %s to %s", conn.peer_id, before, place)
             self.vacated(before)
@@ -595,43 +762,57 @@ class Pet:
         last = self.faces.retained.get("presence")
         if last is None or last.data != presence:
             self.faces.send("presence", jsonsig(presence, time=time.time(), flush=True))
+            self.stir()
 
     def from_face(self, conn, input_id, signal, meta):
-        """Pass on what a face sends. It wakes the Mindform, so only what is well-formed goes on, and the words and
-        touches only of the place where the Mindform is: elsewhere the pet is not there to be touched."""
-        data, place, now = signal.data, self.place_of.get(conn), time.time()
+        self.take(self.place_of.get(conn), input_id, signal.data, f"the face {conn.peer_id}")
+
+    def take(self, place, input_id, data, who):
+        """Pass on what a face (or a `POST /act`) at `place` sends. It wakes the Mindform, so only what is
+        well-formed goes on, and the words and touches only of the place where the Mindform is: elsewhere the pet is
+        not there to be touched. None when it was taken; else why not, for the log and the answer to `/act`."""
+        now = time.time()
+
+        def dropped(why):
+            log.warning("%s: %s", why, who) if why.startswith("malformed") else log.info("%s: %s", why, who)
+            return why
+
         if input_id == "read":
             if isinstance(data, dict) and isinstance(data.get("id"), str):
-                return self.opened(data["id"], conn)
-            return log.warning("a malformed read from the face %s is dropped", conn.peer_id)
+                return self.opened(data["id"], None)
+            return dropped("malformed: a read is {\"id\"}")
         if input_id == "call":
             if place is None or place == self.here:
-                return log.info("a call from %s, where the Mindform is, is dropped", place)
+                return dropped(f"a call from {place}, where the Mindform is, is dropped")
             if now - self.called.get(place, 0) < CALL_GAP:
-                return log.info("a call from %s again within %ss is dropped", place, CALL_GAP)
+                return dropped(f"a call from {place} again within {CALL_GAP}s is dropped")
             self.called[place] = now
             self.contact(place, now)
             log.info("a call from %s", place)
-            if self.reported is not None and place not in [p["place"] for p in self.reported["places"]]:
+            if self.reported is None or place not in [p["place"] for p in self.reported["places"]]:
                 self.report()  # a place that calls can be gone to at once: the Mindform hears of it with the call
             if not self.mind.send("call", jsonsig({"place": place}, time=now)):
-                log.warning("the Mindform is not connected: a call from %s is lost", place)
-            return
+                return dropped(f"the Mindform is not connected: a call from {place} is lost")
+            return None
         if input_id == "send_off":
             if place is None or place != self.here:
-                return log.info("a send-off from %s, where the Mindform is not, is dropped", place)
+                return dropped(f"a send-off from {place}, where the Mindform is not, is dropped")
             return self.send_off(place, now)
         if input_id == "sight":
             return self.took_sight(data, place, now)
+        if input_id == "location":
+            return self.took_location(data, place, now)
         if input_id == "where":
             if place is None or place != self.here:
-                return
+                return dropped("a where from where the Mindform is not is dropped")
             shown = where_of(data)
             if shown is None:
-                return log.warning("a malformed where from the face %s is dropped", conn.peer_id)
+                return dropped("malformed: a where is dropped")
             return self.tell_where({"place": place, **shown}, now)
         if place is None or place != self.here:
-            return log.warning("a %s from %s, where the Mindform is not, is dropped", input_id, place)
+            return dropped(f"a {input_id} from {place}, where the Mindform is not, is dropped")
+        if input_id == "show":
+            return self.shown(data, place, now, dropped)
         if input_id == "text" and isinstance(data, str) and data.strip():
             data = data.strip()
             if len(data) > TEXT_LIMIT:
@@ -640,13 +821,14 @@ class Pet:
         elif input_id == "touch" and isinstance(data, dict):
             kind, seconds = data.get("kind"), data.get("seconds")
             if not (isinstance(kind, str) and 0 < len(kind) <= 32 and number(seconds) and seconds >= 0):
-                return log.warning("a malformed touch from the face %s is dropped", conn.peer_id)
+                return dropped('malformed: a touch is {"kind", "seconds"}')
             passed = jsonsig({"kind": kind, "seconds": seconds}, time=now)
         else:
-            return log.warning("a malformed %s from the face %s is dropped", input_id, conn.peer_id)
+            return dropped(f"malformed: a {input_id} is dropped")
         self.contact(place, now)
         if not self.mind.send(input_id, passed):
-            log.warning("the Mindform is not connected: a %s from the face %s is lost", input_id, conn.peer_id)
+            return dropped(f"the Mindform is not connected: a {input_id} is lost")
+        return None
 
     def contact(self, place, when):
         if place in self.places:
@@ -655,13 +837,17 @@ class Pet:
     # -- the places
 
     def arrive(self, place):
-        """A face is at a place. A place that is new comes; where the Mindform is nowhere, it is here now."""
-        timer = self.leaving.pop(place, None)
-        if timer is not None:
-            timer.cancel()
+        """A face is at a place. A place that is new comes; where the Mindform is nowhere, it is here now. A place
+        in the pocket is taken out (told once it has stayed so for settle_seconds)."""
+        for timers in (self.leaving, self.expiring):
+            timer = timers.pop(place, None)
+            if timer is not None:
+                timer.cancel()
         changed = False
         if place not in self.places:
             self.places[place] = {"since": time.time()}
+            changed = True
+        elif "pocket" in self.places[place]:
             changed = True
         if self.here is None and place != self.sent_from:
             self.at(place)
@@ -671,21 +857,75 @@ class Pet:
             self.changed()
 
     def vacated(self, place):
-        """A face left a place. When the place has had no face for settle_seconds, it goes."""
-        if place in self.place_of.values() or place in self.leaving:
+        """A face left a place. When the place has had no face for settle_seconds, it goes; or, when a carried face
+        was there, it is in the pocket."""
+        if place in self.place_of.values() or place in self.leaving or place not in self.places:
             return
-        self.leaving[place] = self.later(self.settle, self.gone, place)
+        if place in self.carried:
+            if not self.told(place):
+                self.places[place]["pocket"] = time.time()  # never told of as open: it is told of in the pocket
+            self.leaving[place] = self.later(self.settle, self.left, place)
+            return
+        if self.settling and self.reported is not None and not self.told(place):
+            # It came and went before the Mindform heard of it (a Mac in DarkWake): it goes at once, quietly, and the
+            # pending report waits settle_seconds again, so it does not tell of a place that is no longer there.
+            self.places.pop(place, None)
+            log.info("the place %s came and went before it settled", place)
+            if self.here == place:
+                self.here = None
+                self.arrange()
+            self.changed()
+            return
+        self.leaving[place] = self.later(self.settle, self.left, place)
+
+    def told(self, place):
+        """Has the Mindform been told of the place?"""
+        return self.reported is not None and any(p["place"] == place for p in self.reported["places"])
+
+    def left(self, place):
+        """A place has had no face for settle_seconds."""
+        self.leaving.pop(place, None)
+        if place in self.place_of.values() or place not in self.places:
+            return
+        if place in self.carried:
+            return self.pocketed(place)
+        self.gone(place)
+
+    def pocketed(self, place):
+        """A carried place has had no face for settle_seconds: it is in the owner's pocket. It stays a place, and
+        the Mindform can be there, until pocket_seconds pass without a word from it."""
+        info = self.places[place]
+        info["pocket"] = info.get("pocket") or time.time()  # the time told already, if it was
+        self.keep_pocket(place)
+        log.info("the place %s is in the pocket", place)
+        self.report()  # it has waited settle_seconds already
+
+    def keep_pocket(self, place):
+        """A word from a place in the pocket (or its going there): it stays pocket_seconds more."""
+        timer = self.expiring.pop(place, None)
+        if timer is not None:
+            timer.cancel()
+        self.expiring[place] = self.later(self.pocket, self.gone, place)
+
+    def heard_from(self, place):
+        """A glance or an act at a place: a place in the pocket stays pocket_seconds more."""
+        if place in self.expiring and place not in self.place_of.values() and place not in self.leaving:
+            self.keep_pocket(place)
 
     def gone(self, place):
         self.leaving.pop(place, None)
+        timer = self.expiring.pop(place, None)
+        if timer is not None:
+            timer.cancel()
         if place in self.place_of.values() or self.places.pop(place, None) is None:
             return
+        self.carried.discard(place)
         log.info("the place %s has gone", place)
         if self.here == place:
             self.here = None
             log.info("the Mindform is at no place")
             self.arrange()
-        self.report()  # it has waited settle_seconds already
+        self.report()  # it has waited settle_seconds (or pocket_seconds) already
 
     def go(self, data):
         place = data.get("place") if isinstance(data, dict) else None
@@ -702,10 +942,35 @@ class Pet:
         self.report(force=True)  # at once: the kernel waits for it
 
     def at(self, place):
-        """The Mindform is at a place now. A place it was sent away from is forgotten: it has come back."""
+        """The Mindform is at a place now. A place it was sent away from is forgotten: it has come back. The faces
+        there receive what it said there (call `arrange` next: the faces where it was are no longer offered it)."""
         self.here = place
+        self.faces.retained["said"] = jsonsig(self.said_data(place), time=time.time(), flush=True)
         if self.sent_from is not None:
             self.keep_sent_from(None)
+
+    def act(self, place, input_id, data):
+        """`POST /act`: a carried face comes to `place`, gives one input and goes, under the rules of a face: the
+        place comes (in the pocket, as it is left at once), the Mindform is brought there when it is at no place,
+        and the input counts only where it may. A place in the pocket stays pocket_seconds more. None when the input
+        was taken; else why not."""
+        now = time.time()
+        self.carried.add(place)
+        changed = False
+        if place not in self.places:
+            self.places[place] = {"since": now, "pocket": now}
+            log.info("the place %s has come, in the pocket", place)
+            changed = True
+        if place not in self.place_of.values() and place not in self.leaving:
+            self.keep_pocket(place)
+        if self.here is None and place != self.sent_from:
+            self.at(place)
+            self.arrange()
+            log.info("the Mindform is at %s, the first place to come", place)
+            changed = True
+        if changed:
+            self.changed()
+        return self.take(place, input_id, data, f"an act at {place}")
 
     def send_off(self, place, now):
         """The owner sends the Mindform away from the place where it is: it is at no place, the faces there see it
@@ -760,8 +1025,18 @@ class Pet:
         if expressed:
             conn.send("express", expressed)
 
+    def pocket_of(self, place):
+        """Since when a place has been in the pocket, or None: a place with a face is open."""
+        info = self.places.get(place)
+        return None if info is None or place in self.place_of.values() else info.get("pocket")
+
     def places_data(self):
-        listed = [{"place": place, **info} for place, info in sorted(self.places.items())]
+        listed = []
+        for place, info in sorted(self.places.items()):
+            entry = {"place": place, **{k: v for k, v in info.items() if k != "pocket"}}
+            if self.pocket_of(place) is not None:
+                entry["pocket"] = info["pocket"]
+            listed.append(entry)
         return {"here": self.here, "places": listed}
 
     def changed(self):
@@ -771,23 +1046,56 @@ class Pet:
             self.settling.cancel()
         wait = self.settle if self.reported is not None else min(self.settle, FIRST_SETTLE)
         self.settling = self.later(wait, self.report)
+        self.stir()
 
     def report(self, force=False):
         if self.settling:
             self.settling.cancel()
             self.settling = None
+        self.stir()
         data = self.places_data()
-        bare = lambda d: (d["here"], [(p["place"], p["since"]) for p in d["places"]])  # noqa: E731  without last_contact
+        for entry in data["places"]:
+            if "pocket" not in entry:  # told as open: its next time in the pocket starts afresh
+                self.places[entry["place"]].pop("pocket", None)
+        bare = lambda d: (d["here"], [tuple(p.get(k) for k in ("place", "since", "pocket", "expires")) for p in d["places"]])  # noqa: E731  without last_contact
         if not force and self.reported is not None and bare(data) == bare(self.reported):
             return
         self.reported = data
-        log.info("places: here %s; %s", data["here"], ", ".join(p["place"] for p in data["places"]) or "none")
+        log.info("places: here %s; %s", data["here"], ", ".join(p["place"] + (" (pocket)" if "pocket" in p else "") for p in data["places"]) or "none")
         self.mind.send("places", jsonsig(data, time=time.time(), flush=True))
+
+    # -- what the Mindform said
+
+    def said_data(self, place):
+        cutoff = time.time() - SAID_SECONDS
+        return {"said": [words for words in self.said_at.get(place, []) if words["time"] > cutoff]}
+
+    def remember_said(self, words, when):
+        """The Mindform said something where it is: the faces there have it on `said`, also those that were not
+        connected when it was said (a phone in his pocket), until it is one of the 20 last or a day old."""
+        if self.here is None:
+            return
+        place, cutoff = self.here, when - SAID_SECONDS
+        kept = [w for w in self.said_at.get(place, []) if w["time"] > cutoff] + [{"text": words, "time": when}]
+        self.said_at[place] = kept[-SAID_KEEP:]
+        self.faces.send("said", jsonsig(self.said_data(place), time=when, flush=True))
+        self.stir()
+        try:
+            (self.data / SAID).write_text(json.dumps(self.said_at, ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            log.warning("what the Mindform said is not kept: %s", exc)
 
     # -- the screen and the eyes
 
+    def unable(self, what, hint):
+        """Why no face where the Mindform is can do something: none there can, or the place is in his pocket."""
+        if self.pocket_of(self.here) is not None:
+            return f"{self.here} is in his pocket: nothing there can {what} until he takes it out"
+        return f"no face at {self.here} can {what} ({hint})"
+
     def able(self, output):
-        """The faces where the Mindform is that can carry out `output` (move, look, see): those subscribed to it."""
+        """The faces where the Mindform is that can carry out `output` (move, look, see, locate, tap): those subscribed
+        to it."""
         return [conn for conn, at in self.place_of.items() if at == self.here and not conn.closed and conn.subscribers(output)]
 
     def move(self, data):
@@ -801,7 +1109,7 @@ class Pet:
             return self.error("you are at no place: there is nowhere to walk", data)
         faces = self.able("move")
         if not faces:
-            return self.error(f"no face at {self.here} can move you (a phone's page cannot)", data)
+            return self.error(self.unable("move you", "a phone's page cannot"), data)
         for conn in faces:
             conn.send("move", jsonsig(request, time=time.time()))
 
@@ -811,31 +1119,112 @@ class Pet:
         what = "look at the screen" if port == "look" else "see through a camera"
         request = {port: data if isinstance(data, dict) else {}}
         if data is not None and not isinstance(data, dict):
-            return self.error(f"`{port}` takes {{}}", request)
+            return self.error(f"`{port}` takes {{}}" + (' or {"facing": "back" | "front"}' if port == "see" else ""), request)
+        asked = {}
+        if port == "see" and isinstance(data, dict) and "facing" in data:
+            if data["facing"] not in FACINGS:
+                return self.error('`see` takes {} or {"facing": "back" | "front"}', request)
+            asked["facing"] = data["facing"]
         if self.here is None:
             return self.error(f"you are at no place: there is nothing to {what} with", request)
         faces = self.able(port)
         if not faces:
-            return self.error(f"no face at {self.here} can {what} (a phone's page cannot)", request)
-        if len(self.asked) >= 4:
-            return self.error(f"still waiting for {len(self.asked)} pictures; ask again when they have come", request)
+            return self.error(self.unable(what, "a phone's page cannot"), request)
+        waiting = sum(1 for a in self.asked.values() if a["port"] in SIGHT_KINDS)
+        if waiting >= 4:
+            return self.error(f"still waiting for {waiting} pictures; ask again when they have come", request)
+        self.ask(port, request, faces, asked)
+
+    def ask(self, port, request, faces, data):
+        """Ask the faces for an answer (a picture, a location) that comes back with the id; the first counts."""
         self.asks += 1
         rid, now = f"{port}{self.asks}", time.time()
         wait = float(self.config.get("sight_wait_seconds", SIGHT_WAIT))
         self.asked[rid] = {"port": port, "request": request, "place": self.here, "timer": self.later(wait, self.unanswered, rid, wait)}
         for conn in faces:
-            conn.send(port, jsonsig({"id": rid}, time=now))
+            conn.send(port, jsonsig({"id": rid, **data}, time=now))
+
+    def locate(self, data):
+        """`locate`: ask the faces where the Mindform is where the device is, roughly. The owner allows it on the
+        face (off until then); a face that may not answers with the reason."""
+        request = {"locate": data if isinstance(data, dict) else {}}
+        if data is not None and not isinstance(data, dict):
+            return self.error("`locate` takes {}", request)
+        if self.here is None:
+            return self.error("you are at no place: there is nothing to locate", request)
+        faces = self.able("locate")
+        if not faces:
+            return self.error(self.unable("tell where it is", "only a phone can"), request)
+        if sum(1 for a in self.asked.values() if a["port"] == "locate") >= 4:
+            return self.error("still waiting for 4 locations; ask again when they have come", request)
+        self.ask("locate", request, faces, {})
+
+    def took_location(self, data, place, now):
+        """A face's answer to `locate`: the place, roughly, to the Mindform."""
+        asked = self.asked.get(data.get("id")) if isinstance(data, dict) and isinstance(data.get("id"), str) else None
+        if asked is None or asked["port"] != "locate":
+            return log.info("a location nobody waits for (from %s) is dropped", place)
+        del self.asked[data["id"]]
+        asked["timer"].cancel()
+        if isinstance(data.get("error"), str):
+            return self.error(data["error"].strip()[:500] or "the face did not say where it is", asked["request"])
+        shown = location_of(data)
+        if shown is None:
+            return self.error("the face sent a location that is not {lat, lon, accuracy}", asked["request"])
+        log.info("a location from %s (%s)", asked["place"], shown.get("area", "no area"))
+        if not self.mind.send("location", jsonsig({"place": asked["place"], **shown, "at": now}, time=now)):
+            log.warning("the Mindform is not connected: a location is lost")
+
+    def tap(self, data):
+        """`tap`: the Mindform touches him, through the faces where it is that may (a face subscribes to `tap` only
+        while the owner allows it: 允许她碰我)."""
+        pattern = data.get("pattern", "light") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or set(data) - {"pattern"} or pattern not in PATTERNS:
+            shown = data if isinstance(data, (dict, str)) else {"type": type(data).__name__}
+            return self.error('`tap` takes {} or {"pattern": "light" | "double" | "long"}', {"tap": shown})
+        if self.here is None:
+            return self.error("you are at no place: there is no one to touch", {"tap": data})
+        faces = self.able("tap")
+        if not faces:
+            return self.error(self.unable("touch him", "only a phone or a watch can, and only while the owner allows it: 允许她碰我"), {"tap": data})
+        for conn in faces:
+            conn.send("tap", jsonsig({"pattern": pattern}, time=time.time()))
+
+    def shown(self, data, place, now, dropped):
+        """The owner shows the Mindform a photo, from where it is: kept like a picture it took, told as `sight` with
+        `"kind": "photo"` and `"by": "owner"`. It did not ask; no switch of the owner's is in the way: he gives it."""
+        width, height = (data.get("w"), data.get("h")) if isinstance(data, dict) else (None, None)
+        try:
+            blob = base64.b64decode(data.get("jpeg", ""), validate=True) if isinstance(data, dict) and isinstance(data.get("jpeg"), str) else b""
+        except ValueError:
+            blob = b""
+        if not blob.startswith(JPEG) or len(blob) > SIGHT_LIMIT or not (positive(width, True) and positive(height, True)):
+            return dropped("malformed: a photo to show is a JPEG of its size")
+        note = data.get("note")
+        note = " ".join(note.split())[:NOTE_LIMIT] if isinstance(note, str) and note.strip() else None
+        try:
+            path = save_sight(self.sights, "photo", blob, int(self.config.get("sight_keep", 20)), now)
+        except OSError as exc:
+            return dropped(f"the photo could not be kept: {exc}")
+        log.info("a photo (%dx%d, %d bytes) shown at %s: %s", width, height, len(blob), place, path)
+        self.contact(place, now)
+        sight = {"kind": "photo", "path": str(path), "w": width, "h": height, "at": now, "place": place, "by": "owner", **({"note": note} if note else {})}
+        if not self.mind.send("sight", jsonsig(sight, time=now)):
+            return dropped(f"the Mindform is not connected: the photo {path} is kept, unannounced")
+        return None
 
     def unanswered(self, rid, wait):
         asked = self.asked.pop(rid, None)
         if asked:
-            self.error(f"no picture came from the face at {asked['place']} within {wait:g} seconds", asked["request"])
+            what = "location" if asked["port"] == "locate" else "picture"
+            self.error(f"no {what} came from the face at {asked['place']} within {wait:g} seconds", asked["request"])
 
     def took_sight(self, data, place, now):
         """A face's answer to `look` or `see`: the picture goes into the data folder, its path to the Mindform."""
-        asked = self.asked.pop(data.get("id"), None) if isinstance(data, dict) and isinstance(data.get("id"), str) else None
-        if asked is None:
+        asked = self.asked.get(data.get("id")) if isinstance(data, dict) and isinstance(data.get("id"), str) else None
+        if asked is None or asked["port"] not in SIGHT_KINDS:
             return log.info("a picture nobody waits for (from %s) is dropped", place)
+        del self.asked[data["id"]]
         asked["timer"].cancel()
         if isinstance(data.get("error"), str):
             return self.error(data["error"].strip()[:500] or "the face did not take the picture", asked["request"])
@@ -862,8 +1251,7 @@ class Pet:
         if self.where_next:
             self.where_next.cancel()
             self.where_next = None
-        bare = lambda d: {k: v for k, v in d.items() if k != "by"}  # noqa: E731
-        if self.where and bare(self.where[0]) == bare(shown):
+        if self.where and where_bare(self.where[0]) == where_bare(shown):
             return
         gap = float(self.config.get("where_seconds", WHERE_GAP))
         wait = self.where[1] + gap - now if self.where else 0
@@ -888,10 +1276,20 @@ class Pet:
         self.letters = letters
         unread = {key_of(letter) for letter in letters if letter["read"] is None}
         self.reads = {key: read for key, read in self.reads.items() if key in unread}  # what the kernel has noted goes
-        self.faces.send("letters", jsonsig({"letters": letters}, time=time.time(), flush=True))
+        self.faces.send("letters", jsonsig({"letters": letters, "hash": fingerprint(letters)}, time=time.time(), flush=True))
+        self.tell_digest()
         early, self.early = self.early, {}
         for letter_id, when in early.items():
             self.opened(letter_id, None, when)
+
+    def tell_digest(self):
+        """The fingerprints of the skin and the letters, to every face: a face that keeps them subscribes to `skin`
+        and `letters` only when they differ (a phone on a slow line reconnects many times a day)."""
+        digest = {"skin": self.skin["hash"] if self.skin else None, "letters": fingerprint(self.letters) if self.letters is not None else None}
+        last = self.faces.retained.get("digest")
+        if last is None or last.data != digest:
+            self.faces.send("digest", jsonsig(digest, time=time.time(), flush=True))
+        self.stir()
 
     def opened(self, letter_id, conn, when=None):
         """A face says the owner opened a letter. The kernel is told once, for the first opening; it notes it and
@@ -907,6 +1305,7 @@ class Pet:
         if letter["read"] is not None or key_of(letter) in self.reads:
             return
         self.reads[key_of(letter)] = {"data": {"id": letter["id"], "title": letter["title"], "time": when}, "sent": False}
+        self.stir()
         self.tell_reads()
 
     def tell_reads(self):
@@ -942,6 +1341,7 @@ class Pet:
         self.skin = skin
         log.info("the skin %s (%s), %d files", skin["manifest"].get("name", ""), skin["hash"][:12], len(skin["files"]))
         self.faces.send("skin", jsonsig(skin, time=time.time(), flush=True))
+        self.tell_digest()
         port = Port("express", ["text/plain"], doc=express_doc(skin))
         if port.doc != self.mind.inputs["express"].doc:  # the Mindform sees in `pb ports` what it can express
             self.mind.inputs["express"] = port
@@ -971,12 +1371,13 @@ class Pet:
             await asyncio.sleep(interval)
 
     async def gate(self, first, second):
-        """Before a handshake: a WebSocket handshake needs the key (else HTTP 401); any other request is for a file of
-        the page. websockets before 14 passes (path, headers), from 14 (connection, request)."""
+        """Before a handshake on the node's own server: a WebSocket handshake needs the key (else HTTP 401); any other
+        request (none comes through the front) is for a file of the page. websockets before 14 passes (path,
+        headers), from 14 (connection, request)."""
         legacy = isinstance(first, str)
         path, headers = (first, second) if legacy else (second.path, second.headers)
         if headers.get("Upgrade", "").lower() == "websocket":
-            if self.admit(path):
+            if self.admit(path, headers):
                 return None
             status, answer, body = 401, [("Content-Type", "text/plain")], b"unauthorized\n"
         else:
@@ -989,26 +1390,196 @@ class Pet:
         return Response(status, http.HTTPStatus(status).phrase, Headers(answer), body)
 
     async def listen_faces(self, host, port):
-        """Listen for faces, and serve the page on the same address. This reaches into the node (patchbay's `listen`
-        knows only a handshake to admit or refuse); should that ever fail, faces are still listened for, without the
-        page."""
+        """Listen for faces on face_listen: an HTTP front answers the page, `/glance`, `/skin` and `/act` itself, and
+        passes a WebSocket handshake through to the node's own server on 127.0.0.1 (websockets answers only GET, and
+        only within the time of a handshake: a POST and a long poll are the front's). The server reaches into the
+        node (patchbay's `listen` knows only a handshake to admit or refuse); should that ever fail, faces are still
+        listened for, with the key in the address only."""
         try:
             import websockets
 
             server = await websockets.serve(
-                self.faces._serve, host, port, subprotocols=[patchbay.SUBPROTOCOL], origins=None,
+                self.faces._serve, "127.0.0.1", 0, subprotocols=[patchbay.SUBPROTOCOL], origins=None,
                 process_request=self.gate, max_size=patchbay.MAX_SIZE, ping_interval=10, ping_timeout=20,
             )  # fmt: skip
             self.faces._servers.append(server)
+            self.inner = server.sockets[0].getsockname()[1]
         except (AttributeError, TypeError) as exc:
-            log.warning("the page is not served (%s); faces connect all the same", exc)
-            await self.faces.listen(host, port, origins=None, admit=self.admit)
+            log.warning("the node's server for faces is the plain one (%s)", exc)
+            self.inner = await self.faces.listen("127.0.0.1", 0, origins=None, admit=self.admit)
+        self.front = await asyncio.start_server(self.serve_http, host, port, limit=HEAD_LIMIT)
+
+    # -- HTTP: the front on face_listen
+
+    async def serve_http(self, reader, writer):
+        """One request on face_listen: a WebSocket handshake goes through to the node's server; anything else is
+        answered here, and the connection closed."""
+        try:
+            try:
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_WAIT)
+            except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, ValueError):
+                return
+            request = parse_head(head)
+            if request is None:
+                return respond(writer, 400, [("Content-Type", "text/plain")], b"bad request\n")
+            method, target, headers = request
+            if headers.get("upgrade", "").lower() == "websocket":
+                return await self.tunnel(head, reader, writer)
+            status, answer, body = await self.answer(method, target, headers, reader, writer)
+            respond(writer, status, answer, body, head_only=method == "HEAD")
+            await writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        except Exception:
+            log.exception("an HTTP request on face_listen")
+        finally:
+            writer.close()
+
+    async def tunnel(self, head, reader, writer):
+        """Pass a WebSocket connection through to the node's server, both ways, until either end closes."""
+        try:
+            up_reader, up_writer = await asyncio.open_connection("127.0.0.1", self.inner)
+        except OSError as exc:
+            return log.warning("the node's server for faces cannot be reached: %s", exc)
+        up_writer.write(head)
+
+        async def pump(source, sink):
+            try:
+                while chunk := await source.read(65536):
+                    sink.write(chunk)
+                    await sink.drain()
+            except (ConnectionError, OSError):
+                pass
+            finally:
+                sink.close()
+
+        await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))
+
+    async def answer(self, method, target, headers, reader, writer):
+        """(status, headers, body) for a request that is not a handshake: the three with the key, else the page."""
+        path = "/" + PurePosixPath(urllib.parse.urlsplit(target).path).name  # behind a proxy that keeps its prefix: /aki/glance
+        if path in ("/glance", "/skin", "/act"):
+            if not self.admit(target, headers):
+                return reply(401, {"error": "unauthorized"})
+            if path == "/act":
+                if method != "POST":
+                    return reply(405, {"error": "`/act` takes POST"}, [("Allow", "POST")])
+                return await self.http_act(headers, reader, writer)
+            if method not in ("GET", "HEAD"):
+                return reply(405, {"error": f"`{path}` takes GET"}, [("Allow", "GET, HEAD")])
+            if path == "/glance":
+                return await self.http_glance(urllib.parse.parse_qs(urllib.parse.urlsplit(target).query))
+            return self.http_skin(headers)
+        if method not in ("GET", "HEAD"):
+            return 405, [("Content-Type", "text/plain"), ("Allow", "GET, HEAD")], b"method not allowed\n"
+        return page(target)
+
+    def glance(self, place=None):
+        """Where the Mindform is, at a glance, for one place: what a face elsewhere knows (where it is) and, where it
+        is, a little of what a face there shows. Its `etag` changes whenever it does."""
+        data = {"name": self.name, "here": self.here, "skin": self.skin["hash"] if self.skin else None}
+        if place is not None:
+            info = self.places.get(place)
+            data.update(place=place, since=info["since"] if info else None)
+            if self.pocket_of(place) is not None:
+                data["pocket"] = self.pocket_of(place)
+            if place == self.here:
+                state = self.faces.retained.get("state")
+                data["state"] = state.data if state else None
+                data["said"] = self.said_data(place)["said"][-GLANCE_SAID:]
+                data["letters"] = self.letters_glance()
+        data["etag"] = fingerprint(data)[:16]
+        return data
+
+    def letters_glance(self):
+        """{"unread", "latest"}: how many letters are not read yet, and the newest of them ({"id", "title", "time"} or
+        null); null before the kernel has given the letters."""
+        if self.letters is None:
+            return None
+        unread = [letter for letter in self.letters if letter["read"] is None and key_of(letter) not in self.reads]
+        latest = {k: unread[-1][k] for k in ("id", "title", "time")} if unread else None
+        return {"unread": len(unread), "latest": latest}
+
+    async def http_glance(self, query):
+        """`GET /glance?place=phone[&wait=25&etag=…]`. With `etag` and `wait`, a long poll: the answer comes when the
+        glance differs from `etag`, or after `wait` seconds (at most 30). A glance is not a face: it brings no
+        place and does not bring the Mindform; a place in the pocket that is glanced at stays pocket_seconds more."""
+        one = lambda name: (query.get(name) or [None])[-1]  # noqa: E731
+        place, etag = one("place"), one("etag")
+        if place is not None and not NAME.match(place):
+            return reply(400, {"error": "`place` is the name of a place: 1 to 64 of A-Z a-z 0-9 . _ : -"})
+        try:
+            wait = float(one("wait") or 0)
+        except ValueError:
+            wait = math.nan
+        if not math.isfinite(wait) or wait < 0:
+            return reply(400, {"error": "`wait` is a number of seconds, at most 30"})
+        if place is not None:
+            self.heard_from(place)
+        data, loop = self.glance(place), asyncio.get_running_loop()
+        deadline = loop.time() + min(wait, GLANCE_WAIT)
+        while etag and data["etag"] == etag and (left := deadline - loop.time()) > 0:
+            try:
+                await asyncio.wait_for(self.stirred.wait(), left)
+            except asyncio.TimeoutError:
+                pass
+            data = self.glance(place)
+        return reply(200, data, [("ETag", f'"{data["etag"]}"')])
+
+    def http_skin(self, headers):
+        """`GET /skin`: the data of the `skin` signal; its ETag is the hash, and 304 when `If-None-Match` has it."""
+        if not self.skin:
+            return reply(404, {"error": "there is no skin yet"})
+        tag = self.skin["hash"]
+        if self.skin_body is None or self.skin_body[0] != tag:
+            self.skin_body = (tag, json.dumps(self.skin, ensure_ascii=False).encode())
+        asked = [t.strip().removeprefix("W/").strip('"') for t in headers.get("if-none-match", "").split(",")]
+        if tag in asked or "*" in asked:
+            return 304, [("ETag", f'"{tag}"')], b""
+        return 200, [("Content-Type", "application/json; charset=utf-8"), ("ETag", f'"{tag}"'), ("Cache-Control", "no-cache")], self.skin_body[1]
+
+    async def http_act(self, headers, reader, writer):
+        """`POST /act` {"place", "input", "data"}: a face for one input (see `act`). The answer says whether the
+        input was taken, `{"passed", "here", "why"?}`; a request that is not well-formed is 400."""
+        length = headers.get("content-length", "")
+        if not length.isdigit():
+            return reply(411, {"error": "a POST needs Content-Length"})
+        if int(length) > BODY_LIMIT:
+            return reply(413, {"error": f"the body is larger than {BODY_LIMIT} bytes"})
+        if headers.get("expect", "").lower() == "100-continue":
+            writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        try:
+            body = await asyncio.wait_for(reader.readexactly(int(length)), BODY_WAIT)
+            request = json.loads(body)
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError):
+            return reply(400, {"error": "the body did not come whole"})
+        except ValueError:
+            return reply(400, {"error": 'the body is JSON: {"place", "input", "data"}'})
+        if not isinstance(request, dict):
+            return reply(400, {"error": 'the body is JSON: {"place", "input", "data"}'})
+        place, input_id, data = request.get("place"), request.get("input"), request.get("data", {})
+        if not isinstance(place, str) or not NAME.match(place):
+            return reply(400, {"error": "`place` is the name of a place: 1 to 64 of A-Z a-z 0-9 . _ : -"})
+        if input_id not in ACTS:
+            return reply(400, {"error": f"`input` is one of {', '.join(ACTS)}"})
+        photo = isinstance(data, dict) and isinstance(data.get("jpeg"), str) and positive(data.get("w"), True) and positive(data.get("h"), True)
+        if (
+            (input_id == "text" and not (isinstance(data, str) and data.strip()))
+            or (input_id in ("touch", "read") and not isinstance(data, dict))
+            or (input_id == "show" and not photo)
+        ):
+            return reply(400, {"error": f"malformed: `data` of a {input_id}"})
+        why = self.act(place, input_id, data)
+        if why is not None and why.startswith("malformed"):
+            return reply(400, {"error": why, "here": self.here})
+        return reply(200, {"passed": why is None, "here": self.here, **({"why": why} if why else {})})
 
     async def run(self):
         stopping = asyncio.Event()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
         self.offline()
         self.tell_presence()
+        self.tell_digest()
         await self.mind.listen("127.0.0.1", self.port)
         if self.key:
             host, _, port = self.config.get("face_listen", "0.0.0.0:8716").rpartition(":")

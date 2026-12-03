@@ -435,6 +435,15 @@ class Mind:
         place = reported.get("here") if reported is not None else where.get("place")
         return f"{where['body']}@{place}" if isinstance(place, str) and place else where["body"]
 
+    def pocketed(self):
+        """Is the place where the mind is in the owner's pocket (a phone that is not open)? As its body last reported."""
+        where = self.state["where"] or {}
+        reported = self.places.get(where.get("body")) if where.get("body") else None
+        if not reported or not isinstance(reported.get("places"), list):
+            return False
+        here = reported.get("here")
+        return any(isinstance(p, dict) and p.get("place") == here and p.get("pocket") for p in reported["places"])
+
     def body_of(self, conn):
         """The name of the body module at the other end of a connection, or None."""
         for name in store.bodies(self.config):
@@ -448,7 +457,7 @@ class Mind:
         return conn if conn is not None and conn.peer_id and not conn.closed else None
 
     def took_places(self, body, data):
-        """A body reports its places: {"here", "places": [{"place", "since", "last_contact"?}]}."""
+        """A body reports its places: {"here", "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}."""
         if not isinstance(data, dict) or not isinstance(data.get("places"), list):
             return log.warning("the body %s reported places that are not {here, places}: %.200r", body, data)
         self.places[body] = data
@@ -926,7 +935,7 @@ class Mind:
                 "limit": f"{limit // 1000}k" if (limit := self.config["dream"].get("context_tokens")) else "不设限",
             },
             "nodes": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
-            "where": f"在 {here}" if (here := self.here()) else "不在任何身体里",
+            "where": (f"在 {here}" + ("（揣着）" if self.pocketed() else "")) if (here := self.here()) else "不在任何身体里",
             **more,
         }
 

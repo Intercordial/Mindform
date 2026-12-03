@@ -151,7 +151,7 @@ class Life(unittest.TestCase):
         self.assertEqual(config["owner"]["addresses"], ["owner@example.org"])
         self.assertEqual((config["modules"]["mail"]["accept_from"], config["modules"]["mail"]["allow_to"]), (["*"], ["*"]))
         self.assertEqual(config["modules"]["time"]["port"], self.port + 1)
-        pet = {"enabled": False, "embodiment": True, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "look", "secrets": ["PET_KEY"]}
+        pet = {"enabled": False, "embodiment": True, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "look", "pocket_seconds": 43200, "secrets": ["PET_KEY"]}
         self.assertEqual(config["modules"]["pet"], pet)
         self.assertIn("Testa", (self.home / "creed" / "identity" / "seed.md").read_text())
         self.assertIn("testa 的手册", (self.home / "CLAUDE.md").read_text())
@@ -935,6 +935,19 @@ class Life(unittest.TestCase):
         self.assertIn("'nothing' is not a body (the bodies: a)", self.pb_fails("go", "nothing"))
         self.assertEqual(self.received("a", "go"), [{"place": "phone"}, {"place": "attic"}])
         self.assertEqual(self.told("a/error"), [])  # the refusal answered `pb go`; it is not told again
+
+    def test_a_place_in_the_pocket_is_said_so(self):
+        self.add_body("a", 5, places=["mbp", "phone"])
+        self.born()
+        self.until(lambda: self.here() == "a@mbp", what="the body")
+        self.body_sends("a", "places", {"here": "phone", "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
+        self.until(lambda: self.here() == "a@phone", what="the places")
+        self.say("SAY: 你好")
+        self.assertIn("· 在 a@phone（揣着） · 连着的节点：", self.calls()[-1]["prompt"])
+        self.body_sends("a", "places", {"here": "mbp", "places": [{"place": "mbp", "since": 1}, {"place": "phone", "since": 1, "pocket": 2}]})
+        self.until(lambda: self.here() == "a@mbp", what="the places")
+        self.say("SAY: 好")
+        self.assertIn("· 在 a@mbp · 连着的节点：", self.calls()[-1]["prompt"])
 
     def test_a_place_the_body_has_not_reported_yet_can_be_gone_to(self):
         # A face that has just come (after a rename, say) and called: the body has it, but reports its places only
