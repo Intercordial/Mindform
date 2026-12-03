@@ -4,7 +4,7 @@
 #
 # Pinned: the base image (Node 22.23.5 on Debian 12 "bookworm", by digest), Claude Code, and the Python the kernel
 # needs (3.11 with websockets 10.4, both from bookworm). The other Debian tools take bookworm's current security
-# updates. `mindform build` builds it as mindform:<VERSION>, or pulls the image CI publishes from it
+# updates. `mindform build` builds it as mindform:<VERSION>-<hash of what goes into it>, or pulls the image CI publishes from it
 # (.github/workflows/image.yml: ghcr.io/intercordial/mindform, linux/amd64 and linux/arm64).
 ARG NODE_IMAGE=node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 FROM ${NODE_IMAGE}

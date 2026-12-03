@@ -74,12 +74,14 @@ Mindform 知道这一点，记账时的 `cost_usd` 就是真的花费。两个�
 git clone https://github.com/Intercordial/Mindform ~/mindform
 cd ~/mindform
 ./mindform --version                   # mindform 0.1.0 (提交)
-./mindform build                       # 镜像 mindform:<VERSION>，约 800 MB：拉取发布好的，拉不到时在本机构建（几分钟）
+./mindform build                       # 镜像 mindform:<VERSION>-<哈希>，约 800 MB：拉取发布好的，拉不到时在本机构建（几分钟）
 ```
 
-`build` 先从 `ghcr.io/intercordial/mindform` 拉取和这份代码相符的镜像（Apple 芯片和 Intel 都有），拉不到或对不上时
-在本机构建；`--local` 总在本机构建，`--pull` 只拉取。在中国大陆的网络上，拉取和构建常常卡住（ghcr.io、基础镜像、
-`apt-get`、`npm install`）：先看下面的“网络和代理”。
+镜像的名字跟着放进镜像的东西走（`system/` 里的几个文件、`body/` 的代码、`mindkit/*/module/`、`VERSION`）：同样的
+文件，在哪份克隆里都是同一个名字；已经有了，`build` 就什么都不做。`build` 先从 `ghcr.io/intercordial/mindform`
+拉取和这份代码相符的镜像（Apple 芯片和 Intel 都有），拉不到或对不上时在本机构建；`--local` 总在本机构建，
+`--pull` 只拉取。在中国大陆的网络上，拉取和构建常常卡住（ghcr.io、基础镜像、`apt-get`、`npm install`）：
+先看下面的“网络和代理”。
 
 想以后直接打 `mindform`：
 
@@ -228,16 +230,24 @@ Mac 上开着 Clash 之类的系统代理时：`127.0.0.1` 通常本来就在代
 
 ```sh
 cd ~/mindform && git pull
-mindform upgrade --dry-run             # 每个文件会怎样：取仓库的、合并、冲突
-mindform upgrade                       # 合并进本体，保留它自己的改动；它会被告知（--restart：内核也重启）
-git diff --stat ORIG_HEAD HEAD -- system/ VERSION     # 这次拉下来的改动碰了 system/ 或 VERSION 吗？
-mindform build && mindform restart --recreate         # 碰了：取得新镜像（拉取或构建），用它建一个新容器
+mindform upgrade --dry-run             # 每个文件会怎样：取仓库的、合并、冲突；镜像换不换
+mindform upgrade                       # 合并进本体，保留它自己的改动，换到这份代码的镜像；它会被告知
+mindform upgrade --restart             # 同上；kernel/ 或 lib/ 变了时内核也重启，镜像换了时用新镜像建一个新容器
 ```
 
-- 镜像的名字是 `mindform:<VERSION>`。`build` 会覆盖同一个版本号的镜像；同一台机器上的其他 Mindform 在下次
-  `restart --recreate` 时也会用上它。不想这样时（演练、测试、先试新版本），用环境变量换一个名字：
-  `MINDFORM_IMAGE=mindform:rehearsal mindform build`。`start`、`doctor`、`upgrade` 用同一个变量，每条命令都要带上它
-  （或者 `export`）。
+- 每个本体记着自己用的镜像（`.mindform/image.json`：名字、ID、从什么时候起）。它的容器按 ID 建，所以别处的
+  `build` 不会改变它：`start`、`restart --recreate` 用的都是这个本体自己的镜像。第一次启动时它用这份代码的镜像；
+  以前的本体在启动工具第一次碰到它时，记下它的容器正在用的那个，什么都不改。
+- 只有 `upgrade` 让本体换到这份代码的镜像（`mindform:<VERSION>-<哈希>`）：没有就先取得（和 `build` 一样拉取或构建），
+  在新镜像里跑启动器的检查，过了才记下新镜像，代码也才放进去；不过就什么都不换。`--dry-run` 说镜像会怎样换。
+  不带 `--restart` 时，容器还是原来那个、用的还是原来的镜像，`mindform restart --recreate` 时才用新的
+  （`doctor` 和 `status` 会提醒）。
+- 本体记着的镜像不在了（被删了）时，`start --recreate` 不建容器，而是说怎么办：`mindform upgrade`。
+- 同一台机器上的几个 Mindform 各用各的镜像，互不影响。`mindform images` 列出机器上 Mindform 的镜像和谁在用；
+  `mindform images --prune` 删掉没有本体记着、没有容器在用的 `mindform:<VERSION>-<哈希>`（这份代码自己的不删）。
+  从前的 `mindform:0.1.0` 不会被它删：没有容器用它以后，`docker image rm mindform:0.1.0`。
+- 换一个名字（演练、测试）：`MINDFORM_IMAGE=mindform:rehearsal mindform build`。它代替这份代码的镜像名：
+  `build` 每次都重新做它，新本体第一次启动用它，`upgrade` 换到它。本体记下以后，别的命令不必再带这个变量。
 - `restart` 不带 `--recreate` 时，容器还是原来那个，用的还是原来的镜像。
 - 桌宠：`mindkit/pet/macos/` 或 `mindkit/pet/core/` 变了时，在 Mac 上再 `scripts/bundle.sh --install`
   （macOS 会再问一次屏幕和摄像头的授权）。
@@ -252,7 +262,7 @@ mindform build && mindform restart --recreate         # 碰了：取得新镜像
   ```sh
   mindform stop
   docker rm mindform-aki                 # 容器（本体不动）
-  docker image rm mindform:0.1.0         # 镜像，没有别的 Mindform 用它时
+  mindform images --prune                # 没有别的 Mindform 用的镜像
   ```
 
   本体文件夹就是它自己：删不删由你。Mac 上的桌宠：删掉 `/Applications/Mindform Pet (Swift).app`、
@@ -271,6 +281,7 @@ mindform build && mindform restart --recreate         # 碰了：取得新镜像
 | `… is not the body of a Mindform (no mindform.toml); use -C DIR` | 命令找不到本体 | 加 `-C ~/minds/aki`，或 `export MINDFORM_HOME=~/minds/aki`（`doctor` 不需要本体：没有时只查这台机器） |
 | `… exists and is not empty` | `init` 只往新的或空的目录里建 | 换一个目录 |
 | `building mindform:… failed` | 还没有镜像，拉不到，在本机构建也失败了 | 看上面构建输出里的错误：多半是网络（见“网络和代理”）；`mindform doctor` 说 ghcr.io 到不到得了 |
+| `… runs the image …, which is no longer on this host` | 本体记着的镜像被删了 | `mindform upgrade`：取得这份代码的镜像，检查过后换过去；再 `mindform start --recreate` |
 | 构建卡在 `FROM node…`、`apt-get`、`npm install` | 连不上 Docker Hub、Debian 的源或 npm | 见“网络和代理” |
 | `nothing for the agent to log in with` | 没有 token，也没有 API key | `mindform auth`（或 `mindform auth --api-key`） |
 | `… cannot publish its ports on this host: modules.pet.publish = …: … publishes it` | 端口被别的程序或别的 Mindform 占了 | 照它给出的命令换一个空着的端口（`mindform config set modules.pet.publish 127.0.0.1:8717`），再 `mindform start --recreate`；桌宠的地址跟着改 |
@@ -286,6 +297,10 @@ mindform build && mindform restart --recreate         # 碰了：取得新镜像
 
 - 构建不接受额外的 `--build-arg`（比如换一个基础镜像的源）。拉取的来源可以换（`MINDFORM_REGISTRY`），设为空就只在
   本机构建；镜像的名字可以换（`MINDFORM_IMAGE`）。
+- `mindform images` 找得到的本体，是机器上 Mindform 容器的本体，加上 `-C`（或当前目录）的那个。一个从没启动过的本体
+  不记镜像；一个记着镜像、容器却被手动删掉的本体，`images` 找不到它：`--prune` 可能删掉它记着的镜像，之后
+  `start` 会说镜像不在了，`mindform upgrade` 再换上这份代码的。
+- 没有 git 时，拉取的 `<VERSION>` 镜像没法核对是不是这份代码做的（和以前一样），它照样被标成这份代码的名字。
 - 在 Mac 的 Docker Desktop 上还没有跑过一个完整的 Mindform。启动工具判断内核是否在运行时，在容器里试启动器的文件锁
   （`.mindform/lock`），因为锁是在 Docker 的虚拟机里加的，Mac 这边看不见；这在 Linux 上测过，在真的 Mac 上还没有。
   如果 `mindform status` 在它运行时显示 `kernel     not running`，那么 `config set`、`secret set`、`kit` 的改动不会立刻生效，
@@ -320,7 +335,7 @@ billed per token and has no subscription limits. When both are set, the one stor
 
 ```sh
 git clone https://github.com/Intercordial/Mindform ~/mindform && cd ~/mindform
-./mindform build                       # image mindform:<VERSION>, about 800 MB: pulled from ghcr.io, else built
+./mindform build                       # image mindform:<VERSION>-<hash>, about 800 MB: pulled from ghcr.io, else built
 ./mindform doctor                      # this machine: Python, Docker, the image, the network
 ./mindform init ~/minds/aki            # the wizard
 export MINDFORM_HOME=~/minds/aki
@@ -346,12 +361,15 @@ Tailscale addresses (100.64.0.0/10, `*.ts.net`) directly; put any other private 
 to new containers (`restart --recreate` after changing it). Pulling the base image is the daemon's: Docker Desktop's
 proxy settings, or `dockerd`'s on Linux. Not walked through on a Mac in this rehearsal.
 
-**Upgrade.** `git pull`, `mindform upgrade --dry-run`, `mindform upgrade`; when `system/` or `VERSION` changed,
-`mindform build && mindform restart --recreate` (`MINDFORM_IMAGE=mindform:other` names another image, for a
-rehearsal that must not overwrite the one in use); when `mindkit/pet/macos/` or `mindkit/pet/core/` changed, rebuild
-the pet.
+**Upgrade.** `git pull`, `mindform upgrade --dry-run`, `mindform upgrade` (`--restart` to restart the kernel, and
+make the container anew when the image changed); when `mindkit/pet/macos/` or `mindkit/pet/core/` changed, rebuild
+the pet. The image is named for what goes into it (`mindform:<VERSION>-<hash>`), and each body records the one it
+runs (`.mindform/image.json`) and keeps it, whatever is built elsewhere on the host, until `upgrade` moves it to
+this checkout's, after the launcher's check passes in it. `mindform images` lists the images and who uses them;
+`--prune` removes those named for their contents that nothing uses. `MINDFORM_IMAGE=mindform:other` names another
+image, for a rehearsal.
 
-**Remove.** `mindform stop`, `docker rm mindform-aki`, `docker image rm mindform:<VERSION>`. The body folder is the
+**Remove.** `mindform stop`, `docker rm mindform-aki`, `mindform images --prune`. The body folder is the
 Mindform itself; back it up (it holds its secrets in `.mindform/`) or delete it as you choose.
 
 **Known limits.** The build takes no build arguments. A whole Mindform has not yet run on Docker Desktop: whether

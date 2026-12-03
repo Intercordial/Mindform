@@ -11,7 +11,7 @@
 | 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
 | 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架、出厂的形象 `look/`，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。不带身体。 |
 | MindKit | `mindkit/` | Mindform 的身体的集合（见 `mindkit/README.md`、`docs/Embodiment.md`）。每个身体是本体一侧的模块 `mindkit/<名字>/module/`（`mindform kit add` 装进本体的 `modules/<名字>/`）和设备一侧的前端。现在只有桌宠 `pet`。 |
-| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>`（版本见仓库的 `VERSION`）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`，和身体的模块 `/opt/mindform/mindkit/<名字>/module`）。入口是 `system/entry.sh`。 |
+| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>-<哈希>`（版本见仓库的 `VERSION`，哈希见“镜像”）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`，和身体的模块 `/opt/mindform/mindkit/<名字>/module`）。入口是 `system/entry.sh`。 |
 | 中继 | `system/relay/` | 自建的 Nostr 中继（`relay.py`）和它的部署（Docker Compose，Caddy 做 TLS）。Gate 的测试也用它。不在镜像里，部署在主人和 Mindform 都连得上的地方。 |
 | 桌宠 | `mindkit/pet/macos/` | macOS 上的桌面应用（Swift、AppKit，用 Command Line Tools 构建，不要 Xcode），桌宠这个身体在设备一侧的前端，`pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸；报告她在屏幕上的哪里、让她走过去，主人允许时看一眼屏幕或摄像头。不在镜像里，在主人的电脑上构建和运行。较早的 Tauri 版已经从仓库移除。 |
 
@@ -28,8 +28,21 @@ GitHub Actions 在推到 main 和打 `v<版本>` 标签时，测试通过后把�
 3. 拉取 `<版本>`：它的提交和 HEAD 之间构建所用的文件没有变化（或者这不是 git 仓库）时才用。
 4. 都不行（没发布、没联网、包不公开）：在本机构建。
 
-拉到的镜像在本机标为 `mindform:<版本>`，此后和本机构建的没有区别。`--local` 只构建，`--pull` 只拉取。
-`MINDFORM_REGISTRY` 换一个仓库，为空时从不拉取。`start` 找不到镜像时按同样的顺序取得它。
+镜像在本机的名字是 `mindform:<版本>-<哈希>`：哈希是构建所用的文件的内容（`IMAGE_INPUTS` 里的路径下、`.dockerignore` 放进构建的文件，
+加上 Dockerfile 和 `.dockerignore` 本身，不含 `__pycache__` 和 `.pyc`；每个文件按相对路径排序，取路径、是否可执行和内容）的
+SHA-256 的前 12 位。同一个提交在任何克隆里、没有 git 时，名字都一样；内容变了就是新名字，和旧的并存，什么都不覆盖。
+拉到的镜像标为这个名字，此后和本机构建的没有区别；这个名字已经有了时，`build` 什么都不做。`--local` 只构建，`--pull` 只拉取。
+`MINDFORM_REGISTRY` 换一个仓库，为空时从不拉取。`MINDFORM_IMAGE` 代替这个名字（演练、测试），这时 `build` 每次都重新取得它。
+
+每个本体记着自己用的镜像：`.mindform/image.json`（`name`、`id`、`since`）。boot 工具新建容器时按 ID 运行它（再有镜像占了这个名字
+也不变），名字留给人看（容器的标签 `mindform.image`）。本体第一次启动时没有记录：用这份代码的镜像（没有就按上面的顺序取得），
+建好容器后记下。启动工具第一次碰到一个早于记录的本体时，记下它的容器正在用的镜像 ID（有指向它的标签时用那个名字，
+否则 `mindform:<版本>`），不改变容器。`start`、`restart --recreate`、`repair`、`upgrade` 的检查都用本体的镜像；它不在了时
+`start` 不建容器，说明怎么办（`mindform upgrade`）。只有 `upgrade` 让本体换到这份代码的镜像（见“升级”）。
+`mindform images` 列出 Mindform 的镜像（名字按内容取的，以及本体记着的、Mindform 的容器在用的）和谁在用：本体是宿主机上
+Mindform 容器的本体，加上 `-C` 的那个；容器是宿主机上所有的容器。`--prune` 删掉名字按内容取的、没有本体记着、没有容器
+（运行的或停着的，Mindform 的或别的）在用、也不是这份代码的镜像：删它的这些名字，和 `MINDFORM_REGISTRY` 下拉取时留下的名字；
+它还有别的名字时，镜像留着。
 
 ## 本体
 
@@ -93,7 +106,8 @@ GitHub Actions 在推到 main 和打 `v<版本>` 标签时，测试通过后把�
   按授权写入 sudo 规则，然后降为该用户运行启动器。启动器、内核、模块和 Agent 都以该用户运行。
   调用者是 root 时用本体属主的 uid/gid（Agent 拒绝以 root 运行）；本体属于 root 时 `start` 拒绝。
 - `mindform stop` 只停止容器，不删除它；下次 `start` 原样启动同一个容器，容器内的改动（安装的软件等）保留。
-  授权有变化或给出 `--recreate` 时才新建容器，此时容器内的改动丢失。重新构建镜像后需要 `--recreate` 才会用上新镜像。
+  授权有变化或给出 `--recreate` 时才新建容器，此时容器内的改动丢失。新容器用本体记着的镜像；`upgrade` 换了它以后，
+  需要 `--recreate`（或 `upgrade --restart`）才会用上。
 - 发布到宿主机的端口在新建容器时确定：`patchbay.publish`（Mindform 的节点），以及 `pet` 模块启用时的 `modules.pet.publish`
   （它的 `face_listen`）。设置与现有容器发布的端口不一致时，`start` 给出提示；需要 `--recreate` 才生效。
 - **同一台宿主机上的几个 Mindform**。每个容器有自己的网络命名空间，容器里的端口互不相干；容器的标签 `mindform.home` 记着它是哪个本体的。
@@ -105,7 +119,8 @@ GitHub Actions 在推到 main 和打 `v<版本>` 标签时，测试通过后把�
     `bind` 一下），或者这个 Mindform 自己的另一项设置；地址 `0.0.0.0`、`::` 和任何地址都相撞。有冲突时拒绝，说出是谁占着，
     给出同一地址上一个空着的端口。`docker run` 仍然失败时删掉它留下的半成品容器。`doctor` 做同样的检查（自己正在运行的容器占着的不算）。
   - 向导给桌宠的 `publish` 默认取 `127.0.0.1` 上从 8716 起第一个空着的端口。
-  - 宿主机上别的东西不按 Mindform 分开：镜像（`mindform:<版本>`）、仓库、`~/.config/mindform/owner.nsec`（主人的密钥，
+  - 镜像各用各的：每个本体记着自己的（见“镜像”），别处的 `build` 不改变它。
+  - 宿主机上别的东西不按 Mindform 分开：仓库、`~/.config/mindform/owner.nsec`（主人的密钥，
     同一个主人共用；`--owner-key`、`$MINDFORM_OWNER_KEY` 指定别的），以及部署在外面的遥测和中继（多个 mind 共用一套）。
     没有 systemd 单元、Docker 网络或卷：本体以绑定挂载进入容器。
 - 内核是常驻进程，是 Mindform 的 Patchbay 节点，监听 `patchbay.listen`。
@@ -352,7 +367,11 @@ token 设了就用 token，否则用 API key。只有选中的那个进入 Agent
   `upgrade/<时间>/template.diff`、新版本放在 `template/`，告诉 Mindform。`mindform.toml` 不改，
   只报告 `init` 现在会写、而它没有的节和键：内核对缺的键用默认值，新模块在它的节出现之前不启用。
 - 安全：合并结果先在 `upgrade/<时间>/stage/` 里拼成完整的代码，带上本体的 `mindform.toml` 做启动器的检查
-  （`kernel/main.py --check`；容器在运行时在容器里，否则在镜像的新容器里，没有 Docker 时在本机）。不通过则什么都不改。
+  （`kernel/main.py --check`；容器在运行时在容器里，否则在本体的镜像的新容器里，没有 Docker 时在本机）。不通过则什么都不改。
+- 镜像：本体记着的镜像和这份代码的不是同一个（ID 不同）时，`upgrade` 也把本体换过去。这份代码的镜像还没有时先取得它
+  （和 `build` 一样），启动器的检查在新镜像的新容器里做（代码没变时检查本体现在的代码）；通过了，代码换上之后才记下新镜像，
+  不通过则代码和镜像都不换。`--dry-run` 报告镜像会怎样换。`--restart` 且容器在运行时，用新镜像新建容器（授权照旧）；
+  否则容器继续用旧镜像，直到 `restart --recreate`。报告和告诉 Mindform 的话里都写着镜像的变化。没有 Docker 时镜像不动，报告里说明。
   通过后再确认本体的代码在合并期间没有变，然后把变了的目录整个换上，原来的移到 `upgrade/<时间>/before/`。
   `good/` 不动，启动器的回滚照旧。
 - 生效：内核在运行时，boot 工具让它 `pb reload`（代码变了的模块重启），并随 `kernel/reload` 告诉 Mindform 改了什么；
@@ -562,7 +581,8 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform auth [--api-key] [--check]` | 设置 Agent 登录用的 OAuth token，或 `--api-key` 的 Anthropic API key（见“Agent 的调用”的登录）。样子不像（前缀、字符、长度）时警告，照样存入；`--check` 先问 Claude 的 API（`GET /v1/models`，不花钱）收不收它，被拒（401）就不存。都不显示它的值。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |
-| `mindform build [--local \| --pull]` | 取得镜像 `mindform:<版本>`（或 `MINDFORM_IMAGE` 给的名字，`start`、`doctor`、`upgrade` 也用它）：拉取和这份代码相符的发布镜像并打上这个标签，否则在本机构建（见“镜像”）。 |
+| `mindform build [--local \| --pull]` | 取得这份代码的镜像 `mindform:<版本>-<哈希>`（或 `MINDFORM_IMAGE` 给的名字）：已经有了就什么都不做；否则拉取和这份代码相符的发布镜像并打上这个名字，再不行在本机构建（见“镜像”）。本体不因此换镜像。 |
+| `mindform images [--prune]` | 宿主机上 Mindform 的镜像和谁在用；`--prune` 删掉没人用的、名字按内容取的镜像（见“镜像”）。 |
 | `mindform start` / `stop` / `restart` | 启停容器。`start` 和 `restart` 接受 `--root`/`--no-root`、`--host`/`--no-host`、`--recreate`（见“授权”）。 |
 | `mindform status` | 容器、内核是否在运行、登录用的是哪一个（不显示它的值）、session、梦、模块、待处理信号。 |
 | `mindform chat` | 在容器里运行控制台。 |
@@ -570,13 +590,13 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform dream` | 让它去睡。 |
 | `mindform go [身体[@位置]]` | 替它换身体或位置（`kernel/embodied` 的 `by` 是 `owner`）；不带参数时说出它在哪。 |
 | `mindform logs [-f] [--turns N]` | 内核日志，或最近的回合。 |
-| `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体（见“升级”）。 |
+| `mindform upgrade [--dry-run] [--base 提交] [--restart]` | 把仓库的新代码合并进本体，并换到这份代码的镜像（见“升级”）。 |
 | `mindform repair` | 放回出厂代码。 |
 | `mindform kit list` / `add NAME [--off]` / `remove NAME` | MindKit 的身体：有哪些、本体装了哪些；装上（`modules/<名字>/` 和带 `embodiment = true` 的 `[modules.<名字>]`，并启用，`--off` 不启用）；拿走（模块和设置收进 `.mindform/removed/`，`look/` 不动）。见 `mindkit/README.md`。 |
-| `mindform doctor` | 检查这台机器：Python、git、Docker（装了没有、在不在运行、能不能用）、镜像（有没有，没有时仓库到不到得了）、到不到得了 Claude 的 API；有本体时再查设置、登录（用哪一个、是否设了；用 API key 时本体的内核是否认得它）、密钥、端口。没有本体时提示 `init`。 |
+| `mindform doctor` | 检查这台机器：Python、git、Docker（装了没有、在不在运行、能不能用）、镜像（有没有，没有时仓库到不到得了；有本体时是本体记着的镜像在不在、和这份代码的是不是同一个、容器是不是在用它）、到不到得了 Claude 的 API；有本体时再查设置、登录（用哪一个、是否设了；用 API key 时本体的内核是否认得它）、密钥、端口。没有本体时提示 `init`。 |
 | `mindform identity init\|show\|delegate\|revoke\|rotate` | Mindform 的 Nostr 密钥和主人的证书（见“身份与 Gate”）。 |
 
-除 `init`、`build` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体（`doctor` 没有本体时只查这台机器）。
+除 `init`、`build`、`images` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体（`doctor` 没有本体时只查这台机器）。
 要用 Docker 的命令先问一次 `docker version`：没装、没在运行、没有权限时说出是哪一种、怎么办，不做别的。
 Python 低于 3.11 时，工具在导入任何东西之前说出要哪个版本、怎样装（整个文件要让 3.8 以上的 Python 读得懂）。
 
@@ -752,7 +772,8 @@ Chrome 跑桌宠网页的测试（`mindkit/pet/web-dev/`）。推到 main 和打
   `look/`、pet 从 `look/` 把它发给 face、`embodiment = true`，再升级什么都不做；没有基准、基准早于 MindKit 的旧本体；
   启动器回滚到出厂副本时放回 pet、不碰 `look/`。
 - `tests/test_init.py`：向导：答案文件、命令行、终端里的问答；测连接（替换掉的和对着假服务器的）；形象钩子。
-- `tests/test_boot.py`：boot 工具和 Docker（一个替身）：镜像从哪里来（这个提交的、这个版本的发布镜像，或本机构建）；
+- `tests/test_boot.py`：boot 工具和 Docker（一个替身）：镜像从哪里来（这个提交的、这个版本的发布镜像，或本机构建）、它的名字
+  （按内容取的哈希）；本体记着的镜像：新建容器时记下、之后一直用它、从旧容器迁移、`upgrade` 只在检查通过时换、`images --prune` 留下的；
   `auth` 和 API key、`doctor`、`status`、`start` 怎样说登录；同一台宿主机上的两个 Mindform：别人的容器、挪了位置的本体、
   被另一个 Mindform 或别的程序占着的端口、向导挑空着的端口。
 - `tests/test_gate.py`：BIP-340 和 NIP-44 的官方向量（`tests/fixtures/`）、NIP-19、礼物包装、证书（过期、吊销、

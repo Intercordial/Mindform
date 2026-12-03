@@ -47,7 +47,7 @@ and memories as documents. It runs in a Docker container on Claude Code. English
 git clone https://github.com/Intercordial/Mindform && cd Mindform
 ./mindform --version                     # mindform 0.1.0 (提交)
 ./mindform doctor                        # 这台机器：Python、Docker、镜像、网络
-./mindform build                         # 镜像 mindform:<VERSION>：拉取发布的，或在本机构建；start 时没有也会自动做
+./mindform build                         # 镜像 mindform:<VERSION>-<哈希>：拉取发布的，或在本机构建；start 时没有也会自动做
 
 echo "你叫 Aki。你的主人是……" > seed.md   # 初始描述：它从这里写出自己
 ./mindform init ~/mindforms/aki --name aki --description seed.md \
@@ -69,8 +69,8 @@ export MINDFORM_HOME=~/mindforms/aki     # 或者每次 -C DIR
 ```
 
 一台机器上可以住几个 Mindform：各用一个文件夹、一个名字（容器是 `mindform-<名字>`），每条命令用 `-C` 指明是哪一个；
-发布到宿主机的端口（桌宠的、节点的）由向导挑空着的，`start` 和 `doctor` 发现冲突时说出是谁占着。见 `docs/Guide.md`
-的“同一台机器上的两个 Mindform”。
+发布到宿主机的端口（桌宠的、节点的）由向导挑空着的，`start` 和 `doctor` 发现冲突时说出是谁占着；每个本体记着
+自己用的镜像，别处的 `build` 不会换掉它（`mindform images` 列出谁用哪个）。见 `docs/Guide.md` 的“同一台机器上的两个 Mindform”。
 
 邮件、Zulip 等模块的设置见 `body/modules/*/README.md`。Mindform 的身体在 `mindkit/`（见 `mindkit/README.md`）：
 现在是桌宠，向导默认给新本体装上（模块见 `mindkit/pet/module/README.md`，macOS 上的 App 见 `mindkit/pet/macos/README.md`）；
@@ -80,16 +80,22 @@ export MINDFORM_HOME=~/mindforms/aki     # 或者每次 -C DIR
 
 ```sh
 git pull
-./mindform upgrade --dry-run             # 每个文件会怎样：取仓库的、合并、冲突
-./mindform upgrade                       # 合并进本体，保留它自己的改动；它会被告知
-./mindform build && ./mindform restart --recreate   # system/ 或 Dockerfile 变了时：新镜像
+./mindform upgrade --dry-run             # 每个文件会怎样：取仓库的、合并、冲突；镜像换不换
+./mindform upgrade                       # 合并进本体，保留它自己的改动，换到这份代码的镜像；它会被告知
+./mindform upgrade --restart             # 同上；kernel/ 或 lib/ 变了时内核也重启，镜像换了时用新镜像建一个新容器
 ```
 
+镜像的名字是 `mindform:<VERSION>-<哈希>`，哈希取自放进镜像的文件（`system/` 里的几个、`body/` 的代码、
+`mindkit/*/module/`、`VERSION`）：同样的文件在哪份克隆里都是同一个名字，代码变了就是一个新名字，旧的不被覆盖。
 `mindform build` 先找这个提交发布的镜像（`sha-<提交>`），再找这个版本的（`<VERSION>`，只在它的来源提交和这份代码的
-镜像内容一样时才用），拉下来标成 `mindform:<VERSION>`；都不行就在本机构建。`--local` 总在本机构建（改了 `system/`
-或 Dockerfile 时就会这样，不必加），`--pull` 只拉取、拉不到就报错。环境变量 `MINDFORM_REGISTRY` 换一个仓库
-（比如 fork 自己发布的），设为空就从不拉取。`MINDFORM_IMAGE` 换掉镜像的名字（`build` 打的标签、`start` 运行的、
-`doctor` 找的、`upgrade` 检查代码用的），例如 `MINDFORM_IMAGE=mindform:rehearsal`：演练或测试不会覆盖一个正在用的镜像。
+镜像内容一样时才用），拉下来标成这个名字；都不行就在本机构建；已经有了就什么都不做。`--local` 总在本机构建（改了
+`system/` 或 Dockerfile 时就会这样，不必加），`--pull` 只拉取、拉不到就报错。环境变量 `MINDFORM_REGISTRY` 换一个仓库
+（比如 fork 自己发布的），设为空就从不拉取。
+
+每个本体记着自己用的镜像（`.mindform/image.json`），容器按它的 ID 建：`start --recreate` 不会因为别处的 `build`
+换镜像。只有 `upgrade` 让本体换到这份代码的镜像，而且要启动器的检查在新镜像里通过；`--dry-run` 先说会怎样换。
+`mindform images` 列出机器上 Mindform 的镜像和谁在用，`--prune` 删掉没人用的。`MINDFORM_IMAGE` 换掉这份代码的镜像名
+（`build` 打的标签、新本体第一次启动用的、`upgrade` 换到的），例如 `MINDFORM_IMAGE=mindform:rehearsal`。
 
 本体的代码会被 Mindform 自己改。`upgrade` 只合并 `kernel/`、`lib/`、`modules/`、`bin/`，冲突时本体的版本不动，
 带标记的合并结果放在 `.mindform/upgrade/` 由它自己取舍；它的记忆、手册、设置和样子（`look/`）不动。
@@ -170,8 +176,10 @@ the Mindform what changed. A body made before `upgrade` existed needs `--base <c
 can be in (the desktop pet, for now) are in `mindkit/`; `init` installs the pet, `./mindform kit` adds or removes one,
 and `upgrade` updates them from there. Several Mindforms can live on one host: one folder and one name each (the
 container is `mindform-<name>`, or `[mind] container`); `start` refuses a container another body owns and host ports
-another Mindform or program holds, and says which free port to take instead (see docs/Guide.md). The Mindform's look is its own folder `look/`, which upgrades never touch. Rebuild the image
-(`./mindform build`, then `restart --recreate`) when `system/` or the Dockerfile changed.
+another Mindform or program holds, and says which free port to take instead (see docs/Guide.md). The Mindform's look is its own folder `look/`, which upgrades never touch. The image
+is named for what goes into it (`mindform:<VERSION>-<hash>`); each body records the one it runs and keeps it, by
+its ID, until `upgrade` moves it to the checkout's, after the launcher's check passes in it (`upgrade --restart`
+makes the container anew on it). `./mindform images [--prune]` lists the images on the host and who uses them.
 
 ### License
 

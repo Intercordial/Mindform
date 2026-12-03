@@ -1,8 +1,25 @@
 # 改动
 
-版本号在 `VERSION`；`./mindform --version` 同时给出提交。镜像 `mindform:<版本>` 里的 Claude Code 版本写在每一版下面。
+版本号在 `VERSION`；`./mindform --version` 同时给出提交。镜像 `mindform:<版本>-<哈希>` 里的 Claude Code 版本写在每一版下面。
 
 ## 未发布
+
+- **一台机器上的几个 Mindform 各用各的镜像**。从前 `VERSION` 不变、代码在变，同一台机器上的本体共用一个会被改写的
+  `mindform:<VERSION>`：任何一份克隆里的 `build` 都会改写它，别的 Mindform 下次 `start --recreate` 时悄悄换上。现在：
+  - 镜像按内容取名：`mindform:<VERSION>-<哈希>`，哈希取自放进镜像的文件（`IMAGE_INPUTS` 里、`.dockerignore` 放进构建的，
+    不含 `__pycache__`、`.pyc`）。同一个提交在哪份克隆里、没有 git 时都是同一个名字；内容变了是新名字，和旧的并存。
+    已经有了时 `build` 什么都不做；拉取的发布镜像也标成这个名字。`MINDFORM_IMAGE` 照旧代替它。
+  - 每个本体记着自己的镜像：`.mindform/image.json`（`name`、`id`、`since`），第一次建容器时写下。之后 `start`、
+    `restart --recreate`、`repair`、`upgrade` 的检查都用它，容器按镜像 ID 建（容器多了标签 `mindform.image`）；它不在了时
+    `start` 不建容器，说出怎么办（`mindform upgrade`）。以前的本体在启动工具第一次碰到它时，记下它的容器正在用的那个镜像，
+    什么都不改：正在运行的 Mindform 不会因为这次升级换镜像。
+  - 只有 `mindform upgrade` 让本体换到这份代码的镜像：没有就先取得（拉取或构建），在新镜像里跑启动器的检查，过了才记下新镜像
+    （和代码一起）；不过就都不换。`--dry-run` 报告镜像会怎样换；`--restart` 且容器在运行时用新镜像新建容器。报告和告诉
+    Mindform 的话里写着镜像从哪个换到哪个。不再需要 `build && restart --recreate` 这一步。
+  - `mindform images` 列出机器上 Mindform 的镜像和哪些本体、容器在用；`--prune` 删掉没有本体记着、没有容器（运行的或停着的）在用、
+    也不是这份代码的那些按内容取名的镜像。从前的 `mindform:0.1.0` 不在其内，没人用以后自己 `docker image rm`。
+  - `doctor` 说出本体的镜像在不在、这份代码的镜像是不是另一个（`upgrade` 会换过去）、容器是不是还在用旧的；`status` 多了 `image` 一行。
+  - CI 发布的镜像照旧（`sha-<提交>`、`<VERSION>`、`latest`）。
 
 - **说话是一个动作**（2026-12-04 主人定）：Agent 写出的文字只是 Mindform 自己的思考，记进遥测和 `turns.jsonl`，
   不再把回合的最后一段送到 `say`。要说话，它用 `pb say "…"`（或从标准输入读）：内核把这句话从 `say` 发出去，

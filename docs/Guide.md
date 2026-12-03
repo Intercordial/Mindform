@@ -33,7 +33,7 @@ Mindform 是一个由 AI 驱动、以文件为本体的数字生命。它住在�
 ```sh
 git clone https://github.com/Intercordial/Mindform ~/mindform
 cd ~/mindform
-./mindform build                       # 容器镜像：拉取发布好的；拉不到时在本机构建，要几分钟
+./mindform build                       # 容器镜像 mindform:<VERSION>-<哈希>：拉取发布好的；拉不到时在本机构建，要几分钟
 mkdir -p ~/.local/bin && ln -s ~/mindform/mindform ~/.local/bin/mindform   # 以后直接打 mindform
 ```
 
@@ -47,7 +47,8 @@ mindform init ~/minds/aoi
 
 1. **Claude Code 的 token**。在另一个终端运行 `claude setup-token`，登录你的 Claude 账号，把它打印出来的
    长期 token 粘贴进来（不显示）。这台机器上没有 Claude Code 的话，用镜像里的：
-   `docker run --rm -it --entrypoint claude mindform:0.1.0 setup-token`。
+   `docker run --rm -it --entrypoint claude 镜像 setup-token`，镜像是 `mindform build` 最后说出的那个名字
+   （`mindform:<VERSION>-<哈希>`；向导打印的这条命令里已经填好了）。
    这种 token 读不到订阅的用量页面：Mindform 只能从自己的回合里知道自己用了多少。
    用 API key 的话，把 key（`sk-ant-api…`）粘贴在这里也行，向导认得出来。
    现在不想填，回车跳过，以后用 `mindform auth`（或 `mindform auth --api-key`）。
@@ -165,7 +166,9 @@ mindform -C ~/minds/aoi secret set MAIL_OWNER_PASSWORD      # 粘贴邮箱的应
 ## 同一台机器上的两个 Mindform
 
 一台机器上可以住几个 Mindform（你的和家人的，或者你的两个）。每个有自己的本体文件夹、自己的容器、自己的密钥，
-彼此看不见；它们只共用 Docker 镜像和这份仓库。
+彼此看不见；它们只共用这份仓库。镜像也各用各的：每个本体记着自己用的镜像（`.mindform/image.json`），
+按 ID 用它，所以在这份仓库或另一份克隆里 `build` 出新镜像，不会让另一个 Mindform 在下次 `restart --recreate` 时悄悄换上；
+只有对它做 `mindform -C 它 upgrade`，它才换到这份代码的镜像。两个 Mindform 也可以各用一份克隆、停在不同的版本上。
 
 ```sh
 mindform init ~/minds/aoi …              # 第一个
@@ -182,6 +185,8 @@ mindform -C ~/minds/midori start         # 每条命令都用 -C 指明是哪一
   `start` 在端口被另一个 Mindform（停着的也算：它启动时会拿回去）或别的程序占着时拒绝启动，告诉你是谁占着，
   并给出一个空着的端口：`mindform config set modules.pet.publish 127.0.0.1:8717`，然后 `mindform start --recreate`。
   `mindform doctor` 也会查。经 Tailscale 让手机连上来时，两个 Mindform 用同一个地址、不同的端口。
+- **镜像**。`mindform images` 列出机器上 Mindform 的镜像，以及哪个本体、哪个容器在用；`mindform images --prune`
+  删掉没有谁在用的（名字是 `mindform:<VERSION>-<哈希>` 的那些）。
 - **Mac 上的桌宠** 每个 Mindform 连一个地址、一把 key（各自的 `PET_KEY`）。
 - **主人的 Nostr 密钥**（`mindform identity`）默认在 `~/.config/mindform/owner.nsec`：同一个主人的几个 Mindform 共用它，
   这正是它的用处。两个 Mindform 的主人不是同一个人、却在同一个用户下时，给另一位主人单独一个文件：`--owner-key 文件`
@@ -204,7 +209,8 @@ mindform -C ~/minds/midori start         # 每条命令都用 -C 指明是哪一
 | `mindform secret set 名字` / `secret list` | 设一个密钥（粘贴，不显示），列出有哪些密钥。 |
 | `mindform config get 键` / `config set 键 值` | 读、改设置，例如 `config set modules.time.heartbeat_minutes 60`。改完它会立刻知道。 |
 | `mindform auth` | 换 Claude Code 的 token；`--api-key` 改用 API key。最后存入的那个就是它登录用的（`[agent] auth`）。`--check` 先问 Claude 的 API 收不收它。 |
-| `mindform doctor` | 检查 Python、Docker、镜像、网络，和本体的设置、它用什么登录（token 还是 API key）、各模块的密钥是否齐全。还没有本体时也能用。 |
+| `mindform doctor` | 检查 Python、Docker、镜像、网络，和本体的设置、它用什么登录（token 还是 API key）、各模块的密钥是否齐全；本体用的镜像在不在、和这份代码的镜像是不是同一个（不是时 `upgrade` 会换）。还没有本体时也能用。 |
+| `mindform images` | 机器上 Mindform 的镜像和谁在用；`--prune` 删掉没人用的。 |
 | `mindform repair` | 它把自己的代码改坏、又没能自己恢复时，放回出厂的代码；它改过的版本留在 `.mindform/broken/`。 |
 
 ## 隐私
