@@ -66,7 +66,11 @@ def backup_of(path):
 def set_aside(path):
     """Move a file that cannot be read out of the way, keeping it for whoever wants to look. Returns its new path."""
     path = Path(path)
-    broken = path.with_name(f"{path.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    broken, n = path.with_name(f"{path.name}.broken-{stamp}"), 1
+    while broken.exists():  # one set aside in the same second is kept too
+        n += 1
+        broken = path.with_name(f"{path.name}.broken-{stamp}-{n}")
     try:
         os.replace(path, broken)
     except OSError as exc:
