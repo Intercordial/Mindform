@@ -5,11 +5,11 @@ and goes: its empty chair, with what it works with left by it (`WORK`), and its 
 states `lifted`, `land` and `walk` are what a face plays as it is moved: picked up and dragged, put down, walking;
 `peek`, `peek_top`, `pop` and `pop_top` what it plays tucked in at an edge of the screen, and jumping out from there.
 
-`build(c)` gives them for a character `c`, in the order of skin.json: slime.py (the default skin), chibi.py, or a
-figure.Figure drawn from a spec. A character has `draw(pose)`, `head_at(pose)`, `layer()`, `broom_hand_x(x)` and
+`build(c)` gives them for a character `c`, in the order of skin.json: slime.py (the default skin) or a
+figure.Figure drawn from a spec (on the skeleton of chibi.py). A character has `draw(pose)`, `head_at(pose)`, `layer()`, `broom_hand_x(x)` and
 `GROUND`; `WORK` (default "broom") names what it does while awake, `GAIT` (default "step"; the slime "scoot") how it
-walks, `LIFT` (default 0) how many pixels higher than Aki its head sits (negative: lower), and `PEEK` and `HAND`
-(defaults: Aki's) where it is cut and gripping at an edge, and the colours of its hands.
+walks, `LIFT` (default 0) how many pixels higher than chibi.HEAD_AT its head sits (negative: lower), and `PEEK` and `HAND`
+(defaults: a figure's) where it is cut and gripping at an edge, and the colours of its hands.
 """
 
 import effects as fx
@@ -41,7 +41,7 @@ def frame(c, pose=None, *effects):
 
 
 def lifted(c, effects, pose=None):
-    """Effects of a character whose head stands higher than Aki's (longer legs) move up with it, but not out of
+    """Effects of a character whose head stands higher than chibi.HEAD_AT (longer legs) move up with it, but not out of
     the cell, and those of a character whose top is lower (the slime) come down; those on the ground, and those of a
     character sitting, stay."""
     lift = getattr(c, "LIFT", 0)

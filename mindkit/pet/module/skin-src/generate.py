@@ -1,7 +1,7 @@
 """Draw a skin for a new Mindform from a description of how it looks.
 
     python3 generate.py --spec spec.json --out SKIN_DIR [--preview preview.png]
-    python3 generate.py --description "蓝色短发, maid outfit, メガネ" --print-spec
+    python3 generate.py --description "银色短发, sailor outfit, メガネ" --print-spec
     python3 generate.py --image reference.png --description "..." --out SKIN_DIR --preview preview.png
 
 --spec          a spec, JSON or TOML (spec.py says what it holds); `-` reads JSON from stdin

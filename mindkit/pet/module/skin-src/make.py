@@ -1,11 +1,12 @@
 """Draw a skin: write skin.json and one PNG strip per animation into a folder.
 
-    python3 skin-src/make.py [--character slime|aki] [OUT_DIR]
+    python3 skin-src/make.py [--character slime] [OUT_DIR]
 
-The character is the slime (slime.py), the default skin, unless named. OUT_DIR is, unless given, the look a body is
-born with: look/ of the repository's body template, when this is mindkit/pet/module/skin-src/ in the repository;
-look/ of the body, when this is modules/pet/skin-src/ in a body. Aki's skin
-(chibi.py) is drawn only when asked for: `make.py --character slime OUT_DIR`. The same source always gives the same bytes.
+The character is the slime (slime.py), the default skin, unless named (CHARACTERS lists the ones there are). OUT_DIR
+is, unless given, the look a body is born with: look/ of the repository's body template, when this is
+mindkit/pet/module/skin-src/ in the repository; look/ of the body, when this is modules/pet/skin-src/ in a body. A
+skin for another Mindform is drawn from a description of its look by generate.py. The same source always gives the
+same bytes.
 Files that did not change are left alone; PNG files the manifest no longer names are removed.
 """
 
@@ -28,7 +29,6 @@ SCALE = 4
 # pins the line that says where it is to while it is not there (above its empty chair).
 CHARACTERS = {
     "slime": {"module": slime, "name": "Slime", "touch": [13, 26, 30, 16], "bubble": [28, 25], "note": list(anims.CHAIR_NOTE)},
-    "aki": {"module": aki, "name": "Aki", "touch": [14, 8, 28, 25], "bubble": [28, 7], "note": list(anims.CHAIR_NOTE)},
 }
 DEFAULT = "slime"
 

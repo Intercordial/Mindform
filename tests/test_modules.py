@@ -620,7 +620,7 @@ class MailPieces(unittest.TestCase):
         self.mail.config["accept_to"] = ["aki@example.org", "Lily@Example.org"]
         mail = "From: a@b.c\n{}Subject: s\n\nbody\n"
         for headers in (
-            "To: Aki <REM@example.org>\n",
+            "To: Aki <AKI@example.org>\n",
             "To: someone@example.org\nCc: x@y.z, lily@example.org\n",
             "To: list@example.org\nDelivered-To: aki@example.org\n",
             "To: undisclosed-recipients:;\nX-Original-To: lily@example.org\n",

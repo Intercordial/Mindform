@@ -1,5 +1,5 @@
-"""The skin source: the default skin (the slime) and Aki's as make.py draws them, and skins drawn by generate.py from
-a spec, words or a picture."""
+"""The skin source: the default skin (the slime) as make.py draws it, and skins drawn by generate.py from a spec, words
+or a picture."""
 
 import json
 import shutil
@@ -19,14 +19,15 @@ sys.dont_write_bytecode = True
 import anims  # noqa: E402
 import generate  # noqa: E402
 import make  # noqa: E402
-import picture  # noqa: E402
 import chibi  # noqa: E402
+import picture  # noqa: E402
 import slime  # noqa: E402
 import spec as specs  # noqa: E402
 from figure import Figure  # noqa: E402
 from pix import Canvas, rgb, scaled, write_png  # noqa: E402
 
 EXAMPLES = sorted((SRC / "examples").glob("*.json"))
+SWEEPER = Figure(specs.normalize({"name": "Aki", "work": "broom"}))  # the default look, with the broom
 
 
 def run(*args):
@@ -58,25 +59,16 @@ class Make(Case):
         subprocess.run([sys.executable, str(body / "modules" / "pet" / "skin-src" / "make.py")], check=True, capture_output=True)
         self.assertEqual(files(body / "look"), files(SKIN))  # in a body: its look/
 
-    def test_rem_is_drawn_when_asked_for_with_everything_the_default_has(self):
-        subprocess.run([sys.executable, str(SRC / "make.py"), "--character", "aki", str(self.tmp)], check=True,
+    def test_the_slime_is_drawn_when_named(self):
+        subprocess.run([sys.executable, str(SRC / "make.py"), "--character", "slime", str(self.tmp)], check=True,
                        capture_output=True)
-        pet = load("pet")
-        ours, default = pet.read_skin(self.tmp)["manifest"], pet.read_skin(SKIN)["manifest"]
-        self.assertEqual(ours["name"], "Aki")
-        self.assertNotEqual(files(self.tmp)["idle.png"], files(SKIN)["idle.png"])
-        self.assertEqual(ours["cell"], default["cell"])
-        for group in ("states", "expressions", "reactions"):
-            self.assertEqual(list(ours[group]), list(default[group]), group)
-            for name, anim in default[group].items():
-                self.assertEqual(ours[group][name]["frames"], anim["frames"], name)
-                self.assertEqual(ours[group][name].get("doc"), anim.get("doc"), name)
+        self.assertEqual(files(self.tmp), files(SKIN))
 
     def test_an_unknown_character_is_refused(self):
         done = subprocess.run([sys.executable, str(SRC / "make.py"), "--character", "dragon", str(self.tmp)],
                               capture_output=True, text=True)
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("slime, aki", done.stderr)
+        self.assertIn("--character is one of slime", done.stderr)
         self.assertEqual(list(self.tmp.iterdir()), [])
 
 
@@ -94,7 +86,7 @@ class Slime(unittest.TestCase):
         self.assertLess(asleep[1], squashed[1])
         self.assertGreater(asleep[0], squashed[0])
 
-    def test_it_rests_on_the_ground_as_rem_does(self):
+    def test_it_rests_on_the_ground_as_a_figure_does(self):
         for pose in ({}, {"bob": 1}, {"sit": True}, {"head": (1, -2)}):
             self.assertEqual(slime.draw(pose).bounds()[3], chibi.GROUND + 1, pose)  # the outline under the base
 
@@ -137,7 +129,7 @@ class Moved(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         examples = [Figure(specs.normalize(json.loads(p.read_text()))) for p in EXAMPLES]
-        cls.characters = {"slime": slime, "aki": aki, **{p.stem: f for p, f in zip(EXAMPLES, examples)}}
+        cls.characters = {"slime": slime, "sweeper": SWEEPER, **{p.stem: f for p, f in zip(EXAMPLES, examples)}}
         cls.anims = {name: {a.name: a for a in anims.build(c)} for name, c in cls.characters.items()}
 
     @staticmethod
@@ -164,9 +156,9 @@ class Moved(unittest.TestCase):
                     self.assertTrue(all(c[3] == 0 for c in frame.px[chibi.GROUND - 2]))     # air under its feet
                     self.assertTrue(any(0 < c[3] < 255 for c in frame.px[chibi.GROUND]))    # its shadow
                     self.assertLess(self.lowest_solid_row(frame), chibi.GROUND - 2)
-                    if name in ("slime", "aki"):
+                    if name in ("slime", "sweeper"):
                         self.assertLessEqual(self.lowest_solid_row(frame), chibi.GROUND - 5)
-        sway = {frame.bounds()[0] for frame in self.anims["aki"]["lifted"].frames}
+        sway = {frame.bounds()[0] for frame in self.anims["sweeper"]["lifted"].frames}
         self.assertGreater(len(sway), 1)  # it swings
 
     def test_land_squashes_and_ends_standing_as_in_idle(self):
@@ -199,7 +191,7 @@ class Tucked(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         examples = [Figure(specs.normalize(json.loads(p.read_text()))) for p in EXAMPLES]
-        cls.characters = {"slime": slime, "aki": aki, **{p.stem: f for p, f in zip(EXAMPLES, examples)}}
+        cls.characters = {"slime": slime, "sweeper": SWEEPER, **{p.stem: f for p, f in zip(EXAMPLES, examples)}}
         cls.anims = {name: {a.name: a for a in anims.build(c)} for name, c in cls.characters.items()}
 
     @staticmethod
@@ -357,8 +349,8 @@ class Description(unittest.TestCase):
         return specs.normalize(specs.describe(text)[0])
 
     def test_chinese(self):
-        look = self.read("蓝色短发，红色眼睛，穿女仆装，戴黑框眼镜")
-        self.assertEqual(look["hair"]["color"], specs.COLOURS["blue"])
+        look = self.read("绿色短发，红色眼睛，穿女仆装，戴黑框眼镜")
+        self.assertEqual(look["hair"]["color"], specs.COLOURS["green"])
         self.assertEqual(look["hair"]["length"], "short")
         self.assertEqual(look["eyes"]["color"], specs.COLOURS["red"])
         self.assertEqual(look["outfit"]["type"], "maid")

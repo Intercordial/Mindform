@@ -36,7 +36,7 @@ mindkit/
   `mindform kit remove <名字>`。向导默认装 pet。
 - 装进本体以后它就是一个普通模块（内核和启动器看到的仍是 `modules/<名字>/`）。`mindform upgrade` 知道装进来的身体来自
   `mindkit/<名字>/module/`，按同样的三方合并升级它们。
-- 已有的本体（Aki）：`modules/pet/` 原地不动，`[modules.pet]` 加上 `embodiment = true`；升级时它的来源换成 `mindkit/pet/module/`。
+- 已有的本体：`modules/pet/` 原地不动，`[modules.pet]` 加上 `embodiment = true`；升级时它的来源换成 `mindkit/pet/module/`。
 - **形象**属于 Mindform，不属于某个身体：从 `modules/pet/skin/` 挪到本体根目录的 `look/`（skin.json 和图片）。
   `look/` 在 OWN 里，升级和 repair 不碰。身体从 `look/` 读形象（pet 的设置 `skin` 默认改为 `look`）。
   旧本体升级时把 `modules/pet/skin/` 挪到 `look/`（不改内容）。
@@ -140,7 +140,7 @@ mindkit/
 
 ## 在与不在（2026-12-02，主人提的）
 
-- **不在时的样子**：别处的 face 不再什么都不画，而是画形象的可选状态 `away`（Aki 的是一把空椅子，扫帚靠在一边），页面在旁边写
+- **不在时的样子**：别处的 face 不再什么都不画，而是画形象的可选状态 `away`（比如一把空椅子，扫帚靠在一边），页面在旁边写
   “在 <位置> 那边”，哪里都不在时写“不在”（字由页面写，不画进图里，才能说出真实的位置）。为此 `skin` 也发给别处的 face
   （别处的 face 现在有 `presence` 和 `skin`）。形象可以给一个 `note` 点（`[x, y]`，默认同 `bubble`）说这行字贴在哪里。
   形象没有 `away` 时照旧：别处什么都不画。
@@ -173,7 +173,7 @@ Mac 上的 face 换成原生 App（Swift、AppKit，`mindkit/pet/macos/`）；�
   长边至多 1600 像素，JPEG）、`see`（摄像头的一帧，长边至多 1280）只在请求时各看一次，从不连续；看的时候她头上亮一只眼睛约两秒。
   开关关着时 face 在 `sight` 上回答错误，模块把它作为 `error`（“the owner has not allowed …”）交给 Mindform。
   输出 `sight` 带的是模块数据目录里的文件路径，不是图本身：大的数据不经内核。遥测开着时，Mindform 读这张图（工具的结果）会被记录。
-- **形象**：可选的状态 `lifted`、`land`、`walk`，`skin-src` 给史莱姆、Aki 和生成的形象都画出它们；没有它们的形象照常显示原来的样子。
+- **形象**：可选的状态 `lifted`、`land`、`walk`，`skin-src` 给史莱姆和生成的形象都画出它们；没有它们的形象照常显示原来的样子。
 - **手机的页面**不走、不看：它不订阅 `move`、`look`、`see`，模块在 `error` 上回答“那一处没有能做到的 face”。
 
 ## 躲在边上，走快一点（2026-12-02，主人定下）
@@ -187,7 +187,7 @@ Mac 上的 face 换成原生 App（Swift、AppKit，`mindkit/pet/macos/`）；�
 - **`where`** 多一个 `peek`：`null` 或那条边；躲着时（包括被鼠标叫出来的那几秒）矩形是躲着的位置，有一部分在屏幕外。节流照旧：
   她自己的 `move` 立刻报告，拎过去的至多 `where_seconds` 一次。
 - **形象**：可选的 `peek`、`peek_top`（循环：半个头、两只手，偶尔眨眼、探一下）和 `pop`、`pop_top`（不循环：从躲着到站好，最后一帧和
-  `idle` 一样）。`peek` 画的是左边：格子里画出的第一列就是那条边，face 把画出的部分贴着屏幕边放。`skin-src` 给史莱姆、Aki 和生成的形象
+  `idle` 一样）。`peek` 画的是左边：格子里画出的第一列就是那条边，face 把画出的部分贴着屏幕边放。`skin-src` 给史莱姆和生成的形象
   都画出它们。没有它们的形象躲起来时露出 `idle` 的一小部分（旁边露五分之二，上边露下面三分之一），没有 `pop` 时滑出来。
 - **走快一点**：Mac 上走路的速度是一个常量（`Geometry.walkPace`，每秒 440 点，原来 160），`walk` 的帧按同样的倍数播得更快，脚步跟得上。
   形象的 `walk` 照旧按原来的步速画。

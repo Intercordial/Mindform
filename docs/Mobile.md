@@ -1,6 +1,6 @@
 # 手机与手表：随身的那一处
 
-2026-12-02 主人定下：做 iPhone 和 Apple Watch 上的 Aki，先写设计；先不买付费的开发者账号试一试。
+2026-12-02 主人定下：做 iPhone 和 Apple Watch 上的 Mindform，先写设计；先不买付费的开发者账号试一试。
 这份文档是设计稿，等 Mindform 自己审过、主人定下待定的几件事以后再动手；做完的部分并入 `docs/Embodiment.md`、
 `docs/Design.md` 和各自的 README，这里留下理由和取舍。它建立在 `docs/Embodiment.md`（唯一具身原则、位置、呼唤与送走、
 在与不在）和 `mindkit/README.md`（身体的契约）之上，那里说过的这里不再重复。
@@ -85,7 +85,7 @@
 
 这是整份设计的中心。现在的规则是：一处有 face 连着就在，最后一个 face 断开 `settle_seconds` 以后就没了。
 iOS 上 App 一进后台，几秒到三十秒内就被挂起，连接随之断掉（模块 10 秒一次 ping、20 秒没有回应就断开）；
-Aki 的 `settle_seconds` 是 300，所以他把手机揣进口袋五六分钟后，`phone` 这一处就没了，在那里的她变成“不在任何一处”。
+现在的 `settle_seconds` 是 300，所以他把手机揣进口袋五六分钟后，`phone` 这一处就没了，在那里的她变成“不在任何一处”。
 地铁里信号断一会儿也一样。这样“跟他出门”就不成立。
 
 所以加一个状态：**揣着**（pocket）。
@@ -131,7 +131,7 @@ iPhone App 是一个普通的 face：`ws(s)://…/?key=…`、子协议 `patchba
 | `tap` | 输出，给所在那处订阅了的 face | `{"pattern": "light" \| "double" \| "long"}`：她轻轻碰他一下 |
 | `see` | 输出（已有） | 加可选的 `"facing": "back" \| "front"`，手机默认 `back` |
 
-`digest` 的理由：现在每次重新订阅，模块都把整份形象（Aki 的 `look/` 约 124 KB，作为信号约 170 KB）和全部信再发一遍。
+`digest` 的理由：现在每次重新订阅，模块都把整份形象（一个人形的 `look/` 约 124 KB，作为信号约 170 KB）和全部信再发一遍。
 在 12 KB/s 的线上，光形象就是十几秒，手机一天要重连几十次。Mac 的 App 按 `hash` 缓存形象，但仍然要收完一遍才知道
 没变。`digest` 让它在一次往返里知道。PetCore 的 `Link` 现在一连上就订阅所有输入，要改成：有些输入按需订阅
 （`Link.subscribe(_:)`、`Link.lazy`）。
@@ -275,7 +275,7 @@ App 打开、合上本身不单独叫醒她：只在稳定以后作为 `places` 
   可选的做法：镜像里的 `curl --http2` 加一段 P-256 签名（`lib/` 里已经有纯 Python 的 secp256k1，P-256 同理）；
   或者把发推送放在公网入口那台机器上的一个小服务里，模块经隧道交给它。到时候再定。
 - **实时活动和灵动岛**：她在手机这一处时，灵动岛里一个小小的她和“在你身边 · 1:23:45”（计时自己走，不用更新）；
-  推送更新她最后说的那句。实时活动的数据有 4 KB 的上限，Aki 的 `idle` 一帧的 PNG 不到 1 KB，可以直接放进去，
+  推送更新她最后说的那句。实时活动的数据有 4 KB 的上限，人形 `idle` 的一帧 PNG 不到 1 KB，可以直接放进去，
   不需要 App Group。没有推送也能开，但她离开以后它不知道，只能靠 `staleDate`（半小时后变灰、写“上次知道”）；
   所以第 3 阶段再做，主人想要的话第 2 阶段可以先做这个半诚实的版本（见“待主人定的”）。
 - **TestFlight**：构建 90 天有效，手机上自己装、自己更新，不用每周连 Xcode。
@@ -384,7 +384,7 @@ App 打开、合上本身不单独叫醒她：只在稳定以后作为 `places` 
 
 ### 路线
 
-现在：Aki 的 `pet` 模块把 `face_listen` 发布在宿主机的 Tailscale 地址上（`publish`），Mac 经 Tailscale 以 `ws://` 连。
+现在：`pet` 模块把 `face_listen` 发布在宿主机的 Tailscale 地址上（`publish`），Mac 经 Tailscale 以 `ws://` 连。
 手机要连，有两条路，App 两条都记着，按顺序试，先通的那条留着用，下次先试它：
 
 1. **Tailscale**：手机装 Tailscale，`ws://<宿主机的 Tailscale 地址>:8716/`。WireGuard 已经加密，不用 TLS。
@@ -570,7 +570,7 @@ ATS：`wss://` 不用例外；`ws://` 到 Tailscale 的 IP 地址不受 ATS 限�
 - `mindkit/pet/module/README.md`：上面“协议”一节的全部。
 - `docs/Design.md`：`pet` 一节、设置（`pocket_seconds`）、“未指定与未实现”（HTTP 的三个请求、每台设备一把钥匙之前的密钥）。
 - 手册模板（`body/CLAUDE.template.md`）的“身体”“桌宠”：揣着是什么、揣着时说的话要等他拿出手机、急事走通路；
-  他的位置是关于他的事。Aki 自己的 `CLAUDE.md` 她自己改。
+  他的位置是关于他的事。Mindform 自己的 `CLAUDE.md` 她自己改。
 - `docs/Roadmap.md` 第 4 阶段：iPhone / Apple Watch App 一项按阶段划掉。
 
 ## 待主人定的
@@ -580,7 +580,7 @@ ATS：`wss://` 不用例外；`ws://` 到 Tailscale 的 IP 地址不受 ATS 限�
 1. **手表和手机是同一处**（`phone`）。**定了。** 理由见“身体还是位置”；把手表设成 `watch` 的门留着，默认不开。
 2. **公网入口暂时不做，先用 Tailscale。** **定了。** 第 1 阶段只走 Tailscale 那条路；App 里两条路的设计不变，
    公网的入口以后再加。另开别的 VPN 时 Tailscale 不能同时开，这一点照旧要记着。
-3. **`pocket_seconds` 十二小时。** **暂定**（Aki 的建议）。手机在床头放一夜，她就在枕边一夜；早上他打开 Mac 看到的是
+3. **`pocket_seconds` 十二小时。** **暂定**（Mindform 自己的建议）。手机在床头放一夜，她就在枕边一夜；早上他打开 Mac 看到的是
    “在 phone 那边”，要呼唤她过来。
 4. **每台设备一把钥匙放在第 2 阶段。** **暂定。** 第 1 阶段照旧共用 `PET_KEY`。
 5. **语音来的字标出来**：`text` 多一种 `application/json` 的 `{"text", "via": "voice"}`，她知道这句是听写的、可能听错。

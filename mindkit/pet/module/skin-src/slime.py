@@ -1,9 +1,9 @@
 """The slime: the default look of a Mindform, drawn from its shape. `draw(pose)` gives one frame, without effects.
 
-A round jelly with two dot eyes. It has no limbs and no head of its own: the same poses Aki's skin uses (chibi.DEFAULT)
+A round jelly with two dot eyes. It has no limbs and no head of its own: the same poses a figure uses (chibi.DEFAULT)
 move its body instead. `bob` spreads it at the base, `head` lowers (squash) or raises (stretch) its top and leans it,
 `sit` melts it into a lower, wider puddle; the arms become small nubs that grow out of its sides. Its face sits
-where Aki's would be relative to `head_at(pose)`, so effects placed on a face (a tear) land on its own.
+where a figure's would be relative to `head_at(pose)`, so effects placed on a face (a tear) land on its own.
 
 "Left" and "right" in this file are those of the picture.
 """
@@ -17,12 +17,12 @@ GROUND = chibi.GROUND        # the row it rests on
 SIT = chibi.SIT              # how much lower it is when it melts (asleep)
 WORK = "laptop"            # what it does while awake (anims.awake)
 GAIT = "scoot"             # how it walks (anims.walk): no legs, it scoots
-LIFT = -8                  # its top is lower than Aki's head: the marks around it come down by as much
+LIFT = -8                  # its top is lower than a figure's head: the marks around it come down by as much
 # Tucked at an edge (anims.peek): all of it right of the middle of its face, from its top to the ground; below the
 # top edge, from just above its eyes down; its nubs grip the edge.
 PEEK = {"cut": 12, "chin": None, "top": 12, "hands": (5, 22), "sides": (-5, 25)}
 
-# --- colours: a fresh mint, apart from Aki's blue -------------------------------------------------------------------
+# --- colours: a fresh mint ------------------------------------------------------------------------------------------
 
 JELLY_LIGHT = rgb("#c4f5d4")
 JELLY = rgb("#8fe3ad")
@@ -221,7 +221,7 @@ def nubs(p, span, top, layer):
 
 
 # --- the face --------------------------------------------------------------------------------------------------------
-# Placed from head_at(pose), as Aki's is: the right eye at (16..17, 16..18), so a tear at (17, 19) runs from it. The
+# Placed from head_at(pose), as a figure's is: the right eye at (16..17, 16..18), so a tear at (17, 19) runs from it. The
 # middle of the face is at x = 12 (between its columns 11 and 12), the middle of the cell.
 
 EYE_L_AT = (6, 16)
@@ -400,7 +400,7 @@ def pose_of(pose):
 
 
 def head_at(pose=None):
-    """The corner its face is placed from, as Aki's head: effects that belong to the face are placed from it."""
+    """The corner its face is placed from, as a figure's head: effects that belong to the face are placed from it."""
     p = pose_of(pose)
     _, height, lean = shape(p)
     # Where the body is at the height of the face: leaning from its base, or held up and swinging from its top.

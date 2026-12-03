@@ -1,17 +1,17 @@
-"""A figure drawn from a look (spec.py): the skeleton of Aki (chibi.py), with hair, face, outfit and accessories
+"""A figure drawn from a look (spec.py): the chibi skeleton (chibi.py), with hair, face, outfit and accessories
 chosen and coloured by the look. It has what anims.build needs: `draw(pose)`, `head_at(pose)`, `layer()`,
 `broom_hand_x(x)`, `WORK` and `LIFT`.
 
 The parts are sprites written in letters that stand for roles, not colours; `palette(look)` gives each role its colour.
-Aki's own parts (eyes, mouths, blush, arms, the broom) are reused and recoloured. Hair is drawn from masks and shaded
+The skeleton's parts (eyes, mouths, blush, arms, the broom) are reused and recoloured. Hair is drawn from masks and shaded
 by rules, so every combination of fringe, sides and back gets the same edges: dark where hair meets the face, a shadow
 on the skin under it, the deepest tone at the tips. "Left" and "right" are those of the picture.
 """
 
 import colorsys
 
-import palette as base_palette
 import chibi
+import palette as base_palette
 from pix import CLEAR, Canvas, rgb, sprite
 
 # --- colours ---------------------------------------------------------------------------------------------------------
@@ -79,7 +79,7 @@ def with_accent(legend, colour):
 
 
 # --- the head --------------------------------------------------------------------------------------------------------
-# The head is 26 x 23 like Aki's, at the same place, so the eyes, mouths and blush of chibi.py fit it. Hair is a mask
+# The head is 26 x 23, at chibi.HEAD_AT, so the eyes, mouths and blush of chibi.py fit it. Hair is a mask
 # of letters: H hair, h its highlight, d a strand line; the rules in shade_hair add the rest.
 
 SKULL = """
@@ -453,7 +453,7 @@ GLASSES = """
 GLASSES_AT = (4, 13)
 
 # --- the body --------------------------------------------------------------------------------------------------------
-# 24 x 16 from (16, 32), like Aki's. C main colour, c its fold, X secondary, x its fold, W white, P trousers.
+# 24 x 16 from (16, 32). C main colour, c its fold, X secondary, x its fold, W white, P trousers.
 
 OUTFITS = {
     "maid": """
@@ -777,7 +777,7 @@ class Figure:
         self.face_marks = self.face | set(self.eye_map.values()) | {L["r"], p.WHITE, p.RED}
 
     def _cover_shoulder(self, art, x, y, sleeve):
-        """Aki's shoulders are bare; a figure's sleeve reaches them (the skin around (20..23, 32..34))."""
+        """The skeleton's shoulders are bare; a figure's sleeve reaches them (the skin around (20..23, 32..34))."""
         for sy in range(art.h):
             for sx in range(art.w):
                 if 20 <= x + sx <= 23 and 32 <= y + sy <= 34 and art.px[sy][sx] in self.face:

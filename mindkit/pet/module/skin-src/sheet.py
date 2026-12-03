@@ -1,6 +1,6 @@
 """A contact sheet: every frame of every animation, enlarged and labelled, to look at the skin as a whole.
 
-    python3 skin-src/sheet.py OUT.png [--character slime|aki] [--scale 6] [--bg 808080] [--only states,happy,...]
+    python3 skin-src/sheet.py OUT.png [--character slime] [--scale 6] [--bg 808080] [--only states,happy,...]
 
 It draws from the source, not from the files of a skin folder, and needs only the standard library.
 """

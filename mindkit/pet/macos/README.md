@@ -167,13 +167,13 @@ the envelope, the hover buttons when the pointer came near, the letters and the 
 by a test (synthetic pointer events are not allowed from a remote shell): clicking, dragging and dropping, the
 line to type in with an input method, the camera, launch at login, two displays.
 
-Tucking in (2026-12-02), on the same Mac against the real module with Aki's skin: `move` `{"peek"}` to each edge
+Tucking in (2026-12-02), on the same Mac against the real module with a chibi figure's skin: `move` `{"peek"}` to each edge
 walks her there and tucks her in flush with it (below the menu bar at the top), `{"peek": false}` and another
 `move` bring her out, `where` carries `peek`, she comes back tucked in after a restart, and a skin without `peek`
 is tucked in as its `idle`; the owner's own pointer popped her out and she slipped back in after it had gone. Not
 driven by a test: setting her down against an edge (a drag).
 
-Hiding only while resting (2026-12-03), on the same Mac with Aki's skin, watched in the `PET_DEBUG` dump: tucked in
+Hiding only while resting (2026-12-03), on the same Mac with a chibi figure's skin, watched in the `PET_DEBUG` dump: tucked in
 at the right edge while idle, a `say` popped her out, she stayed out while the bubble showed and tucked in again
 about three seconds after it had gone. Not watched: the pop when a turn begins (`awake`), and set down against an
 edge or sent there while she works (she should stand out there and tuck in once she rests).

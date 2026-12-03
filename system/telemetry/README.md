@@ -64,7 +64,7 @@ cd /data/mindform-telemetry
 # 2. 设置和密钥
 cp .env.example .env && chmod 600 .env
 #    填 MIND_TENANT、MIND_NAME、GRAFANA_ROOT_URL、GRAFANA_ADMIN_USER，其余用 openssl 生成：
-for k in MIND_TOKEN_rem COLLECTOR_TOKEN GRAFANA_SECRET_KEY; do sed -i "s|^$k=.*|$k=$(openssl rand -hex 32)|" .env; done
+for k in MIND_TOKEN_aki COLLECTOR_TOKEN GRAFANA_SECRET_KEY; do sed -i "s|^$k=.*|$k=$(openssl rand -hex 32)|" .env; done
 sed -i "s|^GRAFANA_ADMIN_PASSWORD=.*|GRAFANA_ADMIN_PASSWORD=$(openssl rand -base64 33 | tr -d '/+=\n' | cut -c1-32)|" .env
 
 # 3. 数据目录，各归各的容器用户
@@ -98,7 +98,7 @@ sudo ./install telemetry.example.org grafana.example.org
 在 Mindform 那边（宿主机上，用 boot 工具；值从标准输入给，不进命令行和 shell 历史）：
 
 ```bash
-sed -n 's/^MIND_TOKEN_rem=//p' /data/mindform-telemetry/.env | ./mindform -C <本体> secret set TELEMETRY_TOKEN
+sed -n 's/^MIND_TOKEN_aki=//p' /data/mindform-telemetry/.env | ./mindform -C <本体> secret set TELEMETRY_TOKEN
 ```
 
 然后在本体的 `mindform.toml` 里打开 `[telemetry]`（`enabled = true`、`endpoint = "https://telemetry.example.org"`、

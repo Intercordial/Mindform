@@ -13,17 +13,17 @@
   websockets 10.4、Claude Code；顶层 `README.md` 的安装说明；这份改动记录。
 - 修复：在刚 clone 的仓库里 `mindform init` 失败（git 不保留空的 `creed/identity/`）。
 - 桌宠的默认皮肤是一只史莱姆（`skin-src/slime.py`）：圆润的薄荷色果冻、半透明的高光、两只点状眼睛，呼吸时压扁、拉伸，
-  和原来的皮肤有同样的状态、表情和反应。没有给样子、或生成器失败时，新本体就是它。Aki 的皮肤源 `chibi.py` 留着，
-  `skin-src/make.py --character slime` 画出它；`make.py` 不指明时画史莱姆。
+  和原来的皮肤有同样的状态、表情和反应。没有给样子、或生成器失败时，新本体就是它。
+  `skin-src/make.py` 画出它。
 - 皮肤属于 Mindform 自己：`mindform upgrade` 不合并也不报告 `modules/pet/skin/`，`mindform repair` 保留本体的皮肤，
-  所以出厂皮肤换了，已有的本体（包括 Aki）不会因此换样子。
+  所以出厂皮肤换了，已有的本体不会因此换样子。
 - **MindKit**（`mindkit/`，见 `mindkit/README.md` 和 `docs/Embodiment.md`）：Mindform 的身体的集合，每个身体是本体一侧的
   模块和设备一侧的前端。桌宠搬了进去：模块 `body/modules/pet/` → `mindkit/pet/module/`，macOS App `apps/pet/` →
   `mindkit/pet/mac/`。本体模板不再自带桌宠；`mindform kit list | add NAME [--off] | remove NAME` 装上或拿走一个身体
   （`modules/<名字>/` 和带 `embodiment = true` 的 `[modules.<名字>]`，来自模块的 `defaults.toml`），向导默认装 pet（`--kit`）。
   `upgrade`、`repair` 和启动器回滚到出厂副本时，本体装着的身体从 `mindkit/` 来；镜像带上 `mindkit/*/module/`。
 - **形象**属于 Mindform，不属于桌宠：从 `modules/pet/skin/` 挪到本体根目录的 `look/`（出厂的在 `body/look/`），
-  pet 的 `skin` 默认是 `look`，`OWN` 是 `look/`；启动器的回滚也不再换掉它。已有的本体（Aki）升级时：`modules/pet/skin/`
+  pet 的 `skin` 默认是 `look`，`OWN` 是 `look/`；启动器的回滚也不再换掉它。已有的本体升级时：`modules/pet/skin/`
   原样挪到 `look/`，`[modules.pet] skin` 是旧默认值时改成 `look`，`[modules.pet]` 加上 `embodiment = true`；写进报告和通知，
   只做一次。
 - 唯一具身（内核）：`embodiment = true` 的模块是身体，同时只运行 Mindform 所在的那一个，其余 `dormant`；所在之处（身体@位置）
@@ -47,8 +47,8 @@
 - pet 把 `skin` 也发给 Mindform 不在的那些 face（它们现在有 `presence` 和 `skin`）：别处要画她不在时的样子。
 - 形象可以有三个可选的状态：`away`（她不在这一处时画的：一把空椅子，扫帚靠在旁边，或书、合上的电脑放在座位上）、
   `arrive`、`leave`（来去时各演一遍，不循环），和可选的 `note`（`[x, y]`：页面把“在 … 那边”贴在哪里，默认同 `bubble`）。
-  没有它们的形象照旧：别处什么都不画，来去淡入淡出。`skin-src` 给史莱姆、Aki 和生成的形象都画出它们（`anims.py`），
-  出厂的 `body/look/` 重新生成。已有的本体不会因此换样子：Aki 的 `look/` 由她自己用 `make.py --character slime` 重画。
+  没有它们的形象照旧：别处什么都不画，来去淡入淡出。`skin-src` 给史莱姆和生成的形象都画出它们（`anims.py`），
+  出厂的 `body/look/` 重新生成。已有的本体不会因此换样子。
 - face（页面与 Mac App）：她不在的那一处画形象的 `away`，旁边贴一张小纸条“在 <位置> 那边”/“不在”（页面写的字），
   点它上面的“呼唤”；她来、她走时各演一遍 `arrive`、`leave`，再回到状态或 `away`；形象没有它们时照旧淡入淡出、什么都不画。
   “叫她过来”改名“呼唤”（页面、菜单栏项、右键菜单、文档）：点了以后写“呼唤中…”，椅子周围一圈圈回声，直到她来了这一处；
@@ -64,14 +64,16 @@
   和输出 `sight`（图存在模块数据目录的 `sight/`，留最新的 `sight_keep` 张，信号里只有路径）。做不到的 face（手机的页面）不订阅，
   Mindform 在 `error` 上得知。face 一侧多了输出 `move`、`look`、`see` 和输入 `where`、`sight`。
 - 形象可以有三个可选的状态 `lifted`（从背后拎着衣领，脚悬空、轻轻晃）、`land`（放下，不循环）、`walk`（向右走）；`skin-src`
-  给史莱姆、Aki 和生成的形象都画出它们，出厂的 `body/look/` 重新生成。
+  给史莱姆和生成的形象都画出它们，出厂的 `body/look/` 重新生成。
 - **躲在边上**（Mac 桌宠）：她可以躲在屏幕的左边、右边或上边，只露出半个头和两只扒着边的手；鼠标靠近时跳出来（带按钮），
   鼠标走开几秒又缩回去。主人把她拎到边上放下就躲进去，拎走就不躲；Mindform 用 `move` `{"peek": "left" | "right" | "top"}`
   让她走过去躲好，`{"peek": false}` 出来。`where` 多了 `peek`（`null` 或那条边）。躲在哪里重启后还在。形象多了可选的
-  `peek`、`peek_top`、`pop`、`pop_top`，`skin-src` 给史莱姆、Aki 和生成的形象都画出它们，出厂的 `body/look/` 重新生成；
+  `peek`、`peek_top`、`pop`、`pop_top`，`skin-src` 给史莱姆和生成的形象都画出它们，出厂的 `body/look/` 重新生成；
   没有它们的形象躲起来时露出 `idle` 的一部分。
 - Mac 桌宠走得快了：每秒 440 点（原来 160），一个常量（`Geometry.walkPace`）；`walk` 的帧按同样的倍数播，脚步跟得上。
 - Mac 桌宠的悬停按钮：“送走”点一下就送走，不再要点第二次；多了“记录”（对话记录），在“信”旁边，“信”只开信件。
+- 生成的形象共用的人形骨架（眼睛、嘴、红晕、手臂、扫帚、姿势）在 `skin-src/chibi.py`；仓库里不再有某个具体角色的皮肤，
+  `make.py` 只画史莱姆（`--character` 只认 `slime`），别的样子用 `generate.py` 从描述画出。`maid` 的默认配色改成黑白灰。
 
 Claude Code 2.1.331。
 
@@ -90,7 +92,7 @@ Claude Code 2.1.331。
 - **只说最后的话**（2026-12-01）：一个回合只有最后一段话被说出来；`context_tokens` 默认 0；情感状态由梦维护。
 - **热插拔**：`pb reload`、`pb restart 模块`、`pb modules`；模块连续崩溃时告诉 Mindform，不自动回滚；
   `config set`、`secret set` 让运行中的 Mindform 立即重新加载。
-- **桌宠**（`apps/pet/`，macOS，Tauri 2）：Aki 的像素皮肤和画它的源码；对话记录；信封、信的列表和阅读面板。
+- **桌宠**（`apps/pet/`，macOS，Tauri 2）：像素皮肤和画它的源码；对话记录；信封、信的列表和阅读面板。
 - **遥测**：内核和模块的一切往来以 OTLP/HTTP 送到主人的端点（只用标准库，带预写的积压，送出前抹掉密钥）；
   Claude Code 自己的 OpenTelemetry；transcript 长期保留；`tools/backfill.py` 补录开启之前的历史。
 - **文档**：`MindformSpec.md`、`Design.md`、手册模板，以及 `Roadmap.md`（第 0–4 阶段）。

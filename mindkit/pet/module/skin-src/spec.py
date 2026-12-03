@@ -113,7 +113,7 @@ ALIASES = {"cat ears": "cat_ears", "catears": "cat_ears", "bow": "ribbon", "hair
            "hair_tie": "tie", "scrunchie": "tie"}
 
 OUTFIT_DEFAULTS = {
-    "maid":   {"main": "#3b3655", "secondary": "#bda4f2", "bottom": "skirt", "legwear": "stockings"},
+    "maid":   {"main": "#2f2f3a", "secondary": "#9a9ab0", "bottom": "skirt", "legwear": "stockings"},
     "dress":  {"main": "#7fa8e0", "secondary": "#ffffff", "bottom": "skirt", "legwear": "socks"},
     "sailor": {"main": "#3a4a7a", "secondary": "#e8505b", "bottom": "skirt", "legwear": "socks"},
     "hoodie": {"main": "#8fb8de", "secondary": "#4a4f6a", "bottom": "pants", "legwear": "socks"},

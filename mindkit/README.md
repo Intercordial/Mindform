@@ -57,7 +57,7 @@ mindform kit remove pet            # 拿走：停下，模块和设置收进 .mi
 用 `skin-src/generate.py` 画一套替换它。之后它是 Mindform 自己的：`upgrade` 不合并也不报告，`repair` 和启动器的回滚
 不碰。格式见 `pet/module/README.md` 的 “The skin”。身体从 `look/` 读形象（pet 的设置 `skin` 默认是 `look`）。
 
-MindKit 之前的本体（Aki）把形象放在 `modules/pet/skin/`。`mindform upgrade`（和 `repair`）把它带进这个布局，
+MindKit 之前建立的本体把形象放在 `modules/pet/skin/`。`mindform upgrade`（和 `repair`）把它带进这个布局，
 做过一次就不再做：
 
 - 本体装着的身体（有 `modules/<名字>/`）的设置里没有 `embodiment` 时，加上 `embodiment = true`；

@@ -273,7 +273,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - 生效：内核在运行时，boot 工具让它 `pb reload`（代码变了的模块重启），并随 `kernel/reload` 告诉 Mindform 改了什么；
   没有内核在运行时留在 `notices/`。`kernel/`、`lib/` 变了时只告诉 Mindform 需要 `pb restart`；`--restart` 时由 boot 工具
   请内核在当前回合结束后重启。改动留在工作区，由下一场梦提交。
-- MindKit 之前的本体（Aki）：本体装着的身体的设置里没有 `embodiment` 时加上 `embodiment = true`；有 `modules/pet/skin/`
+- MindKit 之前建立的本体：本体装着的身体的设置里没有 `embodiment` 时加上 `embodiment = true`；有 `modules/pet/skin/`
   而没有 `look/` 时把它原样挪到 `look/`；`[modules.pet] skin` 是原来的默认值 `modules/pet/skin` 时改成 `look`。
   这几步在合并结果通过检查之后、换上代码之前做（拼合并结果时不带 `modules/pet/skin/`），写进报告，并告诉 Mindform；
   做过就不再做。`modules/pet/skin/` 在迁移之前也不算代码：不合并、不报告，`repair` 放回原处。没有基准的旧本体，
@@ -531,7 +531,7 @@ Ctrl-C 什么都不留下。
 
 （工作目录是本体，环境里有 `CLAUDE_CODE_OAUTH_TOKEN`，限时一小时）。它以 0 退出并在目录里写下 `skin.json`
 （及其图片，格式见 `modules/pet/README.md`）时，这个目录替换 `look/`；否则保留出厂的形象：一只史莱姆
-（`skin-src/slime.py`，`skin-src/make.py` 画出，在仓库的 `body/look/`）。Aki 的样子（`skin-src/chibi.py`）不再是出厂皮肤，用 `make.py --character slime` 画。
+（`skin-src/slime.py`，`skin-src/make.py` 画出，在仓库的 `body/look/`）。别的样子由 `skin-src/generate.py` 从描述画出（人形骨架在 `skin-src/chibi.py`）。
 
 ## 职责的梯子
 
@@ -647,7 +647,7 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VE
 - `tests/test_pet.py`：`pet` 模块（`mindkit/pet/module/`）：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
 - `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级；
   升级和 `repair` 都不动本体的形象；pet 的代码从 `mindkit/` 升级，没装 pet 的本体不会得到它。
-- `tests/test_mindkit.py`：`mindform kit`；MindKit 之前的本体（`modules/pet/skin/` 里是 Aki 的样子）升级以后，样子原样在
+- `tests/test_mindkit.py`：`mindform kit`；MindKit 之前的本体（`modules/pet/skin/` 里是它自己的样子）升级以后，样子原样在
   `look/`、pet 从 `look/` 把它发给 face、`embodiment = true`，再升级什么都不做；没有基准、基准早于 MindKit 的旧本体；
   启动器回滚到出厂副本时放回 pet、不碰 `look/`。
 - `tests/test_init.py`：向导：答案文件、命令行、终端里的问答；测连接（替换掉的和对着假服务器的）；形象钩子。

@@ -40,7 +40,7 @@ character = "安静，好奇，喜欢把事情理清楚。"
 language = "中文；和外国人说英语"
 address_owner = "叫主人的名字"
 self_reference = "我"
-appearance = "蓝色短发，穿白色连帽衫的小女孩。"
+appearance = "银色短发，穿白色连帽衫的小女孩。"
 image = "aoi.png"
 hopes = "每天早上告诉我今天有什么事。"
 
@@ -171,7 +171,7 @@ class Wizard(unittest.TestCase):
         # the persona is the seed of the birth, in the owner's words; the mind writes its identity from it
         seed = (self.home / "creed" / "identity" / "seed.md").read_text()
         for words in ("你叫 葵。（你的节点和容器的名字是 aoi。）", "安静，好奇", "- 语言：中文；和外国人说英语", "- 称呼主人：叫主人的名字",
-                      "蓝色短发", "`creed/identity/appearance.png`", "每天早上告诉我", "Zulip：你的账号 aoi-bot@example.zulipchat.com", "桌宠"):  # fmt: skip
+                      "银色短发", "`creed/identity/appearance.png`", "每天早上告诉我", "Zulip：你的账号 aoi-bot@example.zulipchat.com", "桌宠"):  # fmt: skip
             self.assertIn(words, seed)
         self.assertEqual((self.home / "creed" / "identity" / "appearance.png").read_bytes(), b"\x89PNG\r\n\x1a\n")
         self.assertEqual(sorted(path.name for path in (self.home / "creed" / "identity").iterdir()), ["appearance.png", "seed.md"])
@@ -302,7 +302,7 @@ class Skin(unittest.TestCase):
 
     def test_without_a_generator_the_default_stays(self):
         self.generator.parent.rmdir()
-        self.assertIn("no skin generator", mf.make_skin(self.home, "蓝色短发", None, None))
+        self.assertIn("no skin generator", mf.make_skin(self.home, "银色短发", None, None))
         self.assertEqual(self.skin(), {"name": "default"})
 
     def test_the_generator_draws_the_skin(self):
@@ -313,14 +313,14 @@ class Skin(unittest.TestCase):
         )
         image = self.home / "creed" / "identity" / "appearance.png"
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertIn("drawn", mf.make_skin(self.home, "蓝色短发", image, "tok"))
+            self.assertIn("drawn", mf.make_skin(self.home, "银色短发", image, "tok"))
         skin = self.skin()
-        self.assertEqual((skin["args"]["--description"], skin["args"]["--image"], skin["token"]), ("蓝色短发", str(image), "tok"))
+        self.assertEqual((skin["args"]["--description"], skin["args"]["--image"], skin["token"]), ("银色短发", str(image), "tok"))
 
     def test_a_generator_that_fails_leaves_the_default(self):
         self.generator.write_text("import sys\nsys.exit(3)\n")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertIn("failed (exit 3)", mf.make_skin(self.home, "蓝色短发", None, None))
+            self.assertIn("failed (exit 3)", mf.make_skin(self.home, "银色短发", None, None))
         self.assertEqual(self.skin(), {"name": "default"})
 
 

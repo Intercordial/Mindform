@@ -24,7 +24,8 @@ from test_upgrade import PET, REPO, git
 
 LOOK = "look"
 OLD = "modules/pet/skin"
-REM = REPO / PET / "skin-src" / "make.py"
+GENERATE = REPO / PET / "skin-src" / "generate.py"
+OWN_LOOK = REPO / PET / "skin-src" / "examples" / "calm-coat.json"  # a look of its own, not the slime
 
 
 def files(folder):
@@ -96,17 +97,18 @@ class Kit(Body):
 
 
 class OldBody(Body):
-    """A body made before MindKit, as Aki's was: its pet's code in modules/pet/, the look in modules/pet/skin/ (Aki's
-    own), [modules.pet] without `embodiment` and with the old default `skin`, and the code it derives from in the
+    """A body made before MindKit: its pet's code in modules/pet/, the look in modules/pet/skin/ (its own, drawn by
+    generate.py), [modules.pet] without `embodiment` and with the old default `skin`, and the code it derives from in the
     layout of then."""
 
     def setUp(self):
         super().setUp()
-        self.aki = Path(tempfile.mkdtemp(prefix="mindform-aki-"))
-        subprocess.run([sys.executable, str(REM), "--character", "aki", str(self.aki)], check=True, capture_output=True)
+        self.own = Path(tempfile.mkdtemp(prefix="mindform-own-look-"))
+        subprocess.run([sys.executable, str(GENERATE), "--spec", str(OWN_LOOK), "--name", "Aki", "--out", str(self.own)],
+                       check=True, capture_output=True)
         shutil.rmtree(self.home / LOOK)
         (self.home / "modules" / "pet" / "defaults.toml").unlink()
-        shutil.copytree(self.aki, self.home / OLD)
+        shutil.copytree(self.own, self.home / OLD)
         text = (self.home / "mindform.toml").read_text()
         text = text.replace("embodiment = true              # a body of MindKit: where the Mindform is seen and touched\n", "")
         text = text.replace('skin = "look"                  # the Mindform\'s look, a folder of the body',
@@ -121,11 +123,11 @@ class OldBody(Body):
 
     def tearDown(self):
         super().tearDown()
-        shutil.rmtree(self.aki, ignore_errors=True)
+        shutil.rmtree(self.own, ignore_errors=True)
 
     def assert_moved(self):
         self.assertFalse((self.home / OLD).exists())
-        self.assertEqual(files(self.home / LOOK), files(self.aki))  # unchanged: Aki's own look
+        self.assertEqual(files(self.home / LOOK), files(self.own))  # unchanged: its own look
         self.assertEqual(json.loads((self.home / LOOK / "skin.json").read_text())["name"], "Aki")
         pet = self.config()["modules"]["pet"]
         self.assertEqual((pet["embodiment"], pet["skin"]), (True, "look"))

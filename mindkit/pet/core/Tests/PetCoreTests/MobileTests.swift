@@ -298,7 +298,7 @@ func scratch() -> URL {
     }
 
     @Test func aPairingLink() throws {
-        let url = URL(string: "mindform-pet://pair?a=ws://100.64.0.1:8716/&a=wss%3A%2F%2Fpet.example.org%2Frem%2F&k=a%2Bb%2Fc%3D&p=phone&n=Aki")!
+        let url = URL(string: "mindform-pet://pair?a=ws://100.64.0.1:8716/&a=wss%3A%2F%2Fpet.example.org%2Faki%2F&k=a%2Bb%2Fc%3D&p=phone&n=Aki")!
         let p = try #require(Pairing(url: url))
         #expect(p.addresses == ["ws://100.64.0.1:8716/", "wss://pet.example.org/aki/"])
         #expect(p.key == "a+b/c=" && p.place == "phone" && p.name == "Aki")

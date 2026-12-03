@@ -4,10 +4,10 @@ from pix import CLEAR, rgb
 
 OUTLINE = rgb("#2a2142")       # the dark line around every part
 
-HAIR_LIGHT = rgb("#b9e6fa")
-HAIR = rgb("#7fc3f0")
-HAIR_DARK = rgb("#5596dc")
-HAIR_DEEP = rgb("#3b68b4")     # lines between locks, the underside
+BLUE_LIGHT = rgb("#b9e6fa")
+BLUE = rgb("#7fc3f0")
+BLUE_DARK = rgb("#5596dc")     # the lines of gloom (effects.py)
+BLUE_DEEP = rgb("#3b68b4")
 
 SKIN = rgb("#ffeadb")
 SKIN_SHADE = rgb("#f6c7b0")
@@ -42,7 +42,7 @@ GOLD = rgb("#ffd94c")
 LEGEND = {
     ".": CLEAR,
     "o": OUTLINE,
-    "h": HAIR_LIGHT, "H": HAIR, "d": HAIR_DARK, "D": HAIR_DEEP,
+    "h": BLUE_LIGHT, "H": BLUE, "d": BLUE_DARK, "D": BLUE_DEEP,
     "S": SKIN, "s": SKIN_SHADE, "r": BLUSH,
     "W": WHITE, "w": WHITE_SHADE, "g": GREY,
     "K": DRESS, "k": DRESS_LIGHT,
@@ -54,6 +54,3 @@ LEGEND = {
     "Y": STRAW, "y": STRAW_DARK,
     "R": RED, "G": GOLD,
 }
-
-# What counts as bare face: eyes, mouths and blush land only on these, so hair that hangs over the face hides them.
-FACE = {SKIN, SKIN_SHADE}
