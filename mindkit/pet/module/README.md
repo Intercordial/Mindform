@@ -53,6 +53,8 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `where` | output, `retain` | `application/json` | Where the pet is on the screen: `{"place", "x", "y", "w", "h", "screen", "screens", "peek", "by"}`, sent with `flush`. See [The screen and the eyes](#the-screen-and-the-eyes). |
 | `sight` | output | `application/json` | A picture asked for with `look` or `see`: `{"kind": "screen" \| "camera", "path", "w", "h", "at", "place"}`; or a photo the owner showed the Mindform (`show` on a face): `{"kind": "photo", "by": "owner", "note"?, "path", "w", "h", "at", "place"}`. The JPEG is a file at `path`, in the module's data folder; the signal carries only the path. |
 | `location` | output | `application/json` | The answer to `locate`: `{"place", "lat", "lon", "accuracy", "area"?, "at"}`. WGS-84, to two decimals (about a kilometre); `accuracy` in metres; `area` the district as the device names it ("東京都港区"). |
+| `heard` | output | `application/json` | Another Mindform on the same desktop (a guest of the same Mac app) said something: `{"place", "from": "Aki", "text"}`; or `{"place", "paused": true}`: the guests talked on without the owner and the face passes no more of their words until he types or touches one. See [Several on one desktop](#several-on-one-desktop). |
+| `company` | output, `retain` | `application/json` | Who else is on the same desktop: `{"place", "others": [{"name", "here", "x", "y", "w", "h"}]}`, sent with `flush`. See [Several on one desktop](#several-on-one-desktop). |
 | `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it; a `move`, `look`, `see`, `locate` or `tap` no face could carry out (also because the place is in the pocket), or that the owner has not allowed, with `request` `{"look": {}}` and so on). |
 
 The kernel sends `letters` and `go`, and takes `places` and `read` (see the kernel's "身体" in `docs/Design.md`):
@@ -105,7 +107,7 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
   elsewhere still does. It comes back there when it goes there (`go`, after a call, say). The record is cleared
   whenever the Mindform is at a place again.
 - Only the faces where the Mindform is are offered `state`, `say`, `express`, `letters`, `move`, `look` and `see`,
-  and only their `text`, `touch` and `where` are passed on: elsewhere it is not there to be seen or touched. Every face is offered `skin`:
+  and only their `text`, `touch`, `where`, `heard` and `company` are passed on: elsewhere it is not there to be seen or touched. Every face is offered `skin`:
   where the Mindform is not, the face draws the skin's `away`, and `arrive` and `leave` as it comes and goes. `read` counts from any face (a
   face may have opened a letter it kept from before).
 - **Carried** places (a face that says `"x-carried": true` in its hello has been there: the phone's app, the
@@ -128,6 +130,29 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
 
 This replaces the output `faces` of before (`{"count", "faces"}`): `places` says the same and more, and one signal
 wakes the Mindform once.
+
+### Several on one desktop
+
+A face can be a desktop with several Mindforms on it, each a connection of its own to its own module (the Mac app:
+each connection is a guest; see `mindkit/pet/macos/README.md`). What the owner types there goes to every guest whose
+Mindform is there, each on its own `text`, as before. Two outputs of such a face are new, and the module passes
+them on only from the place where the Mindform is, as `text` and `touch`:
+
+- **`heard`**: what another guest said (its bubble), `{"from", "text"}` from the face, passed on with the place;
+  `from` is the other Mindform's name, cut to 64 characters, `text` cut to 4000. A face stops passing the guests'
+  words on after 8 in a row with no word or touch of the owner's on any guest, and says so once with
+  `{"paused": true}` (passed on as `{"place", "paused": true}`); it passes them again once he types or touches one.
+  The module passes on what it is given and counts nothing. Each one is a signal of its own (not retained): it
+  wakes the Mindform, which need not answer.
+- **`company`** (retained, with `flush`): `{"others": [{"name", "here", "x", "y", "w", "h"}]}` from the face, at most
+  32, passed on with the place: the other guests that are connected, whether each one's Mindform is there (`here`;
+  else its empty chair), and where it stands, in points from the top left of the main screen as in `where`. A change
+  of who is there or of who of them is here (or of the place) is passed on at once; a change only of where they stand
+  at most once in `where_seconds`, the newest always arriving; nothing when nothing changed. A face alone on its
+  desktop says `{"others": []}`: that is passed on only when the Mindform was told of someone before (since the
+  module started).
+
+A face without these outputs (the phone's app, the page, an older Mac app) is served as before.
 
 ### The screen and the eyes
 
@@ -163,7 +188,7 @@ the Mindform is are asked, and only their `where` is passed on.
   "error"}`. A face takes a picture only if the owner has turned on 允许看桌面 (the screen) or 允许看摄像头 (the camera)
   on it: both are off until the owner turns them on, and a face asked while one is off answers with an error that
   says so. One picture per request, never a stream; while it is taken, an eye shows above the pet's head. The
-  screen is the one the pet is on, without the pet's own windows, at most 1600 pixels on its long edge; the camera's
+  screen is the one the pet is on, without the pet's own windows (the other guests of a desktop are in it), at most 1600 pixels on its long edge; the camera's
   picture at most 1280. A face that has not answered after `sight_wait_seconds` (default 90: the first time, macOS
   asks the owner for permission) is an `error`; at most four pictures are waited for at once.
 - The module keeps each picture in its data folder, `sight/<kind>-<time>.jpg`, the newest `sight_keep` (default 20),
@@ -259,6 +284,8 @@ subscriptions ended.
 | `sight` | input | `application/json` | The answer to `look` or `see`: `{"id", "kind", "jpeg", "w", "h"}` (a JPEG, base64) or `{"id", "kind", "error"}`. |
 | `show` | input | `application/json` | `{"jpeg": "<base64>", "w", "h", "note"?}`: the owner shows the Mindform a photo; from the place where it is only. |
 | `location` | input | `application/json` | The answer to `locate`: `{"id", "lat", "lon", "accuracy", "area"?}` or `{"id", "error"}`. |
+| `heard` | input | `application/json` | `{"from", "text"}` or `{"paused": true}`: another guest of a desktop said something; from the place where the Mindform is only. See [Several on one desktop](#several-on-one-desktop). |
+| `company` | input | `application/json` | `{"others": [{"name", "here", "x", "y", "w", "h"}]}`: the other guests of a desktop; from the place where the Mindform is only. |
 
 A face subscribes each of its inputs to the output of the same name, as modules and the console do. The app's node ID
 is `pet-face`. A face shows the state `offline` by itself while it has no connection to the module, unless the

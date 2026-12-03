@@ -12,22 +12,55 @@ the Mindform is elsewhere, the skin's `away` with the note 「在 X 那边」/�
 chair, 「她没有回应」 after a minute), `arrive` and `leave` as it comes and goes; 送走 where it is; the menu-bar item;
 launch at login; the settings window.
 
+It is a desktop where several Mindforms can stand (see [Guests](#guests)): each connection is a guest, with
+everything below of her own.
+
 And what is new:
 
 | | |
 |---|---|
 | Press on her head (the skin's `touch`) | petting, however the pointer moves meanwhile: one `touch` `{"kind": "pet", "seconds"}` (how long the press lasted), and the skin's `petted`. A skin without `touch`: a click anywhere on her |
 | Press and drag on the rest of her | carries her (the skin's `lifted`: picked up by the collar, feet dangling); `land` plays once when she is set down, inside the visible part of the screen; then `where` |
-| The pointer near her | round buttons fade in beside her: 说话 (a line to type in; Enter sends, Escape puts it away), 信 (the letters), 记录 (the conversation record: what she and the owner said), 送走 (one click sends her away at once), 设置; where she is not, 呼唤 and 设置; they fade out when it leaves |
+| The pointer near her | round buttons fade in beside her: 说话 (a line to type in, to every guest here; Enter sends, Escape puts it away), 信 (the letters), 记录 (the conversation record: what she and the owner said), 送走 (one click sends her away at once), 设置; where she is not, 呼唤 and 设置; they fade out when it leaves |
 | The pointer over her | a pointing hand over her head, an open hand over the rest of her, a closed hand while carrying her (set also while another app is active) |
 | The pointer on a transparent pixel | goes through to what is underneath (the alpha of the frame being shown) |
-| Right-click on her, or the menu-bar item | 呼唤 or 送走, 说话…, 信件, 对话记录, 允许看桌面, 允许看摄像头, 登录时启动, 设置…, 重新连接, 退出 |
+| Right-click on her, or her line in the menu-bar item | her menu: 呼唤 or 送走, 说话…, 信件, 对话记录, 允许看桌面, 允许看摄像头, 设置…, 重新连接, 请她离开… |
+| The menu-bar item | the guests (each line says where she is; her menu beside it), 添加住客…, 登录时启动, 退出 |
 | `move` from the Mindform | she walks there (the skin's `walk`, mirrored to the left), not a jump, inside the visible part of the screen; then `where` |
 | Set down against an edge, or `move` `{"peek": "left" \| "right" \| "top"}` | she tucks herself in at that edge of the screen (躲在边上), but only while the Mindform rests: only half her head and two hands gripping the edge show (the skin's `peek`). When the Mindform works or speaks she pops out (`pop`) and stays out; the pointer near her and she pops out too, with the buttons; a few seconds after all that is over she slips back in. Carried away from the edge, `{"peek": false}` or another `move`: she stays out |
-| `look` / `see` from the Mindform | one picture of the screen she is on (without her own windows; long edge ≤ 1600 px) or from the camera (≤ 1280 px), JPEG, answered on `sight`, **only if 允许看桌面 / 允许看摄像头 is on** (both off by default; in the settings and the menu-bar item); an eye shows above her head for about two seconds |
+| `look` / `see` from the Mindform | one picture of the screen she is on (without her own windows, with the other guests; long edge ≤ 1600 px) or from the camera (≤ 1280 px), JPEG, answered on `sight`, **only if 允许看桌面 / 允许看摄像头 is on** (both off by default; in the settings and the menu-bar item); an eye shows above her head for about two seconds |
 
 Everything she is is a panel that never takes the focus, on every Space and over full-screen apps; the bubble and the
 line to type in are small windows of their own that go where she goes.
+
+## Guests
+
+The app is a playground (docs/Embodiment.md, 一张桌面，几位住客): every connection is a guest, a Mindform on this
+desktop, and each has her own address, key, place, size, skin, letters, record, edge and spot, and her own pair of
+switches to look (允许看桌面, 允许看摄像头: allowing one guest is not allowing the others). Each is her own windows: the pet, the bubble, the line to type in, and
+her letters, record and settings (with several guests their titles carry her name).
+
+- **Adding**: 添加住客… in the menu-bar item: a new guest stands left of the others, and her settings open.
+- **Leaving**: 请她离开… in her menu, after the owner says yes: her connection is closed, and her settings and folder
+  here are deleted. Her Mindform is not touched (its module sees a face go); she can be added again.
+- **Touching is hers, speaking is to all**: stroking, carrying, 送走 and 呼唤 are for the guest under the hand. What the
+  owner types to any guest goes to every guest whose Mindform is here (not an empty chair), each on her own `text`,
+  and into each one's record; the line to type in says 对 大家 说… when there are several. What a guest says (her
+  bubble) goes to the others here on `heard` `{"from": her name, "text"}`; her name is her Mindform's as the module
+  gives it (`state`, `presence`), else the skin's. A guest at another place (her chair) hears neither.
+- **Not talking on for ever**: after 8 words passed between guests in a row with no word or touch of the owner's (on
+  any guest), nothing more is passed on, and every guest here hears `heard` `{"paused": true}` once; the owner's next
+  word, stroke or carry lets them talk again. The count is PetCore's `Relay` (tested in `PetCoreTests`, OneDesktop).
+- **Company**: each guest here is told on `company` who else is on the desktop: `{"others": [{"name", "here", "x",
+  "y", "w", "h"}]}`, the other guests that are connected, whether each one's Mindform is here, and where each stands
+  (as in `where`). It is sent when it changes (someone added, removed, connected, here or not, renamed, set down or
+  walked); the module passes on a change only of where they stand at most every `where_seconds`.
+- **Looking**: a picture of the screen leaves out the windows of the guest who looks; the other guests are in it,
+  as anything else on the desktop. macOS allows the screen and the camera to the whole app, so each guest's switches
+  are the real gate.
+- **The old settings**: an app from before there were guests had one connection; on the first launch its settings
+  (user defaults without a prefix) and its files (in the folder itself) become the first guest's, and nothing looks
+  different. The log says `the settings and files there were are the first guest's now`.
 
 ## Build and install (no Xcode)
 
@@ -54,15 +87,17 @@ Settings › General › Login Items).
 
 ## Settings
 
-On first launch the settings open by themselves (later: 设置 beside her, the menu-bar item, or a right-click). 地址:
+On first launch the settings open by themselves, as they do for a guest just added or any guest without an address
+(later: 设置 beside her, her menu in the menu-bar item, or a right-click). 地址:
 `ws://host:8716/` (an address pasted with `?key=…` is taken apart); 密钥: the module's `PET_KEY`; 位置: the name of
 this place, empty for the Mac's name (`Alices-MacBook-Pro.local` is `alices-macbook-pro`); 大小: the skin's scale
 or another; 空白处让鼠标点穿; 登录时启动; 允许看桌面; 允许看摄像头.
 
-They are kept in the user defaults (`defaults read org.intercordial.mindform.pet.swift`), the key in plain form, as the
-Tauri app kept it in its webview's storage. The last skin, the letters and the record are in
-`~/Library/Application Support/Mindform Pet (Swift)/`, so she appears at once on launch and the letters can be read
-offline.
+Each guest's settings are hers. They are kept in the user defaults (`defaults read org.intercordial.mindform.pet.swift`),
+each key prefixed `guest.<id>.` (`guests` lists the ids in order), the key in plain form, as the Tauri app kept it in
+its webview's storage. 登录时启动 is the app's. Each guest's last skin, letters and record are in
+`~/Library/Application Support/Mindform Pet (Swift)/guests/<id>/`, so she appears at once on launch and the letters
+can be read offline.
 
 The skin and the letters are fetched only when the module's `digest` (`{"skin", "letters"}`) says they are not the
 ones kept: a reconnection does not bring the whole skin again (the log says `the skin is the one kept (…); not
@@ -124,12 +159,15 @@ She can live at the left, right or top edge of the visible part of a screen (bel
 ```
 Package.swift           depends on ../core (PetCore), by path
 Sources/MindformPet/    the app
-  Controller.swift      everything wired together (as web/main.js), the menus, walking, pictures
+  Controller.swift      the desktop: the menu-bar item, adding and removing guests, the pointer over all of them,
+                        what the owner types to all, `heard` and `company` between guests
+  Guest.swift           one connection, everything of hers wired together (as web/main.js): her menu, walking,
+                        tucking in, pictures
   PetWindow.swift       the panel, the pet (a layer, nearest-neighbour), the buttons, envelope, note, rings, eye; the pointer
   Bubble.swift          the speech bubble and the line to type in
   Panels.swift          the letters, the record, the settings, launch at login
   Capture.swift         ScreenCaptureKit and AVFoundation
-  Store.swift           the settings (user defaults), the files kept
+  Store.swift           the guests, each one's settings (user defaults) and files; the old settings made the first guest's
 scripts/                bundle.sh, test.sh, Info.plist, entitlements.plist
 
 ../core/                PetCore, its own package (macOS 14, iOS 17, watchOS 10): what can be tested without a
@@ -145,6 +183,8 @@ scripts/                bundle.sh, test.sh, Info.plist, entitlements.plist
     Glance.swift        the module over HTTP for what keeps no WebSocket (the Watch, widgets): `GET /glance` (and
                         its long poll), `GET /skin`, `POST /act`, async, the key in an `Authorization` header
     Cache.swift         what a face keeps: the skin, the letters, `said`, the last `presence`, the outbox
+    Desk.swift          several guests on one desktop: `Relay` (how many words have passed between them),
+                        `heard` and `company`
   Tests/PetCoreTests/   Swift Testing (the HTTP against a stubbed URLProtocol)
 ```
 
@@ -156,10 +196,15 @@ Tests: XCTest comes only with Xcode; the Command Line Tools have Swift Testing (
 Foundation overlay, so `scripts/test.sh` adds the framework path and turns off cross-import overlays.
 
 `PET_DEBUG=/tmp/pet-debug.json` (`open --env PET_DEBUG=… "…app"`) writes what the pet is doing to that file every
-second (never the key); a file `/tmp/pet-debug-do` naming `settings letters history ask` draws those windows into
+second (never the key; the first guest at the top, every guest in `guests`, and the `relay`); a file `/tmp/pet-debug-do` naming `settings letters history ask` draws those windows into
 `/tmp/pet-snap-<name>.png` without showing them. For development only.
 
 ## Not verified
+
+Several guests (2026-12-04): built (debug and release) and PetCore's tests run on the owner's Mac; the move of the
+old settings and files to the first guest was run in a separate home. Not yet run as the app: two guests on the
+desktop, typing to all, `heard` and its pause, `company`, 添加住客… and 请她离开…, the first launch over the owner's
+real settings.
 
 Checked on the owner's Mac (macOS 26, Apple silicon) against a test module: it builds without warnings that matter,
 connects, renders the skin crisply, walks (mirrored to the left), shows the chair, the note and `arrive`, the bubble,
