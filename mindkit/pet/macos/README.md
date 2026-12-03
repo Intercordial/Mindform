@@ -1,8 +1,8 @@
 # Mindform Pet for macOS (Swift)
 
 The Mindform on the macOS desktop: a face of the pet module, native (Swift and AppKit), built with the Command Line
-Tools alone. The contract between the two is `mindkit/pet/module/README.md`. It replaces the Tauri app of
-`../mac/` on the Mac; a phone keeps using the page the module serves.
+Tools alone. The contract between the two is `mindkit/pet/module/README.md`. It replaces an earlier Tauri app
+(no longer in the repository); a phone keeps using the page the module serves.
 
 What it does, as the Tauri app did: connects with the address, the key and the place from its settings, and
 reconnects for ever; draws the skin's states, expressions and reactions frame by frame, scaled without smoothing;
@@ -46,8 +46,8 @@ host name) and signs the bundle ad hoc with the hardened runtime and the camera 
 runs on the Mac it was built on. **Each build is a new signature**: macOS asks again for the screen and the camera
 the first time after it, and the older entry stays in System Settings › Privacy & Security until removed.
 
-Its identifier is `org.intercordial.mindform.pet.swift`, so it does not share settings with the Tauri app; quit that
-one (or set another 位置) before using this one at the same place. Turn on 登录时启动 only once it is in
+Its identifier is `org.intercordial.mindform.pet.swift`, so it does not share settings with the earlier Tauri app;
+quit that one, if you still have it (or set another 位置), before using this one at the same place. Turn on 登录时启动 only once it is in
 `/Applications`: it registers the app where it is (`SMAppService`; macOS may ask the owner to approve it in System
 Settings › General › Login Items).
 

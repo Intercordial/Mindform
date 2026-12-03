@@ -40,7 +40,7 @@ export MINDFORM_HOME=~/mindforms/aki     # 或者每次 -C DIR
 ```
 
 邮件、Zulip 等模块的设置见 `body/modules/*/README.md`。Mindform 的身体在 `mindkit/`（见 `mindkit/README.md`）：
-现在是桌宠，向导默认给新本体装上（模块见 `mindkit/pet/module/README.md`，macOS 上的 App 见 `mindkit/pet/mac/README.md`）；
+现在是桌宠，向导默认给新本体装上（模块见 `mindkit/pet/module/README.md`，macOS 上的 App 见 `mindkit/pet/macos/README.md`）；
 `./mindform kit list | add NAME | remove NAME` 装上或拿走一个身体。
 
 ## 升级

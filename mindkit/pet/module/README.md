@@ -9,8 +9,7 @@ Mindform can be in (see `mindkit/README.md`; the design is `docs/Embodiment.md`)
 it, and it keeps the contract every body keeps.
 
 It has two sides. Toward the Mindform it is a module like the others. Toward the desktop it accepts *faces*: programs
-that draw the pet (the macOS app in `mindkit/pet/macos/` of the Mindform repository, Swift; the older one in
-`mindkit/pet/mac/`, Tauri; a phone's browser). A face is a Patchbay node too.
+that draw the pet (the macOS app in `mindkit/pet/macos/` of the Mindform repository, Swift; a phone's browser). A face is a Patchbay node too.
 What the pet looks like, its *skin*, is the Mindform's look, a folder of the body (`look/`), not part of this
 module: the Mindform takes it into whichever body it is in.
 
@@ -267,8 +266,7 @@ Mindform was last somewhere else: then it stays as it was, showing nothing of it
 
 ### A phone's browser
 
-The page of a face is part of this module: `web/` (index.html, style.css and ES modules; the Mac app in
-`mindkit/pet/mac/` shows the same page in its window). So it is installed with the module (`kit add`), upgraded
+The page of a face is part of this module: `web/` (index.html, style.css and ES modules). So it is installed with the module (`kit add`), upgraded
 with it (`mindform upgrade` merges `modules/pet/web/` like the rest of the module), and in the image.
 
 On `face_listen` the module answers a request that is not a WebSocket handshake with a file of `web/`: `/` is

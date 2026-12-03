@@ -22,7 +22,7 @@ mindkit/
   pet/               桌宠
     module/          本体一侧：Patchbay 节点 pet（node.py、README.md、defaults.toml，画皮肤的 skin-src/，face 的页面 web/）
     macos/           设备一侧：macOS 桌宠（Swift、AppKit），见 macos/README.md
-    mac/             设备一侧：较早的 macOS 桌宠（Tauri 2，显示 module/web/ 的页面），见 mac/README.md
+    core/            macOS（和以后 iOS）的 face 共用的 Swift 包 PetCore
   （以后）phone/ watch/ intercordial/ robot/
 ```
 
@@ -97,7 +97,7 @@ pet 是第一个身体，遵守上面的契约（见 `pet/module/README.md`）�
 `"x-place"` 报出；只有 Mindform 所在那一处的 face 画出它，别处的 face 画出它不在时的样子（形象的 `away`），写着它在哪里，
 可以呼唤它；它来去时两处各自演 `arrive`、`leave`。所在那一处可以送走它（`sent_off`）。Mac 上的 face 是原生的 Swift App
 （`pet/macos/`）：主人拎起它、放下它，它自己在屏幕上走（`move`、`where`），躲在屏幕边上（`move` 的 `peek`，鼠标靠近时跳出来），主人允许时看一眼屏幕或摄像头（`look`、`see`、
-`sight`）。face 的页面在模块里（`pet/module/web/`），较早的 Tauri App 显示它，模块也在 `face_listen` 上把它发给手机的浏览器，
+`sight`）。face 的页面在模块里（`pet/module/web/`），模块在 `face_listen` 上把它发给手机的浏览器，
 所以手机打开 `…/?key=…&place=phone` 就是一处位置；页面不走、不看，Mindform 让它走或看时得到 `error`。
 
 ## 写一个新身体

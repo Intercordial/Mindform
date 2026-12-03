@@ -27,7 +27,8 @@ mindkit/
   README.md            什么是身体、怎样写一个新身体、身体的契约（下面"身体的契约"一节）
   pet/
     module/            本体一侧：Patchbay 节点（原 body/modules/pet/，含 skin-src/）
-    mac/               设备一侧：macOS 桌宠（原 apps/pet/，Tauri；以后 Swift 版也放在 pet/ 下）
+    macos/             设备一侧：macOS 桌宠（Swift；它取代了原 apps/pet/、后来的 mac/ 里的 Tauri 版）
+    core/              face 共用的 Swift 包 PetCore
   （以后）phone/ watch/ intercordial/ robot/
 ```
 

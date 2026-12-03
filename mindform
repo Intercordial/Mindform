@@ -372,7 +372,7 @@ MAIL_HELP = """\
   A mailbox of its own, over IMAP (TLS, port 993) and SMTP (STARTTLS). With Gmail, Outlook and the like, use an
   app password, not the password of the account."""
 PET_HELP = """\
-  The Mindform Pet app (mindkit/pet/mac/ of the repository) shows it on a Mac's desktop. The Mac must reach this
+  The Mindform Pet app (mindkit/pet/macos/ of the repository) shows it on a Mac's desktop. The Mac must reach this
   machine at the address you give."""
 TELEMETRY_HELP = """\
   Everything it receives, says and does is then recorded in full and sent to your OpenTelemetry endpoint

@@ -55,7 +55,7 @@
   60 秒没来，短暂地写“她没有回应”再复原，其间再点不发信号（`web/presence.js` 的 `Caller`，`dev/unit.mjs` 测它）。
   她在的那一处，右键菜单和菜单栏项里有“送走”。Tauri 的 `set_presence` 多了 `call_text`、`send_off`，菜单栏项多了“送走”。
 - **原生的 Mac 桌宠**（`mindkit/pet/macos/`，Swift、AppKit，SwiftPM，用 Command Line Tools 构建，不要 Xcode；
-  `scripts/bundle.sh` 拼出 `Mindform Pet.app`，ad hoc 签名）：取代 Mac 上的 Tauri App（它留在 `mindkit/pet/mac/`），手机照旧用页面。
+  `scripts/bundle.sh` 拼出 `Mindform Pet.app`，ad hoc 签名）：取代 Mac 上的 Tauri App，手机照旧用页面。
   和 Tauri 版功能相同（地址、密钥、位置，形象的状态、表情、帧，最近邻放大，气泡，脚边的信，打字，别处的椅子和“在 X 那边”，
   来去，呼唤与回声，送走，菜单栏项，登录时启动，设置，断线重连），另外：单击是摸，按住拖动是拎起（`lifted`、放下时 `land`），
   按当前帧的 alpha 让点击穿过透明处；鼠标靠近时旁边淡入圆按钮（说话、信、呼唤或送走、设置）；不抢焦点的面板。
@@ -74,6 +74,8 @@
 - Mac 桌宠的悬停按钮：“送走”点一下就送走，不再要点第二次；多了“记录”（对话记录），在“信”旁边，“信”只开信件。
 - 生成的形象共用的人形骨架（眼睛、嘴、红晕、手臂、扫帚、姿势）在 `skin-src/chibi.py`；仓库里不再有某个具体角色的皮肤，
   `make.py` 只画史莱姆（`--character` 只认 `slime`），别的样子用 `generate.py` 从描述画出。`maid` 的默认配色改成黑白灰。
+- Tauri 的 Mac App（`mindkit/pet/mac/`，连同它的开发服务器、假模块和页面的浏览器测试）从仓库移除；Mac 上的桌宠是 Swift 版
+  （`mindkit/pet/macos/`）。face 的页面（`mindkit/pet/module/web/`）还在模块里，给手机的浏览器用。
 
 Claude Code 2.1.331。
 

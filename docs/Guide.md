@@ -150,7 +150,7 @@ mindform -C ~/minds/aoi secret set MAIL_OWNER_PASSWORD      # 粘贴邮箱的应
 
 桌宠是它的一个身体（仓库的 `mindkit/pet/`）。向导默认给它装上；拿走、再装上：`mindform kit remove pet`、`mindform kit add pet`。
 
-1. 在 Mac 上构建 App：见仓库的 `mindkit/pet/mac/README.md`（要 Xcode 命令行工具、Rust、Node）。
+1. 在 Mac 上构建 App：见仓库的 `mindkit/pet/macos/README.md`（只要 Xcode 命令行工具）。
 2. 第一次打开时填地址和 key：地址是向导最后打印的 `ws://…:8716/`，key 用这条命令看：
    `sed -n 's/^PET_KEY=//p' ~/minds/aoi/.mindform/secrets.env`
 3. 它的样子在本体的 `look/` 里，属于它自己，不属于桌宠。向导会在有生成器时按你描述的样子画一套；没有描述、或画不出来时，
