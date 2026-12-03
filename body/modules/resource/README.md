@@ -19,7 +19,8 @@ A `usage` signal holds:
   time. `null` until a turn has reported limits.
 - `own`: the mind's consumption over `last_hour`, `last_24h` and `last_7d`: `turns`, `cost_usd`, and the tokens
   `input`, `output`, `cache_read`, `cache_write`.
-- `days`: `turns`, `cost_usd` and `output` tokens for each of the last 14 days with turns.
+- `days`: `turns`, `cost_usd` and `output` tokens for each of the last 14 days with turns (days of the owner's
+  time zone, which the kernel gives its modules; so are the ISO times).
 - `alerts`: the alerts that are set.
 
 `cost_usd` is what the tokens would cost at list price; a subscription is not billed by it. The node learns only

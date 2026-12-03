@@ -49,6 +49,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from secrets import token_urlsafe
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1064,6 +1065,15 @@ def cmd_status(args):
         print(f"  pending    {state['pending']} signals")
 
 
+def owner_time(body, epoch, fmt="%Y-%m-%d %H:%M"):
+    """A moment in the owner's time zone (`[owner] timezone`), wherever this tool runs."""
+    try:
+        zone = ZoneInfo(body.config.get("owner", {}).get("timezone") or "UTC")
+    except (ValueError, KeyError, TypeError, OSError):
+        zone = None
+    return datetime.fromtimestamp(epoch, zone).strftime(fmt)
+
+
 def cmd_chat(args):
     body = find_body(args)
     sys.exit(body.exec("python3", "/opt/mindform/console.py", tty=True, check=False).returncode)
@@ -1893,7 +1903,7 @@ def cmd_identity(args):
         write_setting(body, "owner.npub", nostr.npub(owner_pk))
         ensure_gate_settings(body)
         cert = delegate(body, nostr, owner_sk, mind_pk, scopes, args.days)
-        print(f"{body.name} is {cert['mindform']}, the Mindform of {cert['owner']} until {time.strftime('%Y-%m-%d', time.localtime(cert['expires']))}.")
+        print(f"{body.name} is {cert['mindform']}, the Mindform of {cert['owner']} until {owner_time(body, cert['expires'], '%Y-%m-%d')}.")
         notice = (f"The owner gave you a key of your own: on Nostr you are {cert['mindform']}, and the owner is {cert['owner']}. "
                   f"The owner signed a certificate that you are their Mindform (scopes: {', '.join(scopes)}).")  # fmt: skip
         print(reload(body, notice, "[mind]"))
@@ -1907,22 +1917,22 @@ def cmd_identity(args):
             cert = json.loads((folder / "delegation.json").read_text())
             try:
                 info = nostr.check_delegation(cert, nostr.public_key(sk) if sk else None, revocations=published)
-                print(f"certificate valid: scopes {', '.join(info['scopes'])}; until {time.strftime('%Y-%m-%d %H:%M', time.localtime(info['expires']))}")
+                print(f"certificate valid: scopes {', '.join(info['scopes'])}; until {owner_time(body, info['expires'], '%Y-%m-%d %H:%M')}")
             except nostr.Invalid as exc:
                 print(f"certificate NOT valid: {exc}")
         else:
             print("certificate none")
         for event in published:
             if event.get("kind") == nostr.KIND_REVOCATION:
-                print(f"revoked   {json.loads(event['content'])['mindform']} at {time.strftime('%Y-%m-%d %H:%M', time.localtime(event['created_at']))}")
+                print(f"revoked   {json.loads(event['content'])['mindform']} at {owner_time(body, event['created_at'], '%Y-%m-%d %H:%M')}")
             elif event.get("kind") == nostr.KIND_SUCCESSION:
                 body_ = json.loads(event["content"])
                 print(f"rotated   {body_['old']} -> {body_['new']}")
     elif args.action == "delegate":
         sk = mind_key(body, nostr) or die("no key yet: `mindform identity init`")
         cert = delegate(body, nostr, owner_key(args, nostr), nostr.public_key(sk), scopes, args.days)
-        print(f"{cert['mindform']} is certified as the Mindform of {cert['owner']} (scopes: {', '.join(scopes)}) until {time.strftime('%Y-%m-%d', time.localtime(cert['expires']))}.")
-        body.notice(f"The owner renewed your certificate: scopes {', '.join(scopes)}, until {time.strftime('%Y-%m-%d', time.localtime(cert['expires']))}.")
+        print(f"{cert['mindform']} is certified as the Mindform of {cert['owner']} (scopes: {', '.join(scopes)}) until {owner_time(body, cert['expires'], '%Y-%m-%d')}.")
+        body.notice(f"The owner renewed your certificate: scopes {', '.join(scopes)}, until {owner_time(body, cert['expires'], '%Y-%m-%d')}.")
     elif args.action == "revoke":
         owner_sk = owner_key(args, nostr)
         target = nostr.pubkey_hex(args.npub) if args.npub else nostr.public_key(mind_key(body, nostr) or die("no key to revoke"))

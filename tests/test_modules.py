@@ -310,6 +310,31 @@ class TimePeriod(unittest.TestCase):
             self.assertEqual(self.clock.pace, {"minutes": 45}, bad)
 
 
+class TimeRepeats(unittest.TestCase):
+    """When a repeating alarm rings next: daily and weekly ones on the owner's clock."""
+
+    def test_a_daily_alarm_keeps_its_time_of_day(self):
+        from zoneinfo import ZoneInfo
+
+        following = load("time").following
+        berlin, tokyo = ZoneInfo("Europe/Berlin"), ZoneInfo("Asia/Tokyo")
+        at = lambda zone, *when: datetime(*when, tzinfo=zone).timestamp()  # noqa: E731
+        daily = {"at": at(berlin, 2026, 10, 24, 7, 0), "repeat": "daily", "wall": "07:00:00"}
+        # summer time ends in the night to 25 October: that day has 25 hours, and the alarm is still at seven
+        self.assertEqual(following(daily, daily["at"], berlin), at(berlin, 2026, 10, 25, 7, 0))
+        self.assertEqual(following(daily, daily["at"], berlin) - daily["at"], 25 * 3600)
+        # long overdue: the first seven o'clock after now
+        self.assertEqual(following(daily, at(berlin, 2026, 10, 30, 9, 0), berlin), at(berlin, 2026, 10, 31, 7, 0))
+        # the owner flew to Tokyo: seven o'clock there, not the moment that was seven in Berlin
+        self.assertEqual(following(daily, at(tokyo, 2026, 10, 24, 20, 0), tokyo), at(tokyo, 2026, 10, 25, 7, 0))
+        weekly = {"at": at(berlin, 2026, 3, 22, 9, 30), "repeat": "weekly", "wall": "09:30:00"}  # a Sunday, before summer time
+        self.assertEqual(following(weekly, weekly["at"], berlin), at(berlin, 2026, 3, 29, 9, 30))
+        hourly = {"at": 1000.0, "repeat": "hourly"}
+        self.assertEqual(following(hourly, 1000.0 + 2.5 * 3600), 1000.0 + 3 * 3600)
+        old = {"at": at(berlin, 2026, 10, 24, 7, 0), "repeat": "daily"}  # set before `wall` was kept: by its own time
+        self.assertEqual(following(old, old["at"], berlin), at(berlin, 2026, 10, 25, 7, 0))
+
+
 def turn(cost=1.0, output=100, ago=0):
     tokens = {"input": 10, "output": output, "cache_read": 1000, "cache_write": 50}
     return jsonsig({"event": "turn", "kind": "awake", "ok": True, "seconds": 3, "cost_usd": cost, "tokens": tokens, "models": ["m"]}, time=time.time() - ago)

@@ -8,6 +8,10 @@
     in  set     application/json   set or cancel an alarm (see README.md)
     in  pace    application/json   set the heartbeat: {"minutes", "quiet"?: {"window", "minutes"}} | {"reset": true}
 
+Times are local: the kernel gives its modules the owner's time zone (`TZ`), so an `at` without an offset, the
+quiet window and the times it reports are the owner's. A daily or weekly alarm keeps its time of day on the owner's
+clock, over a change to or from summer time and after the owner's time zone has changed.
+
 Alarms are kept in `alarms.json`, the pace of the heartbeat in `pace.json`, in the data directory; both survive a
 restart, and a power cut (`durable`). A file that cannot be read is set aside (`*.broken-<time>`), its backup is read
 if there is one, else the module starts without it; the log says so.
@@ -18,10 +22,12 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import durable
 import otlp
@@ -33,12 +39,37 @@ LATE = 60  # seconds after which an alarm that rings says it is late
 REPEATS = {"hourly": timedelta(hours=1), "daily": timedelta(days=1), "weekly": timedelta(weeks=1)}
 
 
+def local_zone():
+    """The local time zone as a zone with its rules (the owner's, from `TZ`), or None for the system's."""
+    try:
+        return ZoneInfo(os.environ["TZ"].lstrip(":"))
+    except (KeyError, ValueError, OSError):
+        return None
+
+
+def following(alarm, now, zone=None):
+    """The first time of a repeating alarm after `now`. An hourly one goes by the hour; a daily or weekly one by the
+    clock of `zone`, at the time of day it was set for (`wall`): over a change to or from summer time, and after the
+    owner's time zone has changed, it is still at that time of day."""
+    if alarm["repeat"] == "hourly":
+        step = REPEATS["hourly"].total_seconds()
+        return alarm["at"] + step * (int((now - alarm["at"]) // step) + 1)
+    at = datetime.fromtimestamp(alarm["at"], zone) if zone else datetime.fromtimestamp(alarm["at"]).astimezone()
+    if isinstance(alarm.get("wall"), str) and re.fullmatch(r"\d\d:\d\d:\d\d", alarm["wall"]):
+        hour, minute, second = map(int, alarm["wall"].split(":"))
+        at = at.replace(hour=hour, minute=minute, second=second)
+    while at.timestamp() <= now:
+        at += REPEATS[alarm["repeat"]]  # on the wall clock of `zone`: a day is a day, 23 or 25 hours long
+    return at.timestamp()
+
+
 class Clock:
     def __init__(self, port, data, config):
         self.port, self.config = port, config
         self.path = Path(data) / "alarms.json"
         self.alarms = {
-            alarm_id: {"at": alarm["at"], "note": str(alarm.get("note", "")), **({"repeat": alarm["repeat"]} if alarm.get("repeat") in REPEATS else {})}
+            alarm_id: {"at": alarm["at"], "note": str(alarm.get("note", "")), **({"repeat": alarm["repeat"]} if alarm.get("repeat") in REPEATS else {}),
+                       **({"wall": alarm["wall"]} if isinstance(alarm.get("wall"), str) else {})}
             for alarm_id, alarm in durable.load_json(self.path, {}, dict, log)[0].items()
             if isinstance(alarm, dict) and isinstance(alarm.get("at"), (int, float)) and math.isfinite(alarm["at"])
         }
@@ -91,6 +122,8 @@ class Clock:
         alarm = {"at": at, "note": str(req.get("note", ""))}
         if req.get("repeat") in REPEATS:
             alarm["repeat"] = req["repeat"]
+            if req["repeat"] != "hourly":  # the time of day on the owner's clock
+                alarm["wall"] = datetime.fromtimestamp(at).strftime("%H:%M:%S")
         self.alarms[req["id"]] = alarm
         self.save()
 
@@ -152,8 +185,7 @@ class Clock:
                 if not self.node.send("alarm", jsonsig(data, time=now)):
                     continue  # nobody is listening: keep it until somebody is
                 if "repeat" in alarm:
-                    step = REPEATS[alarm["repeat"]].total_seconds()
-                    alarm["at"] += step * (int((now - alarm["at"]) // step) + 1)
+                    alarm["at"] = following(alarm, now, local_zone())
                 else:
                     del self.alarms[alarm_id]
                 self.save()

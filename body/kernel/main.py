@@ -99,9 +99,10 @@ def digest(paths):
     return sha.hexdigest()
 
 
-def fingerprint(home, name, cfg, secrets):
-    """What a module is started with: its table of the settings, the secrets it lists, and the `*.py` files beside
-    its script. A module whose fingerprint changes is restarted by a reload."""
+def fingerprint(home, name, cfg, secrets, zone=""):
+    """What a module is started with: its table of the settings, the secrets it lists, the `*.py` files beside
+    its script, and the owner's time zone (its local time). A module whose fingerprint changes is restarted by a
+    reload."""
     script = module_code(home, name, cfg)
     code = sorted(script.parent.glob("*.py")) if script is not None else []
     named = [f"{secret}={secrets.get(secret, '')}" for secret in cfg.get("secrets", [])]
@@ -109,7 +110,17 @@ def fingerprint(home, name, cfg, secrets):
         "config": json.dumps(cfg, sort_keys=True),
         "secrets": hashlib.sha256("\n".join(named).encode()).hexdigest(),
         "code": digest(code),
+        "zone": zone,
     }
+
+
+def use_zone(name):
+    """Make the owner's time zone the local time of this process and of every process it starts: the modules, the
+    agent and the commands it runs (`date`, git), whatever the zone of the host or the container. A laptop that
+    travels, or a container in a VM that keeps UTC, shows the owner's time everywhere."""
+    if os.environ.get("TZ") != name:
+        os.environ["TZ"] = name
+        time.tzset()
 
 
 def plan(running, wanted):
@@ -309,7 +320,7 @@ class Mind:
     # -------------------------------------------------------------------------------------------- modules
 
     def start_module(self, name, cfg, secrets, previous=None):
-        mod = Module(name, cfg, secrets, fingerprint(self.home, name, cfg, secrets), previous)
+        mod = Module(name, cfg, secrets, fingerprint(self.home, name, cfg, secrets, self.config["owner"]["timezone"]), previous)
         self.modules[name] = mod
         mod.task = asyncio.create_task(self.supervise(mod))
         mod.dial = self.node.dial(mod.url)
@@ -731,20 +742,21 @@ class Mind:
             config, secrets = store.load_config(self.home), store.load_secrets(self.home)
             before, body = self.here(), self.choose_body(config)
             enabled = self.enabled(config, body)
-            wanted = {name: fingerprint(self.home, name, cfg, secrets) for name, cfg in enabled.items()}
+            wanted = {name: fingerprint(self.home, name, cfg, secrets, config["owner"]["timezone"]) for name, cfg in enabled.items()}
             changes = plan({name: mod.fingerprint for name, mod in self.modules.items()}, wanted)
             leaving = [self.modules.pop(name) for name in changes["stop"] + changes["restart"]]
             await asyncio.gather(*(self.stop_module(mod) for mod in leaving))
             previous = {mod.name: mod for mod in leaving}
             applied = [section for section in ("dream", "owner", "embodiment") if config[section] != self.config[section]]
             self.config.update(dream=config["dream"], owner=config["owner"], modules=config["modules"], embodiment=config["embodiment"])
+            self.zone = ZoneInfo(self.config["owner"]["timezone"])
+            use_zone(self.config["owner"]["timezone"])  # before the modules start: theirs too
             self.enter(body)
             started = [
                 self.start_module(name, enabled[name], secrets, previous.get(name))
                 for name in changes["start"] + changes["restart"]
             ]
             await self.modules_ready(started)
-            self.zone = ZoneInfo(self.config["owner"]["timezone"])
             self.secrets = secrets
             result = {
                 "started": changes["start"],
@@ -1419,6 +1431,7 @@ class Mind:
         self.wake.set()
 
     async def run(self):
+        use_zone(self.config["owner"]["timezone"])
         for name in ("logs", "notices", "modules"):
             (self.runtime / name).mkdir(parents=True, exist_ok=True)
         loop = asyncio.get_running_loop()

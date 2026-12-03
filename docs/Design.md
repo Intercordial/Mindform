@@ -86,6 +86,13 @@
 - 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它（见“模块”）。
   身体模块例外：同一时刻只运行 Mindform 所在的那一个（见“身体”）。
   启动、停止、重启模块不影响 Agent 进程。
+- **本地时间是主人的**：启动器、内核把 `TZ` 设为 `owner.timezone`，内核启动的模块、Agent 和 Agent 运行的命令
+  （`date`、git 的提交时间）都继承它，不管宿主机、容器（例如 Docker Desktop 的虚拟机里是 UTC）原来在哪个时区。
+  所以环境事实 `now`、信号的时间、做梦的时段、心跳的安静时段、提醒的 `at`（不带时区的按主人的时区解读）、
+  `kernel/slept`、`kernel/trouble`、信的编号、资源模块按天的统计、模块的 `health`、日志的时间、`mindform status`
+  都是同一个时区。带偏移的时间都写成 ISO 8601（`2026-12-03T15:01:00+09:00`）。笔记本跟着主人换了时区，改
+  `owner.timezone` 后 `pb reload`：内核立即换用新时区，并重启所有模块（时区在模块的指纹里）；正在运行的 Agent 进程
+  到下一个 session 才换。容器建立时 `mindform start` 也给它 `TZ`，那只是起点。
 - 内核退出状态 0 表示停止，75 表示请求重启，78 表示读不了 `state.json`（和它的备份），其他表示崩溃。
   78 不是代码的错，启动器不回滚：它说明原因，在 `notices/` 留一句话，每分钟再试一次，直到主人放回一份读得了的状态。
 - 内核和模块反复改写的小文件（`state.json`、`letters.json`、收件箱里的信号、时间模块的 `alarms.json`、`pace.json`，
@@ -569,7 +576,7 @@ Ctrl-C 什么都不留下。
 
 ## 设置
 
-`mindform.toml` 的各节：`[mind]`（`name`、`npub`）、`[owner]`（`name`、`timezone`、`addresses`、`npub`）、
+`mindform.toml` 的各节：`[mind]`（`name`、`npub`）、`[owner]`（`name`、`timezone`：本体里一切本地时间的时区，见“进程”、`addresses`、`npub`）、
 `[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`、`embodiment`，以及模块自己的设置）、
@@ -634,7 +641,10 @@ Ctrl-C 什么都不留下。
 - 身体的 `call`（有人在一个不在的位置上叫 Mindform）照常作为信号交给 Mindform；内核不因它换位置。
 - `send_off` 来自所在那处任何持有密钥的 face，模块和内核都把它报告为 `by: owner`，无从验证按下“送走”的是不是主人。
 - `pb reload` 不更新 `good/`：它只在内核启动后完成第一个回合时更新。回滚换回的是那时的模块和设置，之后重新加载的改动留在 `broken/`。
-- 模块的指纹只含它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
+- 模块的指纹只含它的设置、密钥、主人的时区和它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
+- 时区：桌宠的面孔（网页、Mac、iPhone）显示信、记录的时间按它所在设备的时区（主人在那里看）。
+  日志行的时间不带偏移：主人换了时区，前后的日志行不能直接比较。正在运行的 Agent 进程到下一个 session 才换时区。
+  `mindform` 在宿主机上留下的文件夹名（`broken/`、`upgrade/` 里的时间）按宿主机的时区。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
 - 授予 `--host` 后，Agent 在宿主机上没有任何限制。信号的来源不经验证（邮件、Zulip 对所有人开放），
   因此能让 Agent 读到一段文字的人，都可能促使它在宿主机上以 root 行动；唯一的屏障是 Agent 自己的判断。

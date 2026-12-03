@@ -17,6 +17,7 @@ import unittest
 import unittest.mock
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO / "body" / "kernel"), str(REPO / "body" / "lib")]
@@ -241,11 +242,15 @@ class Life(unittest.TestCase):
         self.assertIn("time", ports)
         self.assertIn("in  set", ports)
         self.assertNotIn("not subscribed", ports)
-        self.say('RUN: pb emit time set \'{"id": "tea", "in": 1, "note": "看看茶"}\'')
+        out = self.say('RUN: date +%z && pb emit time set \'{"id": "tea", "in": 1, "note": "看看茶"}\'')
+        berlin = datetime.now(ZoneInfo("Europe/Berlin"))
+        self.assertIn(f"{berlin:%z}", out)  # the agent's local time is the owner's, not the container's
         self.idle_after(4)
         alarm = self.calls()[3]["prompt"]
         self.assertIn("time/alarm", alarm)
         self.assertIn("看看茶", alarm)
+        rung = json.loads(alarm[alarm.index("── time/alarm"):].split("\n", 1)[1].split("\n──")[0])
+        self.assertEqual(datetime.fromisoformat(rung["at"]).utcoffset(), berlin.utcoffset())  # so is a module's
         bad = subprocess.run([sys.executable, str(self.home / "bin" / "pb"), "emit", "time", "nope", "{}"], env=self.env, capture_output=True, text=True)
         self.assertEqual(bad.returncode, 1)
         self.assertIn("has no input", bad.stderr)
@@ -862,13 +867,15 @@ class Life(unittest.TestCase):
         self.edit('timezone = "Europe/Berlin"', 'timezone = "Asia/Tokyo"')
         self.edit("context_tokens = 120000", "context_tokens = 50")
         reply = self.control({"cmd": "reload"})
-        self.assertEqual((reply["applied"], reply["needs_restart"], reply["restarted"]), (["dream", "owner"], [], []))
+        # the modules are restarted for the owner's new time zone, their local time
+        self.assertEqual((reply["applied"], reply["needs_restart"], reply["restarted"]), (["dream", "owner"], [], ["resource", "time"]))
         self.say("SAY: 上下文满了")  # the context is full before this is read: the mind answers, then dreams
         self.until(lambda: self.state()["dreams"] >= 1, what="the dream of the new [dream]")
         self.assertIn("上下文满了", self.calls()[2]["prompt"])
         self.assertIn("[做梦] 缘由：the context is nearly full", self.calls()[3]["prompt"])
-        self.say("SAY: 新的 session")
+        out = self.say("RUN: date +%z")
         self.assertIn("你的主人是 新主人，时区 Asia/Tokyo", self.calls()[4]["system"])  # the next session
+        self.assertIn("+0900", out)  # and its agent's local time
         self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)
 
     def test_the_boot_tool_reloads_a_running_mind(self):

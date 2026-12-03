@@ -29,7 +29,9 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 CODE = ("kernel", "lib", "modules", "bin", "mindform.toml")
 FACTORY = Path(os.environ.get("MINDFORM_FACTORY") or Path(__file__).resolve().parent / "factory")
@@ -41,6 +43,20 @@ WAIT_UNREADABLE = float(os.environ.get("MINDFORM_WAIT_UNREADABLE") or 60)
 
 def say(text):
     print(f"launcher: {text}", flush=True)
+
+
+def use_owner_zone(home):
+    """Local time is the owner's (`[owner] timezone`), for the launcher's notices and the kernel it starts, whatever
+    the zone of the host or the container. Settings that cannot be read change nothing (the check says why)."""
+    try:
+        with open(Path(home) / "mindform.toml", "rb") as handle:
+            zone = tomllib.load(handle).get("owner", {}).get("timezone")
+        ZoneInfo(zone)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return
+    if os.environ.get("TZ") != zone:
+        os.environ["TZ"] = zone
+        time.tzset()
 
 
 class Launcher:
@@ -55,6 +71,7 @@ class Launcher:
     # -- singleton
 
     def lock(self):
+        use_owner_zone(self.home)
         self.runtime.mkdir(exist_ok=True)
         self.lock_file = open(self.runtime / "lock", "a+")
         try:
@@ -164,6 +181,7 @@ class Launcher:
         signal.signal(signal.SIGINT, self.forward)
         early_deaths = 0
         while not self.stopping:
+            use_owner_zone(self.home)
             ok, error = self.check()
             if not ok:
                 say(f"the kernel does not pass its check:\n{error}")
