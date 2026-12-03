@@ -5,7 +5,7 @@ The time module. A Patchbay node.
 | Port | Direction | Type | Content |
 |---|---|---|---|
 | `tick` | output | `application/json` | A heartbeat every `heartbeat_minutes`: `{"heartbeat": n, "now": "<ISO time>"}`. Sent with `flush`. |
-| `alarm` | output | `application/json` | An alarm that is due: `{"id", "note", "at", "now"}`. |
+| `alarm` | output | `application/json` | An alarm that is due: `{"id", "note", "at", "now"}`. One that rings more than a minute late (the computer slept, the module was down) adds `"late": true` and `"late_seconds"`; a repeating one also `"missed"`: how many more of its times passed meanwhile (it rings once, not once for each). |
 | `set` | input | `application/json` | Sets or cancels an alarm. |
 | `pace` | input | `application/json` | Sets how often the heartbeat comes. |
 

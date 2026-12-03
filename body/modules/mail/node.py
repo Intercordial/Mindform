@@ -8,6 +8,8 @@
                                    action: "trash" | "junk" | "archive" | "move" | "flag" | "unflag" | "seen" | "unseen"
     out error   application/json   a message that could not be sent or an action that failed: {"error", "request"}
     out done    application/json   an action that was carried out: {"uid", "action", "folder"?}
+    out health  application/json   the mailbox cannot be checked (after 5 failures in a row), and again when it can
+                                   (see lib/health.py)
 
 Only mail that arrives after the first start is delivered. The password comes from the environment variable
 named by `password_env` (default MAIL_PASSWORD). With `mark_seen = false` delivered mail stays unread, for a
@@ -33,6 +35,8 @@ from pathlib import Path
 
 import durable
 import otlp
+from health import PORT as HEALTH
+from health import Health
 from patchbay import Node, Port, jsonsig
 
 log = logging.getLogger("mail")
@@ -83,8 +87,10 @@ class Mail:
                 Port("mail", ["application/json"], doc=f"mail that arrived for {self.address}"),
                 Port("error", ["application/json"], doc="mail that could not be sent, or an action that failed"),
                 Port("done", ["application/json"], doc="an action that was carried out"),
+                HEALTH,
             ],
         )
+        self.health = Health(self.node)
         self.node.on_hello = lambda conn: conn.patch_same_name()
         self.node.on_signal = self.on_signal
 
@@ -158,11 +164,15 @@ class Mail:
         durable.write_json(self.state_path, self.state, backup=True)
 
     async def poll(self):
-        """Check the mailbox every poll_seconds. After failures, wait longer and longer (up to 30 minutes):
-        a server that refuses logins (QQ's risk control, Zoho's limits) only gets stricter when hammered."""
+        """Check the mailbox every poll_seconds. After failures, wait longer and longer: up to 30 minutes when the
+        server answers and refuses (a server that refuses logins, QQ's risk control, Zoho's limits, only gets
+        stricter when hammered), up to 5 minutes when it cannot be reached (the network is gone: a laptop on a
+        train, a captive portal), so that mail is noticed soon after the network is back. The mind is told when the
+        mailbox has failed five times in a row, and when it works again (`health`)."""
         period = float(self.config.get("poll_seconds", 30))
         failures = 0
         while True:
+            unreachable = False
             try:
                 for uid, payload in await asyncio.to_thread(self.fetch):
                     self.pending.append((uid, payload))
@@ -170,10 +180,14 @@ class Mail:
                 if failures:
                     log.info("checking the mailbox works again after %d failures", failures)
                 failures = 0
+                self.health.worked()
             except Exception as exc:
                 failures += 1
+                unreachable = isinstance(exc, OSError)  # no answer: DNS, a refused or reset connection, a timeout
                 log.warning("checking the mailbox failed (%d in a row): %s", failures, exc)
-            await asyncio.sleep(min(period * 2 ** min(failures, 10), max(period, 1800.0)))
+                self.health.failed(f"{type(exc).__name__}: {exc}")
+            cap = max(period, 300.0 if unreachable else 1800.0)
+            await asyncio.sleep(min(period * 2 ** min(failures, 10), cap))
 
     async def deliver(self):
         """Hand over what arrived as soon as somebody subscribes to `mail`. A message counts as seen only then."""
@@ -185,6 +199,7 @@ class Mail:
                 self.pending.popleft()
                 self.state["last_uid"] = uid
                 self.save()
+            self.health.flush()
             await asyncio.sleep(1)
 
     # -- acting on a message

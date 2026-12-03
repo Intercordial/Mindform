@@ -8,6 +8,7 @@ The mail module. A Patchbay node for one mailbox, over IMAP (TLS) and SMTP (STAR
 | `send` | input | `application/json` | A message to send: `{"to", "cc", "subject", "body", "in_reply_to"}`. `to` is an address or a list, `cc` (optional) likewise; `in_reply_to` is optional, the `message_id` of the message answered. |
 | `act` | input | `application/json` | Do something to a delivered message in INBOX: `{"uid", "action", "folder"?}`. `action` is `trash`, `junk`, `archive` (moved to the server's special folder, found by its SPECIAL-USE flag or name, or set in `folders`), `move` (to `folder`), `flag`, `unflag`, `seen`, `unseen`. Nothing is ever deleted for good. |
 | `error` | output | `application/json` | A message that could not be sent, or an action that failed: `{"error", "request"}`. |
+| `health` | output | `application/json` | The mailbox cannot be checked: `{"ok": false, "since", "failures", "error"}` after 5 failures in a row; `{"ok": true, "since", "until", "failures"}` once it works again. Between them the module keeps trying: every `poll_seconds`, doubled after each failure, up to 5 minutes while the server cannot be reached (no network) and up to 30 minutes while it refuses. |
 | `done` | output | `application/json` | An action that was carried out: `{"uid", "action", "folder"?}`. |
 
 Only mail that arrives after the first start is delivered. The body is plain text, cut at 20000 characters.

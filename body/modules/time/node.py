@@ -2,7 +2,9 @@
 """The time module: a Patchbay node that keeps time for whoever subscribes.
 
     out tick    application/json   a heartbeat every `heartbeat_minutes`: {"heartbeat": n, "now": ISO time}
-    out alarm   application/json   an alarm that is due: {"id", "note", "at", "now"}
+    out alarm   application/json   an alarm that is due: {"id", "note", "at", "now"}; one that rings more than a minute
+                                   late (the host slept, the module was down) adds "late": true and "late_seconds",
+                                   and a repeating one "missed": how many more of its times passed meanwhile
     in  set     application/json   set or cancel an alarm (see README.md)
     in  pace    application/json   set the heartbeat: {"minutes", "quiet"?: {"window", "minutes"}} | {"reset": true}
 
@@ -27,6 +29,7 @@ from patchbay import Node, Port, jsonsig
 
 log = logging.getLogger("time")
 
+LATE = 60  # seconds after which an alarm that rings says it is late
 REPEATS = {"hourly": timedelta(hours=1), "daily": timedelta(days=1), "weekly": timedelta(weeks=1)}
 
 
@@ -128,24 +131,25 @@ class Clock:
         return minutes * 60
 
     async def ring(self):
-        """Send each alarm when it is due. One that came due while the node was down rings at once."""
+        """Send each alarm when it is due. One that came due while the node was down, or the host slept, rings at
+        once, once, and says how late it is."""
         while True:
             now = time.time()
             for alarm_id, alarm in sorted(self.alarms.items(), key=lambda item: item[1]["at"]):
                 if alarm["at"] > now:
                     continue
-                if not self.node.send(
-                    "alarm",
-                    jsonsig(
-                        {
-                            "id": alarm_id,
-                            "note": alarm["note"],
-                            "at": datetime.fromtimestamp(alarm["at"]).astimezone().isoformat(timespec="seconds"),
-                            "now": datetime.now().astimezone().isoformat(timespec="seconds"),
-                        },
-                        time=now,
-                    ),
-                ):
+                data = {
+                    "id": alarm_id,
+                    "note": alarm["note"],
+                    "at": datetime.fromtimestamp(alarm["at"]).astimezone().isoformat(timespec="seconds"),
+                    "now": datetime.now().astimezone().isoformat(timespec="seconds"),
+                }
+                late = now - alarm["at"]
+                if late > LATE:
+                    data.update(late=True, late_seconds=round(late))
+                    if "repeat" in alarm:
+                        data["missed"] = int(late // REPEATS[alarm["repeat"]].total_seconds())
+                if not self.node.send("alarm", jsonsig(data, time=now)):
                     continue  # nobody is listening: keep it until somebody is
                 if "repeat" in alarm:
                     step = REPEATS[alarm["repeat"]].total_seconds()

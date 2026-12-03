@@ -134,6 +134,7 @@ class Time(ModuleCase):
         await asyncio.sleep(0.5)
         alarms = self.of("alarm")
         self.assertEqual([(a["id"], a["note"]) for a in alarms], [("soon", "茶")])
+        self.assertNotIn("late", alarms[0])  # on time
         self.assertEqual(json.loads((Path(self.data) / "alarms.json").read_text()), {})
 
     async def test_alarm_at_a_time_repeats(self):
@@ -142,6 +143,9 @@ class Time(ModuleCase):
         await self.until(lambda: self.of("alarm"))
         await asyncio.sleep(0.3)
         self.assertEqual(len(self.of("alarm")), 1)  # a repeating alarm that is long due rings once, not once per period
+        (alarm,) = self.of("alarm")
+        self.assertEqual((alarm["late"], alarm["missed"]), (True, 3))  # it says how late, and how many times passed
+        self.assertAlmostEqual(alarm["late_seconds"], 3 * 3600 + 10, delta=3)
         kept = json.loads((Path(self.data) / "alarms.json").read_text())["hourly"]
         self.assertTrue(time.time() < kept["at"] <= time.time() + 3600)
 
@@ -441,6 +445,7 @@ class FakeZulip(BaseHTTPRequestHandler):
     Its API key is "secret"; `auths` holds the Authorization header of every request."""
 
     events, sent, registered, forget_queue, read, presence, auths = [], [], 0, False, [], [], []
+    history = []  # the messages the account can see, for GET /messages: each with its "flags"
     KEY = "Basic Ym90QGV4YW1wbGUub3JnOnNlY3JldA=="  # bot@example.org:secret
 
     def authorized(self):
@@ -494,6 +499,16 @@ class FakeZulip(BaseHTTPRequestHandler):
             return
         if "/users/me" in self.path:
             return self.reply({"result": "success", "user_id": 7, "email": "user7@zulip.example", "delivery_email": "bot@example.org"})
+        if urllib.parse.urlparse(self.path).path.endswith("/messages"):
+            narrow = json.loads(params.get("narrow", "[]"))
+            ops = {"private": lambda m: m["type"] == "private", "mentioned": lambda m: "mentioned" in m["flags"]}
+            chosen = [m for m in cls.history if all(ops[term["operand"]](m) for term in narrow)]
+            if params["anchor"] == "newest":
+                before = int(params["num_before"])
+                return self.reply({"result": "success", "messages": chosen[-before:] if before else [], "found_newest": True})
+            after = [m for m in chosen if m["id"] > int(params["anchor"])]
+            count = int(params["num_after"])
+            return self.reply({"result": "success", "messages": after[:count], "found_newest": len(after) <= count})
         if cls.forget_queue:
             cls.forget_queue = False
             return self.reply({"result": "error", "code": "BAD_EVENT_QUEUE_ID", "msg": "Bad event queue ID"}, 400)
@@ -504,6 +519,11 @@ class FakeZulip(BaseHTTPRequestHandler):
                 return self.reply({"result": "success", "events": fresh})
             time.sleep(0.05)
         self.reply({"result": "success", "events": []})
+
+
+def stored(event):
+    """A message event as GET /messages gives the message."""
+    return {**event["message"], "flags": event["flags"]}
 
 
 def message(event_id, sender, content, kind="private", flags=(), channel="general", topic="hello", sender_id=3):
@@ -523,7 +543,7 @@ class Zulip(ModuleCase):
 
     async def asyncSetUp(self):
         FakeZulip.events, FakeZulip.sent, FakeZulip.registered, FakeZulip.forget_queue = [], [], 0, False
-        FakeZulip.read, FakeZulip.presence, FakeZulip.auths = [], [], []
+        FakeZulip.read, FakeZulip.presence, FakeZulip.auths, FakeZulip.history = [], [], [], []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeZulip)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.config = {"site": f"http://127.0.0.1:{self.server.server_port}/", "email": "bot@example.org"}
@@ -586,6 +606,40 @@ class Zulip(ModuleCase):
         await self.until(lambda: FakeZulip.registered == 2)
         FakeZulip.events.append(message(0, "ann@example.org", "还在吗"))
         await self.until(lambda: self.of("message"))
+
+    async def test_what_came_while_no_queue_was_followed_is_caught_up(self):
+        FakeZulip.history.append(stored(message(0, "ann@example.org", "第一次启动之前的，不送")))
+        a = message(1, "ann@example.org", "A")
+        FakeZulip.events.append(a)
+        FakeZulip.history.append(stored(a))
+        await self.until(lambda: len(self.of("message")) == 1)
+        self.assertEqual(self.of("message")[0]["content"], "A")
+        await self.until(lambda: json.loads((Path(self.data) / "state.json").read_text()) == {"last_id": 1001})
+        # the laptop slept: the server forgot the queue, and what came meanwhile is not in the next one
+        FakeZulip.history += [stored(message(2, "bob@example.org", "B")), stored(message(3, "bob@example.org", "channel chatter", kind="stream")),
+                              stored(message(4, "bob@example.org", "@**bot** C", kind="stream", flags=["mentioned"]))]  # fmt: skip
+        FakeZulip.forget_queue = True
+        await self.until(lambda: len(self.of("message")) == 3)
+        b, c = self.of("message")[1:]
+        self.assertEqual((b["content"], b["caught_up"], c["content"], c["mentioned"]), ("B", True, "@**bot** C", True))
+        self.assertNotIn("caught_up", self.of("message")[0])
+        # what the new queue brings as well is not handed over twice
+        FakeZulip.events.append(message(2, "bob@example.org", "B"))
+        d = message(5, "ann@example.org", "D")
+        FakeZulip.events.append(d)
+        FakeZulip.history.append(stored(d))
+        await self.until(lambda: len(self.of("message")) == 4)
+        await asyncio.sleep(0.5)
+        self.assertEqual([m["content"] for m in self.of("message")], ["A", "B", "@**bot** C", "D"])
+        # and across a restart of the module (the container, the kernel)
+        await self.until(lambda: json.loads((Path(self.data) / "state.json").read_text()) == {"last_id": 1005})
+        await self.stop_module()
+        FakeZulip.history.append(stored(message(6, "ann@example.org", "E")))
+        self.got.clear()
+        await self.start_module()
+        await self.until(lambda: self.of("message"))
+        await asyncio.sleep(0.3)
+        self.assertEqual([(m["content"], m["caught_up"]) for m in self.of("message")], [("E", True)])
 
     async def test_sends_and_reports_errors(self):
         self.peer.send("send", jsonsig({"to": "ann@example.org", "content": "私信"}))
@@ -803,6 +857,36 @@ class MailWithServers(unittest.IsolatedAsyncioTestCase):
 
     def of(self, output):
         return [data for name, data in self.out if name == output]
+
+    async def test_an_unreachable_mailbox_is_told_once_and_again_when_it_works(self):
+        mail = self.make(poll_seconds=30)
+        refused = self.module.imaplib.IMAP4.error("LOGIN failed: too many logins")
+        outcomes = [OSError(101, "Network is unreachable")] * 6 + [None] + [refused] * 6
+
+        def fetch():
+            outcome = outcomes.pop(0)
+            if outcome is not None:
+                raise outcome
+            return []
+
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+            if not outcomes:
+                raise asyncio.CancelledError
+
+        mail.fetch = fetch
+        with mock.patch.object(self.module.asyncio, "sleep", sleep), self.assertRaises(asyncio.CancelledError):
+            await mail.poll()
+        # no network: soon again, at most every five minutes; a server that refuses: up to half an hour
+        self.assertEqual(waits, [60, 120, 240, 300, 300, 300, 30, 60, 120, 240, 480, 960, 1800])
+        down, up, refusing = self.of("health")
+        self.assertEqual((down["ok"], down["failures"]), (False, 5))
+        self.assertIn("Network is unreachable", down["error"])
+        self.assertEqual((up["ok"], up["failures"], up["since"]), (True, 6, down["since"]))
+        self.assertEqual((refusing["ok"], refusing["failures"]), (False, 5))
+        self.assertIn("too many logins", refusing["error"])
 
     async def test_send_with_cc(self):
         mail = self.make(env={"MAIL_WORK_PASSWORD": "pw"}, password_env="MAIL_WORK_PASSWORD", user="agent-login",
