@@ -277,3 +277,59 @@ func scratch() -> URL {
         #expect(kept?.data["here"] as? String == "mbp" && kept?.at == 50)
     }
 }
+
+// ------------------------------------------------------------------------------------ the phone (第 1 阶段)
+
+@Suite struct Phone {
+    @Test func theHandshakeCarriesTheKeyInAHeader() {
+        let req = Link.handshake(URL(string: "ws://100.1.2.3:8716/")!, headers: ["Authorization": "Bearer s3cret"])
+        #expect(req.url?.absoluteString == "ws://100.1.2.3:8716/") // not in the address
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer s3cret")
+        #expect(req.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "patchbay.v1")
+    }
+
+    @Test func anActThatDidNotPassIsNotDelivered() {
+        #expect(ActAnswer(["passed": true, "here": "phone"]) == ActAnswer(["passed": true, "here": "phone"]))
+        #expect(ActAnswer(["passed": true, "here": "phone"]).passed && ActAnswer(["passed": true]).why == nil)
+        let dropped = ActAnswer(["passed": false, "here": "mbp", "why": "a text from phone, where the Mindform is not, is dropped"])
+        #expect(!dropped.passed && dropped.here == "mbp" && dropped.why?.hasPrefix("a text") == true)
+        #expect(!ActAnswer([:]).passed && ActAnswer([:]).why != nil) // a 2xx that says nothing did not pass
+        #expect(!ActAnswer(["passed": "yes"]).passed)
+    }
+
+    @Test func aPairingLink() throws {
+        let url = URL(string: "mindform-pet://pair?a=ws://100.64.0.1:8716/&a=wss%3A%2F%2Fpet.example.org%2Frem%2F&k=a%2Bb%2Fc%3D&p=phone&n=Aki")!
+        let p = try #require(Pairing(url: url))
+        #expect(p.addresses == ["ws://100.64.0.1:8716/", "wss://pet.example.org/aki/"])
+        #expect(p.key == "a+b/c=" && p.place == "phone" && p.name == "Aki")
+        #expect(Pairing(url: try #require(p.url)) == p) // round trip
+        #expect(Pairing(url: URL(string: "mindform-pet://pair?a=ws://h:1/&p=phone")!) == nil) // no key
+        #expect(Pairing(url: URL(string: "mindform-pet://pair?k=x")!) == nil) // no address
+        #expect(Pairing(url: URL(string: "https://pair?a=ws://h:1/&k=x")!) == nil)
+        let odd = try #require(Pairing(url: URL(string: "mindform-pet://pair?a=ftp://h/&a=h:8716&k=x&p=no%20place")!))
+        #expect(odd.addresses == ["ws://h:8716/"] && odd.place == nil && odd.name == nil)
+    }
+
+    @Test func aTailnetAddressIsReachedDirectly() {
+        #expect(Address.isTailnet("ws://100.100.1.2:8716/"))
+        #expect(Address.isTailnet("ws://example-host.tail0000.ts.net:8716/?key=x"))
+        #expect(Address.isTailnet("100.127.0.1:8716"))
+        #expect(!Address.isTailnet("ws://100.128.0.1:8716/") && !Address.isTailnet("ws://100.63.0.1/"))
+        #expect(!Address.isTailnet("wss://pet.example.org/aki/") && !Address.isTailnet("ws://192.168.1.2:8716/"))
+        #expect(!Address.isTailnet("ws://100.64.1.2.example.org/"))
+    }
+
+    @Test func theExpiryOfAProvisioningProfile() {
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict><key>ExpirationDate</key><date>2026-12-10T08:00:00Z</date><key>Name</key><string>x</string></dict></plist>
+        """
+        var envelope = Data([0x30, 0x82, 0x01, 0x00, 0xFF]) // the CMS around it
+        envelope.append(Data(plist.utf8))
+        envelope.append(Data([0x00, 0xA0, 0x82]))
+        #expect(Provisioning.expires(profile: envelope) == ISO8601DateFormatter().date(from: "2026-12-10T08:00:00Z"))
+        #expect(Provisioning.expires(profile: Data("nothing".utf8)) == nil)
+        #expect(Provisioning.expires(bundle: Bundle(for: Cache.self)) == nil)
+    }
+}
