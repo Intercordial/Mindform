@@ -821,5 +821,40 @@ class Credentials(Bodies):
         self.assertIn("cannot be reached from here", said)
 
 
+class Timezone(unittest.TestCase):
+    """The owner's time zone, as the wizard offers it: on macOS /etc/localtime is a link outside /usr/share/zoneinfo."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mindform-tz-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "etc").mkdir()
+
+    def link(self, target):
+        (self.tmp / "etc" / "localtime").symlink_to(target)
+        return str(self.tmp / "etc" / "localtime")
+
+    def test_macos(self):
+        data = self.tmp / "usr" / "share" / "zoneinfo.default" / "Asia"
+        data.mkdir(parents=True)
+        (data / "Shanghai").write_bytes(b"TZif")
+        db = self.tmp / "var" / "db" / "timezone"
+        db.mkdir(parents=True)
+        (db / "zoneinfo").symlink_to(self.tmp / "usr" / "share" / "zoneinfo.default")
+        localtime = self.link(db / "zoneinfo" / "Asia" / "Shanghai")
+        self.assertEqual(mf.local_timezone(localtime, {}), "Asia/Shanghai")
+        self.assertEqual(mf.local_timezone(localtime, {"TZ": "Europe/Berlin"}), "Europe/Berlin")
+        self.assertEqual(mf.local_timezone(localtime, {"TZ": "not/a-zone"}), "Asia/Shanghai")
+
+    def test_linux(self):
+        self.assertEqual(mf.local_timezone(self.link("/usr/share/zoneinfo/Europe/Berlin"), {}), "Europe/Berlin")
+        self.assertEqual(mf.zone_in_path("/usr/share/zoneinfo/posix/America/New_York"), "America/New_York")
+        (self.tmp / "etc" / "localtime").unlink()
+        (self.tmp / "etc" / "localtime").write_bytes(b"TZif")  # a copy, not a link: Debian's /etc/timezone says
+        self.assertIsNone(mf.local_timezone(str(self.tmp / "etc" / "localtime"), {}))
+        (self.tmp / "etc" / "timezone").write_text("Asia/Tokyo\n")
+        self.assertEqual(mf.local_timezone(str(self.tmp / "etc" / "localtime"), {}), "Asia/Tokyo")
+        self.assertIsNone(mf.local_timezone(str(self.tmp / "nothing"), {}))
+
+
 if __name__ == "__main__":
     unittest.main()

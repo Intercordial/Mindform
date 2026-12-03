@@ -973,7 +973,8 @@ def login_name():
 
 def init_owner(owner):
     name = owner["name"] if "name" in owner else ask_text("Your name", login_name())
-    timezone = owner.get("timezone") or ask_text("Your timezone", local_timezone())
+    here = local_timezone()  # None: it cannot be told here, and is asked without a default (UTC without a terminal)
+    timezone = owner.get("timezone") or ask_text("Your timezone (e.g. Asia/Shanghai, Europe/Berlin)", here or (None if talking() else "UTC"))
     while True:
         try:
             ZoneInfo(timezone)
@@ -1255,11 +1256,47 @@ def create(home, given, persona, owner, login, plan):
         print(f"The pet app connects to {plan['pet']} with the key PET_KEY: sed -n 's/^PET_KEY=//p' {home}/.mindform/secrets.env")
 
 
-def local_timezone():
+def zone_in_path(path):
+    """The zone a path into a zoneinfo folder names, or None: .../zoneinfo/Asia/Shanghai, and on macOS
+    /var/db/timezone/zoneinfo/Asia/Shanghai or /usr/share/zoneinfo.default/Asia/Shanghai -> "Asia/Shanghai"."""
+    parts = Path(path).parts
+    marks = [index for index, part in enumerate(parts) if part.startswith("zoneinfo")]
+    if not marks:
+        return None
+    rest = list(parts[marks[-1] + 1 :])
+    if rest[:1] in (["posix"], ["right"]):
+        rest = rest[1:]
+    return "/".join(rest) or None
+
+
+def valid_zone(name):
     try:
-        return str(Path("/etc/localtime").resolve().relative_to("/usr/share/zoneinfo"))
-    except (OSError, ValueError):
-        return "UTC"
+        ZoneInfo(name)
+        return True
+    except (ValueError, ZoneInfoNotFoundError, OSError):
+        return False
+
+
+def local_timezone(localtime="/etc/localtime", environ=os.environ):
+    """This machine's time zone as an IANA name, or None when it cannot be told: $TZ when it names one; else where
+    /etc/localtime links to, each step of the way (on macOS it is /var/db/timezone/zoneinfo/Area/City, a link into
+    /usr/share/zoneinfo.<version>/), which Linux has too; else Debian's /etc/timezone."""
+    found = [environ.get("TZ", "").lstrip(":")]
+    path, seen = Path(localtime), 0
+    while path.is_symlink() and seen < 8:
+        target = Path(os.readlink(path))
+        path = target if target.is_absolute() else path.parent / target
+        found.append(zone_in_path(path))
+        seen += 1
+    try:
+        found.append(zone_in_path(Path(localtime).resolve()))
+    except OSError:
+        pass
+    try:
+        found.append(Path(localtime).with_name("timezone").read_text().strip())
+    except OSError:
+        pass
+    return next((name for name in found if name and not name.startswith("/") and valid_zone(name)), None)
 
 
 def cmd_auth(args):
