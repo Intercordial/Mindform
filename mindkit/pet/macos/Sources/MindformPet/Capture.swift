@@ -47,8 +47,9 @@ enum Capture {
         return Picture(jpeg: data as Data, width: out.width, height: out.height)
     }
 
-    /// The screen `screen` (the one the pet is on), without this app's own windows.
-    static func screen(_ screen: NSScreen) async throws -> Picture {
+    /// The screen `screen` (the one the pet is on), without the windows numbered `without` (those of the guest who
+    /// looks; the other guests are in the picture, as anything else on the desktop).
+    static func screen(_ screen: NSScreen, without: [Int]) async throws -> Picture {
         guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { throw CaptureError.failed("the screen has no number") }
         let content: SCShareableContent
         do {
@@ -60,7 +61,8 @@ enum Capture {
             throw CaptureError.failed("the screen was not found")
         }
         let pid = ProcessInfo.processInfo.processIdentifier
-        let mine = content.windows.filter { $0.owningApplication?.processID == pid } // the pet itself is not what it looks at
+        let hers = Set(without.map { CGWindowID($0) })
+        let mine = content.windows.filter { $0.owningApplication?.processID == pid && hers.contains($0.windowID) } // she is not what she looks at
         let filter = SCContentFilter(display: display, excludingWindows: mine)
         let config = SCStreamConfiguration()
         let scale = screen.backingScaleFactor
