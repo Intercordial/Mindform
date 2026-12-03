@@ -458,7 +458,7 @@ class Mind:
         self.seeking = (place, time.time() + EARLY) if place else None
 
     def here(self):
-        """Where the mind is: `pet@mbp`, `pet` (a body without a place, or none reported), or None."""
+        """Where the mind is: `pet@mac`, `pet` (a body without a place, or none reported), or None."""
         where = self.state["where"] or {}
         if not where.get("body"):
             return None
