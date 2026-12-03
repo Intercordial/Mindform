@@ -3,7 +3,7 @@
 import Foundation
 
 enum Words {
-    static let status = ["idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生", "offline": "离线"]
+    static let status = ["idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生", "offline": "离线", "unwell": "想不了事情"]
 
     /// "刚才", "3 分钟前", "2 小时前", "昨天 21:40", "12月1日".
     static func ago(_ date: Date, now: Date = Date()) -> String {

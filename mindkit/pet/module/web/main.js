@@ -22,7 +22,10 @@ import { Caller, passage, hasAwayLook, awayNote } from './presence.js';
 
 const AREA = 260; // room above the pet, in CSS pixels: for the bubble, the line to type in, the menu and the panels
 const MIN_WIDTH = 300; // of the window: a bubble narrower than this reads badly
-const STATUS = { idle: '空闲', awake: '醒着', dreaming: '在做梦', birth: '正在诞生', offline: '离线' };
+const STATUS = { idle: '空闲', awake: '醒着', dreaming: '在做梦', birth: '正在诞生', offline: '离线', unwell: '想不了事情' };
+// why it cannot think, while it is `unwell` (its turns keep failing): the kernel's `trouble.kind`
+const TROUBLE = { auth: '登录不了', limit: '用量到了上限', network: '连不上网络', other: '出了错' };
+const statusWord = (s) => (STATUS[s] || s) + (s === 'unwell' && state?.trouble ? `（${TROUBLE[state.trouble.kind] || state.trouble.kind}）` : '');
 const AWAY_KEY = 'pet.away'; // whether the Mindform was at another place when last heard: the window starts so
 
 const $ = (id) => document.getElementById(id);
@@ -138,7 +141,7 @@ function status() {
 /** One line about the connection, for the owner. */
 function describe() {
   if (!endpoint(settings)) return settings.url ? '这个地址用不了，应是 ws://主机:端口/' : '还没有填地址';
-  if (link.online) return state ? `已连接 ${state.name || link.peerId} · ${STATUS[state.status] || state.status}` : '已连接';
+  if (link.online) return state ? `已连接 ${state.name || link.peerId} · ${statusWord(state.status)}` : '已连接';
   if (link.attempts >= 3) return `连不上（试了 ${link.attempts} 次）：请检查地址和密钥，以及对面是否在运行`;
   return '正在连接…';
 }
@@ -164,7 +167,7 @@ function refresh() {
   $('note').querySelector('.where').textContent = awayNote(presence?.here);
   const name = (link.online && state?.name) || presence?.name || 'Mindform';
   const where = whereLine();
-  const title = away ? `${where} · ${link.online ? '已连接' : '未连接'}` : `${name} · ${link.online ? STATUS[status()] || status() : '未连接'}`;
+  const title = away ? `${where} · ${link.online ? '已连接' : '未连接'}` : `${name} · ${link.online ? statusWord(status()) : '未连接'}`;
   if (title !== canvas.title) {
     canvas.title = title;
     host.setTitle(title);
@@ -387,7 +390,7 @@ const actions = {
 
 const menu = setupMenu($('menu'), frame, {
   actions,
-  describe: () => ({ name: mindName(), status: link.online ? STATUS[status()] || status() : '未连接' }),
+  describe: () => ({ name: mindName(), status: link.online ? statusWord(status()) : '未连接' }),
 });
 $('away').querySelector('[data-do=call]').addEventListener('click', call);
 $('note').querySelector('[data-do=call]').addEventListener('click', call);

@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -64,6 +65,12 @@ EARLY = 60  # seconds: a module that dies sooner died early; one that stays up t
 FAILING = 3  # early deaths in a row after which the mind is told
 ARRIVE = 10  # seconds a body has to report that it is at the place it was asked to go to
 BODY = "body"  # the node that stands for the body the mind is in
+TROUBLE = 3  # turns failed in a row after which the mind is unwell: it cannot think, and shows it
+TROUBLES = (  # what a failed turn's error says of the cause, the first that matches
+    ("auth", re.compile(r"\b401\b|\b403\b|oauth|invalid.{0,20}(api key|token)|/login|not logged in|authenticat|unauthori[sz]ed|token.{0,20}expired|revoked", re.I)),
+    ("limit", re.compile(r"usage limit|rate.?limit|\b429\b|limit (reached|exceeded)|quota|credit balance", re.I)),
+    ("network", re.compile(r"connect|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|network|timed? ?out|socket|fetch failed|silent for too long|dns", re.I)),
+)
 PULSE = 10  # seconds between the kernel's pulses
 SLEPT = 120  # seconds a pulse may come late before the kernel takes the gap for a sleep of the host (or a stop)
 log = logging.getLogger("kernel")
@@ -190,6 +197,9 @@ class Mind:
         self.failures, self.retry_at = 0, 0.0  # turns failed in a row; when (monotonic) to try again
         self.failed_at = 0.0  # when the last turn failed (wall clock, as `received` of a signal)
         self.nudged = set()  # the signals from a person that have cut a wait for a retry short, once each
+        self.last_failure = ""  # the error of the last turn that failed
+        self.failing_since = None  # when the first of the turns failed in a row failed (wall clock)
+        self.trouble = self.state.data.get("trouble")  # {"kind", "since", "failures", "error"} while the mind is unwell
         self.heard = 0
         self.last_event = time.monotonic()  # the agent's last sign of life; monotonic, so that a sleep of the host is no silence
         self.restart_requested = False
@@ -276,9 +286,14 @@ class Mind:
         self.record("signal", wire.get("data"), {**attrs, "signal.flush": bool(wire.get("flush"))})
 
     def set_status(self, status):
-        """Publish what the mind is doing, with how many signals it has heard and how many still wait."""
-        self.state.update(status=status)
+        """Publish what the mind is doing, with how many signals it has heard and how many still wait. While turns
+        keep failing (`trouble`), a mind at rest is `unwell`, and the state says why."""
+        if status == "idle" and self.trouble:
+            status = "unwell"
+        self.state.update(status=status, trouble=self.trouble)
         state = {"status": status, "since": time.time(), "heard": self.heard, "pending": len(self.inbox.pending())}
+        if self.trouble:
+            state["trouble"] = self.trouble
         self.node.send("state", patchbay.jsonsig(state))
         self.record("status", status, {"status": status, "status.heard": self.heard, "status.pending": state["pending"]})
 
@@ -1025,6 +1040,7 @@ class Mind:
             self.state.update(session=session, last_turn=self.now().isoformat())
             (self.runtime / "healthy").touch()
         else:
+            self.last_failure = error
             # what the agent read in the turn that failed is written again; it is marked, since the agent may have
             # done what it asked already (a failed turn's work is not undone, and a resumed session remembers it)
             for message in self.sent.values():
@@ -1077,10 +1093,15 @@ class Mind:
     async def follow_up(self, kind, ok):
         """What a turn that has ended asks of the kernel."""
         if ok:
-            self.failures = 0
+            self.failures, self.failing_since = 0, None
             self.nudged.clear()
+            if self.trouble:
+                self.recovered()
         else:
             self.failures += 1
+            self.failing_since = self.failing_since or time.time()
+            if self.failures >= TROUBLE:
+                self.unwell()
             delay = min(self.config["agent"]["retry_seconds"] * 2 ** (self.failures - 1), 600)
             log.warning("a turn failed (%d in a row); trying again in %ds", self.failures, delay)
             self.retry_at, self.failed_at = time.monotonic() + delay, time.time()
@@ -1100,6 +1121,42 @@ class Mind:
         else:
             self.commit(f"dream: {self.now():%Y-%m-%d %H:%M}")
             self.state.update(session=None, last_dream=self.now().isoformat(), dreams=self.state["dreams"] + 1)
+
+    @staticmethod
+    def trouble_kind(error):
+        """What a failed turn's error says of the cause: auth, limit, network, or other."""
+        return next((kind for kind, pattern in TROUBLES if pattern.search(error or "")), "other")
+
+    def unwell(self):
+        """Turns keep failing: the mind cannot think. Its state says so (`unwell`, with `trouble`), for the faces
+        and `mindform status`; it hears of it when it can think again."""
+        error = (self.last_failure or "")[:300]
+        when = lambda t: datetime.fromtimestamp(t, self.zone).isoformat(timespec="seconds")  # noqa: E731
+        since = (self.trouble or {}).get("since") or when(self.failing_since or time.time())
+        trouble = {"kind": self.trouble_kind(error), "since": since, "failures": self.failures, "error": error}
+        if self.trouble is None:
+            log.error("the mind cannot think: %d turns failed in a row (%s): %s", self.failures, trouble["kind"], error)
+            self.record("trouble", error, {"trouble.kind": trouble["kind"], "trouble.failures": self.failures}, "ERROR")
+        self.trouble = trouble
+        self.set_status("idle")
+
+    def tell_trouble(self):
+        """Before the kernel tries again while the mind is unwell: what it could not do, and since when. It is a
+        state (`flush`), read with the signals that waited; when that turn succeeds, the mind has heard of it."""
+        trouble = self.trouble
+        since = datetime.fromisoformat(trouble["since"]).timestamp()
+        waited = sum(1 for _, item in self.inbox.pending() if not item.get("flush"))
+        data = {**trouble, "until": self.now().isoformat(timespec="seconds"), "minutes": round((time.time() - since) / 60), "waited": waited}
+        self.inbox.put("kernel", "trouble", {"type": "application/json", "data": data, "time": time.time(), "flush": True})
+
+    def recovered(self):
+        trouble, self.trouble = self.trouble, None
+        log.info("the mind can think again, after %s (%s)", trouble.get("since"), trouble.get("kind"))
+        self.record("recovered", json.dumps(trouble, ensure_ascii=False), {"trouble.kind": trouble.get("kind")})
+        if self.busy:
+            self.state.update(trouble=None)
+        else:
+            self.set_status("idle")
 
     async def step(self):
         """Do what can be done now. Runs whenever something has changed."""
@@ -1125,6 +1182,8 @@ class Mind:
                 self.dream_request = None
                 return await self.begin("dream", reason=reason)
         written = {path for message in self.sent.values() for path in message["paths"]}
+        if self.trouble and not self.busy and any(path not in written for path, _ in self.inbox.pending()):
+            self.tell_trouble()
         batch = [
             (path, item)
             for path, item in self.inbox.pending()

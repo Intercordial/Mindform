@@ -1050,6 +1050,14 @@ def cmd_status(args):
     print(f"  session    {session.get('turns', 0)} turns, context {session.get('context_tokens', 0)} tokens" if session else "  session    none (a new one starts at the next turn)")
     print(f"  dreams     {state.get('dreams', 0)}, last {state.get('last_dream') or 'never'}")
     print(f"  last turn  {state.get('last_turn') or 'never'}")
+    trouble = state.get("trouble")
+    if trouble:
+        print(f"  TROUBLE    it cannot think: {trouble.get('failures')} turns failed in a row since {trouble.get('since')} ({trouble.get('kind')})")
+        print(f"             last error: {trouble.get('error') or '(none given)'}")
+        hint = {"auth": "the agent cannot log in: run `mindform auth`", "limit": "the subscription's limit is reached: it tries again, and recovers when the limit resets",
+                "network": "the network or the provider cannot be reached: it tries again, at once when you speak to it"}.get(trouble.get("kind"))  # fmt: skip
+        if hint:
+            print(f"             {hint}")
     if "modules" in state:
         print("  modules    " + (", ".join(f"{n} {'up' if up else 'DOWN'}" for n, up in state["modules"].items()) or "none"))
         print("  nodes      " + (", ".join(state["peers"]) or "none"))

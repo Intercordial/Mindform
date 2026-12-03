@@ -616,6 +616,31 @@ class Life(unittest.TestCase):
             proc.wait(15)
             proc.stdout.close()
 
+    def test_a_mind_that_cannot_think_shows_it_and_hears_of_it(self):
+        self.born()
+        runtime = self.home / ".mindform"
+        (runtime / "fail-times").write_text(json.dumps({"times": 3, "error": "API Error: 401 OAuth token has expired"}))
+        talk = self.say_without_waiting("SAY: 你在吗")
+        self.until(lambda: self.state()["status"] == "unwell", what="the mind unwell")
+        trouble = self.state()["trouble"]
+        self.assertEqual((trouble["kind"], trouble["failures"]), ("auth", 3))
+        self.assertIn("OAuth token has expired", trouble["error"])
+        status = self.boot("-C", str(self.home), "status").stdout
+        self.assertIn("TROUBLE", status)
+        self.assertIn("run `mindform auth`", status)
+        self.idle_after(6)  # the fourth try succeeds (the retries are 1, 2, 4 seconds apart)
+        self.assertIsNone(self.state()["trouble"])
+        self.assertEqual(self.state()["status"], "idle")
+        prompt = self.calls()[5]["prompt"]
+        self.assertIn("你在吗", prompt)
+        told = json.loads(prompt[prompt.index("── kernel/trouble"):].split("\n", 1)[1].split("\n──")[0])
+        self.assertEqual((told["kind"], told["failures"], told["waited"]), ("auth", 3, 1))
+        self.assertIn("since", told)
+        self.assertIn("until", told)
+        self.assertEqual(self.pb("status")["pending"], 0)
+        talk.wait(30)
+        talk.stdout.close()
+
     def test_signals_wait_while_the_kernel_is_down(self):
         self.born()
         self.stop()
@@ -837,11 +862,12 @@ class Life(unittest.TestCase):
         self.edit("context_tokens = 120000", "context_tokens = 50")
         reply = self.control({"cmd": "reload"})
         self.assertEqual((reply["applied"], reply["needs_restart"], reply["restarted"]), (["dream", "owner"], [], []))
-        self.say("SAY: 上下文满了")  # the context is full before this is read: the mind dreams first
+        self.say("SAY: 上下文满了")  # the context is full before this is read: the mind answers, then dreams
         self.until(lambda: self.state()["dreams"] >= 1, what="the dream of the new [dream]")
-        self.assertIn("[做梦] 缘由：the context is nearly full", self.calls()[2]["prompt"])
-        self.assertIn("上下文满了", self.calls()[3]["prompt"])
-        self.assertIn("你的主人是 新主人，时区 Asia/Tokyo", self.calls()[3]["system"])  # the next session
+        self.assertIn("上下文满了", self.calls()[2]["prompt"])
+        self.assertIn("[做梦] 缘由：the context is nearly full", self.calls()[3]["prompt"])
+        self.say("SAY: 新的 session")
+        self.assertIn("你的主人是 新主人，时区 Asia/Tokyo", self.calls()[4]["system"])  # the next session
         self.assertEqual(sum("kernel/boot" in call["prompt"] for call in self.calls()), 1)
 
     def test_the_boot_tool_reloads_a_running_mind(self):

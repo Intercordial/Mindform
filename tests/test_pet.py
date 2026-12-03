@@ -391,6 +391,16 @@ class Pet(PetCase):
         await self.until(lambda: self.seen(face, "state")[-1]["status"] == "idle")
         self.assertEqual([state["status"] for state in self.seen(face, "state")], ["offline", "dreaming", "offline", "idle"])
 
+    async def test_a_mind_that_cannot_think_is_shown_so(self):
+        face = await self.face()
+        trouble = {"kind": "network", "since": "2026-12-03T09:00:00+08:00", "failures": 3, "error": "Connection error."}
+        self.state("unwell", trouble=trouble)
+        await self.until(lambda: self.seen(face, "state") and self.seen(face, "state")[-1]["status"] == "unwell")
+        self.assertEqual(self.seen(face, "state")[-1]["trouble"], trouble)  # the faces say why
+        self.state("idle")
+        await self.until(lambda: self.seen(face, "state")[-1]["status"] == "idle")
+        self.assertNotIn("trouble", self.seen(face, "state")[-1])
+
     async def test_say_and_expressions_reach_every_face(self):
         one, two = await self.face(), await self.face()
         self.peer.send("say", text("你好"))

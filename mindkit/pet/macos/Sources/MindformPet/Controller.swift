@@ -21,7 +21,7 @@
 import AppKit
 import PetCore
 
-let STATUS = ["idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生", "offline": "离线"]
+let STATUS = ["idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生", "offline": "离线", "unwell": "想不了事情"]
 
 final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenuDelegate {
     let settings = Settings()

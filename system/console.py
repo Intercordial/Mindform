@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(os.environ.get("MINDFORM_FACTORY") or Path(__file__)
 from patchbay import Node, Port, text  # noqa: E402
 
 DIM, RESET = ("\033[2m", "\033[0m") if sys.stdout.isatty() else ("", "")
-STATUS = {"idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生"}
+STATUS = {"idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生", "unwell": "想不了事情"}
+TROUBLE = {"auth": "登录不了", "limit": "用量到了上限", "network": "连不上网络", "other": "出了错"}
 
 
 class Console:
@@ -51,10 +52,12 @@ class Console:
         elif input_id == "state":
             status = signal.data.get("status")
             if status != self.status and not self.once:
-                print(f"{DIM}[{self.name} {STATUS.get(status, status)}]{RESET}", flush=True)
+                trouble = signal.data.get("trouble") if status == "unwell" else None
+                why = f"：{TROUBLE.get(trouble.get('kind'), trouble.get('kind'))}" if isinstance(trouble, dict) else ""
+                print(f"{DIM}[{self.name} {STATUS.get(status, status)}{why}]{RESET}", flush=True)
             self.status, self.heard = status, signal.data.get("heard", 0)
             # with --once: the mind has heard the line, nothing waits, and it is idle again
-            if self.sent_after is not None and status == "idle" and self.heard > self.sent_after and not signal.data.get("pending"):
+            if self.sent_after is not None and status in ("idle", "unwell") and self.heard > self.sent_after and not signal.data.get("pending"):
                 self.done.set()
 
     async def connected(self, conn_wait=15):

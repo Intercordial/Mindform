@@ -117,7 +117,7 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 |---|---|---|---|
 | `sense` | 输入 | `*/*` | Mindform 感知到的一切。 |
 | `say` | 输出 | `text/plain` | Mindform 说出的话：回合中 Agent 输出的每段文字。做梦时不发送。 |
-| `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since": <秒>, "heard": <内核本次运行收到的信号数>, "pending": <尚未处理完的信号数>}`。 |
+| `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth" \| "unwell", "since": <秒>, "heard": <内核本次运行收到的信号数>, "pending": <尚未处理完的信号数>, "trouble"?}`。`unwell`：回合接连失败、想不了事情时的空闲（见“回合”），这时带 `trouble`。 |
 | `agent` | 输出 | `application/json` | Agent 底座报告的事实。每个回合结束时：`{"event": "turn", "kind", "ok", "seconds", "context_tokens", "cost_usd", "tokens": {"input", "output", "cache_read", "cache_write"}, "models"}`；底座报告订阅限额时：`{"event": "limits", "limits": <底座给出的原样>}`。`cost_usd` 是这个回合按标价折算的成本。 |
 | 与对方每个输入同名 | 输出 | 与对方的输入相同 | 对方输入的镜像。Mindform 通过它向对方发信号。 |
 
@@ -151,6 +151,11 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
    “没有任何输出”按单调时钟计：主机睡着的时间不算沉默（见下面的 `kernel/slept`）。
    等待重试时，有人在上次失败之后直接对 Mindform 说话（控制台的信号，或它所在的身体的 `text`、`touch`、`call`），
    内核立即再试一次（每个这样的信号一次）：网络可能已经回来了，不必让主人等满间隔。`kernel/slept` 之后失败计数从头开始。
+5. 回合接连失败 3 次，Mindform 就是“想不了事情”：内核把 `state` 的空闲改为 `unwell`，带
+   `"trouble": {"kind": "auth" | "limit" | "network" | "other", "since", "failures", "error"}`（`kind` 按错误文字判断：
+   登录、用量上限、网络），记在 `state.json`，桌宠的面孔和 `mindform status` 显示它（`auth` 时提示 `mindform auth`）。
+   此后每次重试前，内核在 `inbox/` 放一个 `kernel/trouble`（带 `flush`）：`trouble` 加上 `until`、`minutes`（想不了事情多久了）
+   和 `waited`（有几个信号在等）；它和等着的信号一起写出，重试成功时 Mindform 就知道了。成功的回合结束 `trouble`。
 
 一条消息由模板拼成：`turn`，然后每个信号一份 `signal`。
 
