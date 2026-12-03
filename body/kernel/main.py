@@ -68,11 +68,13 @@ BODY = "body"  # the node that stands for the body the mind is in
 TROUBLE = 3  # turns failed in a row after which the mind is unwell: it cannot think, and shows it
 TROUBLES = (  # what a failed turn's error says of the cause, the first that matches
     ("auth", re.compile(r"\b401\b|\b403\b|oauth|invalid.{0,20}(api key|token)|/login|not logged in|authenticat|unauthori[sz]ed|token.{0,20}expired|revoked", re.I)),
-    ("limit", re.compile(r"usage limit|rate.?limit|\b429\b|limit (reached|exceeded)|quota|credit balance", re.I)),
+    ("limit", re.compile(r"usage limit|rate.?limit|\b429\b|limit (reached|exceeded)|hit your .{0,30}limit|out of (extra )?usage|quota|credit balance", re.I)),
     ("network", re.compile(r"connect|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|network|timed? ?out|socket|fetch failed|silent for too long|dns", re.I)),
 )
 QUIET = 15 * 60  # seconds after a person last spoke to the mind before it may dream for the night
 SETTLED = 20 * 60  # seconds after the host woke, and of rest, before a dream for a night the host slept through
+REST_MARGIN = float(os.environ.get("MINDFORM_REST_MARGIN") or 60)  # seconds past a limit's reset before trying again
+REST_MAX = 8 * 86400  # a reset further away than this is not believed
 PULSE = 10  # seconds between the kernel's pulses
 SLEPT = 120  # seconds a pulse may come late before the kernel takes the gap for a sleep of the host (or a stop)
 log = logging.getLogger("kernel")
@@ -121,6 +123,89 @@ def use_zone(name):
     if os.environ.get("TZ") != name:
         os.environ["TZ"] = name
         time.tzset()
+
+
+RESET_EPOCH = re.compile(r"\|\s*(\d{10}|\d{13})\b")  # "Claude AI usage limit reached|1767225600"
+RESET_IN = re.compile(r"resets?\s+in\s+(?:(?P<h>\d+)\s*h(?:ours?|rs?)?\b)?\s*(?:(?P<m>\d+)\s*m(?:in(?:utes?)?)?\b)?", re.I)
+RESET_AT = re.compile(
+    r"resets?\s+(?:at\s+|on\s+)?(?:(?P<month>[A-Z][a-z]{2})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap]\.?m\.?)?(?:\s*\((?P<zone>[A-Za-z_]+(?:/[A-Za-z0-9_+\-]+)*)\))?",
+    re.I,
+)
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def reset_in_text(error, now, zone):
+    """When a limit resets, as an error's text says it: `…|<epoch>`, `resets in 2h 30m`, or a time on the clock,
+    `resets 3pm`, `resets 3:30pm (Asia/Tokyo)`, `resets Dec 5, 3pm` (in the zone it names, else `zone`: Claude Code
+    tells the time in its local zone, which the kernel makes the owner's). Wall-clock seconds, or None."""
+    error = error or ""
+    if found := RESET_EPOCH.search(error):
+        value = int(found.group(1))
+        return value / 1000 if value > 10**12 else value
+    if (found := RESET_IN.search(error)) and (found["h"] or found["m"]):
+        return now + int(found["h"] or 0) * 3600 + int(found["m"] or 0) * 60
+    for found in RESET_AT.finditer(error):
+        hour, minute, ampm = int(found["hour"]), int(found["minute"] or 0), (found["ampm"] or "").replace(".", "").lower()
+        if not ampm and found["minute"] is None:
+            continue  # a bare number is no time of day
+        if ampm:
+            if not 1 <= hour <= 12:
+                continue
+            hour = hour % 12 + (12 if ampm == "pm" else 0)
+        if hour > 23 or minute > 59:
+            continue
+        try:
+            where = ZoneInfo(found["zone"]) if found["zone"] else zone
+        except (ValueError, KeyError, OSError):
+            where = zone
+        local = datetime.fromtimestamp(now, where)
+        if found["month"]:
+            if found["month"][:3].lower() not in MONTHS:
+                continue
+            month = MONTHS.index(found["month"][:3].lower()) + 1
+            try:
+                at = local.replace(month=month, day=int(found["day"]), hour=hour, minute=minute, second=0, microsecond=0)
+                if at < local - timedelta(days=1):  # a day of the next year
+                    at = at.replace(year=at.year + 1)
+            except ValueError:
+                continue
+        else:
+            at = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if at <= local:
+                at += timedelta(days=1)
+        return at.timestamp()
+    return None
+
+
+def reset_in_limits(info):
+    """When the limit that refused the agent resets, as the provider's report of the limits says (`rate_limit_info`
+    of Claude Code: `status` and `resetsAt`, for the binding limit and for each of `unifiedWindows`): the latest
+    reset of those that are `rejected`, wall-clock seconds, or None."""
+    if not isinstance(info, dict):
+        return None
+    scopes = [info, *(w for w in (info.get("unifiedWindows") or {}).values() if isinstance(w, dict))]
+    resets = [
+        s["resetsAt"] / 1000 if s["resetsAt"] > 10**12 else s["resetsAt"]
+        for s in scopes
+        if s.get("status") == "rejected" and isinstance(s.get("resetsAt"), (int, float)) and not isinstance(s.get("resetsAt"), bool)
+    ]
+    return max(resets) if resets else None
+
+
+def limit_reset(error, info, now, zone):
+    """A turn failed. If it failed because the subscription's limit is reached, and when that limit resets can be
+    known, then: from the error's text, else from the last report of the limits (the same the resource module keeps).
+    Wall-clock seconds in the future (and not absurdly far), or None."""
+    kind = Mind.trouble_kind(error)
+    reported = reset_in_limits(info)
+    if kind != "limit" and not (kind == "other" and reported is not None):
+        return None
+    told = reset_in_text(error, now, zone)
+    for reset in (told, reported):
+        if reset is not None and now < reset <= now + REST_MAX:
+            return reset
+    return None
 
 
 def plan(running, wanted):
@@ -212,12 +297,17 @@ class Mind:
         self.nudged = set()  # the signals from a person that have cut a wait for a retry short, once each
         self.last_failure = ""  # the error of the last turn that failed
         self.failing_since = None  # when the first of the turns failed in a row failed (wall clock)
-        self.trouble = self.state.data.get("trouble")
+        self.trouble = self.state.data.get("trouble")  # {"kind", "since", "failures", "error", "resting_until"?} while the mind is unwell
+        # the subscription's limit is reached: no turn until then (wall clock: a reset is a time of day, and the host
+        # may sleep meanwhile). A restart tries at once: the way to try before the reset, and a refusal costs nothing
+        self.resting_until = None
+        if self.trouble and "resting_until" in self.trouble:
+            self.trouble = {k: v for k, v in self.trouble.items() if k != "resting_until"}
         self.awake_unsaved = 0.0  # seconds lived in the session, not yet added to its `awake_seconds`
         self.person_at = None  # when (monotonic) a person last spoke to the mind directly (`from_a_person`)
         self.resumed_at = None  # when (monotonic) the host last woke from a sleep
         self.rested_at = time.monotonic()  # when (monotonic) the last turn ended
-        self.night_missed = bool(self.state.data.get("night_missed"))  # the host slept through the owner's night  # {"kind", "since", "failures", "error"} while the mind is unwell
+        self.night_missed = bool(self.state.data.get("night_missed"))  # the host slept through the owner's night
         self.heard = 0
         self.last_event = time.monotonic()  # the agent's last sign of life; monotonic, so that a sleep of the host is no silence
         self.restart_requested = False
@@ -1123,12 +1213,16 @@ class Mind:
         else:
             self.failures += 1
             self.failing_since = self.failing_since or time.time()
-            if self.failures >= TROUBLE:
-                self.unwell()
-            delay = min(self.config["agent"]["retry_seconds"] * 2 ** (self.failures - 1), 600)
-            log.warning("a turn failed (%d in a row); trying again in %ds", self.failures, delay)
-            self.retry_at, self.failed_at = time.monotonic() + delay, time.time()
-            asyncio.get_running_loop().call_later(delay, self.wake.set)
+            reset = limit_reset(self.last_failure, self.state.data.get("rate_limit"), time.time(), self.zone)
+            if reset is not None:
+                self.rest(reset + REST_MARGIN)
+            else:
+                if self.failures >= TROUBLE or self.trouble:
+                    self.unwell()
+                delay = min(self.config["agent"]["retry_seconds"] * 2 ** (self.failures - 1), 600)
+                log.warning("a turn failed (%d in a row); trying again in %ds", self.failures, delay)
+                self.retry_at, self.failed_at = time.monotonic() + delay, time.time()
+                asyncio.get_running_loop().call_later(delay, self.wake.set)
             await self.agent.stop()
         if kind != self.special:
             return
@@ -1152,13 +1246,25 @@ class Mind:
         """What a failed turn's error says of the cause: auth, limit, network, or other."""
         return next((kind for kind, pattern in TROUBLES if pattern.search(error or "")), "other")
 
-    def unwell(self):
+    def rest(self, until):
+        """The subscription's limit is reached, and it is known when it resets: the kernel tries again only then
+        (`until`, wall clock, a margin past the reset). Retrying sooner would fail again, so a person who speaks
+        meanwhile waits too; heartbeats and mail wait in the inbox, and no dream begins. The mind is unwell at once,
+        resting until then, and hears of it (`kernel/trouble`) with what waited."""
+        self.resting_until, self.retry_at, self.failed_at = until, 0.0, time.time()
+        log.warning("the usage limit is reached; resting until %s", datetime.fromtimestamp(until, self.zone).isoformat(timespec="seconds"))
+        self.unwell(resting_until=until)
+        asyncio.get_running_loop().call_later(max(until - time.time(), 0), self.wake.set)
+
+    def unwell(self, resting_until=None):
         """Turns keep failing: the mind cannot think. Its state says so (`unwell`, with `trouble`), for the faces
-        and `mindform status`; it hears of it when it can think again."""
+        and `mindform status`; it hears of it when it can think again. Resting for a limit: until when."""
         error = (self.last_failure or "")[:300]
         when = lambda t: datetime.fromtimestamp(t, self.zone).isoformat(timespec="seconds")  # noqa: E731
         since = (self.trouble or {}).get("since") or when(self.failing_since or time.time())
-        trouble = {"kind": self.trouble_kind(error), "since": since, "failures": self.failures, "error": error}
+        trouble = {"kind": "limit" if resting_until else self.trouble_kind(error), "since": since, "failures": self.failures, "error": error}
+        if resting_until:
+            trouble["resting_until"] = when(resting_until)
         if self.trouble is None:
             log.error("the mind cannot think: %d turns failed in a row (%s): %s", self.failures, trouble["kind"], error)
             self.record("trouble", error, {"trouble.kind": trouble["kind"], "trouble.failures": self.failures}, "ERROR")
@@ -1189,6 +1295,11 @@ class Mind:
             await self.follow_up(*self.ended.pop(0))
         if self.special or self.exit_code is not None:
             return
+        if self.resting_until is not None:
+            if time.time() < self.resting_until:
+                return  # the limit is reached: nothing can be answered before it resets, not even a person
+            self.resting_until = None
+            log.info("the limit has reset: trying again")
         if time.monotonic() < self.retry_at:
             # turns are failing and the kernel waits before it tries again; a person who has spoken since the last
             # failure is worth one try at once (the network may be back)
@@ -1411,6 +1522,8 @@ class Mind:
             if self.sent:
                 self.last_event = mono
         self.lived(min(max(mono - last_mono, 0), PULSE) if gap > SLEPT else max(mono - last_mono, 0))
+        if self.resting_until is not None and wall >= self.resting_until:
+            self.wake.set()  # the limit has reset (also after a sleep of the host, which the loop's timer does not count)
         if self.sent and mono - self.last_event > self.config["agent"]["turn_timeout_minutes"] * 60:
             self.settle(False, "the agent was silent for too long")
             self.wake.set()

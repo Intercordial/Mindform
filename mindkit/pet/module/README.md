@@ -239,7 +239,7 @@ subscriptions ended.
 | Port | Direction | Type | Content |
 |---|---|---|---|
 | `presence` | output, `retain` | `application/json` | Where the Mindform is: `{"here": "mac" \| null, "name": "Aki"}`, to every face. A face whose place is `here` draws the Mindform; any other draws the skin's `away` (nothing, when the skin has none), says where it is, and may offer to call it. `name` is the Mindform's node ID. |
-| `state` | output, `retain` | `application/json` | The Mindform's state as it arrived: `{"status": "idle" \| "awake" \| "dreaming" \| "birth", "since", …}`, with `"name"` added: the Mindform's node ID. While the Mindform's node is not connected to the module: `{"status": "offline", "name": …}`. |
+| `state` | output, `retain` | `application/json` | The Mindform's state as it arrived: `{"status": "idle" \| "awake" \| "dreaming" \| "birth" \| "unwell", "since", …}` (while `unwell`, `"trouble": {"kind", "since", "error", "resting_until"?}`: why it cannot think, and, resting for the subscription's limit, until when, in the owner's time: the faces show 想不了事情（用量到了上限，歇到 15:01）), with `"name"` added: the Mindform's node ID. While the Mindform's node is not connected to the module: `{"status": "offline", "name": …}`. |
 | `say` | output | `text/plain` | What the Mindform says. |
 | `express` | output | `text/plain` | The expression to show, or `none`. Only names the skin has are passed on. |
 | `skin` | output, `retain` | `application/json` | The skin, whole (see below), to every face. Sent again whenever the files change. |

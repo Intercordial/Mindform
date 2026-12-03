@@ -647,6 +647,43 @@ class Life(unittest.TestCase):
         talk.wait(30)
         talk.stdout.close()
 
+    def test_a_mind_at_its_limit_rests_until_the_limit_resets(self):
+        self.env["MINDFORM_REST_MARGIN"] = "1"
+        self.born()
+        runtime = self.home / ".mindform"
+        resets = int(time.time()) + 12
+        info = {"status": "rejected", "resetsAt": resets, "rateLimitType": "five_hour",
+                "unifiedWindows": {"five_hour": {"status": "rejected", "utilization": 1.0, "resetsAt": resets}, "seven_day": {"status": "allowed", "utilization": 0.4, "resetsAt": resets + 86400}}}  # fmt: skip
+        (runtime / "fail-times").write_text(json.dumps({"times": 1, "error": "You've hit your session limit · /upgrade to keep going", "rate_limit": info}))
+        first = self.say_without_waiting("SAY: 第一句")
+        self.until(lambda: self.state()["status"] == "unwell", what="the mind resting")
+        trouble = self.state()["trouble"]
+        self.assertEqual((trouble["kind"], trouble["failures"]), ("limit", 1))  # at once: trying again would fail again
+        until = datetime.fromisoformat(trouble["resting_until"])
+        self.assertEqual(until.timestamp(), resets + 1)  # the reset, and the margin
+        self.assertEqual(until.utcoffset(), datetime.now(ZoneInfo("Europe/Berlin")).utcoffset())  # in the owner's time
+        status = self.boot("-C", str(self.home), "status").stdout
+        self.assertIn(f"resting until {until:%H:%M}", status)
+        second = self.say_without_waiting("SAY: 第二句")  # a person who speaks does not cut this wait short
+        time.sleep(3)
+        self.assertLess(time.time(), resets, "the test ran too slowly to see the rest")
+        self.assertEqual(len(self.calls()), 3)
+        self.assertEqual(self.state()["status"], "unwell")
+        self.idle_after(4)
+        self.assertGreaterEqual(time.time(), resets + 1)
+        prompt = self.calls()[3]["prompt"]
+        self.assertIn("第一句", prompt)
+        self.assertIn("第二句", prompt)
+        told = json.loads(prompt[prompt.index("── kernel/trouble"):].split("\n", 1)[1].split("\n──")[0])
+        # what waited: the two lines, and the resource module's alerts of the limit (the status, and its window)
+        self.assertEqual((told["kind"], told["resting_until"], told["waited"]), ("limit", trouble["resting_until"], 4), prompt)
+        self.assertEqual(prompt.count("── resource/alert · "), 2)
+        self.assertIsNone(self.state()["trouble"])
+        self.assertEqual(self.pb("status")["pending"], 0)
+        for proc in (first, second):
+            proc.wait(30)
+            proc.stdout.close()
+
     def test_signals_wait_while_the_kernel_is_down(self):
         self.born()
         self.stop()
@@ -1317,6 +1354,50 @@ class Pieces(unittest.TestCase):
         mind.took_pulse(wall + 9020, mono + 1820, wall + 9010, mono + 1810)
         self.assertFalse(mind.sent)
         self.assertEqual(len(self.pending(mind, "slept")), 1)
+
+    def test_when_a_limit_resets(self):
+        import main
+
+        zone = ZoneInfo("Asia/Tokyo")
+        at = lambda *when, zone=zone: datetime(*when, tzinfo=zone).timestamp()  # noqa: E731
+        now = at(2026, 12, 3, 13, 0)
+        text = lambda error: main.reset_in_text(error, now, zone)  # noqa: E731
+        self.assertEqual(text("Claude AI usage limit reached|1796673600"), 1796673600)
+        self.assertEqual(text("You've hit your session limit · resets 3pm"), at(2026, 12, 3, 15, 0))
+        self.assertEqual(text("You've hit your session limit · resets 11am"), at(2026, 12, 4, 11, 0))  # tomorrow
+        self.assertEqual(text("5-hour limit reached ∙ resets 3:30pm (Europe/Berlin)"), at(2026, 12, 3, 15, 30, zone=ZoneInfo("Europe/Berlin")))
+        self.assertEqual(text("You've hit your weekly limit · resets Dec 5, 3pm"), at(2026, 12, 5, 15, 0))
+        self.assertEqual(text("You've hit your weekly limit · resets Jan 2 at 9am"), at(2027, 1, 2, 9, 0))
+        self.assertEqual(text("usage limit · resets at 17:45"), at(2026, 12, 3, 17, 45))
+        self.assertEqual(text("limit reached · resets in 2h 30m"), now + 9000)
+        for error in ("You've hit your session limit", "API Error: 429 resets 5", "overloaded", "", None):
+            self.assertIsNone(text(error))
+        rejected = {"status": "rejected", "resetsAt": now + 3600, "unifiedWindows": {"five_hour": {"status": "rejected", "resetsAt": now + 3600}, "seven_day": {"status": "allowed", "resetsAt": now + 86400}}}
+        allowed = {"status": "allowed", "resetsAt": now + 3600}
+        limit = lambda error, info=None: main.limit_reset(error, info, now, zone)  # noqa: E731
+        self.assertEqual(limit("You've hit your session limit", rejected), now + 3600)
+        self.assertEqual(limit("Claude AI usage limit reached|1796673600", rejected), 1796673600)  # what the error says first
+        self.assertEqual(limit("Error: something went wrong", rejected), now + 3600)  # the report says it was the limit
+        self.assertIsNone(limit("Request rejected (429)"))  # a limit, but not when it resets: retried as before
+        self.assertIsNone(limit("You've hit your session limit", allowed))
+        self.assertIsNone(limit("API Error: 401 OAuth token has expired", rejected))  # not a limit at all
+        self.assertIsNone(limit("Connection error.", rejected))
+        self.assertIsNone(limit(f"Claude AI usage limit reached|{int(now) - 60}"))  # past
+        self.assertIsNone(limit(f"Claude AI usage limit reached|{int(now) + 30 * 86400}"))  # beyond belief
+        # a restart of the kernel tries at once (the way to try before the reset): it is unwell, not resting
+        mind = self.mind()
+        resting = datetime.fromtimestamp(time.time() + 600, mind.zone).isoformat(timespec="seconds")
+        mind.state.update(trouble={"kind": "limit", "since": resting, "failures": 1, "error": "", "resting_until": resting})
+        again = main.Mind(mind.home)
+        self.assertIsNone(again.resting_until)
+        self.assertEqual(again.trouble, {"kind": "limit", "since": resting, "failures": 1, "error": ""})
+        # the rest ends by the wall clock: a pulse after the reset wakes the kernel, also after a sleep of the host
+        again.resting_until = time.time() + 600
+        again.wake.clear()
+        again.took_pulse(time.time(), 10.0, time.time() - 10, 0.0)
+        self.assertFalse(again.wake.is_set())
+        again.took_pulse(time.time() + 700, 20.0, time.time() + 690, 10.0)  # the reset has passed
+        self.assertTrue(again.wake.is_set())
 
     def test_a_dream_waits_for_a_person_who_is_talking(self):
         mind = self.mind()

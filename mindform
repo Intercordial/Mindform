@@ -1057,6 +1057,8 @@ def cmd_status(args):
         print(f"             last error: {trouble.get('error') or '(none given)'}")
         hint = {"auth": "the agent cannot log in: run `mindform auth`", "limit": "the subscription's limit is reached: it tries again, and recovers when the limit resets",
                 "network": "the network or the provider cannot be reached: it tries again, at once when you speak to it"}.get(trouble.get("kind"))  # fmt: skip
+        if trouble.get("resting_until"):
+            hint = f"the subscription's limit is reached: resting until {clock(trouble['resting_until'])}, when it has reset, and trying again then"
         if hint:
             print(f"             {hint}")
     if "modules" in state:
@@ -1072,6 +1074,16 @@ def owner_time(body, epoch, fmt="%Y-%m-%d %H:%M"):
     except (ValueError, KeyError, TypeError, OSError):
         zone = None
     return datetime.fromtimestamp(epoch, zone).strftime(fmt)
+
+
+def clock(iso):
+    """A time the kernel wrote (ISO 8601, in the owner's zone) as the owner reads it: `15:01`, or `12-05 15:01`
+    when it is not today there."""
+    try:
+        at = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return str(iso)
+    return f"{at:%H:%M}" if at.date() == datetime.now(at.tzinfo).date() else f"{at:%m-%d %H:%M}"
 
 
 def cmd_chat(args):

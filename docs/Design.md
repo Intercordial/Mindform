@@ -163,6 +163,17 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
    登录、用量上限、网络），记在 `state.json`，桌宠的面孔和 `mindform status` 显示它（`auth` 时提示 `mindform auth`）。
    此后每次重试前，内核在 `inbox/` 放一个 `kernel/trouble`（带 `flush`）：`trouble` 加上 `until`、`minutes`（想不了事情多久了）
    和 `waited`（有几个信号在等）；它和等着的信号一起写出，重试成功时 Mindform 就知道了。成功的回合结束 `trouble`。
+6. 回合因为订阅的用量到了上限而失败，而且知道限额什么时候重置时，内核不按第 4 条重试，而是**歇到重置之后**：
+   重置时间先看错误文字（`…|<秒>`、`resets in 2h 30m`、`resets 3pm`、`resets 3:30pm (Asia/Tokyo)`、`resets Dec 5, 3pm`；
+   没写时区的按 `owner.timezone`，内核让 Agent 的本地时间就是它），再看底座最近一次报告的限额（`rate_limit_info` 里
+   `status` 为 `rejected` 的那一项的 `resetsAt`，也就是资源模块记下的同一份）；要在将来、8 天以内才算数。
+   这时 Mindform 第一次失败就是 `unwell`，`trouble` 的 `kind` 是 `limit`，另带 `resting_until`（重置时间加 60 秒，按
+   `owner.timezone` 的 ISO 8601），桌宠的面孔、控制台和 `mindform status` 显示“歇到 HH:MM”。歇着时什么回合都不开始：
+   有人说话也不提前重试（Agent 答不了，只会再失败一次），心跳和来信在 `inbox/` 里等，也不做梦。
+   重置的时间按墙上时钟：主机中间睡着了，醒来时若已过了就立刻重试。内核重启后立即再试一次（这是想在重置前
+   试一试的办法，比如主人换了账号），又被拒就接着歇。
+   到时内核放出 `kernel/trouble`（带上 `resting_until`）和等着的信号一起重试；又因上限失败且有新的重置时间就再歇，
+   不知道何时重置的上限失败（例如只有 `429`）仍按第 4 条重试。
 
 一条消息由模板拼成：`turn`，然后每个信号一份 `signal`。
 
@@ -642,9 +653,12 @@ Ctrl-C 什么都不留下。
 - `send_off` 来自所在那处任何持有密钥的 face，模块和内核都把它报告为 `by: owner`，无从验证按下“送走”的是不是主人。
 - `pb reload` 不更新 `good/`：它只在内核启动后完成第一个回合时更新。回滚换回的是那时的模块和设置，之后重新加载的改动留在 `broken/`。
 - 模块的指纹只含它的设置、密钥、主人的时区和它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
-- 时区：桌宠的面孔（网页、Mac、iPhone）显示信、记录的时间按它所在设备的时区（主人在那里看）。
-  日志行的时间不带偏移：主人换了时区，前后的日志行不能直接比较。正在运行的 Agent 进程到下一个 session 才换时区。
+- 时区：桌宠的面孔（网页、Mac、iPhone）显示信、记录的时间按它所在设备的时区（主人在那里看），只有“歇到 HH:MM”照内核写的
+  主人时区。日志行的时间不带偏移：主人换了时区，前后的日志行不能直接比较。正在运行的 Agent 进程到下一个 session 才换时区。
   `mindform` 在宿主机上留下的文件夹名（`broken/`、`upgrade/` 里的时间）按宿主机的时区。
+- 用量上限：歇到重置的前提是 Claude Code 在被拒时报告 `rate_limit_info`（`status: rejected`、`resetsAt`），或错误文字里写着
+  重置时间；两者都没有时按普通失败重试（至多 600 秒一次）。这两种形式按 Claude Code 2.1 的字符串和 `rate_limit_event` 写成，
+  没有对着真的上限验证过。歇着时主人说话不会提前重试，即使他已经换了账号或买了额度：那时要 `mindform restart`。
 - 密钥对 Agent 可读：Agent 与内核、模块以同一个用户运行。
 - 授予 `--host` 后，Agent 在宿主机上没有任何限制。信号的来源不经验证（邮件、Zulip 对所有人开放），
   因此能让 Agent 读到一段文字的人，都可能促使它在宿主机上以 root 行动；唯一的屏障是 Agent 自己的判断。

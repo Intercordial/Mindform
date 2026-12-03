@@ -22,6 +22,8 @@ import AppKit
 import PetCore
 
 let STATUS = ["idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "birth": "正在诞生", "offline": "离线", "unwell": "想不了事情"]
+// why it cannot think, while it is `unwell` (its turns keep failing): the kernel's `trouble.kind`
+let TROUBLE = ["auth": "登录不了", "limit": "用量到了上限", "network": "连不上网络", "other": "出了错"]
 
 final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenuDelegate {
     let settings = Settings()
@@ -387,6 +389,22 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         link?.online == true ? (state?["status"] as? String ?? "offline") : "offline"
     }
 
+    /// The status in words; while unwell, why, and (resting for the subscription's limit) until when, in the
+    /// owner's time as the kernel wrote it (ISO 8601: its characters 11..<16 are HH:MM).
+    func statusWord(_ status: String) -> String {
+        var word = STATUS[status] ?? status
+        if status == "unwell", let trouble = state?["trouble"] as? [String: Any] {
+            let kind = trouble["kind"] as? String ?? "other"
+            var why = TROUBLE[kind] ?? kind
+            if let until = trouble["resting_until"] as? String, until.count >= 16 {
+                let chars = Array(until)
+                why += "，歇到 " + String(chars[11..<16])
+            }
+            word += "（\(why)）"
+        }
+        return word
+    }
+
     var mindName: String { (link?.online == true ? state?["name"] as? String : nil) ?? presence?["name"] as? String ?? "Mindform" }
 
     func describe() -> String {
@@ -394,7 +412,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         if link.online {
             guard let state else { return "已连接 · 位置 \(place)" }
             let status = state["status"] as? String ?? ""
-            return "已连接 \(state["name"] as? String ?? link.peerId ?? "") · \(STATUS[status] ?? status) · 位置 \(place)"
+            return "已连接 \(state["name"] as? String ?? link.peerId ?? "") · \(statusWord(status)) · 位置 \(place)"
         }
         if link.attempts >= 3 { return "连不上（试了 \(link.attempts) 次）：请检查地址和密钥，以及对面是否在运行" }
         return "正在连接…"
@@ -444,7 +462,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
             }
         }
         let title = away ? "\(whereLine()) · \(link?.online == true ? "已连接" : "未连接")"
-            : "\(mindName) · \(link?.online == true ? STATUS[currentStatus()] ?? currentStatus() : "未连接")"
+            : "\(mindName) · \(link?.online == true ? statusWord(currentStatus()) : "未连接")"
         statusItem?.button?.toolTip = title
         view.toolTip = nil
         if settingsWindow?.isOpen == true { settingsWindow.refresh() }

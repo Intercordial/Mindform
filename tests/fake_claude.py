@@ -15,7 +15,9 @@ What it does with a message is told by the message, line by line:
     HELPER: <seconds> <text>   leaves a helper in the background; when it is done and the agent is idle, the agent
                         begins a turn by itself, nobody having written, and says the text
     a file `.mindform/fail-once`   the turn fails, once
-    a file `.mindform/fail-times`   {"times": n, "error": "..."}: the next n turns fail with that error
+    a file `.mindform/fail-times`   {"times": n, "error": "...", "rate_limit"?: {...}}: the next n turns fail with that
+                        error; with `rate_limit`, after reporting it as the limits (as Claude Code does when a
+                        limit refuses it: {"status": "rejected", "resetsAt": epoch, ...})
     a file `.mindform/fake-limits.json`   what it reports of the subscription's limits, whenever that changes
 
 As Claude Code does, it reads a message that arrived during a tool call when that call returns, within the same
@@ -159,6 +161,9 @@ while True:
         else:
             failing.write_text(json.dumps({**fail, "times": fail["times"] - 1}))
         take(message, False)
+        if fail.get("rate_limit"):
+            emit({"type": "rate_limit_event", "rate_limit_info": fail["rate_limit"]})
+            limits_told = None  # what is allowed again is told at the next turn
         emit({"type": "result", "subtype": "error", "is_error": True, "result": fail["error"], "total_cost_usd": 0.0})
         continue
     if (runtime / "fail-once").exists():

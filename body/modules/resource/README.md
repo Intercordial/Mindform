@@ -27,6 +27,9 @@ A `usage` signal holds:
 what the mind's node reports: the limits are as of the last turn that reported them, and they count everything
 that uses the subscription, not only this mind.
 
+When a limit refuses the agent (`status` `rejected`), the kernel itself rests until the rejected window resets
+before it tries again (it keeps the same report); the alert `status` waits for the mind with the rest.
+
 A `set` signal is one of:
 
 - `{"id": "week", "window": "seven_day", "above": 0.8}`: the utilization of a window reaches 0.8.

@@ -54,6 +54,8 @@ class Console:
             if status != self.status and not self.once:
                 trouble = signal.data.get("trouble") if status == "unwell" else None
                 why = f"：{TROUBLE.get(trouble.get('kind'), trouble.get('kind'))}" if isinstance(trouble, dict) else ""
+                if isinstance(trouble, dict) and isinstance(trouble.get("resting_until"), str):
+                    why += f"，歇到 {trouble['resting_until'][11:16]}"  # the owner's time, as the kernel wrote it
                 print(f"{DIM}[{self.name} {STATUS.get(status, status)}{why}]{RESET}", flush=True)
             self.status, self.heard = status, signal.data.get("heard", 0)
             # with --once: the mind has heard the line, nothing waits, and it is idle again

@@ -25,7 +25,9 @@ const MIN_WIDTH = 300; // of the window: a bubble narrower than this reads badly
 const STATUS = { idle: '空闲', awake: '醒着', dreaming: '在做梦', birth: '正在诞生', offline: '离线', unwell: '想不了事情' };
 // why it cannot think, while it is `unwell` (its turns keep failing): the kernel's `trouble.kind`
 const TROUBLE = { auth: '登录不了', limit: '用量到了上限', network: '连不上网络', other: '出了错' };
-const statusWord = (s) => (STATUS[s] || s) + (s === 'unwell' && state?.trouble ? `（${TROUBLE[state.trouble.kind] || state.trouble.kind}）` : '');
+// resting for the subscription's limit: until when, in the owner's time as the kernel wrote it (ISO 8601)
+const restingUntil = (t) => (typeof t?.resting_until === 'string' ? `，歇到 ${t.resting_until.slice(11, 16)}` : '');
+const statusWord = (s) => (STATUS[s] || s) + (s === 'unwell' && state?.trouble ? `（${TROUBLE[state.trouble.kind] || state.trouble.kind}${restingUntil(state.trouble)}）` : '');
 const AWAY_KEY = 'pet.away'; // whether the Mindform was at another place when last heard: the window starts so
 
 const $ = (id) => document.getElementById(id);
