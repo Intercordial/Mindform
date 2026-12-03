@@ -36,6 +36,7 @@ The tool uses only the Python standard library and Docker.
 
 import argparse
 import base64
+import errno
 import fcntl
 import getpass
 import imaplib
@@ -44,6 +45,7 @@ import os
 import re
 import shutil
 import smtplib
+import socket
 import subprocess
 import sys
 import tempfile
@@ -214,7 +216,8 @@ class Body:
 
     @property
     def container(self):
-        return f"mindform-{self.name}"
+        """The name of its container: `[mind] container`, else mindform-<name>."""
+        return self.config["mind"].get("container") or f"mindform-{self.name}"
 
     # -- secrets
 
@@ -245,11 +248,39 @@ class Body:
 
     # -- the container
 
-    def container_state(self):
+    def container_found(self):
+        """The container by this body's container name: (its status, the body it was made for, from its label
+        mindform.home, or None), or None when there is none."""
         if shutil.which("docker") is None:
+            return None
+        result = run("docker", "inspect", "-f", "{{.State.Status}} {{json .Config.Labels}}", self.container, check=False, capture=True)
+        if result.returncode != 0:
+            return None
+        status, _, labels = result.stdout.strip().partition(" ")
+        try:
+            labels = json.loads(labels or "null") or {}
+        except ValueError:
+            labels = {}
+        return status, labels.get("mindform.home")
+
+    def container_state(self):
+        """"absent", the container's status ("running", "exited", ...), or, when the container by its name was
+        made for another body: "foreign" (that body is still there: another Mindform has the name) or "moved" (it
+        is not: this body was moved, or copied and the original is gone)."""
+        found = self.container_found()
+        if found is None:
             return "absent"
-        result = run("docker", "inspect", "-f", "{{.State.Status}}", self.container, check=False, capture=True)
-        return result.stdout.strip() if result.returncode == 0 else "absent"
+        status, made_for = found
+        if made_for and Path(made_for) != self.home:
+            return "foreign" if is_body(made_for) else "moved"
+        return status
+
+    def foreign(self):
+        """What to say of a container by this body's name that belongs to another Mindform."""
+        made_for = (self.container_found() or (None, None))[1]
+        return (f"the container {self.container} belongs to another Mindform, in {made_for}. Two Mindforms on one host "
+                f"need two containers: give this one another name for its container (`mindform config set mind.container "
+                f"mindform-{self.name}-2`), or another name ([mind] name)")  # fmt: skip
 
     def locked(self):
         """Is an instance alive? The launcher holds a lock on `.mindform/lock` for as long as it runs."""
@@ -291,10 +322,23 @@ class Body:
         return stat.st_uid, stat.st_gid
 
     def exec(self, *argv, tty=False, check=True, capture=False):
-        if self.container_state() != "running":
+        state = self.container_state()
+        if state == "foreign":
+            die(self.foreign())
+        if state != "running":
             die(f"{self.name} is not running; `mindform start` first")
         flags = ["--user", ":".join(map(str, self.user())), *((["-it"] if sys.stdin.isatty() else ["-i"]) if tty else [])]
         return run("docker", "exec", *flags, self.container, *argv, check=check, capture=capture)
+
+
+def is_body(path):
+    """Is there the body of a Mindform at `path`? One this user cannot look into is taken to be one."""
+    try:
+        return (Path(path) / "mindform.toml").is_file()
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def control_argv(request, socket_path="/mind/.mindform/kernel.sock"):
@@ -344,13 +388,138 @@ def find_body(args):
 def published(config):
     """What the settings publish on the host, each as `[address:]port:port in the container` for `docker run -p`:
     the mind's node (`patchbay.publish`) and the faces' side of the pet module (`modules.pet.publish`)."""
+    return [binding for _, binding in published_by(config)]
+
+
+def published_by(config):
+    """`published`, each with the setting it comes from: [(setting, binding)]."""
     wanted = []
     patchbay, pet = config.get("patchbay", {}), config.get("modules", {}).get("pet", {})
     if patchbay.get("publish"):
-        wanted.append(f"{patchbay['publish']}:{patchbay.get('listen', '127.0.0.1:8700').rpartition(':')[2]}")
+        wanted.append(("patchbay.publish", f"{patchbay['publish']}:{patchbay.get('listen', '127.0.0.1:8700').rpartition(':')[2]}"))
     if pet.get("enabled") and pet.get("publish"):
-        wanted.append(f"{pet['publish']}:{pet.get('face_listen', '0.0.0.0:8716').rpartition(':')[2]}")
+        wanted.append(("modules.pet.publish", f"{pet['publish']}:{pet.get('face_listen', '0.0.0.0:8716').rpartition(':')[2]}"))
     return wanted
+
+
+# ------------------------------------------------------------------------------------------------- host ports
+# Several Mindforms may live on one host: each in its own container, with its own network, so the ports inside
+# (the node, the modules) never meet. What they publish on the host does: these keep them apart.
+
+WILDCARD = ("0.0.0.0", "::", "")
+
+
+def host_side(binding):
+    """The host's side of a binding of `published` or of `Body.bound`: (address, port); the address "0.0.0.0" when
+    none is given."""
+    address, _, port = binding.rpartition(":")[0].rpartition(":")
+    return (address.strip("[]") or "0.0.0.0"), int(port)
+
+
+def overlap(one, other):
+    """Do two (address, port) on the host take the same port? An address that is all of them meets every other."""
+    return one[1] == other[1] and (one[0] == other[0] or one[0] in WILDCARD or other[0] in WILDCARD)
+
+
+def mindform_containers():
+    """The containers of Mindforms on this host (those with the label mindform.home), stopped ones too:
+    [{"name", "home", "status", "ports": [(address, port)]}]."""
+    if shutil.which("docker") is None:
+        return []
+    ids = run("docker", "ps", "-aq", "--filter", "label=mindform.home", check=False, capture=True)
+    if ids.returncode != 0 or not ids.stdout.split():
+        return []
+    form = '{"name": {{json .Name}}, "labels": {{json .Config.Labels}}, "status": {{json .State.Status}}, "ports": {{json .HostConfig.PortBindings}}}'
+    found = run("docker", "inspect", "-f", form, *ids.stdout.split(), check=False, capture=True)
+    boxes = []
+    for line in found.stdout.splitlines():
+        try:
+            box = json.loads(line)
+        except ValueError:
+            continue
+        ports = [
+            ((binding.get("HostIp") or "0.0.0.0").strip("[]"), int(binding["HostPort"]))
+            for bindings in (box.get("ports") or {}).values()
+            for binding in bindings or []
+            if str(binding.get("HostPort", "")).isdigit()
+        ]
+        boxes.append({"name": box["name"].lstrip("/"), "home": (box.get("labels") or {}).get("mindform.home", ""), "status": box["status"], "ports": ports})
+    return boxes
+
+
+def taken_by_mindforms(home=None):
+    """What the other Mindforms on this host publish: [((address, port), who)]: their containers' ports, and what the
+    settings of their bodies publish (a container keeps the ports it was made with until it is made anew)."""
+    taken = []
+    for box in mindform_containers():
+        if home is not None and box["home"] and Path(box["home"]) == Path(home):
+            continue
+        who = f"the Mindform in {box['home'] or '?'} (container {box['name']}" + ("" if box["status"] == "running" else f", {box['status']}") + ")"
+        taken += [(port, who) for port in box["ports"]]
+        try:
+            with open(Path(box["home"]) / "mindform.toml", "rb") as handle:
+                wanted = published(tomllib.load(handle))
+        except (OSError, tomllib.TOMLDecodeError):  # gone, another user's, or broken: its container says enough
+            wanted = []
+        taken += [(host_side(binding), who + " by its settings") for binding in wanted if host_side(binding) not in box["ports"]]
+    return taken
+
+
+def bindable(address, port):
+    """Can a port be taken on this host now? -> None, or why not."""
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.bind((address, port))
+    except PermissionError:
+        return f"{address}:{port} needs privileges"
+    except OSError as exc:
+        if exc.errno == errno.EADDRNOTAVAIL:
+            return f"this host has no address {address}"
+        return f"something on this host listens on {address}:{port}"
+    return None
+
+
+def port_conflicts(wanted, taken, own=()):
+    """Why the bindings `wanted` ([(setting, binding)]) cannot be published: [(setting, binding, why)]. `taken` is
+    `taken_by_mindforms`; `own` the (address, port) the body's own running container holds, which are not tried."""
+    found, seen = [], []
+    for setting, binding in wanted:
+        side = host_side(binding)
+        why = next((f"{other_setting} publishes it too" for other_setting, other in seen if overlap(side, other)), None)
+        why = why or next((f"{who} publishes it" for port, who in taken if overlap(side, port)), None)
+        if why is None and side not in own:
+            why = bindable(*side)
+        seen.append((setting, side))
+        if why:
+            found.append((setting, binding, why))
+    return found
+
+
+def free_host_port(address, port, taken=()):
+    """The first port from `port` up that nothing on this host takes at `address`."""
+    for candidate in range(port, min(port + 200, 65536)):
+        if not any(overlap((address, candidate), other) for other in taken) and bindable(address, candidate) is None:
+            return candidate
+    return port
+
+
+def check_ports(body, wanted, own=()):
+    """Refuse, with what to do, when what the container is to publish on the host is taken."""
+    taken = taken_by_mindforms(body.home)
+    conflicts = port_conflicts(wanted, [(port, who) for port, who in taken], own)
+    if not conflicts:
+        return
+    lines = []
+    for setting, binding, why in conflicts:
+        address, port = host_side(binding)
+        free = free_host_port(address, port + 1, [port for port, _ in taken] + [host_side(b) for _, b in wanted])
+        shown = f"[{address}]" if ":" in address else address
+        if setting is None:  # a port of the container that exists, which no setting asks for any more
+            lines.append(f"  its container publishes {binding.rpartition(':')[0]}: {why}.\n    `mindform start --recreate` makes a new container with the ports of the settings")
+        else:
+            lines.append(f"  {setting} = {binding.rpartition(':')[0]!r}: {why}.\n    Another port: mindform config set {setting} {shown}:{free}, then `mindform start --recreate`")
+    die(f"{body.name} cannot publish its ports on this host:\n" + "\n".join(lines))
 
 
 def credential(config, secrets):
@@ -712,11 +881,23 @@ def init_pet(given, plan):
     pet = wanted(given, "pet", "The desktop pet: show it on your Mac with the Mindform Pet app?", True, PET_HELP)
     if pet is None:
         return None
-    publish = field(pet, "publish", "  Where the Mac reaches it: an address of this machine and a port", "127.0.0.1:8716")
-    while not re.match(r"^\[?[0-9A-Za-z.:-]+\]?:\d{1,5}$", publish):
-        if not talking():
-            die(f"pet.publish {publish!r} is not ADDRESS:PORT")
-        publish = ask_text("  ADDRESS:PORT, please", "127.0.0.1:8716")
+    # the first port from 8716 that no other Mindform on this host publishes and nothing listens on
+    taken = taken_by_mindforms()
+    default = f"127.0.0.1:{free_host_port('127.0.0.1', 8716, [port for port, _ in taken])}"
+    publish = field(pet, "publish", "  Where the Mac reaches it: an address of this machine and a port", default)
+    while True:
+        if not re.match(r"^\[?[0-9A-Za-z.:-]+\]?:\d{1,5}$", publish):
+            if not talking():
+                die(f"pet.publish {publish!r} is not ADDRESS:PORT")
+            publish = ask_text("  ADDRESS:PORT, please", default)
+            continue
+        conflicts = port_conflicts(published_by({"modules": {"pet": {"enabled": True, "publish": publish}}}), taken)
+        if not conflicts:
+            break
+        if not talking():  # `start` refuses it, and says what to do
+            print(f"  Note: {publish} is taken ({conflicts[0][2]}); `mindform start` will not publish it.")
+            break
+        publish = ask_text(f"  {publish} is taken ({conflicts[0][2]}); another", default)
     # a closed Mac's DarkWake brings a face up for a few minutes; tell the mind only of faces that stay
     settings = {"enabled": True, "publish": publish, "settle_seconds": int(pet.get("settle_seconds", 300))}
     plan["settings"] += [("modules.pet", key, value) for key, value in settings.items()]
@@ -1089,6 +1270,8 @@ def cmd_start(args):
     state = body.container_state()
     if state == "running":
         return print(f"{body.name} is already running.")
+    if state == "foreign":
+        die(body.foreign())
     if body.locked():
         die(f"another instance of {body.name} holds the lock of this body: {(body.runtime / 'pid').read_text()}")
     if problem := login_problem(body.config, body.secrets()):
@@ -1098,16 +1281,21 @@ def cmd_start(args):
     before = body.grants() if state != "absent" else {"root": False, "host": False}
     grants = {name: before[name] if getattr(args, name, None) is None else getattr(args, name) for name in before}
     grants["root"] = grants["root"] or grants["host"]  # root on the host includes root in the container
-    if state != "absent" and grants == before and not getattr(args, "recreate", False):
+    if state == "moved":  # made for where this body was: its mounts point there
+        print(f"The container {body.container} was made for {body.container_found()[1]}, where this body is no longer: a new one is made.")
+    if state not in ("absent", "moved") and grants == before and not getattr(args, "recreate", False):
+        settings = {host_side(binding): setting for setting, binding in published_by(body.config)}
+        check_ports(body, [(settings.get(host_side(binding)), binding) for binding in body.bound()])
         run("docker", "start", body.container, capture=True)
         print(f"{body.name} is starting in its container as it was.")
         if sorted(port.replace("[", "").replace("]", "") for port in published(body.config)) != body.bound():
             print("The settings publish other ports than this container does: a container keeps the ports it was made with.")
             print("`mindform restart --recreate` makes a new one with them; what was changed inside the container is lost.")
         return
+    config = body.config
+    check_ports(body, published_by(config))  # before the container that exists is taken away
     if state != "absent":
         run("docker", "rm", "-f", body.container, capture=True)
-    config = body.config
     for folder in ("home", "claude", "logs"):
         (body.runtime / folder).mkdir(parents=True, exist_ok=True)
     argv = ["docker", "run", "-d", "--name", body.container, "--hostname", body.name, "--init"]
@@ -1120,7 +1308,10 @@ def cmd_start(args):
             argv += ["-e", f"MINDFORM_{name.upper()}=1", "--label", f"mindform.{name}=1", *flags]
     for port in published(config):
         argv += ["-p", port]
-    run(*argv, IMAGE, capture=True)
+    made = run(*argv, IMAGE, check=False, capture=True)
+    if made.returncode != 0:  # e.g. a port taken between the check and now: no container is left half made
+        run("docker", "rm", "-f", body.container, check=False, capture=True)
+        die(f"the container could not be made:\n{made.stderr.strip()}")
     if grants != before:
         told = {
             "root": "root inside your container: `sudo` works without a password. What you install or change in the "
@@ -1139,7 +1330,10 @@ def cmd_start(args):
 def cmd_stop(args):
     """Stop the container. It stays, with whatever was changed inside it, for the next start."""
     body = find_body(args)
-    if body.container_state() in ("absent", "exited", "created"):
+    state = body.container_state()
+    if state == "foreign":
+        return print(f"{body.name} is not running: {body.foreign()}.")
+    if state in ("absent", "exited", "created"):
         return print(f"{body.name} is not running.")
     run("docker", "stop", "-t", "30", body.container, capture=True)
     print(f"{body.name} has stopped.")
@@ -1154,8 +1348,10 @@ def cmd_status(args):
     body = find_body(args)
     container = body.container_state()
     print(f"{body.name}  ({body.home})")
-    grants = [name for name, given in body.grants().items() if given] if container != "absent" else []
+    grants = [name for name, given in body.grants().items() if given] if container not in ("absent", "foreign") else []
     print(f"  container  {container}" + (f" (the owner granted: {', '.join(grants)})" if grants else ""))
+    if container in ("foreign", "moved"):
+        print(f"             {body.foreign() if container == 'foreign' else 'made for ' + str(body.container_found()[1]) + ', where this body was; `mindform start` makes a new one'}")
     print(f"  lock       {'held' if body.locked() else 'free'}")
     base = body.runtime / "base.json"
     print(f"  code       " + (f"from the repository at {describe(json.loads(base.read_text()))}" if base.exists() else "from an unrecorded version of the repository (see `mindform upgrade`)"))
@@ -1966,6 +2162,16 @@ def cmd_doctor(args):
     telemetry = body.config.get("telemetry", {})
     if telemetry.get("enabled"):
         checks.append(("telemetry has an endpoint and its token", bool(telemetry.get("endpoint")) and telemetry.get("token_env", "TELEMETRY_TOKEN") in body.secrets()))
+    state = body.container_state()
+    if state == "foreign":
+        checks.append((body.foreign(), False))
+    wanted = published_by(body.config)
+    if wanted:
+        own = {host_side(binding) for binding in body.bound()} if state == "running" else set()
+        conflicts = port_conflicts(wanted, taken_by_mindforms(body.home), own)
+        checks += [(f"{setting} {binding.rpartition(':')[0]}: {why}", False) for setting, binding, why in conflicts]
+        if not conflicts:
+            checks.append((f"the host ports it publishes are free, or its own: {', '.join(b.rpartition(':')[0] for _, b in wanted)}", True))
     for label, ok in checks:
         print(f"  {'ok  ' if ok else 'FAIL'}  {label}")
     sys.exit(0 if all(ok for _, ok in checks) else 1)

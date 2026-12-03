@@ -162,6 +162,35 @@ mindform -C ~/minds/aoi secret set MAIL_OWNER_PASSWORD      # 粘贴邮箱的应
 3. 它的样子在本体的 `look/` 里，属于它自己，不属于桌宠。向导会在有生成器时按你描述的样子画一套；没有描述、或画不出来时，
    用出厂的样子：一只浅绿色的史莱姆。它自己也可以改；`mindform upgrade` 不会换掉它。
 
+## 同一台机器上的两个 Mindform
+
+一台机器上可以住几个 Mindform（你的和家人的，或者你的两个）。每个有自己的本体文件夹、自己的容器、自己的密钥，
+彼此看不见；它们只共用 Docker 镜像和这份仓库。
+
+```sh
+mindform init ~/minds/aoi …              # 第一个
+mindform init ~/minds/midori …           # 第二个：另一个文件夹，另一个名字
+mindform -C ~/minds/midori start         # 每条命令都用 -C 指明是哪一个（或者各开一个终端，设不同的 MINDFORM_HOME）
+```
+
+- **名字**。容器叫 `mindform-<名字>`，所以两个 Mindform 要两个名字。把一个本体复制一份当第二个时，复制品的名字和原来的一样：
+  `start` 会拒绝（“the container mindform-aoi belongs to another Mindform”），不会去碰另一个的容器。改它的名字
+  （`[mind] name`，出生之前改最好），或者只给它的容器另起一个名字：`mindform -C 复制品 config set mind.container mindform-aoi-2`。
+  本体挪了位置（`mv`）时，旧容器还指着原来的文件夹：下次 `start` 会自动换一个新的，你给过的授权照旧。
+- **端口**。容器里的端口（内核的节点、各个模块）互不相干：每个容器有自己的网络。会撞的只有发布到宿主机上的：
+  桌宠的 `modules.pet.publish`、节点的 `patchbay.publish`。向导给桌宠挑第一个空着的端口（8716、8717……）；
+  `start` 在端口被另一个 Mindform（停着的也算：它启动时会拿回去）或别的程序占着时拒绝启动，告诉你是谁占着，
+  并给出一个空着的端口：`mindform config set modules.pet.publish 127.0.0.1:8717`，然后 `mindform start --recreate`。
+  `mindform doctor` 也会查。经 Tailscale 让手机连上来时，两个 Mindform 用同一个地址、不同的端口。
+- **Mac 上的桌宠** 每个 Mindform 连一个地址、一把 key（各自的 `PET_KEY`）。
+- **主人的 Nostr 密钥**（`mindform identity`）默认在 `~/.config/mindform/owner.nsec`：同一个主人的几个 Mindform 共用它，
+  这正是它的用处。两个 Mindform 的主人不是同一个人、却在同一个用户下时，给另一位主人单独一个文件：`--owner-key 文件`
+  或 `MINDFORM_OWNER_KEY=文件`。
+- **遥测和中继** 一台机器一套就够：遥测按 mind 分租户（给第二个 mind 加一个 `MIND_TOKEN_<名字>`，见
+  `system/telemetry/README.md`），中继把第二个 Mindform 的公钥加进 `members`（见 `system/relay/README.md`）。
+  不要再起第二套：它们发布的端口（4317、4318、3000；443、80）会撞。
+- **用量**。两个都用同一份 Claude 订阅时，它们共用额度，各自只知道自己用了多少；资源模块报告的窗口占用是整份订阅的。
+
 ## 日常命令
 
 | 命令 | 做什么 |

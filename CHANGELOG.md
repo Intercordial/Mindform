@@ -13,6 +13,10 @@
 - `mindform build` 先拉取和这份代码相符的发布镜像（这个提交的，或镜像内容相同的这个版本的），标成 `mindform:<VERSION>`；
   拉不到或对不上时在本机构建。`--local` 只构建，`--pull` 只拉取；`MINDFORM_REGISTRY` 换仓库，为空时从不拉取。
   `start` 没有镜像时也这样取得它。
+- 同一台宿主机上的几个 Mindform：容器按标签 `mindform.home` 认本体，名字相同的另一个本体的容器不会被 `start`、`stop`、
+  `chat` 碰到（`foreign`，`start` 拒绝并建议 `[mind] container`）；本体挪了位置时 `start` 换一个新容器、保留授权。发布到宿主机的
+  端口在 `start` 前检查（另一个 Mindform 的容器或设置、本机别的程序、自己的另一项设置），冲突时拒绝并给出空着的端口；`doctor` 也查；
+  `docker run` 失败不再留下半成品容器。向导给桌宠挑第一个空着的端口。`docs/Guide.md` 写了怎样在一台机器上住两个。
 - Anthropic API key：`mindform auth --api-key`（密钥 `ANTHROPIC_API_KEY`），向导里粘贴（按前缀认出）、`[auth] api_key[_file]`
   或 `--api-key-file` 也行。`[agent] auth` 选用哪一个（`oauth`、`api_key`；为空时有 token 用 token，否则用 key），
   `mindform auth` 存入一个而另一个也在时把它设为刚存入的这个；只有选中的那个进入 Agent 的环境。`doctor`、`status` 说出用的是哪一个

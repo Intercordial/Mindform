@@ -96,6 +96,18 @@ GitHub Actions 在推到 main 和打 `v<版本>` 标签时，测试通过后把�
   授权有变化或给出 `--recreate` 时才新建容器，此时容器内的改动丢失。重新构建镜像后需要 `--recreate` 才会用上新镜像。
 - 发布到宿主机的端口在新建容器时确定：`patchbay.publish`（Mindform 的节点），以及 `pet` 模块启用时的 `modules.pet.publish`
   （它的 `face_listen`）。设置与现有容器发布的端口不一致时，`start` 给出提示；需要 `--recreate` 才生效。
+- **同一台宿主机上的几个 Mindform**。每个容器有自己的网络命名空间，容器里的端口互不相干；容器的标签 `mindform.home` 记着它是哪个本体的。
+  - 容器名是 `[mind] container`，没有时是 `mindform-<名字>`。按这个名字找到的容器，标签指向另一个仍在的本体时，它是“foreign”：
+    `start` 拒绝并说明怎么办，`stop` 不碰它，`status` 和 `doctor` 指出来，`chat` 等命令不进去。标签指向的文件夹已经不是本体
+    （本体被挪走了）时，它是“moved”：`start` 删掉它、按原来的授权新建一个。
+  - 发布到宿主机的端口：`start` 在新建容器（或启动已有的容器）之前检查每个端口，先于删掉旧容器。占着它的可以是另一个 Mindform 的容器
+    （`docker ps -a --filter label=mindform.home`，停着的也算）、另一个 Mindform 的设置（它的下一个容器会要）、本机上别的程序（试着
+    `bind` 一下），或者这个 Mindform 自己的另一项设置；地址 `0.0.0.0`、`::` 和任何地址都相撞。有冲突时拒绝，说出是谁占着，
+    给出同一地址上一个空着的端口。`docker run` 仍然失败时删掉它留下的半成品容器。`doctor` 做同样的检查（自己正在运行的容器占着的不算）。
+  - 向导给桌宠的 `publish` 默认取 `127.0.0.1` 上从 8716 起第一个空着的端口。
+  - 宿主机上别的东西不按 Mindform 分开：镜像（`mindform:<版本>`）、仓库、`~/.config/mindform/owner.nsec`（主人的密钥，
+    同一个主人共用；`--owner-key`、`$MINDFORM_OWNER_KEY` 指定别的），以及部署在外面的遥测和中继（多个 mind 共用一套）。
+    没有 systemd 单元、Docker 网络或卷：本体以绑定挂载进入容器。
 - 内核是常驻进程，是 Mindform 的 Patchbay 节点，监听 `patchbay.listen`。
 - 每个启用的模块是内核的子进程，各自监听 `127.0.0.1:<port>`；内核连接它们。模块退出后内核重新启动它（见“模块”）。
   身体模块例外：同一时刻只运行 Mindform 所在的那一个（见“身体”）。
@@ -610,8 +622,8 @@ Ctrl-C 什么都不留下。
 
 ## 设置
 
-`mindform.toml` 的各节：`[mind]`（`name`、`npub`）、`[owner]`（`name`、`timezone`：本体里一切本地时间的时区，见“进程”、`addresses`、`npub`）、
-`[agent]`（`substrate`、`command`、`model`、`effort`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
+`mindform.toml` 的各节：`[mind]`（`name`、`npub`，可选 `container`：容器的名字，默认 `mindform-<name>`）、`[owner]`（`name`、`timezone`：本体里一切本地时间的时区，见“进程”、`addresses`、`npub`）、
+`[agent]`（`substrate`、`command`、`model`、`effort`、`auth`、`disallowed_tools`、`turn_timeout_minutes`、`retry_seconds`）、
 `[patchbay]`（`listen`、`publish`、`peers`）、`[dream]`（`window`、`min_awake_hours`、`max_awake_hours`、`context_tokens`）、
 `[modules.<名字>]`（`enabled`、`port`、`command`、`secrets`、`embodiment`，以及模块自己的设置）、
 `[embodiment]`（`start`：没有记录时所在的身体）、
@@ -711,9 +723,12 @@ Ctrl-C 什么都不留下。
 ## 测试
 
 ```
-docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VERSION) \
-    -m unittest discover -s tests -p 'test_*.py'
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src:ro -w /src/tests --entrypoint python3 \
+    mindform:$(cat VERSION) -B -m unittest discover -p 'test_*.py'
 ```
+
+GitHub Actions（`.github/workflows/test.yml`）在每次推送和 pull request 时先构建镜像，再在里面这样跑；另一个任务用 Node 22 和
+Chrome 跑桌宠网页的测试（`mindkit/pet/web-dev/`）。推到 main 和打 `v<版本>` 标签时由 `image.yml` 调用它，通过后发布镜像（见“镜像”）。
 
 - `tests/test_patchbay.py`：Patchbay 库对照规范。
 - `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent，用 `tests/fake_body.py` 代替身体模块
@@ -726,6 +741,9 @@ docker run --rm -v "$PWD":/src:ro -w /src --entrypoint python3 mindform:$(cat VE
   `look/`、pet 从 `look/` 把它发给 face、`embodiment = true`，再升级什么都不做；没有基准、基准早于 MindKit 的旧本体；
   启动器回滚到出厂副本时放回 pet、不碰 `look/`。
 - `tests/test_init.py`：向导：答案文件、命令行、终端里的问答；测连接（替换掉的和对着假服务器的）；形象钩子。
+- `tests/test_boot.py`：boot 工具和 Docker（一个替身）：镜像从哪里来（这个提交的、这个版本的发布镜像，或本机构建）；
+  `auth` 和 API key、`doctor`、`status`、`start` 怎样说登录；同一台宿主机上的两个 Mindform：别人的容器、挪了位置的本体、
+  被另一个 Mindform 或别的程序占着的端口、向导挑空着的端口。
 - `tests/test_gate.py`：BIP-340 和 NIP-44 的官方向量（`tests/fixtures/`）、NIP-19、礼物包装、证书（过期、吊销、
   别的主人、伪造）、`mindform identity`、中继的规则，以及两个 gate 进程经过中继：回执、去重、分级、证书、换钥、
   邀请、普通 NIP-17 客户端。设了 `MINDFORM_EIDOS`（`eidos` 的路径）时，还和 eidopsyche 的 `eidos gate` 互相邀请、

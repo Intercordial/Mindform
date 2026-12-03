@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -37,6 +38,7 @@ class Docker:
         self.registry = {}  # name -> labels
         self.containers = {}  # name -> {"status", "labels", "ports": {"8716/tcp": [{"HostIp", "HostPort"}]}}
         self.calls = []
+        self.fail_run = None  # what `docker run` fails with, after it made the container (as Docker does)
         self.real = mf.run
 
     def __call__(self, *argv, check=True, capture=False, **kw):
@@ -72,25 +74,31 @@ class Docker:
                 return 0, self.images[name].get("org.opencontainers.image.revision", "") + "\n", ""
             return 0, "[]\n", ""
         if verb == "inspect":
-            name, form = argv[-1], argv[argv.index("-f") + 1]
-            box = self.containers.get(name)
-            if box is None:
-                return 1, "", f"Error: No such object: {name}"
-            value = {
-                "{{.State.Status}}": box["status"],
-                "{{json .Config.Labels}}": json.dumps(box.get("labels", {})),
-                "{{json .HostConfig.PortBindings}}": json.dumps(box.get("ports", {})),
-            }[form]
-            return 0, value + "\n", ""
+            form = argv[argv.index("-f") + 1]
+            names = argv[argv.index("-f") + 2 :]
+            if any(name not in self.containers for name in names):
+                return 1, "", f"Error: No such object: {names[0]}"
+            lines = []
+            for name in names:
+                box = self.containers[name]
+                labels, ports = json.dumps(box.get("labels", {})), json.dumps(box.get("ports", {}))
+                lines.append({
+                    "{{.State.Status}} {{json .Config.Labels}}": f"{box['status']} {labels}",
+                    "{{json .Config.Labels}}": labels,
+                    "{{json .HostConfig.PortBindings}}": ports,
+                }.get(form) or form.replace("{{json .Name}}", json.dumps("/" + name)).replace("{{json .Config.Labels}}", labels)
+                    .replace("{{json .State.Status}}", json.dumps(box["status"])).replace("{{json .HostConfig.PortBindings}}", ports))  # fmt: skip
+            return 0, "".join(line + "\n" for line in lines), ""
         if verb == "ps":
-            rows = [
-                {"name": name, "home": box.get("labels", {}).get("mindform.home", ""), "ports": box.get("ports", {})}
-                for name, box in self.containers.items()
-                if box["status"] == "running" or "-a" in argv
-            ]
-            return 0, "".join(json.dumps(row) + "\n" for row in rows), ""
+            assert argv[1:] == ["-aq", "--filter", "label=mindform.home"], argv
+            return 0, "".join(name + "\n" for name, box in self.containers.items() if "mindform.home" in box.get("labels", {})), ""
         if verb == "run":
             name = argv[argv.index("--name") + 1]
+            if name in self.containers:
+                return 125, "", f'Error response from daemon: Conflict. The container name "/{name}" is already in use'
+            if self.fail_run:
+                self.containers[name] = {"status": "created", "labels": {}}
+                return 125, "", self.fail_run
             labels = dict(argv[i + 1].split("=", 1) for i, a in enumerate(argv) if a == "--label")
             ports = {}
             for i, a in enumerate(argv):
@@ -258,7 +266,15 @@ class Bodies(WithDocker):
         home = self.tmp / name
         out, error = self.boot("init", str(home), "--name", name, "--description", str(self.tmp / "seed.md"), "--owner", "Aki", "--timezone", "UTC", *argv)
         self.assertIsNone(error, out)
+        self.boot_out = out
         return home
+
+    def box(self, name, home, status="running", ports=(), **labels):
+        """A container of a Mindform, as `mindform start` makes it: ports as ("127.0.0.1", 8716)."""
+        bindings = {}
+        for address, port in ports:
+            bindings.setdefault(f"{port}/tcp", []).append({"HostIp": address, "HostPort": str(port)})
+        self.docker.containers[name] = {"status": status, "labels": {"mindform.home": str(home), **labels}, "ports": bindings}
 
     def secrets(self, home):
         return dict(line.split("=", 1) for line in (home / ".mindform" / "secrets.env").read_text().splitlines())
@@ -338,6 +354,134 @@ class Auth(Bodies):
         self.assertFalse(any(call[0] == "run" for call in self.docker.calls))
         for text in (out, error):
             self.assertNotIn(self.KEY, text)
+
+
+class TwoOnOneHost(Bodies):
+    """Two Mindforms on one host: each its own container, and its own ports on the host."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "token").write_text("sk-ant-oat01-t\n")
+        self.listening = []
+        self.addCleanup(lambda: [sock.close() for sock in self.listening])
+
+    def make(self, name, *argv, pet=None):
+        argv = [*argv, "--oauth-token-file", str(self.tmp / "token")]
+        if pet is not None:
+            answers = self.tmp / f"{name}.toml"
+            answers.write_text("[pet]\n" + (f'publish = "{pet}"\n' if pet else ""))
+            argv += ["--answers", str(answers)]
+        else:
+            argv += ["--kit", ""]
+        return super().make(name, *argv)
+
+    def listen(self):
+        """A port of this host that something listens on."""
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        self.listening.append(sock)
+        return sock.getsockname()[1]
+
+    def free(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def runs(self):
+        return [call for call in self.docker.calls if call[0] == "run"]
+
+    def test_a_name_another_mindform_has(self):
+        aki = self.make("aki")
+        self.boot("-C", str(aki), "start")
+        copy = self.tmp / "copy"
+        shutil.copytree(aki, copy)  # the same name: a copy, say, to make a second Mindform from
+        _, error = self.boot("-C", str(copy), "start")
+        self.assertIn(f"the container mindform-aki belongs to another Mindform, in {aki}", error)
+        self.assertIn("mindform config set mind.container mindform-aki-2", error)
+        out, _ = self.boot("-C", str(copy), "status")
+        self.assertIn("container  foreign", out)
+        out, _ = self.boot("-C", str(copy), "stop")
+        self.assertIn("is not running: the container mindform-aki belongs to another Mindform", out)
+        self.assertEqual(self.docker.containers["mindform-aki"]["status"], "running")  # the other one is left alone
+        _, error = self.boot("-C", str(copy), "say", "hello")
+        self.assertIn("belongs to another Mindform", error)
+        out, _ = self.boot("-C", str(copy), "doctor")
+        self.assertIn("FAIL  the container mindform-aki belongs to another Mindform", out)
+        self.boot("-C", str(copy), "config", "set", "mind.container", "mindform-aki-2")
+        out, error = self.boot("-C", str(copy), "start")
+        self.assertIsNone(error, out)
+        self.assertEqual(self.docker.containers["mindform-aki-2"]["labels"]["mindform.home"], str(copy))
+        self.assertEqual(self.runs()[-1][self.runs()[-1].index("--hostname") + 1], "aki")
+
+    def test_a_body_that_was_moved_gets_a_new_container(self):
+        home = self.make("aki")
+        self.box("mindform-aki", self.tmp / "gone", status="exited", **{"mindform.root": "1"})
+        out, error = self.boot("-C", str(home), "start")
+        self.assertIsNone(error, out)
+        self.assertIn(f"was made for {self.tmp / 'gone'}, where this body is no longer: a new one is made", out)
+        self.assertEqual(self.docker.containers["mindform-aki"]["labels"]["mindform.home"], str(home))
+        self.assertIn("MINDFORM_ROOT=1", self.runs()[-1])  # what the owner granted stays
+
+    def test_a_port_another_mindform_publishes(self):
+        port = self.free()
+        aki = self.make("aki", pet=f"127.0.0.1:{port}")
+        self.box("mindform-aki", aki, ports=[("127.0.0.1", port)])
+        alice = self.make("alice", pet=f"0.0.0.0:{port}")  # all addresses meet 127.0.0.1
+        _, error = self.boot("-C", str(alice), "start")
+        self.assertIn(f"modules.pet.publish = '0.0.0.0:{port}': the Mindform in {aki} (container mindform-aki) publishes it", error)
+        self.assertRegex(error, rf"Another port: mindform config set modules.pet.publish 0\.0\.0\.0:{port + 1}\d*")
+        self.assertEqual(self.runs(), [])
+        out, _ = self.boot("-C", str(alice), "doctor")
+        self.assertIn(f"FAIL  modules.pet.publish 0.0.0.0:{port}: the Mindform in {aki}", out)
+        self.docker.containers["mindform-aki"]["status"] = "exited"  # stopped, it takes the port back when it starts
+        _, error = self.boot("-C", str(alice), "start")
+        self.assertIn("(container mindform-aki, exited) publishes it", error)
+        del self.docker.containers["mindform-aki"]["ports"][f"{port}/tcp"]  # its container does not, its settings do
+        _, error = self.boot("-C", str(alice), "start")
+        self.assertIn("(container mindform-aki, exited) by its settings publishes it", error)
+
+    def test_a_port_something_else_listens_on(self):
+        port = self.listen()
+        home = self.make("aki", pet=f"127.0.0.1:{port}")
+        self.assertIn(f"Note: 127.0.0.1:{port} is taken (something on this host listens on 127.0.0.1:{port})", self.boot_out)
+        _, error = self.boot("-C", str(home), "start")
+        self.assertIn(f"modules.pet.publish = '127.0.0.1:{port}': something on this host listens on 127.0.0.1:{port}", error)
+        self.assertEqual(self.runs(), [])
+        self.boot("-C", str(home), "config", "set", "patchbay.publish", f"127.0.0.1:{port}")  # and the node on the same
+        self.listening.pop().close()
+        _, error = self.boot("-C", str(home), "start")
+        self.assertIn(f"modules.pet.publish = '127.0.0.1:{port}': patchbay.publish publishes it too", error)
+        self.boot("-C", str(home), "config", "set", "patchbay.publish", f"127.0.0.1:{self.free()}")
+        out, error = self.boot("-C", str(home), "start")
+        self.assertIsNone(error, out)
+        self.assertEqual(len(self.runs()), 1)
+        out, _ = self.boot("-C", str(home), "doctor")  # its own container holds them: that is no conflict
+        self.assertIn("ok    the host ports it publishes are free, or its own", out)
+
+    def test_the_wizard_takes_a_free_port_for_the_pet(self):
+        aki = self.make("aki", pet=f"127.0.0.1:8716")
+        self.box("mindform-aki", aki, ports=[("127.0.0.1", 8716)])
+        alice = self.make("alice", pet="")  # the default
+        publish = self.config(alice)["modules"]["pet"]["publish"]
+        self.assertNotEqual(publish, "127.0.0.1:8716")
+        self.assertTrue(publish.startswith("127.0.0.1:87"), publish)
+
+    def test_a_port_taken_while_the_container_is_made(self):
+        home = self.make("aki")
+        self.docker.fail_run = "Error response from daemon: driver failed programming external connectivity: Bind for 127.0.0.1:8716 failed: port is already allocated"
+        _, error = self.boot("-C", str(home), "start")
+        self.assertIn("the container could not be made:\nError response from daemon: driver failed", error)
+        self.assertNotIn("mindform-aki", self.docker.containers)  # not left behind, half made
+
+    def test_the_host_side_of_a_binding(self):
+        self.assertEqual(mf.host_side("127.0.0.1:8716:8716"), ("127.0.0.1", 8716))
+        self.assertEqual(mf.host_side("8717:8716"), ("0.0.0.0", 8717))
+        self.assertEqual(mf.host_side("[::]:9000:8700"), ("::", 9000))
+        self.assertTrue(mf.overlap(("0.0.0.0", 1), ("100.64.0.1", 1)))
+        self.assertTrue(mf.overlap(("::", 1), ("127.0.0.1", 1)))
+        self.assertFalse(mf.overlap(("127.0.0.1", 1), ("100.64.0.1", 1)))
+        self.assertFalse(mf.overlap(("127.0.0.1", 1), ("127.0.0.1", 2)))
 
 
 if __name__ == "__main__":

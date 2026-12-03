@@ -45,6 +45,10 @@ export MINDFORM_HOME=~/mindforms/aki     # 或者每次 -C DIR
 ./mindform stop
 ```
 
+一台机器上可以住几个 Mindform：各用一个文件夹、一个名字（容器是 `mindform-<名字>`），每条命令用 `-C` 指明是哪一个；
+发布到宿主机的端口（桌宠的、节点的）由向导挑空着的，`start` 和 `doctor` 发现冲突时说出是谁占着。见 `docs/Guide.md`
+的“同一台机器上的两个 Mindform”。
+
 邮件、Zulip 等模块的设置见 `body/modules/*/README.md`。Mindform 的身体在 `mindkit/`（见 `mindkit/README.md`）：
 现在是桌宠，向导默认给新本体装上（模块见 `mindkit/pet/module/README.md`，macOS 上的 App 见 `mindkit/pet/macos/README.md`）；
 `./mindform kit list | add NAME | remove NAME` 装上或拿走一个身体。
@@ -115,7 +119,9 @@ repository's new kernel, lib, bin and modules into the body three ways, keeps th
 conflict markers into live code (they go to `.mindform/upgrade/`), checks the merged code before switching, and tells
 the Mindform what changed. A body made before `upgrade` existed needs `--base <commit>` once. The bodies a Mindform
 can be in (the desktop pet, for now) are in `mindkit/`; `init` installs the pet, `./mindform kit` adds or removes one,
-and `upgrade` updates them from there. The Mindform's look is its own folder `look/`, which upgrades never touch. Rebuild the image
+and `upgrade` updates them from there. Several Mindforms can live on one host: one folder and one name each (the
+container is `mindform-<name>`, or `[mind] container`); `start` refuses a container another body owns and host ports
+another Mindform or program holds, and says which free port to take instead (see docs/Guide.md). The Mindform's look is its own folder `look/`, which upgrades never touch. Rebuild the image
 (`./mindform build`, then `restart --recreate`) when `system/` or the Dockerfile changed.
 
 ### License
