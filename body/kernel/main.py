@@ -44,7 +44,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -71,6 +71,8 @@ TROUBLES = (  # what a failed turn's error says of the cause, the first that mat
     ("limit", re.compile(r"usage limit|rate.?limit|\b429\b|limit (reached|exceeded)|quota|credit balance", re.I)),
     ("network", re.compile(r"connect|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|network|timed? ?out|socket|fetch failed|silent for too long|dns", re.I)),
 )
+QUIET = 15 * 60  # seconds after a person last spoke to the mind before it may dream for the night
+SETTLED = 20 * 60  # seconds after the host woke, and of rest, before a dream for a night the host slept through
 PULSE = 10  # seconds between the kernel's pulses
 SLEPT = 120  # seconds a pulse may come late before the kernel takes the gap for a sleep of the host (or a stop)
 log = logging.getLogger("kernel")
@@ -199,7 +201,12 @@ class Mind:
         self.nudged = set()  # the signals from a person that have cut a wait for a retry short, once each
         self.last_failure = ""  # the error of the last turn that failed
         self.failing_since = None  # when the first of the turns failed in a row failed (wall clock)
-        self.trouble = self.state.data.get("trouble")  # {"kind", "since", "failures", "error"} while the mind is unwell
+        self.trouble = self.state.data.get("trouble")
+        self.awake_unsaved = 0.0  # seconds lived in the session, not yet added to its `awake_seconds`
+        self.person_at = None  # when (monotonic) a person last spoke to the mind directly (`from_a_person`)
+        self.resumed_at = None  # when (monotonic) the host last woke from a sleep
+        self.rested_at = time.monotonic()  # when (monotonic) the last turn ended
+        self.night_missed = bool(self.state.data.get("night_missed"))  # the host slept through the owner's night  # {"kind", "since", "failures", "error"} while the mind is unwell
         self.heard = 0
         self.last_event = time.monotonic()  # the agent's last sign of life; monotonic, so that a sleep of the host is no silence
         self.restart_requested = False
@@ -273,6 +280,8 @@ class Mind:
             return
         self.inbox.put(conn.peer_id, output, wire)
         self.record_signal(conn.peer_id, output, wire)
+        if self.from_a_person({"node": conn.peer_id, "output": output, **wire}):
+            self.person_at = time.monotonic()
         self.heard += 1
         self.wake.set()
 
@@ -925,7 +934,8 @@ class Mind:
         """The one session. A new one gets a new ID and a snapshot of the identity layer."""
         session = self.state["session"]
         if session is None:
-            session = {"id": str(uuid.uuid4()), "started": self.now().isoformat(), "turns": 0, "context_tokens": 0}
+            session = {"id": str(uuid.uuid4()), "started": self.now().isoformat(), "turns": 0, "context_tokens": 0, "awake_seconds": 0}
+            self.awake_unsaved = 0.0
             self.state.update(session=session)
         system = self.runtime / "session" / f"{session['id']}.md"
         if not system.exists():
@@ -1077,6 +1087,7 @@ class Mind:
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
         log.info("%s turn: %s in %.0fs, context %d", kind, "ok" if ok else error, record["seconds"], turn["context"])
         self.ended.append((kind, ok))
+        self.rested_at = time.monotonic()
         if self.sent:  # written during the agent's last answer: it goes straight on with it
             self.turn = {"started": time.time(), "prompts": [], "said": [], "context": 0}
         else:
@@ -1117,10 +1128,12 @@ class Mind:
         await self.agent.stop()  # the session is over
         if kind == "birth":
             self.commit(f"birth: {self.config['mind']['name']}")
+            self.awake_unsaved = 0.0
             self.state.update(born=True, born_at=self.now().isoformat(), session=None)
         else:
             self.commit(f"dream: {self.now():%Y-%m-%d %H:%M}")
-            self.state.update(session=None, last_dream=self.now().isoformat(), dreams=self.state["dreams"] + 1)
+            self.night_missed, self.awake_unsaved = False, 0.0
+            self.state.update(session=None, last_dream=self.now().isoformat(), dreams=self.state["dreams"] + 1, night_missed=False)
 
     @staticmethod
     def trouble_kind(error):
@@ -1235,15 +1248,43 @@ class Mind:
         cfg = self.config["dream"]
         if cfg.get("context_tokens") and session["context_tokens"] >= cfg["context_tokens"]:
             return "the context is nearly full"
-        # awake since the session began: time spent without a session (the kernel was down, nothing arrived) is not
-        # time awake
-        awake = time.time() - datetime.fromisoformat(session["started"]).timestamp()
+        # the time the kernel ran in this session: a sleep of the host and a kernel that was down are not time awake
+        awake = self.awake()
         if awake >= cfg["max_awake_hours"] * 3600:
             return "awake for a long time"
-        alone = self.node.peer("console") is None
-        if awake >= cfg["min_awake_hours"] * 3600 and store.in_window(cfg["window"], self.now()) and alone:
+        if awake < cfg["min_awake_hours"] * 3600:
+            return None
+        now = time.monotonic()
+        since = lambda at: now - at if at is not None else float("inf")  # noqa: E731
+        # not over the owner: no console, nobody has spoken to the mind lately, and the host has not just woken
+        # (the lid was opened: someone is there)
+        alone = self.node.peer("console") is None and since(self.person_at) >= QUIET and since(self.resumed_at) >= SETTLED
+        if alone and store.in_window(cfg["window"], self.now()):
             return "it is night for the owner"
+        # a laptop that slept through the night: the first long rest of the day, rather than wait for max_awake
+        if self.night_missed and alone and since(self.rested_at) >= SETTLED and since(self.person_at) >= SETTLED:
+            return "the night passed while the host slept"
         return None
+
+    def awake(self):
+        """Seconds the kernel has run in this session. A session of before they were counted counts from its start."""
+        session = self.state["session"] or {}
+        if "awake_seconds" not in session:
+            started = session.get("started")
+            return time.time() - datetime.fromisoformat(started).timestamp() if started else 0.0
+        return session["awake_seconds"] + self.awake_unsaved
+
+    def lived(self, seconds):
+        """The kernel ran for `seconds` in the session: counted, and written to the state about once a minute."""
+        session = self.state["session"]
+        if not session:
+            self.awake_unsaved = 0.0
+            return
+        self.awake_unsaved += seconds
+        if self.awake_unsaved >= 60 or "awake_seconds" not in session:
+            awake = self.awake()
+            self.awake_unsaved = 0.0
+            self.state.update(session={**self.state["session"], "awake_seconds": round(awake, 1)})
 
     def commit(self, message):
         """Commit whatever the agent left uncommitted. The git history is the log of the life."""
@@ -1328,6 +1369,22 @@ class Mind:
             self.failures, self.retry_at = 0, 0.0
             self.wake.set()
 
+    def missed_night(self, began, ended):
+        """The host slept, or the kernel was down, from `began` to `ended`: if that covered part of the owner's night
+        (`[dream] window`), the dream the mind would have had then is had at the first long rest of the day."""
+        start, end = store.parse_window(self.config["dream"]["window"])
+        began_at, ended_at = (datetime.fromtimestamp(t, self.zone) for t in (began, ended))
+        day = began_at.replace(hour=0, minute=0, second=0, microsecond=0)
+        while day <= ended_at:
+            opens = day + timedelta(minutes=start)
+            closes = day + timedelta(minutes=end if end > start else end + 1440)
+            for night in ((opens - timedelta(days=1), closes - timedelta(days=1)), (opens, closes)):
+                if night[0] < ended_at and night[1] > began_at and not self.night_missed:
+                    self.night_missed = True
+                    self.state.update(night_missed=True)
+                    log.info("the host slept through the owner's night: the dream comes at the first long rest")
+            day += timedelta(days=1)
+
     def took_pulse(self, wall, mono, last_wall, last_mono):
         """One pulse. A pulse that comes much later than PULSE after the last one means the kernel did not run in
         between: the host slept (the wall clock jumped, the monotonic clock stood still or jumped with it) or the
@@ -1336,8 +1393,11 @@ class Mind:
         gap = max(wall - last_wall, mono - last_mono) - PULSE
         if gap > SLEPT:
             self.tell_slept(wall - gap, wall)
+            self.resumed_at = mono
+            self.missed_night(wall - gap, wall)
             if self.sent:
                 self.last_event = mono
+        self.lived(min(max(mono - last_mono, 0), PULSE) if gap > SLEPT else max(mono - last_mono, 0))
         if self.sent and mono - self.last_event > self.config["agent"]["turn_timeout_minutes"] * 60:
             self.settle(False, "the agent was silent for too long")
             self.wake.set()
@@ -1369,6 +1429,8 @@ class Mind:
         socket_path.unlink(missing_ok=True)
         server = await asyncio.start_unix_server(self.control, path=str(socket_path))
         self.down = self.downtime()  # before the first pulse touches `alive`
+        if self.down is not None:
+            self.missed_night(datetime.fromisoformat(self.down["from"]).timestamp(), datetime.fromisoformat(self.down["to"]).timestamp())
         self.tasks.append(asyncio.create_task(self.pulse()))
         self.enter(self.choose_body(self.config))
         for name, letter in self.letters.untold:  # opened while a body module kept the letters, and never told

@@ -239,9 +239,15 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 - 有请求：Agent 运行了 `pb dream`，或主人运行了 `mindform dream`；
 - session 的上下文达到 `dream.context_tokens`；
-- 当前 session 开始以来已达到 `dream.max_awake_hours`；
-- 当前 session 开始以来已达到 `dream.min_awake_hours`，当前时间在 `dream.window` 内（按 `owner.timezone`），
-  并且控制台没有连着。
+- 醒着的时间已达到 `dream.max_awake_hours`；
+- 醒着的时间已达到 `dream.min_awake_hours`，当前时间在 `dream.window` 内（按 `owner.timezone`），
+  并且没有人在：控制台没有连着，15 分钟内没有人直接对 Mindform 说话（见“回合”第 4 条），主机醒来已超过 20 分钟
+  （刚打开盖子的笔记本前多半有人）；
+- 主机睡着或内核停下的时间盖住了 `dream.window` 的一部分（`kernel/slept`，或启动时的 `down`；记在 `state.json` 的
+  `night_missed`），醒着的时间已达到 `dream.min_awake_hours`，并且没有人在、20 分钟没有回合、20 分钟没有人说话：
+  这是白天里第一段长长的安静，梦在这时做（缘由 `the night passed while the host slept`），而不是等到 `max_awake_hours`。
+
+醒着的时间是当前 session 里内核运行的时间（session 的 `awake_seconds`，内核每分钟记一次）：主机睡着、内核停下的时间不算。
 
 有人直接对 Mindform 说话的信号（见“回合”第 4 条）还在等待时，除了请求的梦，不做梦：先回答，下次空闲再做梦。
 

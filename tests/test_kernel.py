@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -1328,6 +1329,65 @@ class Pieces(unittest.TestCase):
         mind.inbox.put("pet", "touch", {"type": "application/json", "data": {"kind": "pet"}})
         self.assertIsNone(mind.dream_due())
         self.assertEqual(mind.person_waiting(since=time.time() + 1), None)  # nothing new since then
+
+    def test_awake_is_the_time_the_kernel_ran(self):
+        mind = self.mind()
+        wall, mono = time.time(), 5000.0
+        mind.state.update(session={"id": "s", "started": "2026-12-01T00:00:00+08:00", "turns": 1, "context_tokens": 0, "awake_seconds": 0})
+        for n in range(6):
+            mind.took_pulse(wall + 10 * (n + 1), mono + 10 * (n + 1), wall + 10 * n, mono + 10 * n)
+        self.assertEqual(mind.state["session"]["awake_seconds"], 60)  # written about once a minute
+        mind.took_pulse(wall + 7270, mono + 70, wall + 60, mono + 60)  # two hours with the lid closed
+        mind.took_pulse(wall + 14480, mono + 7280, wall + 7270, mono + 70)  # and two more, on a clock that ran on
+        self.assertEqual(mind.awake(), 80)
+        old = self.mind()  # a session of before awake time was counted: from its start
+        old.state.update(session={"id": "s", "started": datetime.fromtimestamp(time.time() - 3600).astimezone().isoformat(), "turns": 1, "context_tokens": 0})
+        self.assertAlmostEqual(old.awake(), 3600, delta=5)
+
+    def test_dreams_of_a_laptop(self):
+        from datetime import datetime, timedelta
+
+        import main
+
+        mind = self.mind()  # Asia/Shanghai; the night is 02:00-07:00, at least 8 hours awake, at most 36
+        zone, clock = mind.zone, {}
+        mind.now = lambda: clock["now"]
+        started = (datetime.now(zone) - timedelta(hours=40)).isoformat()
+        mind.state.update(session={"id": "s", "started": started, "turns": 3, "context_tokens": 0, "awake_seconds": 10 * 3600})
+        clock["now"] = datetime(2026, 12, 3, 14, 0, tzinfo=zone)
+        self.assertIsNone(mind.dream_due())  # forty hours since the session began, thirty of them asleep, and it is day
+        clock["now"] = datetime(2026, 12, 4, 3, 0, tzinfo=zone)
+        self.assertEqual(mind.dream_due(), "it is night for the owner")
+        mind.person_at = time.monotonic() - 300  # he spoke (typed, touched) five minutes ago
+        self.assertIsNone(mind.dream_due())
+        mind.person_at = time.monotonic() - main.QUIET - 1
+        self.assertEqual(mind.dream_due(), "it is night for the owner")
+        mind.resumed_at = time.monotonic() - 60  # the lid was opened a minute ago, inside the window
+        self.assertIsNone(mind.dream_due())
+        mind.resumed_at = None
+        clock["now"] = datetime(2026, 12, 4, 6, 30, tzinfo=zone)
+        mind.config["modules"]["pet"] = {"enabled": True, "embodiment": True, "port": 1}
+        mind.inbox.put("pet", "text", {"type": "text/plain", "data": "早"})  # his good morning waits for no dream
+        self.assertIsNone(mind.dream_due())
+        mind.inbox.ack(mind.inbox.pending())
+        # a sleep in the day is no night
+        mind.missed_night(datetime(2026, 12, 4, 12, 0, tzinfo=zone).timestamp(), datetime(2026, 12, 4, 13, 0, tzinfo=zone).timestamp())
+        self.assertFalse(mind.night_missed)
+        # the lid closed from 23:00 to 08:30: the night passed while the host slept
+        mind.missed_night(datetime(2026, 12, 4, 23, 0, tzinfo=zone).timestamp(), datetime(2026, 12, 5, 8, 30, tzinfo=zone).timestamp())
+        self.assertTrue(mind.night_missed and mind.state["night_missed"])
+        clock["now"] = datetime(2026, 12, 5, 9, 0, tzinfo=zone)
+        mind.resumed_at, mind.rested_at = time.monotonic() - 30 * 60, time.monotonic() - 5 * 60
+        self.assertIsNone(mind.dream_due())  # a turn ended five minutes ago
+        mind.rested_at = time.monotonic() - main.SETTLED - 1
+        self.assertIsNone(mind.dream_due())  # he spoke sixteen minutes ago: twenty minutes of quiet are wanted
+        mind.person_at = time.monotonic() - main.SETTLED - 1
+        self.assertEqual(mind.dream_due(), "the night passed while the host slept")  # the first long rest of the day
+        mind.resumed_at = time.monotonic() - 60
+        self.assertIsNone(mind.dream_due())  # not right after the lid opened
+        mind.resumed_at = None
+        mind.state.update(session={**mind.state["session"], "awake_seconds": 3 * 3600})
+        self.assertIsNone(mind.dream_due())  # not before the mind has been awake for min_awake_hours
 
     def test_how_long_the_kernel_was_down(self):
         mind = self.mind()
