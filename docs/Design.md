@@ -149,6 +149,8 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
    因此一个信号至少被交付一次，可能多于一次。Agent 在失败的回合里读到过的信号，重写时带 `shown`（此前读到过几次），
    模板 `again` 接在它的标题行后面，告诉 Agent 它要的事可能已经做过了。
    “没有任何输出”按单调时钟计：主机睡着的时间不算沉默（见下面的 `kernel/slept`）。
+   等待重试时，有人在上次失败之后直接对 Mindform 说话（控制台的信号，或它所在的身体的 `text`、`touch`、`call`），
+   内核立即再试一次（每个这样的信号一次）：网络可能已经回来了，不必让主人等满间隔。`kernel/slept` 之后失败计数从头开始。
 
 一条消息由模板拼成：`turn`，然后每个信号一份 `signal`。
 
@@ -235,6 +237,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - 当前 session 开始以来已达到 `dream.max_awake_hours`；
 - 当前 session 开始以来已达到 `dream.min_awake_hours`，当前时间在 `dream.window` 内（按 `owner.timezone`），
   并且控制台没有连着。
+
+有人直接对 Mindform 说话的信号（见“回合”第 4 条）还在等待时，除了请求的梦，不做梦：先回答，下次空闲再做梦。
 
 做梦是当前 session 的最后一个回合。提示词要求 Agent：写时间线的一页（记录加一段散文式的梦）、
 归纳语义记忆、整理程序记忆和 skills、修订身份层、提交。期间到来的信号留在 `inbox/`，不写给 Agent；`say` 不发送。

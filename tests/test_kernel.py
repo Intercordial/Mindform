@@ -597,6 +597,25 @@ class Life(unittest.TestCase):
         self.assertEqual([turn["ok"] for turn in turns], [True, True, False, True])
         self.assertIn("overloaded", turns[2]["error"])
 
+    def test_a_person_who_speaks_cuts_the_wait_for_a_retry_short(self):
+        self.set("agent.retry_seconds", 120)
+        self.born()
+        (self.home / ".mindform" / "fail-once").touch()
+        first = self.say_without_waiting("SAY: 第一句")
+        self.until(lambda: "turn: overloaded" in (self.home / ".mindform" / "logs" / "kernel.log").read_text(), what="the failed turn")
+        time.sleep(1)
+        self.assertEqual(len(self.calls()), 3)  # the kernel waits two minutes before it tries again
+        started = time.time()
+        second = self.say_without_waiting("SAY: 第二句")
+        self.idle_after(4)
+        self.assertLess(time.time() - started, 20)
+        retried = self.calls()[3]["prompt"]
+        self.assertIn("第一句", retried)
+        self.assertIn("第二句", retried)
+        for proc in (first, second):
+            proc.wait(15)
+            proc.stdout.close()
+
     def test_signals_wait_while_the_kernel_is_down(self):
         self.born()
         self.stop()
@@ -1264,6 +1283,25 @@ class Pieces(unittest.TestCase):
         mind.took_pulse(wall + 9020, mono + 1820, wall + 9010, mono + 1810)
         self.assertFalse(mind.sent)
         self.assertEqual(len(self.pending(mind, "slept")), 1)
+
+    def test_a_dream_waits_for_a_person_who_is_talking(self):
+        mind = self.mind()
+        mind.config["dream"]["max_awake_hours"] = 0
+        mind.state.update(session={"id": "s", "started": "2026-12-01T00:00:00+08:00", "turns": 3, "context_tokens": 0})
+        self.assertEqual(mind.dream_due(), "awake for a long time")
+        mind.inbox.put("time", "tick", {"type": "application/json", "data": {}, "flush": True})
+        mind.inbox.put("mail", "mail", {"type": "application/json", "data": {}})
+        self.assertEqual(mind.dream_due(), "awake for a long time")  # a heartbeat, a letter: they can wait
+        mind.inbox.put("console", "text", {"type": "text/plain", "data": "早"})
+        self.assertIsNone(mind.dream_due())  # the owner can not
+        mind.dream_request = "requested"
+        self.assertEqual(mind.dream_due(), "requested")  # unless the mind asked for the dream itself
+        mind.dream_request = None
+        mind.inbox.ack(mind.inbox.pending())
+        mind.config["modules"]["pet"] = {"enabled": True, "embodiment": True, "port": 1}
+        mind.inbox.put("pet", "touch", {"type": "application/json", "data": {"kind": "pet"}})
+        self.assertIsNone(mind.dream_due())
+        self.assertEqual(mind.person_waiting(since=time.time() + 1), None)  # nothing new since then
 
     def test_how_long_the_kernel_was_down(self):
         mind = self.mind()

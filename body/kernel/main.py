@@ -187,7 +187,9 @@ class Mind:
         self.special = None  # "birth" or "dream" while that turn runs; nothing else is written then
         self.ended = []  # (kind, ok) of the turns that have ended and that `step` has not followed up
         self.turn = None  # what the turn in progress has read and said
-        self.failures, self.retry_at = 0, 0.0
+        self.failures, self.retry_at = 0, 0.0  # turns failed in a row; when (monotonic) to try again
+        self.failed_at = 0.0  # when the last turn failed (wall clock, as `received` of a signal)
+        self.nudged = set()  # the signals from a person that have cut a wait for a retry short, once each
         self.heard = 0
         self.last_event = time.monotonic()  # the agent's last sign of life; monotonic, so that a sleep of the host is no silence
         self.restart_requested = False
@@ -1076,11 +1078,12 @@ class Mind:
         """What a turn that has ended asks of the kernel."""
         if ok:
             self.failures = 0
+            self.nudged.clear()
         else:
             self.failures += 1
             delay = min(self.config["agent"]["retry_seconds"] * 2 ** (self.failures - 1), 600)
             log.warning("a turn failed (%d in a row); trying again in %ds", self.failures, delay)
-            self.retry_at = time.time() + delay
+            self.retry_at, self.failed_at = time.monotonic() + delay, time.time()
             asyncio.get_running_loop().call_later(delay, self.wake.set)
             await self.agent.stop()
         if kind != self.special:
@@ -1088,7 +1091,7 @@ class Mind:
         self.special = None
         if not ok:
             if kind == "dream":
-                self.dream_retry_at = time.time() + 600
+                self.dream_retry_at = time.monotonic() + 600
             return
         await self.agent.stop()  # the session is over
         if kind == "birth":
@@ -1102,8 +1105,16 @@ class Mind:
         """Do what can be done now. Runs whenever something has changed."""
         while self.ended:
             await self.follow_up(*self.ended.pop(0))
-        if self.special or time.time() < self.retry_at or self.exit_code is not None:
+        if self.special or self.exit_code is not None:
             return
+        if time.monotonic() < self.retry_at:
+            # turns are failing and the kernel waits before it tries again; a person who has spoken since the last
+            # failure is worth one try at once (the network may be back)
+            nudge = self.person_waiting(since=self.failed_at)
+            if nudge is None:
+                return
+            self.nudged.add(nudge)
+            log.info("a person spoke while the kernel waited to try again: trying at once")
         if not self.busy:
             if self.restart_requested:
                 self.exit_code = RESTART
@@ -1127,6 +1138,27 @@ class Mind:
                 parts.append(prompt.signal(self.home, item, facts, when))
             await self.write("\n".join(parts), [path for path, _ in batch])
 
+    def from_a_person(self, item):
+        """Is a pending signal someone talking to the mind directly: the console, or the owner at the body it is in
+        (what he types, a touch, a call)? States (`flush`) are not."""
+        if item.get("flush"):
+            return False
+        if item["node"] == "console":
+            return True
+        conn = self.body_conn()
+        bodies = set(store.bodies(self.config)) | ({conn.peer_id} if conn is not None else set())
+        return item["node"] in bodies and item["output"] in ("text", "touch", "call")
+
+    def person_waiting(self, since=None):
+        """The path of a pending signal from a person (`from_a_person`), or None. With `since`, only one received
+        after that time that has not cut a wait short before."""
+        for path, item in self.inbox.pending():
+            if since is not None and (item.get("received", 0) <= since or path in self.nudged):
+                continue
+            if self.from_a_person(item):
+                return path
+        return None
+
     # ---------------------------------------------------------------------------------------------- dreams
 
     def dream_due(self):
@@ -1137,7 +1169,9 @@ class Mind:
             return None
         if self.dream_request:
             return self.dream_request
-        if time.time() < self.dream_retry_at:
+        if self.person_waiting():
+            return None  # someone is talking to the mind: they are answered first, the dream comes at the next rest
+        if time.monotonic() < self.dream_retry_at:
             return None
         cfg = self.config["dream"]
         if cfg.get("context_tokens") and session["context_tokens"] >= cfg["context_tokens"]:
@@ -1231,6 +1265,9 @@ class Mind:
         wire = {"type": "application/json", "data": data, "time": ended, "flush": True}
         self.inbox.put("kernel", "slept", wire)
         self.record_signal("kernel", "slept", wire)
+        if self.failures:  # the turns that failed before the sleep say little about the network after it
+            self.failures, self.retry_at = 0, 0.0
+            self.wake.set()
 
     def took_pulse(self, wall, mono, last_wall, last_mono):
         """One pulse. A pulse that comes much later than PULSE after the last one means the kernel did not run in
