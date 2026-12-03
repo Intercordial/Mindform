@@ -5,9 +5,12 @@
 //   link.connect(url)                      // connects, and reconnects for ever
 //   link.send("text", "text/plain", "hi")  // -> how many subscriptions carried it (0: nobody heard)
 //
-// Each input is subscribed to the peer's output of the same ID. `hello` holds what else goes into this node's hello
-// (attributes outside the specification start with `x-`); it is read each time a connection is made. Every callback
-// comes on the main queue.
+// Each input is subscribed to the peer's output of the same ID, as soon as the peer offers it; except the inputs in
+// `lazy`, which are subscribed only when asked for with `subscribe(_:)` (the face compares `digest` with what it keeps,
+// and asks for `skin` and `letters` only when they differ: docs/Mobile.md). With `lazyOnlyWith` set, they are lazy
+// only with a peer that offers that output: a module from before `digest` gets every input subscribed, as before.
+// `hello` holds what else goes into this node's hello (attributes outside the specification start with `x-`); it is
+// read each time a connection is made. Every callback comes on the main queue.
 //
 // The key is in the address (the contract of the pet module): nothing here prints the address.
 
@@ -117,6 +120,12 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
     public var onSignal: ((String, Signal) -> Void)?
     public var onStatus: ((Bool) -> Void)?
     public var onFail: ((Int) -> Void)?
+    /// Inputs subscribed only when asked for (`subscribe(_:)`), on each connection anew.
+    public var lazy: Set<String> = []
+    /// When set, `lazy` holds only with a peer that offers this output (`digest`); without it, every input is eager.
+    public var lazyOnlyWith: String?
+    /// For tests: sees each message instead of it being sent.
+    var onWrite: (([String: Any]) -> Void)?
 
     public private(set) var online = false
     public private(set) var attempts = 0 // connections tried since the last one that worked
@@ -124,7 +133,7 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
 
     private var url: URL?
     private var session: URLSession!
-    private var conn: Conn?
+    var conn: Conn?
     private var delay = 1.0
     private var retry: Timer?
     private var watch: Timer?
@@ -132,6 +141,8 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
     final class Conn {
         let task: URLSessionWebSocketTask
         var peerInputs: [String: [String]]?
+        var peerOutputs: [String: [String]] = [:]
+        var wanted: Set<String> = [] // lazy inputs asked for on this connection and not yet subscribed
         var mine: [String: String] = [:] // sub -> our input
         var theirs: [String: (output: String, input: String)] = [:] // sub -> what the peer holds on our outputs
         var subs = 0
@@ -182,6 +193,28 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
             count += 1
         }
         return count
+    }
+
+    /// Subscribe a lazy input (any input) on this connection: now when the peer offers it, else as soon as a hello of
+    /// the peer does. True when it is subscribed now. Without a connection nothing is kept: ask again on the next.
+    /// A subscription the peer ends (its place changed) is not made again by itself.
+    @discardableResult
+    public func subscribe(_ input: String) -> Bool {
+        guard let conn, inputs.contains(where: { $0.0 == input }) else { return false }
+        if conn.mine.values.contains(input) { return true }
+        conn.wanted.insert(input)
+        if conn.peerInputs != nil { subscribeOffered(conn) }
+        return conn.mine.values.contains(input)
+    }
+
+    /// Whether an input is subscribed on this connection.
+    public func subscribed(_ input: String) -> Bool {
+        conn?.mine.values.contains(input) ?? false
+    }
+
+    /// Whether the peer, in its last hello, offers an output.
+    public func offers(_ output: String) -> Bool {
+        conn?.peerOutputs[output] != nil
     }
 
     /// Whether the peer holds a subscription to one of our outputs.
@@ -310,6 +343,7 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
     // -- messages
 
     private func write(_ conn: Conn, _ message: [String: Any]) {
+        if let onWrite { return onWrite(message) }
         guard let data = try? JSONSerialization.data(withJSONObject: message), let text = String(data: data, encoding: .utf8) else {
             NSLog("pet: a message could not be written")
             return
@@ -329,11 +363,28 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
         handle(conn, message)
     }
 
+    /// Subscribe each of our inputs to the peer's output of the same name, when it offers it and it is not subscribed
+    /// already: the eager ones, and the lazy ones asked for.
+    private func subscribeOffered(_ conn: Conn) {
+        let held = Set(conn.mine.values)
+        let lazyNow = lazyOnlyWith.map { conn.peerOutputs[$0] != nil } ?? true
+        for (input, type) in inputs {
+            guard !held.contains(input), !lazyNow || !lazy.contains(input) || conn.wanted.contains(input),
+                  let theirs = conn.peerOutputs[input], MediaType.compatible(theirs, [type]) else { continue }
+            conn.subs += 1
+            let sub = "s\(conn.subs)"
+            conn.mine[sub] = input
+            conn.wanted.remove(input)
+            write(conn, ["op": "subscribe", "sub": sub, "output": input, "input": input])
+        }
+    }
+
     func handle(_ conn: Conn, _ msg: [String: Any]) {
         let op = msg["op"] as? String
         if op == "hello" {
             guard isID(msg["id"]), let peer = msg["id"] as? String, let inputs = readPorts(msg["inputs"]), let outputs = readPorts(msg["outputs"]) else { return }
             conn.peerInputs = inputs
+            conn.peerOutputs = outputs
             // end the subscriptions of the peer that its new hello has made invalid
             for (sub, held) in conn.theirs {
                 let mine = self.outputs.first { $0.0 == held.output }?.1 ?? ""
@@ -341,15 +392,7 @@ public final class Link: NSObject, URLSessionWebSocketDelegate {
                 conn.theirs[sub] = nil
                 write(conn, ["op": "ended", "sub": sub, "reason": "port removed or incompatible"])
             }
-            // subscribe each of our inputs to the output of the same name
-            let wanted = Set(conn.mine.values)
-            for (input, type) in self.inputs {
-                guard !wanted.contains(input), let theirs = outputs[input], MediaType.compatible(theirs, [type]) else { continue }
-                conn.subs += 1
-                let sub = "s\(conn.subs)"
-                conn.mine[sub] = input
-                write(conn, ["op": "subscribe", "sub": sub, "output": input, "input": input])
-            }
+            subscribeOffered(conn)
             peerId = peer
             conn.timeout?.invalidate()
             if !online {

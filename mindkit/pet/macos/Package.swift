@@ -10,13 +10,13 @@ let package = Package(
     products: [
         .executable(name: "MindformPet", targets: ["MindformPet"]),
     ],
+    dependencies: [
+        // What can be tested without a screen, shared with the iPhone and the Watch: ../core (PetCore).
+        .package(path: "../core"),
+    ],
     targets: [
-        // What can be tested without a screen: the Patchbay node, the settings, the skin, the animation, the places,
-        // the letters, the geometry of walking.
-        .target(name: "PetCore"),
         // The app: windows, the menu-bar item, the camera and the screen.
-        .executableTarget(name: "MindformPet", dependencies: ["PetCore"]),
-        .testTarget(name: "PetCoreTests", dependencies: ["PetCore"]),
+        .executableTarget(name: "MindformPet", dependencies: [.product(name: "PetCore", package: "core")]),
     ],
     swiftLanguageModes: [.v5]
 )

@@ -36,7 +36,7 @@ Needed once: the Command Line Tools (`xcode-select --install`), macOS 14 or newe
 cd mindkit/pet/macos
 scripts/bundle.sh             # swift build -c release, then .build/Mindform Pet.app, signed ad hoc
 scripts/bundle.sh --install   # and copy it to "/Applications/Mindform Pet (Swift).app"
-scripts/test.sh               # the tests of PetCore (Swift Testing)
+scripts/test.sh               # the tests of PetCore, in ../core (Swift Testing)
 open "/Applications/Mindform Pet (Swift).app"
 ```
 
@@ -62,6 +62,11 @@ They are kept in the user defaults (`defaults read org.intercordial.mindform.pet
 Tauri app kept it in its webview's storage. The last skin, the letters and the record are in
 `~/Library/Application Support/Mindform Pet (Swift)/`, so she appears at once on launch and the letters can be read
 offline.
+
+The skin and the letters are fetched only when the module's `digest` (`{"skin", "letters"}`) says they are not the
+ones kept: a reconnection does not bring the whole skin again (the log says `the skin is the one kept (…); not
+fetched again`). The module's `said` (what the Mindform said here lately) fills in the record with what was said
+while the app was not connected. A module without `digest` and `said` is served as before.
 
 ## The screen and the eyes
 
@@ -111,20 +116,12 @@ She can live at the left, right or top edge of the visible part of a screen (bel
   no edge. When the Mindform goes to another place she comes out at once (the chair stands where she stood).
 - The edge is kept in the settings (`peek`, with `spot` where she stands out there): after a restart she is tucked
   in where she was.
-- `Geometry` computes it (`outside`, `tucked`, `edge`, `shownWithout`), tested in `PetCoreTests` (Tucking).
+- `Geometry` (PetCore) computes it (`outside`, `tucked`, `edge`, `shownWithout`), tested in `PetCoreTests` (Tucking).
 
 ## How it is made
 
 ```
-Package.swift
-Sources/PetCore/        what can be tested without a screen
-  Patchbay.swift        the Patchbay node: one connection, kept alive (pings), re-made with backoff 1 s … 30 s
-  Places.swift          address and key, the name of the place, passages, the note, 呼唤 (Caller), the letters
-  Skin.swift            the `skin` signal into frames (CGImage) and the alpha of every pixel
-  Animator.swift        which layer and frame to draw: carried (lifted), passage (arrive, leave, land, pop, and pop
-                        backwards), walking, peeking (peek, peek_top), reaction, expression, state
-  Geometry.swift        coordinates for the Mindform (top left, downwards), where `move` ends, how long a walk takes
-                        and how fast (`walkPace`), where she is tucked in at an edge
+Package.swift           depends on ../core (PetCore), by path
 Sources/MindformPet/    the app
   Controller.swift      everything wired together (as web/main.js), the menus, walking, pictures
   PetWindow.swift       the panel, the pet (a layer, nearest-neighbour), the buttons, envelope, note, rings, eye; the pointer
@@ -132,8 +129,22 @@ Sources/MindformPet/    the app
   Panels.swift          the letters, the record, the settings, launch at login
   Capture.swift         ScreenCaptureKit and AVFoundation
   Store.swift           the settings (user defaults), the files kept
-Tests/PetCoreTests/     Swift Testing
 scripts/                bundle.sh, test.sh, Info.plist, entitlements.plist
+
+../core/                PetCore, its own package (macOS 14, iOS 17, watchOS 10): what can be tested without a
+                        screen, shared with the iPhone and the Watch (docs/Mobile.md)
+  Sources/PetCore/
+    Patchbay.swift      the Patchbay node: one connection, kept alive (pings), re-made with backoff 1 s … 30 s
+    Places.swift        address and key, the name of the place, passages, the note, 呼唤 (Caller), the letters
+    Skin.swift          the `skin` signal into frames (CGImage) and the alpha of every pixel
+    Animator.swift      which layer and frame to draw: carried (lifted), passage (arrive, leave, land, pop, and pop
+                        backwards), walking, peeking (peek, peek_top), reaction, expression, state
+    Geometry.swift      coordinates for the Mindform (top left, downwards), where `move` ends, how long a walk takes
+                        and how fast (`walkPace`), where she is tucked in at an edge
+    Glance.swift        the module over HTTP for what keeps no WebSocket (the Watch, widgets): `GET /glance` (and
+                        its long poll), `GET /skin`, `POST /act`, async, the key in an `Authorization` header
+    Cache.swift         what a face keeps: the skin, the letters, `said`, the last `presence`, the outbox
+  Tests/PetCoreTests/   Swift Testing (the HTTP against a stubbed URLProtocol)
 ```
 
 Click-through: the panel's `ignoresMouseEvents` follows the pointer (a global and a local mouse monitor, and a

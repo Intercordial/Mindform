@@ -1,7 +1,11 @@
 // The pet: a face of the pet module (mindkit/pet/module/README.md in the Mindform repository), as `web/main.js` is
-// in a browser. It says in its hello at which place it is; it receives `presence` and `skin`, and where the Mindform
-// is here also `state`, `say`, `express`, `letters`, `move`, `look` and `see`; it sends `text`, `touch`, `read`,
-// `call`, `send_off`, `where` and `sight`.
+// in a browser. It says in its hello at which place it is; it receives `presence`, `digest` and `skin`, and where the
+// Mindform is here also `state`, `say`, `said`, `express`, `letters`, `move`, `look` and `see`; it sends `text`,
+// `touch`, `read`, `call`, `send_off`, `where` and `sight`.
+//
+// `skin` and `letters` are subscribed only when `digest` says they differ from what is kept (docs/Mobile.md): a
+// reconnection does not bring the whole skin again. A module that has no `digest` gets them subscribed as before.
+// `said` fills in the record with what the Mindform said here while this face was not listening.
 //
 // Where the Mindform is at another place, the skin's `away` is drawn (its empty chair) with a note that says where
 // it is and calls it (呼唤); it plays `leave` as it goes and `arrive` as it comes. A skin without them: nothing is
@@ -22,12 +26,14 @@ let STATUS = ["idle": "空闲", "awake": "醒着", "dreaming": "在做梦", "bir
 final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenuDelegate {
     let settings = Settings()
     let history = History()
+    let cache: Cache // the skin, the letters, `said`, kept in Files.folder
     let book: Letters
     var link: Link!
     var skin = Skin.placeholder()
     var animator: Animator
     var state: [String: Any]? // the last `state` on this connection
     var presence: [String: Any]? // the last `presence`: where the Mindform is
+    var digest: [String: Any]? // the last `digest` on this connection
     var away: Bool
     let panel = PetPanel()
     var view: PetView!
@@ -66,9 +72,9 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     var place: String { Address.place(set: settings.place, hostname: hostname) }
 
     override init() {
-        let stored = (Files.read("letters.json") as? [Any] ?? []).compactMap(Letter.init)
-        let opened = Set(Files.read("opened.json") as? [String] ?? [])
-        book = Letters(items: stored, opened: opened)
+        let cache = Cache(folder: Files.folder)
+        self.cache = cache
+        book = cache.letters()
         away = UserDefaults.standard.bool(forKey: "away")
         animator = Animator(skin: skin)
         super.init()
@@ -114,7 +120,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         ask.send = { [weak self] words in self?.typed(words) }
         ask.onClose = { [weak self] in self?.bubble.place() }
 
-        if let payload = Files.read("skin.json"), let cached = try? Skin.build(payload) { skin = cached }
+        if let payload = cache.skin, let cached = try? Skin.build(payload) { skin = cached }
         apply(skin)
         putDown()
         panel.addChildWindow(bubble.window, ordered: .above)
@@ -132,12 +138,14 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
 
         link = Link(
             id: "pet-face",
-            inputs: [("presence", "application/json"), ("skin", "application/json"), ("state", "application/json"), ("say", "text/plain"),
-                     ("express", "text/plain"), ("letters", "application/json"), ("move", "application/json"), ("look", "application/json"),
-                     ("see", "application/json")],
+            inputs: [("presence", "application/json"), ("digest", "application/json"), ("skin", "application/json"), ("state", "application/json"),
+                     ("say", "text/plain"), ("said", "application/json"), ("express", "text/plain"), ("letters", "application/json"),
+                     ("move", "application/json"), ("look", "application/json"), ("see", "application/json")],
             outputs: [("text", "text/plain"), ("touch", "application/json"), ("read", "application/json"), ("call", "application/json"),
                       ("send_off", "application/json"), ("where", "application/json"), ("sight", "application/json")]
         )
+        link.lazy = ["skin", "letters"] // asked for when `digest` says they changed
+        link.lazyOnlyWith = "digest"
         link.onStatus = { [weak self] online in self?.status(online) }
         link.onFail = { [weak self] attempts in
             guard let self else { return }
@@ -232,6 +240,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
 
     func status(_ online: Bool) {
         state = nil
+        digest = nil
         asked = []
         if online {
             settings.worked = true
@@ -264,6 +273,10 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
             awaited = nil
             if animator.express(name) { return draw() }
             if skin.hash.isEmpty { awaited = (name, Date().addingTimeInterval(3)) } // come to a new place before its skin
+        case "digest":
+            receiveDigest(data)
+        case "said":
+            receiveSaid(data)
         case "skin":
             receiveSkin(data)
         case "letters":
@@ -279,14 +292,31 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         }
     }
 
+    /// `{"skin": "<hash>", "letters": "<hash>"}`: ask for the skin and the letters only when they are not the ones kept.
+    func receiveDigest(_ data: Any) {
+        guard let d = data as? [String: Any] else { return }
+        digest = d
+        let differs = cache.differs(d, skinHash: skin.hash)
+        if !link.subscribed("skin") {
+            if differs.skin {
+                NSLog("pet: the skin is not the one kept; fetching it")
+                link.subscribe("skin")
+            } else {
+                NSLog("pet: the skin is the one kept (%@); not fetched again", String(skin.hash.prefix(12)))
+            }
+        }
+        if differs.letters { link.subscribe("letters") }
+    }
+
     func receiveSkin(_ payload: Any) {
         guard let d = payload as? [String: Any] else { return }
         if let hash = d["hash"] as? String, !hash.isEmpty, hash == skin.hash { return }
         do {
             let next = try Skin.build(payload)
             next.warnings.forEach { NSLog("pet: skin: %@", $0) }
+            NSLog("pet: skin received (%@)", String((d["hash"] as? String ?? "").prefix(12)))
             apply(next)
-            Files.write("skin.json", payload)
+            cache.keepSkin(payload)
         } catch {
             NSLog("pet: skin not used: %@", "\(error)")
         }
@@ -307,8 +337,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
 
     func receiveLetters(_ data: Any) {
         guard let fresh = book.receive(data) else { return NSLog("pet: not letters") }
-        Files.write("letters.json", book.items.map(\.json))
-        Files.write("opened.json", Array(book.opened))
+        cache.keep(book, digest: digest?["letters"] as? String)
         var came = false
         for letter in fresh where !book.isRead(letter) {
             history.add("pet", letter.title, name: state?["name"] as? String, letter: letter.id, time: Date(timeIntervalSince1970: letter.time))
@@ -320,9 +349,25 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
         refresh()
     }
 
+    /// `{"said": [{"text", "time"}]}`: what the Mindform said here lately. Lines this face did not hear (it was not
+    /// connected) go into the record at their time; the last one into the bubble too, if it would still be there.
+    func receiveSaid(_ data: Any) {
+        guard let lines = Said.list(data) else { return }
+        let heard = history.items.suffix(Cache.saidKept).filter { $0.who == "pet" && $0.letter == nil }
+            .map { Said(text: $0.text, time: $0.time.timeIntervalSince1970) }
+        let missed = cache.receive(said: lines, heard: heard)
+        guard !missed.isEmpty else { return }
+        NSLog("pet: %d line(s) said here while this face was not listening", missed.count)
+        for line in missed { history.add("pet", line.text, name: state?["name"] as? String, time: Date(timeIntervalSince1970: line.time)) }
+        if !away, let last = missed.last, Date().timeIntervalSince1970 - last.time < readingTime(last.text) {
+            bubble.say(last.text)
+            draw()
+        }
+    }
+
     func opened(_ letter: Letter) {
         book.open(letter)
-        Files.write("opened.json", Array(book.opened))
+        cache.keepOpened(book)
         sendReads()
         refresh()
     }
