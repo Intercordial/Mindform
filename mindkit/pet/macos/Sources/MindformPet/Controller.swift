@@ -227,6 +227,7 @@ final class Controller: NSObject, NSApplicationDelegate, PetViewDelegate, NSMenu
     func connect() {
         state = nil
         link.hello = ["x-place": place]
+        link.direct = Address.isTailnet(settings.url) // no proxy of the system reaches a tailnet (as on the iPhone)
         link.connect(settings.endpoint)
         refresh()
     }
