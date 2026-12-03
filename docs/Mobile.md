@@ -1,6 +1,9 @@
 # 手机与手表：随身的那一处
 
+> **实验性**：iPhone 和手表的 App 不在第一个发布里，不受支持。
+
 2026-12-02 主人定下：做 iPhone 和 Apple Watch 上的 Mindform，先写设计；先不买付费的开发者账号试一试。
+
 这份文档是设计稿，等 Mindform 自己审过、主人定下待定的几件事以后再动手；做完的部分并入 `docs/Embodiment.md`、
 `docs/Design.md` 和各自的 README，这里留下理由和取舍。它建立在 `docs/Embodiment.md`（唯一具身原则、位置、呼唤与送走、
 在与不在）和 `mindkit/README.md`（身体的契约）之上，那里说过的这里不再重复。
@@ -392,7 +395,7 @@ App 打开、合上本身不单独叫醒她：只在稳定以后作为 `places` 
 2. **公网的 TLS 入口**（推荐作为主路）：一台公网机器（比如放 Nostr 中继的那台）上，Caddy 或 nginx 在 443 上终止 TLS，
    `wss://pet.<域名>/` 经机器之间的 Tailscale（或 WireGuard）转到宿主机的 `face_listen`。手机不用装任何东西；
    标准的 443 和正规证书在受限的网络上不容易被干扰（同 `system/relay/README.md` 的“两地都连得上”）。
-   同一台机器也放 Nostr 中继。东京到主人所在城市的线路要先测（之前测过一条线丢 20%）；不好就换香港或新加坡。
+   同一台机器也可以放 Nostr 中继。它到主人那边的线路要先测，丢包多就换一个地方。
    访问日志里不记查询串，原生 App 本来就用 `Authorization` 头。
 
 ATS：`wss://` 不用例外；`ws://` 到 Tailscale 的 IP 地址不受 ATS 限制；到 MagicDNS 的名字（`*.ts.net`）要在 Info.plist 里
@@ -603,5 +606,5 @@ ATS：`wss://` 不用例外；`ws://` 到 Tailscale 的 IP 地址不受 ATS 限�
 - iOS 进后台后连接多久断（预计几秒到 30 秒）；`BGAppRefreshTask` 在主人的用法下一天跑几次。
 - 手表经 iPhone 转出去的 HTTP 走不走 iPhone 的 VPN；常亮显示时手表 App 的长轮询能不能跑、多久一次。
 - `SFSpeechRecognizer` 中文能不能在设备上识别（不能时会送到苹果的服务器，要在开关旁边写明）。
-- 东京入口到主人所在地的手机网络（电信、移动）上的延迟和丢包；`URLSessionWebSocketTask` 在 20% 丢包下多久判断断线。
+- 公网入口到主人所在地的手机网络上的延迟和丢包；`URLSessionWebSocketTask` 在 20% 丢包下多久判断断线。
 - Tailscale 的 `100.x` 地址会不会触发 iOS 的“本地网络”权限提示。

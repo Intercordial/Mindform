@@ -1,5 +1,9 @@
 # The iPhone app
 
+> **Experimental.** Not part of the first release and not supported: it may not build, it changes without
+> notice, and nothing outside it depends on it. The first release has the Mac app (`../macos/`) and, on a phone, the
+> page the module serves.
+
 A face of the pet module on the owner's iPhone: the Mindform at the place `phone`, carried in his pocket. The design
 is `docs/Mobile.md` of the Mindform repository; the protocol is the module's README (`../module/README.md`, "Toward a
 face" and "HTTP: a glance, the skin, one act"). It shares PetCore (`../core`) with the Mac app.
