@@ -76,6 +76,7 @@ BADGE_TOPICS = 2  # topics the badge's text names
 SENDERS = 1000  # the newest unread messages `unread` looks at for who wrote them
 CONTEXT = 3  # read messages that `read` gives before the first unread one
 LIMIT = (30, 1000)  # unread messages `read` gives: by default, and at most
+OWN = 5000  # the account's own unread messages fetched at once, at registering (the most GET /messages gives)
 JSON = ["application/json"]
 
 
@@ -164,10 +165,18 @@ class Zulip:
 
     # ------------------------------------------------------------------------------------- what arrives
 
+    def mine(self, message):
+        """Is it the account's own message? The server may show its address as userN@..., so the ID is compared."""
+        return message.get("sender_id") == self.user_id or message.get("sender_email") == self.email
+
+    def not_mine(self):
+        """A narrow term that leaves out the account's own messages."""
+        return {"operator": "sender", "operand": self.user_id, "negated": True}
+
     def why(self, message, flags):
         """Why a message is handed over (direct, mention, followed, channel), or None."""
-        if message.get("sender_id") == self.user_id or message.get("sender_email") == self.email:
-            return None  # my own message; the server may show my address as userN@..., so compare the ID
+        if self.mine(message):
+            return None
         if message.get("type") in ("private", "direct"):
             return "direct"
         if MENTIONS & set(flags) and self.deliver_what != "direct":
@@ -293,6 +302,19 @@ class Zulip:
         if unread.get("old_unreads_missing"):
             log.warning("the server tells only the newest of the account's unread messages: the badge counts fewer")
 
+    def own_unread(self):
+        """The IDs of the account's own messages the server has unread: those sent by a client that did not ask them
+        read (through the API, by default). The registration's unread messages do not say who wrote them. Runs in a
+        thread."""
+        found, anchor, include = set(), "newest", True
+        narrow = [{"operator": "is", "operand": "unread"}, {"operator": "sender", "operand": self.user_id}]
+        while True:
+            messages, reply = self.messages(narrow, anchor, OWN, include_anchor=include)
+            found |= {m["id"] for m in messages}
+            if not messages or reply.get("found_oldest", True):
+                return found
+            anchor, include = messages[0]["id"], False
+
     def subscribed(self, subscriptions):
         for sub in subscriptions:
             if isinstance(sub, dict) and isinstance(sub.get("stream_id"), int):
@@ -383,8 +405,8 @@ class Zulip:
         self.changed()
 
     def took_message(self, message, flags):
-        """A message of the queue: unread, if it is a channel message the account has not read."""
-        if message.get("type") == "stream" and "read" not in flags and isinstance(message.get("id"), int):
+        """A message of the queue: unread, if it is a channel message the account has not read, nor wrote."""
+        if message.get("type") == "stream" and "read" not in flags and isinstance(message.get("id"), int) and not self.mine(message):
             self.unread[message["id"]] = (message.get("stream_id"), message.get("subject", ""))
             self.changed()
         self.take(message, flags)
@@ -455,6 +477,9 @@ class Zulip:
                     if reply.get("result") != "success":
                         raise RuntimeError(reply.get("msg", "register failed"))
                     self.registered(reply)
+                    if self.unread:  # my own messages are never unread to me, whatever the server has
+                        for message_id in await asyncio.to_thread(self.own_unread):
+                            self.unread.pop(message_id, None)
                     await self.catch_up()  # a failure here registers again: nothing is skipped
                     self.badge_due, self.badge_told = time.monotonic(), None  # told at once, even when it is the same
                     queue, last = reply["queue_id"], reply["last_event_id"]
@@ -530,7 +555,8 @@ class Zulip:
             else:
                 to = request.get("to")
                 params = {"type": "private", "to": json.dumps([to] if isinstance(to, (str, int)) else list(to or []))}
-            reply = await asyncio.to_thread(self.call, "POST", "messages", {**params, "content": request["content"]})
+            params.update(content=request["content"], read_by_sender="true")  # by default, not for a client of the API
+            reply = await asyncio.to_thread(self.call, "POST", "messages", params)
             if reply.get("result") != "success":
                 raise RuntimeError(reply.get("msg", "send failed"))
         except Exception as exc:
@@ -555,7 +581,7 @@ class Zulip:
 
     def senders(self):
         """Who wrote the newest unread messages: message ID -> name. Runs in a thread."""
-        found, _ = self.messages([{"operator": "is", "operand": "unread"}], "newest", SENDERS)
+        found, _ = self.messages([{"operator": "is", "operand": "unread"}, self.not_mine()], "newest", SENDERS)
         return {m["id"]: m.get("sender_full_name") or m.get("sender_email", "") for m in found}
 
     async def answer_unread(self, request):
@@ -582,17 +608,19 @@ class Zulip:
         newest CONTEXT messages when none is unread), and whether older unread ones were left out. Runs in a thread:
         it touches nothing the event loop changes."""
         narrow = [{"operator": "stream", "operand": channel}, {"operator": "topic", "operand": topic}]
-        unread, reply = self.messages([*narrow, {"operator": "is", "operand": "unread"}], "newest", limit)
+        # one more than given: the server's found_oldest is false whenever it gives as many as asked for, older or not
+        unread, _ = self.messages([*narrow, {"operator": "is", "operand": "unread"}, self.not_mine()], "newest", limit + 1)
+        more, unread = len(unread) > limit, unread[-limit:]
         if unread:
             before, _ = self.messages(narrow, unread[0]["id"], CONTEXT, include_anchor=False)
             context = []
             for message in reversed(before):  # the read ones just before; one left out (unread) ends them
-                if "read" not in message.get("flags", []):
+                if "read" not in message.get("flags", []) and not self.mine(message):  # mine is never unread to me
                     break
                 context.insert(0, message)
         else:
             context, _ = self.messages(narrow, "newest", CONTEXT)
-        return context, unread, bool(unread) and not reply.get("found_oldest", True)
+        return context, unread, more
 
     async def answer_read(self, request):
         """`read`: a topic's unread messages, with a little before them; then they are read (unless `mark_read` is

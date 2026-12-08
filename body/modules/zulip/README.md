@@ -10,7 +10,7 @@ The Zulip module. A Patchbay node for one Zulip account (a bot or a user), over 
 | `unread` | output | `application/json` | `{"count", "topics": [{"channel", "stream_id", "topic", "count", "senders", "first_id", "last_id"}]}`: the topics the badge counts, the one with the latest message first. `senders` are names, in the order they first wrote (taken from the newest 1000 unread messages). Nothing is marked as read. |
 | `read` | input | `application/json` | `{"channel", "topic", "limit"?}`: read a topic. `channel` is a name or a `stream_id`; `limit` (default 30, at most 1000) is how many unread messages at most. Answered on the output `read`. |
 | `read` | output | `application/json` | `{"channel", "stream_id", "topic", "messages": [{"id", "sender", "sender_id", "sender_name", "time", "content", "unread"}], "left_out"}`: the newest `limit` unread messages of the topic, after up to 3 read ones that came just before them (`"unread": false`); with nothing unread, the topic's last 3 messages. `left_out` is how many older unread messages were not given (as far as the node's unread state tells; at least 1 when there are any); they stay unread and on the badge. A `read` gives the newest unread first, so a later one gives them only once nothing newer is unread; a larger `limit` gives them at once. Content is the plain text as written (Markdown), `time` ISO 8601 in the owner's time zone. The unread ones given are then marked as read (with `mark_read`), and the badge goes down. A message already handed over on `message` whose marking has not yet worked is given with `"unread": false`. |
-| `send` | input | `application/json` | `{"to", "content"}` for a direct message: `to` is an address as the server shows it or a user ID, or a list of them. `{"channel", "topic", "content"}` for a channel. |
+| `send` | input | `application/json` | `{"to", "content"}` for a direct message: `to` is an address as the server shows it or a user ID, or a list of them. `{"channel", "topic", "content"}` for a channel. What the node sends is read by the account (the server leaves a message from a client of the API unread to its sender, unless asked). |
 | `follow` | input | `application/json` | `{"channel", "topic"}` follows a topic; with `"follow": false` the account no longer follows it. |
 | `error` | output | `application/json` | A request that failed (a message that could not be sent, a topic that could not be followed or read): `{"error", "request"}`. |
 | `health` | output | `application/json` | The server cannot be reached: `{"ok": false, "since", "failures", "error"}` after 5 failures in a row; `{"ok": true, "since", "until", "failures"}` once it works again. Between them the module keeps trying, 10 seconds after a failure, doubled each time, up to 5 minutes. |
@@ -74,6 +74,8 @@ direct messages (they arrive anyway). The node takes the unread messages from th
 follows every change: new messages, messages read anywhere (in another client too), marked as unread again, muted
 or unmuted topics and channels, subscriptions, messages deleted or moved to another topic or channel. When an
 account has more than 50,000 unread messages, the server tells only the newest of them, and the badge counts fewer.
+The account's own messages are never unread to it, whatever the server has (another client of the API may have sent
+them without asking them read): neither the badge, `unread` nor `read` counts them; `read` gives them as read.
 
 ## Presence, and the queue
 
