@@ -389,9 +389,12 @@ class Mind:
             # where the mind is has not changed (places elsewhere opened or closed): it does not wake the mind, which
             # hears of it with its next turn
             quiet = isinstance(signal.data, dict) and signal.data.get("here") == before
-            # it replaces (`flush`) the one before it: if that one, not yet read, would have woken the mind, so does this
+            # it replaces (`flush`) the one before it: if that one, not yet written to the mind, would have woken it, so
+            # does this (one written already, the mind reads in the turn it is in)
+            written = self.written()
             if quiet and any(
-                (item["node"], item["output"]) == (conn.peer_id, output) and not item.get("quiet") for _, item in self.inbox.pending()
+                path not in written and (item["node"], item["output"]) == (conn.peer_id, output) and not item.get("quiet")
+                for path, item in self.inbox.pending()
             ):
                 quiet = False
             if quiet:
@@ -1098,6 +1101,10 @@ class Mind:
     def busy(self):
         return bool(self.sent)
 
+    def written(self):
+        """The pending signals written to the agent, in a turn not yet settled."""
+        return {path for message in self.sent.values() for path in message["paths"]}
+
     def now(self):
         return datetime.now(self.zone)
 
@@ -1385,7 +1392,7 @@ class Mind:
             if reason := self.dream_due():
                 self.dream_request = None
                 return await self.begin("dream", reason=reason)
-        written = {path for message in self.sent.values() for path in message["paths"]}
+        written = self.written()
         waiting = [
             path
             for path, item in self.inbox.pending()
