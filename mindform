@@ -1922,7 +1922,8 @@ def cmd_status(args):
     if "modules" in state:
         print("  modules    " + (", ".join(f"{n} {'up' if up else 'DOWN'}" for n, up in state["modules"].items()) or "none"))
         print("  nodes      " + (", ".join(state["peers"]) or "none"))
-        print(f"  pending    {state['pending']} signals")
+        quiet = f", and {state['quiet']} quiet ones for the next turn" if state.get("quiet") else ""
+        print(f"  pending    {state['pending']} signals{quiet}")
 
 
 def owner_time(body, epoch, fmt="%Y-%m-%d %H:%M"):

@@ -4,14 +4,14 @@
     in  state, say, express, go         noted; `go` {"place"} moves it to a place it has, and it reports `places`;
                                         to a place it has not, it answers on `error`, as the pet does
     in  letters                         noted (or `letter`, the single letter of old, with `"legacy": true`)
-    out places (retained), read, call, text, touch, sent_off, error
+    out places (retained), read, call, text, touch, sent_off, error, note (none of a body's: any other output)
 
 Its settings (`--config`): "places" (the places it offers, ["mac"] by default), "unsettled" (places it has but has
 not reported yet, as the pet has a face that has just come), "here" (where it starts, the first place by default),
 "legacy", and "crash" (it exits at once, as a body that cannot start).
 
 What it receives is appended to `received.jsonl` in its data directory. A test makes it send something by writing
-`{"output", "data"}` as a file `send-*.json` there.
+`{"output", "data"}` as a file `send-*.json` there, with `"flush": true` or `"quiet": true` for a signal that is so.
 """
 
 import argparse
@@ -75,6 +75,7 @@ outputs = [
     Port("touch", ["application/json"]),
     Port("sent_off", ["application/json"]),
     Port("error", ["application/json"]),
+    Port("note", ["application/json"]),
 ]
 node = Node(config.get("id", data.name), inputs=inputs, outputs=outputs)
 node.on_hello = lambda conn: conn.patch_same_name()
@@ -90,6 +91,7 @@ async def main():
             item = json.loads(path.read_text())
             path.unlink()
             signal = text(item["data"]) if isinstance(item["data"], str) else jsonsig(item["data"], time=time.time())
+            signal.flush, signal.quiet = item.get("flush") is True, item.get("quiet") is True
             node.send(item["output"], signal)
         await asyncio.sleep(0.1)
 

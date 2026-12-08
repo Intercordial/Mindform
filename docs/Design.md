@@ -165,7 +165,7 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 |---|---|---|---|
 | `sense` | 输入 | `*/*` | Mindform 感知到的一切。 |
 | `say` | 输出 | `text/plain` | Mindform 说出的话：它用 `pb say` 说的每一句。Agent 写出的文字是它自己的思考，不发送。做梦时 `pb say` 被拒绝。 |
-| `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth" \| "unwell", "since": <秒>, "heard": <内核本次运行收到的信号数>, "pending": <尚未处理完的信号数>, "trouble"?}`。`unwell`：回合接连失败、想不了事情时的空闲（见“回合”），这时带 `trouble`。 |
+| `state` | 输出，`retain` | `application/json` | `{"status": "idle" \| "awake" \| "dreaming" \| "birth" \| "unwell", "since": <秒>, "heard": <内核本次运行收到的信号数>, "pending": <尚未处理完的信号数，不算安静的>, "trouble"?}`。`unwell`：回合接连失败、想不了事情时的空闲（见“回合”），这时带 `trouble`。 |
 | `agent` | 输出 | `application/json` | Agent 底座报告的事实。每个回合结束时：`{"event": "turn", "kind", "ok", "seconds", "context_tokens", "cost_usd", "tokens": {"input", "output", "cache_read", "cache_write"}, "models"}`；底座报告订阅限额时：`{"event": "limits", "limits": <底座给出的原样>}`。`cost_usd` 是这个回合按标价折算的成本。 |
 | 与对方每个输入同名 | 输出 | 与对方的输入相同 | 对方输入的镜像。Mindform 通过它向对方发信号。 |
 
@@ -191,6 +191,10 @@ Agent 是一个常驻进程，内核把消息写进它的标准输入。Agent �
 1. 收到的信号写入 `inbox/`。带 `flush` 的信号先丢弃 `inbox/` 里同一节点、同一输出的信号。
 2. 内核把 `inbox/` 里尚未写出的信号立即写给 Agent，同一时刻的信号合成一条消息。
    Agent 不空闲时，带 `flush` 的信号不写出，等到 Agent 空闲。
+   **安静**的信号（Patchbay 的信号属性 `x-quiet`，规范之外的扩展）自己不写出：不开始回合，也不在回合中途写进去；
+   它等到有一个不安静的信号要写出时，和它写在同一条消息里（最迟是下一个心跳）。它不算待办的事：`state` 的 `pending` 不算它
+   （`pb status` 另有 `quiet`），回合失败后的重试、“做梦”里有人正在说话的判断都不因它而起。`flush` 和它可以同时有：只留最新的一个，而且不叫醒谁。用来送 Mindform 想知道、但不必为它醒来的东西，
+   例如 Zulip 模块的摘要。
 3. Agent 读到一条消息时回显它的标记。回合成功结束后，这个回合读到的消息所含的信号从 `inbox/` 删除。
 4. 回合失败（Agent 报错、进程退出，或 `agent.turn_timeout_minutes` 内没有任何输出）时，已写出而未删除的信号全部恢复为未写出，
    内核结束 Agent 进程，在 `agent.retry_seconds` 后重新启动并重写，间隔每次加倍，至多 600 秒。

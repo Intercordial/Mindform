@@ -4,8 +4,9 @@
 It is a Patchbay node. It starts the modules, connects to them, and keeps what they send in the inbox. It writes
 the pending signals to the agent of the one session as early as the agent can read them: at once when the agent is
 idle, and otherwise after the tool call in progress or at the end of its answer. A signal with `flush` (a state,
-of which only the latest counts) waits until the agent is idle. A dream ends the session: the agent writes the
-session into its memory, the kernel commits, and the next signal starts a new session.
+of which only the latest counts) waits until the agent is idle. A quiet signal (`x-quiet`) starts no turn and is
+written to no turn by itself: it waits for a signal that is not quiet and is written with it. A dream ends the
+session: the agent writes the session into its memory, the kernel commits, and the next signal starts a new session.
 
 The kernel is part of the body, and the mind may read and change it, as it may change the modules, the settings
 and the templates in `prompts/` (the template `system` tells it so in every session). `pb reload` applies a change
@@ -393,7 +394,14 @@ class Mind:
 
     def record_signal(self, node, output, wire):
         attrs = {"signal.node": node, "signal.output": output, "signal.type": wire.get("type"), "signal.time": wire.get("time")}
-        self.record("signal", wire.get("data"), {**attrs, "signal.flush": bool(wire.get("flush"))})
+        self.record("signal", wire.get("data"), {**attrs, "signal.flush": bool(wire.get("flush")), "signal.quiet": bool(wire.get("x-quiet"))})
+
+    def waiting(self):
+        """How many signals wait: (those that are not quiet, the quiet ones). A quiet signal is not something left
+        to do: it waits for the next turn there is anyway."""
+        items = self.inbox.pending()
+        quiet = sum(1 for _, item in items if item.get("x-quiet"))
+        return len(items) - quiet, quiet
 
     def set_status(self, status):
         """Publish what the mind is doing, with how many signals it has heard and how many still wait. While turns
@@ -401,7 +409,7 @@ class Mind:
         if status == "idle" and self.trouble:
             status = "unwell"
         self.state.update(status=status, trouble=self.trouble)
-        state = {"status": status, "since": time.time(), "heard": self.heard, "pending": len(self.inbox.pending())}
+        state = {"status": status, "since": time.time(), "heard": self.heard, "pending": self.waiting()[0]}
         if self.trouble:
             state["trouble"] = self.trouble
         self.node.send("state", patchbay.jsonsig(state))
@@ -914,11 +922,13 @@ class Mind:
     async def command(self, req):
         cmd = req.get("cmd")
         if cmd == "status":
+            pending, quiet = self.waiting()
             return {
                 **self.state.data,
                 "name": self.node.id,
                 "busy": self.busy,
-                "pending": len(self.inbox.pending()),
+                "pending": pending,
+                "quiet": quiet,
                 "peers": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
                 "modules": {name: mod.alive for name, mod in self.modules.items()},
                 "here": self.here(),
@@ -1335,7 +1345,11 @@ class Mind:
                 self.dream_request = None
                 return await self.begin("dream", reason=reason)
         written = {path for message in self.sent.values() for path in message["paths"]}
-        waiting = [path for path, item in self.inbox.pending() if path not in written and (item["node"], item["output"]) != ("kernel", "trouble")]
+        waiting = [
+            path
+            for path, item in self.inbox.pending()
+            if path not in written and (item["node"], item["output"]) != ("kernel", "trouble") and not item.get("x-quiet")
+        ]
         if self.trouble and not self.busy and waiting:
             self.tell_trouble()
         batch = [
@@ -1343,7 +1357,7 @@ class Mind:
             for path, item in self.inbox.pending()
             if path not in written and not (self.busy and item.get("flush"))  # a state waits until the agent is idle
         ]
-        if batch:
+        if any(not item.get("x-quiet") for _, item in batch):  # what is quiet only goes with what is not
             facts = self.facts()
             # someone talks to the mind: the template `asked` reminds it that only `pb say` answers
             if any(self.from_a_person(item, words=True) for _, item in batch) and (prompt.PROMPTS / "asked.md").exists():
@@ -1357,8 +1371,8 @@ class Mind:
     def from_a_person(self, item, words=False):
         """Is a pending signal someone turning to the mind directly: the console, or the owner at the body it is in
         (what he types, a touch, a call)? With `words`, only someone talking to it: what is typed, not a touch or a
-        call, which want no answer in words. States (`flush`) are not."""
-        if item.get("flush"):
+        call, which want no answer in words. States (`flush`) and quiet signals are not."""
+        if item.get("flush") or item.get("x-quiet"):
             return False
         if item["node"] == "console":
             return True

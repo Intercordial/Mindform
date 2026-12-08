@@ -610,6 +610,36 @@ class Life(unittest.TestCase):
         self.assertFalse(after["injected"])
         self.assertEqual(after["prompt"].count("── time/tick"), 1)  # of the heartbeats that came meanwhile, only the latest
 
+    def test_a_quiet_signal_goes_with_the_next_one_that_is_not(self):
+        self.add_body("news", 5, embodiment=False)  # a module like any other, that sends what it is told to
+        self.born()
+        before = len(self.calls())
+        self.body_sends("news", "note", {"n": 1}, quiet=True)
+        self.until(lambda: self.pb("status")["quiet"] == 1, what="the quiet signal kept")
+        time.sleep(1.5)
+        self.assertEqual(len(self.calls()), before)  # an idle mind is not woken for it
+        # the next signal that is not quiet takes it along
+        busy = self.say_without_waiting("WAIT: 3\nSAY: 忙完了")
+        self.until(lambda: any("WAIT: 3" in call["prompt"] for call in self.calls()), what="the slow turn")
+        slow = next(call for call in self.calls() if "WAIT: 3" in call["prompt"])
+        self.assertIn("── news/note · ", slow["prompt"])
+        self.assertEqual(self.told("news/note"), [{"n": 1}])
+        # a busy mind is not written to either: it is not read after the tool call, and no turn follows for it
+        self.body_sends("news", "note", {"n": 2}, quiet=True)
+        self.until(lambda: self.pb("status")["quiet"] == 1, what="the second quiet signal kept")
+        self.assertEqual(busy.wait(15), 0)
+        busy.stdout.close()
+        self.until(lambda: self.state()["status"] == "idle", what="the end of the slow turn")
+        count = len(self.calls())
+        time.sleep(1.5)
+        self.assertEqual(len(self.calls()), count)
+        self.assertEqual(self.told("news/note"), [{"n": 1}])
+        self.assertEqual((self.pb("status")["pending"], self.pb("status")["quiet"]), (0, 1))  # nothing left to do
+        self.say("SAY: 有人说话")
+        self.assertIn("── console/text · ", self.calls()[-1]["prompt"])
+        self.assertEqual(self.told("news/note"), [{"n": 1}, {"n": 2}])
+        self.assertEqual((self.pb("status")["pending"], self.pb("status")["quiet"]), (0, 0))
+
     def test_a_long_time_without_a_session_is_not_time_awake(self):
         runtime = self.home / ".mindform"
         runtime.mkdir(exist_ok=True)
@@ -994,8 +1024,9 @@ class Life(unittest.TestCase):
         items = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         return [item["data"] for item in items if item["port"] == port]
 
-    def body_sends(self, name, output, data):
-        (self.home / ".mindform" / "modules" / name / f"send-{time.time_ns()}.json").write_text(json.dumps({"output": output, "data": data}))
+    def body_sends(self, name, output, data, **flags):
+        item = {"output": output, "data": data, **flags}
+        (self.home / ".mindform" / "modules" / name / f"send-{time.time_ns()}.json").write_text(json.dumps(item))
 
     def told(self, source):
         """The data of every signal `node/output` the mind was given, in order."""

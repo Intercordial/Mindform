@@ -58,6 +58,11 @@ class Media(unittest.TestCase):
         self.assertIsNone(Signal.unwire({"type": "text/plain", "data": 5}))
         self.assertIsNone(Signal.unwire({"type": "text/*", "data": "x"}))
         self.assertIsNone(Signal.unwire({"type": "image/png", "data": "not base64!"}))
+        # `x-quiet`, an attribute outside the specification, goes over the wire and back; a peer without it ignores it
+        self.assertEqual(Signal("text/plain", "q", quiet=True).wire(), {"type": "text/plain", "data": "q", "x-quiet": True})
+        self.assertNotIn("x-quiet", Signal("text/plain", "q").wire())
+        self.assertTrue(Signal.unwire({"type": "text/plain", "data": "q", "x-quiet": True}).quiet)
+        self.assertFalse(Signal.unwire({"type": "text/plain", "data": "q", "x-quiet": "yes"}).quiet)
 
 
 class Nodes(unittest.IsolatedAsyncioTestCase):

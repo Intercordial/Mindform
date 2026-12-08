@@ -4,6 +4,12 @@
 
 ## 未发布
 
+- **安静的信号**：模块可以把一个信号标成安静的（`Signal(..., quiet=True)`，线上是 Patchbay 的扩展属性 `x-quiet`）。
+  内核不为它开始回合，也不在回合中途写进去：它等着，和下一个不安静的信号（最迟是下一个心跳）一起交给 Mindform。
+  从前带 `flush` 的状态在 Mindform 空闲时照样单独开一个回合；不想叫醒 Mindform 的东西（摘要、远处的变化）现在有地方放了。
+  它不算待办的事：`state` 的 `pending` 不算它，`pb status` 多了 `quiet`（`mindform status` 也说）。
+  已有的信号都不变（`places`、`kernel/slept` 要不要改成安静的，另议）。遥测的 `signal` 记录多了 `signal.quiet`。
+
 - **一台机器上的几个 Mindform 各用各的镜像**。从前 `VERSION` 不变、代码在变，同一台机器上的本体共用一个会被改写的
   `mindform:<VERSION>`：任何一份克隆里的 `build` 都会改写它，别的 Mindform 下次 `start --recreate` 时悄悄换上。现在：
   - 镜像按内容取名：`mindform:<VERSION>-<哈希>`，哈希取自放进镜像的文件（`IMAGE_INPUTS` 里、`.dockerignore` 放进构建的，

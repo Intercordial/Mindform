@@ -10,7 +10,9 @@ Callbacks are plain functions called on the event loop; they must not block:
     node.on_signal = fn(conn, input_id, signal, meta)   meta: {"output", "sub", "dropped"}
     node.on_close  = fn(conn)
 
-Attributes outside the specification start with `x-`: a port may carry `x-doc`, a line of documentation.
+Attributes outside the specification start with `x-`: a port may carry `x-doc`, a line of documentation; a signal
+may carry `x-quiet` (`Signal.quiet`), which asks its receiver not to act on it by itself but with the next signal
+that is not quiet (a Mindform's kernel starts no turn for it).
 """
 
 from __future__ import annotations
@@ -112,6 +114,7 @@ class Signal:
     data: object
     time: float | None = None
     flush: bool = False
+    quiet: bool = False  # `x-quiet`: for the receiver to take with the next signal that is not quiet
 
     def wire(self):
         media = parse_type(self.type)
@@ -127,6 +130,8 @@ class Signal:
             out["time"] = self.time
         if self.flush:
             out["flush"] = True
+        if self.quiet:
+            out["x-quiet"] = True
         return out
 
     @classmethod
@@ -148,7 +153,7 @@ class Signal:
         when = obj.get("time")
         if isinstance(when, bool) or not isinstance(when, (int, float)):
             when = None
-        return cls(obj["type"], data, when, obj.get("flush") is True)
+        return cls(obj["type"], data, when, obj.get("flush") is True, obj.get("x-quiet") is True)
 
 
 def text(data, **kw):
