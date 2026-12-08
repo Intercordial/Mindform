@@ -502,7 +502,7 @@ class Resource(ModuleCase):
 
 class FakeZulip(BaseHTTPRequestHandler):
     """Enough of the Zulip API: users/me, register (with the topics' visibility policies, the subscriptions and the
-    unread messages), events (long-poll), messages (narrows by `is`, channel and topic, negated too), flags,
+    unread messages), events (long-poll), messages (narrows by `is`, channel, topic and sender, negated too), flags,
     presence, get_stream_id and user_topics.
 
     `channels` are those the account is subscribed to (name -> stream_id), `muted` the names of those it muted,
@@ -612,6 +612,8 @@ class FakeZulip(BaseHTTPRequestHandler):
             found = m.get("stream_id") == stream_id
         elif operator == "topic":
             found = m["type"] == "stream" and m["subject"].lower() == operand.lower()
+        elif operator == "sender":
+            found = m["sender_id"] == operand if isinstance(operand, int) else m["sender_email"] == operand
         return found != bool(term.get("negated"))
 
     def do_GET(self):
@@ -892,6 +894,31 @@ class Zulip(ModuleCase):
         self.assertIn('"limit"', errors['{"channel": "general", "limit": 0, "topic": "t"}'])
         self.assertEqual(len(FakeZulip.read), 2)
 
+    @settings(config={"badge_seconds": 0.1})
+    async def test_my_own_messages_are_never_unread_to_me(self):
+        """Sent through the API without `read_by_sender`, the account's own messages are unread to it on the server."""
+        own = lambda event_id, topic, **kw: stored(message(event_id, "user7@zulip.example", f"mine {event_id}", kind="stream", topic=topic, sender_id=7, **kw))
+        FakeZulip.history += [stored(message(0, "ann@example.org", "old", kind="stream", topic="lunch", flags=["read"])), own(1, "lunch")]
+        unread((2, "ann@example.org", "general", "lunch"))
+        FakeZulip.history += [own(3, "lunch"), own(4, "mine only")]
+        await self.register_again()
+        await self.badge(1, "lunch 1")  # the registration's unread messages do not say whose they are: asked for separately
+        FakeZulip.events += [message(5, "user7@zulip.example", "from another client", kind="stream", topic="lunch", sender_id=7),
+                             message(6, "bob@example.org", "new", kind="stream", topic="lunch")]  # fmt: skip
+        FakeZulip.history += [stored(FakeZulip.events[-2]), stored(FakeZulip.events[-1])]
+        await self.badge(2, "lunch 2")
+        self.peer.send("unread", jsonsig({}))
+        await self.until(lambda: self.of("unread"))
+        self.assertEqual(self.of("unread")[0]["topics"][0]["senders"], ["ann", "bob"])
+        self.peer.send("read", jsonsig({"channel": "general", "topic": "lunch", "limit": 1}))
+        await self.until(lambda: self.of("read"))
+        answer = self.of("read")[0]
+        # mine are given as read, and do not end the read ones shown before the unread
+        self.assertEqual([(m["id"], m["unread"]) for m in answer["messages"]], [(1003, False), (1005, False), (1006, True)])
+        self.assertEqual(answer["left_out"], 1)
+        await self.until(lambda: FakeZulip.read == [("add", "read", [1006])])
+        await self.badge(1, "lunch 1")
+
     async def test_delivered_messages_are_marked_read_and_the_account_is_present(self):
         await self.until(lambda: FakeZulip.presence)
         self.assertEqual(FakeZulip.presence[0]["status"], "active")
@@ -1045,10 +1072,11 @@ class Zulip(ModuleCase):
         self.peer.send("send", jsonsig({"to": "ann@example.org"}))
         await self.until(lambda: len(FakeZulip.sent) == 4 and len(self.of("error")) == 2)
         by_type = {sent["type"]: sent for sent in FakeZulip.sent}
-        self.assertIn({"type": "private", "to": '["ann@example.org"]', "content": "私信"}, FakeZulip.sent)
-        self.assertIn({"type": "private", "to": "[3, 4]", "content": "按用户 ID"}, FakeZulip.sent)
-        self.assertIn({"type": "private", "to": "[3]", "content": "一个用户 ID"}, FakeZulip.sent)
-        self.assertEqual(by_type["stream"], {"type": "stream", "to": "general", "topic": "t", "content": "频道"})
+        mine = {"read_by_sender": "true"}  # the server leaves a message from a client of the API unread to its sender
+        self.assertIn({"type": "private", "to": '["ann@example.org"]', "content": "私信", **mine}, FakeZulip.sent)
+        self.assertIn({"type": "private", "to": "[3, 4]", "content": "按用户 ID", **mine}, FakeZulip.sent)
+        self.assertIn({"type": "private", "to": "[3]", "content": "一个用户 ID", **mine}, FakeZulip.sent)
+        self.assertEqual(by_type["stream"], {"type": "stream", "to": "general", "topic": "t", "content": "频道", **mine})
         errors = sorted(error["error"] for error in self.of("error"))
         self.assertIn("does not exist", errors[0])
         self.assertIn("content", errors[1])
