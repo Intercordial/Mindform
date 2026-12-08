@@ -168,7 +168,7 @@ the Mindform is are asked, and only their `where` is passed on.
   `move`, once it has got there), `drag` (the owner carried it), `screens` (the screens changed). The module passes
   it on when it differs from the last one passed on (`by` aside, and the screens' `visible` areas, which change by a
   point while the menu bar of a waking Mac shows and hides), at most once in `where_seconds` (default 300; one that follows the Mindform's own `move` is passed on at once); the
-  newest one waiting is sent when that time is up. Each one wakes the Mindform, as `places` does.
+  newest one waiting is sent when that time is up. Each one wakes the Mindform (a `places` wakes it only when `here` changed: the kernel holds the others for its next turn).
 - **`move`**: the face computes where that is, keeps the pet inside the visible part of the screen it ends on (a
   point on another screen goes there), and walks it there at a steady pace (at most 8 seconds), drawn with the
   skin's `walk`, mirrored when it goes left. Being picked up by the owner stops the walk.

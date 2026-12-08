@@ -4,8 +4,9 @@
 It is a Patchbay node. It starts the modules, connects to them, and keeps what they send in the inbox. It writes
 the pending signals to the agent of the one session as early as the agent can read them: at once when the agent is
 idle, and otherwise after the tool call in progress or at the end of its answer. A signal with `flush` (a state,
-of which only the latest counts) waits until the agent is idle. A dream ends the session: the agent writes the
-session into its memory, the kernel commits, and the next signal starts a new session.
+of which only the latest counts) waits until the agent is idle. A signal with `quiet` (a body's `places` in which
+`here` stayed the same) starts no turn by itself: it is written with the next turn. A dream ends the session: the
+agent writes the session into its memory, the kernel commits, and the next signal starts a new session.
 
 What a node sends on an output `badge` (`{"count", "text"?}`, how much it holds that the mind has not looked at: a
 phone's red dot) is no signal: the kernel keeps the latest of each connected node, starts no turn for it, and shows
@@ -380,9 +381,21 @@ class Mind:
         body = self.body_of(conn)
         if body is not None and output == "read" and self.took_read(conn.peer_id, signal):
             return
+        quiet = False
         if body is not None and output == "places":
+            before = (self.places.get(body) or {}).get("here")
             self.took_places(body, signal.data)
             wire["flush"] = True  # only the latest counts
+            # where the mind is has not changed (places elsewhere opened or closed): it does not wake the mind, which
+            # hears of it with its next turn
+            quiet = isinstance(signal.data, dict) and signal.data.get("here") == before
+            # it replaces (`flush`) the one before it: if that one, not yet read, would have woken the mind, so does this
+            if quiet and any(
+                (item["node"], item["output"]) == (conn.peer_id, output) and not item.get("quiet") for _, item in self.inbox.pending()
+            ):
+                quiet = False
+            if quiet:
+                wire["quiet"] = True
         if body is not None and output == "sent_off" and body == self.body:
             return self.took_sent_off(body, signal.data)
         if body is not None and output == "error" and self.took_refusal(signal.data):
@@ -392,7 +405,8 @@ class Mind:
         if self.from_a_person({"node": conn.peer_id, "output": output, **wire}):
             self.person_at = time.monotonic()
         self.heard += 1
-        self.wake.set()
+        if not quiet:
+            self.wake.set()
 
     def on_close(self, conn):
         body = self.body_of(conn)
@@ -1372,7 +1386,11 @@ class Mind:
                 self.dream_request = None
                 return await self.begin("dream", reason=reason)
         written = {path for message in self.sent.values() for path in message["paths"]}
-        waiting = [path for path, item in self.inbox.pending() if path not in written and (item["node"], item["output"]) != ("kernel", "trouble")]
+        waiting = [
+            path
+            for path, item in self.inbox.pending()
+            if path not in written and (item["node"], item["output"]) != ("kernel", "trouble") and not item.get("quiet")
+        ]
         if self.trouble and not self.busy and waiting:
             self.tell_trouble()
         batch = [
@@ -1380,6 +1398,8 @@ class Mind:
             for path, item in self.inbox.pending()
             if path not in written and not (self.busy and item.get("flush"))  # a state waits until the agent is idle
         ]
+        if all(item.get("quiet") for _, item in batch):
+            batch = []  # quiet signals alone start no turn: they wait for the next one
         if batch:
             facts = self.facts()
             # someone talks to the mind: the template `asked` reminds it that only `pb say` answers
