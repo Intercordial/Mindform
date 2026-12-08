@@ -174,6 +174,7 @@ Mindform 节点的 ID 是 `mind.name`。它在每条连接上有：
 - Mindform 在收到对方的 `hello` 后，为对方的每个输入加上同名、同类型的输出并重发 `hello`；
   并把 `sense` 订阅到对方的每个输出。
 - 模块和控制台把自己的每个输入订阅到对方的同名输出（类型兼容时）。
+- 对方的输出 `badge` 是保留的名字：它是红点，不是交给 Mindform 的信号（见“模块”的“红点”）。
 - 端口可以带 `x-doc`：一行用法说明。
 
 控制台节点的 ID 是 `console`，有输出 `text`（`text/plain`）和输入 `say`、`state`。
@@ -241,7 +242,7 @@ Agent 写出的文字是 Mindform 自己的思考：记进遥测和 `turns.jsonl
 | 模板 | 用在 |
 |---|---|
 | `system` | 每个 session 的系统提示词开头，其后是身份层。它说明 Mindform 是什么、主人是谁，并写明它可以修改自己的内核、模板、模块和设置。 |
-| `turn` | 写给 Agent 的每条消息的开头：环境的一行，和 `{asked}`。 |
+| `turn` | 写给 Agent 的每条消息的开头：环境的一行（末尾是 `{badges}`），和 `{asked}`。 |
 | `signal` | 每个信号。另有 `{node}`、`{output}`、`{type}`、`{time}`、`{data}`、`{again}`。 |
 | `birth` | 出生回合，接在 `turn` 之后。 |
 | `dream` | 做梦回合，接在 `turn` 之后。另有 `{reason}`。 |
@@ -260,6 +261,7 @@ Agent 写出的文字是 Mindform 自己的思考：记进遥测和 `turns.jsonl
 | `context.used`、`context.limit` | session 的上下文大小和 `dream.context_tokens`，以千 token 计：`30k`。 |
 | `nodes` | 此刻连着的节点的 ID。 |
 | `where` | 所在之处：`在 pet@mac`（身体@位置）、`在 pet`（身体没有报告位置），或 `不在任何身体里`。 |
+| `badges` | 不为零的红点（见“模块”的“红点”），连着前面的分隔：` · 未读：zulip 8（lunch 5、plans 2），gate 1`，按节点的 ID 排；没有时为空。 |
 
 信号的数据：JSON 按原样排版，文本按原样，其他类型存到 `workspace/received/` 并给出路径。
 内核不标记信号来自谁、是否可信。
@@ -399,6 +401,20 @@ token 设了就用 token，否则用 API key。只有选中的那个进入 Agent
 - `pb restart <模块>` 立即重启一个模块，用磁盘上的代码和正在生效的设置、密钥；不做检查。
 - `pb reload` 和 `pb restart <模块>` 等新启动的模块连上（至多 10 秒）后才回复。重启的 `pet` 会重新发 `places`，可能多一个回合。
 
+### 红点
+
+一个节点有 Mindform 还没看的东西（没送来的消息、信）时，可以在输出 `badge` 上报告有多少，像手机上的红点：
+`{"count": 非负整数, "text"?: 一句话}`，`text` 说多在哪里（例如 Zulip 模块的 `lunch 5、plans 2`）。
+
+- 它不是信号：内核只留每个节点最新的一个，不放进 `inbox/`，不开始回合，不交给 Mindform，不算 `pending`，不算 `heard`。
+  `count` 为 0 时去掉那个节点的红点；格式不对的丢掉，记一条警告。
+- 内核把不为零的红点写进每条消息的环境行（环境事实 `badges`）：` · 未读：zulip 8（lunch 5、plans 2）`，
+  几个节点以“，”隔开；`text` 超过 40 个字时截成 39 个字加“…”。Mindform 想看时自己去取（Zulip 的 `unread`、`read`）。
+- 节点断开（模块停了、重启了）时它的红点随之去掉。模块应当把 `badge` 设为保留的输出（`retain`），重新连上时内核立刻又有它。
+- 遥测照样记下（`mindform.signal`，`signal.output` 为 `badge`）。
+
+现在 Zulip 模块有它；邮件、Gate 也可以用。
+
 ### 身体
 
 `[modules.<名字>]` 里 `embodiment = true` 的模块是**身体**：Mindform 被看见、被触碰、在某处行动的地方（设计见 `Embodiment.md`）。
@@ -450,7 +466,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `time` | `tick`（心跳）、`alarm`（到点的闹钟） | `set`（设置或取消闹钟） |
 | `resource` | `usage`（限额与自身消耗）、`alert`（告警） | `agent`（Mindform 节点的同名输出）、`ask`（查询）、`set`（设置或取消告警） |
 | `mail` | `mail`（来信）、`error`（没发出的信） | `send`（发信） |
-| `zulip` | `message`（消息）、`error` | `send` |
+| `zulip` | `message`（叫醒 Mindform 的消息）、`badge`（红点：未读的频道消息）、`unread`、`read`（两个请求的回答）、`error` | `send`、`follow`（关注一个话题）、`unread`（哪些话题有未读）、`read`（读一个话题，读过的标成已读） |
 | `pet` | `text`（主人对桌宠打的字）、`touch`（抚摸）、`places`（有哪几处、在哪一处）、`call`（别处有人呼唤）、`sent_off`（在的那处被送走，内核变成 `kernel/embodied`）、`read`（主人打开了一封信）、`where`（在屏幕上的哪里）、`sight`（看到的图，文件路径）、`error` | `state`、`say`（Mindform 节点的同名输出）、`express`（表情）、`letters`（内核的信）、`go`（换一处）、`move`（走过去）、`look`、`see`（看一眼屏幕、摄像头） |
 | `gate` | `message`、`digest`、`strangers`、`ack`、`invite`、`contacts`、`error`（见“身份与 Gate”） | `send`、`contact`、`invite`、`look`、`state`（Mindform 节点的同名输出） |
 
@@ -571,7 +587,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `pb restart` | 这个回合结束后重启内核。 |
 | `pb restart 模块` | 立即重启一个模块。 |
 
-`pb status` 的 `modules` 是 `{名字: 进程是否在运行}`，`here` 是所在之处。
+`pb status` 的 `modules` 是 `{名字: 进程是否在运行}`，`here` 是所在之处，`badges` 是此刻的红点（`{节点: {"count", "text"?}}`）。
 
 ## boot 工具
 

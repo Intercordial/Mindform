@@ -610,6 +610,35 @@ class Life(unittest.TestCase):
         self.assertFalse(after["injected"])
         self.assertEqual(after["prompt"].count("── time/tick"), 1)  # of the heartbeats that came meanwhile, only the latest
 
+    def test_a_badge_is_shown_and_wakes_nobody(self):
+        self.add_body("news", 5, embodiment=False)  # a module like any other, that sends what it is told to
+        self.born()
+        before = len(self.calls())
+        self.body_sends("news", "badge", {"count": 3, "text": "lunch 2、plans 1"})
+        self.until(lambda: self.pb("status")["badges"] == {"news": {"count": 3, "text": "lunch 2、plans 1"}}, what="the badge kept")
+        time.sleep(1.5)
+        self.assertEqual(len(self.calls()), before)  # it starts no turn
+        self.assertEqual(self.pb("status")["pending"], 0)  # and it is nothing to do
+        self.say("SAY: 看看")
+        told = self.calls()[-1]["prompt"]
+        self.assertIn("· 连着的节点：console, news, resource, time · 未读：news 3（lunch 2、plans 1）]\n", told)
+        self.assertNotIn("news/badge", told)  # it is no signal
+        long = "一个很长很长的话题名字" * 5
+        self.body_sends("news", "badge", {"count": 12, "text": long})
+        self.until(lambda: self.pb("status")["badges"]["news"]["count"] == 12, what="the next badge")
+        self.say("SAY: 再看看")
+        self.assertIn(f" · 未读：news 12（{long[:39]}…）]\n", self.calls()[-1]["prompt"])
+        self.body_sends("news", "badge", {"count": 0})
+        self.until(lambda: self.pb("status")["badges"] == {}, what="no badge")
+        self.say("SAY: 没有了")
+        self.assertIn("· 连着的节点：console, news, resource, time]\n", self.calls()[-1]["prompt"])
+        # a node that goes takes its badge along
+        self.body_sends("news", "badge", {"count": 1})
+        self.until(lambda: self.pb("status")["badges"] == {"news": {"count": 1}}, what="a badge without a text")
+        self.pb("restart", "news")
+        self.until(lambda: self.pb("status")["badges"] == {} and self.modules()["news"]["state"] == "up", what="the badge gone with its node")
+        self.assertEqual(len([call for call in self.calls() if "news/badge" in call["prompt"]]), 0)
+
     def test_a_long_time_without_a_session_is_not_time_awake(self):
         runtime = self.home / ".mindform"
         runtime.mkdir(exist_ok=True)
@@ -1394,6 +1423,34 @@ class Pieces(unittest.TestCase):
         say("说出口")  # what it says in a turn is that turn's, apart from what it wrote
         self.assertEqual((mind.turn["wrote"], mind.turn["said"]), (["想一想"], ["说出口"]))
 
+    def test_badges_are_kept_not_told(self):
+        from patchbay import jsonsig
+
+        class Conn:
+            def __init__(self, peer_id):
+                self.peer_id, self.url, self.closed = peer_id, "ws://127.0.0.1:1", False
+
+        mind = self.mind()
+        zulip, gate = Conn("zulip"), Conn("gate")
+        badge = lambda conn, data: mind.on_signal(conn, "sense", jsonsig(data), {"output": "badge", "sub": "s", "dropped": 0})  # noqa: E731
+        self.assertEqual(mind.facts()["badges"], "")
+        badge(zulip, {"count": 8, "text": "lunch 5、plans 2"})
+        badge(gate, {"count": 1})
+        self.assertEqual(mind.facts()["badges"], " · 未读：gate 1，zulip 8（lunch 5、plans 2）")
+        with self.assertLogs("kernel", "WARNING"):
+            for wrong in ({"count": "8"}, {"count": -1}, {"count": True}, {"count": 2, "text": 5}, [8], "8"):
+                badge(zulip, wrong)
+        self.assertEqual(mind.facts()["badges"], " · 未读：gate 1，zulip 8（lunch 5、plans 2）")  # what is not a badge changes nothing
+        badge(zulip, {"count": 9, "text": "x" * 41})
+        self.assertEqual(mind.facts()["badges"], f" · 未读：gate 1，zulip 9（{'x' * 39}…）")
+        badge(gate, {"count": 0})
+        self.assertEqual(mind.facts()["badges"], f" · 未读：zulip 9（{'x' * 39}…）")
+        mind.on_close(Conn("zulip"))  # another connection of a node of that name: not the one that sent it
+        self.assertIn("zulip 9", mind.facts()["badges"])
+        mind.on_close(zulip)
+        self.assertEqual(mind.facts()["badges"], "")
+        self.assertEqual((mind.inbox.pending(), mind.heard), ([], 0))  # none of it was a signal for the mind
+
     def test_a_sleep_of_the_host_is_no_silence(self):
         mind = self.mind()
         wall, mono = time.time(), 1000.0
@@ -1579,11 +1636,15 @@ class Pieces(unittest.TestCase):
 
         facts = {"owner": {"name": "测试员", "addresses": ["a@b.c", "d@e.f"]}, "now": "2026-01-01 03:00 Thu", "session": {"turn": 2},
                  "since": {"turn": prompt.span(125), "dream": prompt.span(None)}, "context": {"used": "3k", "limit": "120k"}, "nodes": ["time"],
-                 "where": "在 pet@mac", "asked": ""}  # fmt: skip
+                 "where": "在 pet@mac", "badges": "", "asked": ""}  # fmt: skip
         self.assertEqual(
             prompt.render("turn", facts),
             "[2026-01-01 03:00 Thu · session 的第 2 个回合 · 上个回合 2m ago · 上次做梦 never · 上下文 3k/120k · 在 pet@mac · 连着的节点：time]\n",
         )
+        facts["badges"] = " · 未读：zulip 8（lunch 5、plans 2）"
+        self.assertTrue(prompt.render("turn", facts).startswith("[2026-01-01 03:00 Thu · "))
+        self.assertTrue(prompt.render("turn", facts).endswith(" · 连着的节点：time · 未读：zulip 8（lunch 5、plans 2）]\n"))
+        facts["badges"] = ""
         facts["asked"] = prompt.render("asked", facts).strip()  # someone talks to the mind
         self.assertTrue(prompt.render("turn", facts).endswith("连着的节点：time]\n有人在对你说话。要回答，用 `pb say \"…\"`；你写出的文字只是你在想，没有人听得见。\n"))
         self.assertIn("主人的地址：a@b.c, d@e.f。", prompt.render("system", facts))

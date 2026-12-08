@@ -7,6 +7,10 @@ idle, and otherwise after the tool call in progress or at the end of its answer.
 of which only the latest counts) waits until the agent is idle. A dream ends the session: the agent writes the
 session into its memory, the kernel commits, and the next signal starts a new session.
 
+What a node sends on an output `badge` (`{"count", "text"?}`, how much it holds that the mind has not looked at: a
+phone's red dot) is no signal: the kernel keeps the latest of each connected node, starts no turn for it, and shows
+the badges that are not zero in the environment line of every message to the agent.
+
 The kernel is part of the body, and the mind may read and change it, as it may change the modules, the settings
 and the templates in `prompts/` (the template `system` tells it so in every session). `pb reload` applies a change
 of the modules, of `[modules.*]`, `[dream]` and `[owner]` while the kernel runs; `pb restart` loads everything else.
@@ -65,6 +69,7 @@ EARLY = 60  # seconds: a module that dies sooner died early; one that stays up t
 FAILING = 3  # early deaths in a row after which the mind is told
 ARRIVE = 10  # seconds a body has to report that it is at the place it was asked to go to
 BODY = "body"  # the node that stands for the body the mind is in
+BADGE_TEXT = 40  # characters of a badge's text that the environment line shows
 TROUBLE = 3  # turns failed in a row after which the mind is unwell: it cannot think, and shows it
 TROUBLES = (  # what a failed turn's error says of the cause, the first that matches
     ("auth", re.compile(r"\b401\b|\b403\b|oauth|invalid.{0,20}(api key|token)|/login|not logged in|authenticat|unauthori[sz]ed|token.{0,20}expired|revoked", re.I)),
@@ -284,6 +289,7 @@ class Mind:
         self.letters = lettering.Letters(self.runtime)
         self.node.retained["letters"] = self.letters_signal()  # for the body, when it subscribes
         self.places = {}  # body -> the last `places` it reported while it ran
+        self.badges = {}  # node -> (the connection, {"count", "text"?}): the latest badge of a node, not zero
         self.seeking = None  # (place, until): the place the mind is to be at in its body, once the body offers it
         self.refused = {}  # place -> a future: the body's answer when it cannot go there, while `pb go` waits
         self.wake = asyncio.Event()
@@ -368,6 +374,8 @@ class Mind:
         conn.patch_all("sense")
 
     def on_signal(self, conn, input_id, signal, meta):
+        if meta["output"] == "badge":
+            return self.took_badge(conn, signal)
         wire, output = signal.wire(), meta["output"]
         body = self.body_of(conn)
         if body is not None and output == "read" and self.took_read(conn.peer_id, signal):
@@ -390,6 +398,33 @@ class Mind:
         body = self.body_of(conn)
         if body is not None:
             self.places.pop(body, None)
+        if self.badges.get(conn.peer_id, (None,))[0] is conn:  # a node that goes takes its badge along
+            del self.badges[conn.peer_id]
+
+    def took_badge(self, conn, signal):
+        """A node's `badge`: how much it holds that the mind has not looked at, `{"count", "text"?}`. Not a signal
+        for the mind: the kernel keeps the latest, starts no turn for it, and shows it in the environment line while
+        it is not zero and the node is connected."""
+        data = signal.data
+        count = data.get("count") if isinstance(data, dict) else None
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0 or not isinstance(data.get("text", ""), str):
+            return log.warning("%s sent a badge that is not {count, text?}: %.200r", conn.peer_id, data)
+        if count:
+            self.badges[conn.peer_id] = (conn, {"count": count, **({"text": data["text"]} if data.get("text") else {})})
+        else:
+            self.badges.pop(conn.peer_id, None)
+        self.record_signal(conn.peer_id, "badge", signal.wire())
+
+    def badge_line(self):
+        """The badges, as the environment line shows them: ` · 未读：zulip 8（lunch 5、plans 2），gate 1`, or nothing."""
+        shown = []
+        for node, (conn, badge) in sorted(self.badges.items()):
+            if conn.closed:
+                continue
+            text = badge.get("text", "")
+            text = text if len(text) <= BADGE_TEXT else text[: BADGE_TEXT - 1] + "…"
+            shown.append(f"{node} {badge['count']}" + (f"（{text}）" if text else ""))
+        return f" · 未读：{'，'.join(shown)}" if shown else ""
 
     def record_signal(self, node, output, wire):
         attrs = {"signal.node": node, "signal.output": output, "signal.type": wire.get("type"), "signal.time": wire.get("time")}
@@ -923,6 +958,7 @@ class Mind:
                 "modules": {name: mod.alive for name, mod in self.modules.items()},
                 "here": self.here(),
                 "auth": getattr(self.agent, "auth", None),
+                "badges": {node: badge for node, (conn, badge) in sorted(self.badges.items()) if not conn.closed},
             }
         if cmd == "modules":
             return {"modules": self.module_states()}
@@ -1089,6 +1125,7 @@ class Mind:
             },
             "nodes": sorted(conn.peer_id for conn in self.node.conns if conn.peer_id),
             "where": (f"在 {here}" + ("（揣着）" if self.pocketed() else "")) if (here := self.here()) else "不在任何身体里",
+            "badges": self.badge_line(),
             "asked": "",  # the template `asked`, when someone talks to the mind in the signals of this message
             **more,
         }
