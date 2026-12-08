@@ -4,6 +4,10 @@
 
 ## 未发布
 
+- **桌宠的日志说出一张脸是怎样走的**：`a face (…) at … has gone (closed by the peer (1001) | closed by us (1011 keepalive ping timeout),
+  unanswered | lost without a close)`，没说过 `hello` 就断了的连接也记一行。查断线时看得出是哪一边先关的、为什么，
+  还是线路断了谁都没关。`patchbay.Conn.ending()` 给出这句话（websockets 10 到 14 都认）。
+
 - **一台机器上的几个 Mindform 各用各的镜像**。从前 `VERSION` 不变、代码在变，同一台机器上的本体共用一个会被改写的
   `mindform:<VERSION>`：任何一份克隆里的 `build` 都会改写它，别的 Mindform 下次 `start --recreate` 时悄悄换上。现在：
   - 镜像按内容取名：`mindform:<VERSION>-<哈希>`，哈希取自放进镜像的文件（`IMAGE_INPUTS` 里、`.dockerignore` 放进构建的，

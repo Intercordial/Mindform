@@ -412,6 +412,22 @@ class Conn:
                 if not wrote and not self._control:
                     break
 
+    def ending(self):
+        """How the connection ended, in words for a log: which side closed it first, with what code and reason (and
+        whether the other side answered), or that it was lost without a close (the network went away, the peer was
+        killed). Meant for after `run`; before the connection ends it says what has happened so far."""
+        ws = getattr(self.ws, "protocol", self.ws)  # websockets 13+: the frames are its protocol's; before, its own
+        rcvd, sent = getattr(ws, "close_rcvd", None), getattr(ws, "close_sent", None)
+
+        def said(close):
+            return f"{close.code} {close.reason}".strip()
+
+        if rcvd is not None and (sent is None or getattr(ws, "close_rcvd_then_sent", False)):
+            return f"closed by the peer ({said(rcvd)})"
+        if sent is not None:
+            return f"closed by us ({said(sent)})" + ("" if rcvd is not None else ", unanswered")
+        return "lost without a close"
+
     async def run(self):
         self._hello()
         reader, writer = asyncio.create_task(self._reader()), asyncio.create_task(self._writer())
