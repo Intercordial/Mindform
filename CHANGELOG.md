@@ -4,6 +4,34 @@
 
 ## 未发布
 
+- **Zulip：像拿着手机的人那样**（2026-12-08 主人定）。从前频道里的话只有 @ 了才到，同一个话题里接着说、
+  没有再 @ 的，Mindform 收不到；`all` 又让每一句都叫醒它。现在叫醒它的是私信、@，和新的一档 `deliver = "conversations"`
+  里账号**关注的话题**的每一句；别的不推给它，只有一个红点告诉它攒了多少，它想看时自己去拉。默认仍是 `direct+mentions`。
+  - 关注的话题是 Zulip 自己的（话题的铃铛）：模块注册时读到（`user_topics`），之后跟着 `user_topic` 事件更新，话题不分大小写；
+    话题改名、挪走时服务器自己发 `user_topic`。关注哪些由 Mindform 定：输入 `follow` `{"channel", "topic", "follow": true|false}`；
+    模块自己不关注、不取消。服务器可以替账号自动关注，那是账号的设置（README 写了 `automatically_follow_topics_policy` 的
+    1 参与过、2 发过言、3 发起的（默认）、4 从不，和默认开着的 `automatically_follow_topics_where_mentioned`：按 Zulip 的默认，
+    一次 @ 就让服务器关注那个话题，之后的每一句都叫醒 Mindform；只关注自己选的，设 4 和 false）。
+  - 消息多了 `why`：`direct`、`mention`、`followed`、`channel`（`all` 时）。提及也算上 `stream_wildcard_mentioned`、`topic_wildcard_mentioned`。
+  - `agents`：别的 Mindform 的用户 ID（或地址）。`conversations`、`all` 时它们在频道里的话不 @ 就不送，两个 Mindform 在同一个话题里不再互相叫醒。
+  - 送到的照旧标成已读（`mark_read`），所以服务器上的未读就是没送到的。标不上（连不上服务器）时一秒后再试，每次加倍，至多五分钟；
+    其间这些消息不算进红点，`read` 也不再把它们当未读给（`"unread": false`）。服务器接连三次拒绝标的（没跟着队列时被删了的消息）放弃，重新算未读。
+    注册时的红点不算正在补送的消息。输出 `badge`（保留）是它们的红点：订阅的频道里未读的消息，
+    不算静音的频道和话题（静音频道里取消静音或关注了的话题照算），`{"count", "text"}`，`text` 是未读最多的一两个话题（`lunch 5、plans 2`）。
+    注册时从服务器取（`unread_msgs`、`subscriptions`），之后跟着新消息、别处读过、标回未读、静音、订阅、删除和挪动更新；
+    变了以后至多每 `badge_seconds`（默认 3）发一次，和上次一样就不发，每次注册后都发。`badge = false` 不发。
+  - 拉：输入 `unread` `{}`，回答在输出 `unread`：红点算的那些话题，最近的在前，`{"channel", "stream_id", "topic", "count", "senders", "first_id", "last_id"}`。
+    输入 `read` `{"channel", "topic", "limit"?}`，回答在输出 `read`：这个话题最新的 `limit`（默认 30）条未读，前面带至多 3 条紧挨着的读过的
+    （没有未读时是最后 3 条），纯文本，各带 id、发信人、时间和 `unread`；`left_out` 是没给的更早的未读：它们仍未读、仍在红点上；`read` 先给最新的，所以要等更新的读完、或者 `limit` 给大一些，才轮到它们。
+    给出的未读随后标成已读（`mark_read` 关着时不标），红点随之变小。
+  - 断线后的补读在 `conversations` 时也补关注的话题（`is:followed`，Zulip 9.0 起；更早的服务器补读全部消息，再挑出关注的）。`deliver` 写错了，模块不再默默当作默认，而是起不来并说出原因。
+  - 取代了两个没有合并的提议：安静的信号，和每半小时一份的 Zulip 摘要。摘要太像机器。
+- **红点**：节点的输出 `badge`（`{"count", "text"?}`）是红点，不是信号。内核只留每个节点最新的一个，不为它开始回合，
+  不交给 Mindform，不算 `pending`，节点断开时去掉；不为零的写在每条消息的环境行末尾：` · 未读：zulip 8（lunch 5、plans 2）`
+  （几个节点以“，”隔开，`text` 至多 40 个字，多了截成“…”）。新的环境事实 `badges`，模板 `turn` 末尾多了 `{badges}`
+  （改过这个模板的本体，升级时自己加上）；`pb status` 多了 `badges`。现在只有 Zulip 模块发它，邮件和 Gate 以后也可以。
+  **升级后的 Mindform 要自己更新手册**：环境行的红点和 Zulip 的拉法，可以照 `body/CLAUDE.template.md` 的“醒着”和“改变自己”。
+
 - **一台机器上的几个 Mindform 各用各的镜像**。从前 `VERSION` 不变、代码在变，同一台机器上的本体共用一个会被改写的
   `mindform:<VERSION>`：任何一份克隆里的 `build` 都会改写它，别的 Mindform 下次 `start --recreate` 时悄悄换上。现在：
   - 镜像按内容取名：`mindform:<VERSION>-<哈希>`，哈希取自放进镜像的文件（`IMAGE_INPUTS` 里、`.dockerignore` 放进构建的，
