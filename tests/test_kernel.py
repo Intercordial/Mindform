@@ -1167,6 +1167,37 @@ class Life(unittest.TestCase):
         time.sleep(1.5)
         self.assertEqual(self.received("a", "go"), [])
 
+    def test_places_elsewhere_wait_for_the_next_turn(self):
+        # where the mind is has not changed: a place opening or closing elsewhere starts no turn; the latest places
+        # are told with the next turn, whatever starts it
+        self.add_body("a", 5, places=["mac", "phone"])
+        self.born()
+        self.until(lambda: self.here() == "a@mac" and self.told("a/places"), what="the places")
+        turns = len(self.calls())
+        self.idle_after(turns)
+        self.body_sends("a", "places", {"here": "mac", "places": [{"place": "mac", "since": 1}]})
+        self.body_sends("a", "places", {"here": "mac", "places": [{"place": "mac", "since": 1}, {"place": "phone", "since": 2}]})
+        time.sleep(2)
+        self.assertEqual(len(self.calls()), turns)
+        self.assertEqual(self.pb("status")["pending"], 1)  # held, the latest only
+        self.body_sends("a", "touch", {})
+        self.idle_after(turns + 1)
+        self.assertIn("── a/touch · ", self.calls()[-1]["prompt"])
+        self.assertEqual(self.told("a/places")[-1]["places"][-1], {"place": "phone", "since": 2})
+        # `here` changed: the mind is woken at once
+        self.body_sends("a", "places", {"here": None, "places": [{"place": "phone", "since": 2}]})
+        self.idle_after(turns + 2)
+        self.assertIsNone(self.told("a/places")[-1]["here"])
+        # a quiet one does not hide a change it replaces before the mind has read it: while the mind is busy (a state
+        # waits until it is idle), it comes to the phone, and then a place opens elsewhere
+        self.body_sends("a", "text", "WAIT: 3")
+        self.until(lambda: "WAIT: 3" in self.calls()[-1]["prompt"], what="the slow turn")
+        self.body_sends("a", "places", {"here": "phone", "places": [{"place": "phone", "since": 2}]})
+        time.sleep(0.5)
+        self.body_sends("a", "places", {"here": "phone", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
+        self.idle_after(turns + 4)
+        self.assertEqual(self.told("a/places")[-1], {"here": "phone", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
+
     def test_the_letters_go_with_the_mind(self):
         self.add_body("a", 5)
         self.add_body("b", 6)
