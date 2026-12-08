@@ -501,13 +501,15 @@ class Resource(ModuleCase):
 
 
 class FakeZulip(BaseHTTPRequestHandler):
-    """Enough of the Zulip API: users/me, register, events (long-poll), messages, flags and presence.
+    """Enough of the Zulip API: users/me, register, events (long-poll), messages, flags, presence, get_stream_id and
+    user_topics (the topics followed: `followed`, of (stream_id, topic in lower case)).
 
     Like a server that hides addresses, it shows the account bot@example.org as user7@zulip.example.
     Its API key is "secret"; `auths` holds the Authorization header of every request."""
 
     events, sent, registered, forget_queue, read, presence, auths = [], [], 0, False, [], [], []
     history = []  # the messages the account can see, for GET /messages: each with its "flags"
+    followed, topic_requests, channels = set(), [], {"general": 5, "plans": 6}
     KEY = "Basic Ym90QGV4YW1wbGUub3JnOnNlY3JldA=="  # bot@example.org:secret
 
     def authorized(self):
@@ -542,7 +544,15 @@ class FakeZulip(BaseHTTPRequestHandler):
             return
         if self.path.endswith("/register"):
             cls.registered += 1
-            return self.reply({"result": "success", "queue_id": f"q{cls.registered}", "last_event_id": -1})
+            reply = {"result": "success", "queue_id": f"q{cls.registered}", "last_event_id": -1}
+            if "user_topic" in json.loads(params["event_types"]):
+                reply["user_topics"] = [{"stream_id": sid, "topic_name": topic, "visibility_policy": 3} for sid, topic in sorted(cls.followed)]
+            return self.reply(reply)
+        if self.path.endswith("/user_topics"):
+            cls.topic_requests.append(params)
+            key = (int(params["stream_id"]), params["topic"].lower())
+            (cls.followed.add if params["visibility_policy"] == "3" else cls.followed.discard)(key)
+            return self.reply({"result": "success"})
         if self.path.endswith("/messages/flags"):
             cls.read.append((params["op"], params["flag"], json.loads(params["messages"])))
             return self.reply({"result": "success", "messages": json.loads(params["messages"])})
@@ -559,11 +569,19 @@ class FakeZulip(BaseHTTPRequestHandler):
         cls, params = type(self), self.params()
         if not self.authorized():
             return
+        if "/get_stream_id" in self.path:
+            if params["stream"] not in cls.channels:
+                return self.reply({"result": "error", "msg": f"Invalid channel name '{params['stream']}'"}, 400)
+            return self.reply({"result": "success", "stream_id": cls.channels[params["stream"]]})
         if "/users/me" in self.path:
             return self.reply({"result": "success", "user_id": 7, "email": "user7@zulip.example", "delivery_email": "bot@example.org"})
         if urllib.parse.urlparse(self.path).path.endswith("/messages"):
             narrow = json.loads(params.get("narrow", "[]"))
-            ops = {"private": lambda m: m["type"] == "private", "mentioned": lambda m: "mentioned" in m["flags"]}
+            ops = {
+                "private": lambda m: m["type"] == "private",
+                "mentioned": lambda m: "mentioned" in m["flags"],
+                "followed": lambda m: (m.get("stream_id"), m["subject"].lower()) in cls.followed,
+            }
             chosen = [m for m in cls.history if all(ops[term["operand"]](m) for term in narrow)]
             if params["anchor"] == "newest":
                 before = int(params["num_before"])
@@ -595,8 +613,13 @@ def message(event_id, sender, content, kind="private", flags=(), channel="genera
         "id": event_id,
         "flags": list(flags),
         "message": {"id": 1000 + event_id, "type": kind, "sender_email": sender, "sender_id": sender_id, "sender_full_name": sender.split("@")[0],
-                    "display_recipient": recipient, "subject": topic, "content": content},
+                    "display_recipient": recipient, "subject": topic, "content": content,
+                    **({} if kind == "private" else {"stream_id": FakeZulip.channels[channel]})},
     }  # fmt: skip
+
+
+def topic_event(event_id, channel, topic, followed):
+    return {"type": "user_topic", "id": event_id, "stream_id": FakeZulip.channels[channel], "topic_name": topic, "visibility_policy": 3 if followed else 0}
 
 
 class Zulip(ModuleCase):
@@ -606,6 +629,7 @@ class Zulip(ModuleCase):
     async def asyncSetUp(self):
         FakeZulip.events, FakeZulip.sent, FakeZulip.registered, FakeZulip.forget_queue = [], [], 0, False
         FakeZulip.read, FakeZulip.presence, FakeZulip.auths, FakeZulip.history = [], [], [], []
+        FakeZulip.followed, FakeZulip.topic_requests = set(), []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeZulip)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.config = {"site": f"http://127.0.0.1:{self.server.server_port}/", "email": "bot@example.org"}
@@ -628,6 +652,78 @@ class Zulip(ModuleCase):
         self.assertEqual((direct["sender"], direct["sender_id"], direct["kind"], direct["content"]), ("ann@example.org", 3, "direct", "你好"))
         self.assertEqual(direct["to"], ["ann@example.org", "user7@zulip.example"])
         self.assertEqual((mention["kind"], mention["channel"], mention["topic"], mention["mentioned"]), ("channel", "general", "hello", True))
+        self.assertEqual((direct["why"], mention["why"]), ("direct", "mention"))
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.of("digest"), [])  # only "conversations" and "all" tell of the rest
+
+    @settings(config={"deliver": "conversations", "agents": [9], "digest_minutes": 0.02})
+    async def test_conversations_are_the_topics_followed_and_the_rest_is_a_quiet_digest(self):
+        FakeZulip.followed.add((6, "monday"))  # followed before the node registered: it learns of it at registering
+        FakeZulip.forget_queue = True
+        await self.until(lambda: FakeZulip.registered == 2)
+        FakeZulip.events += [
+            message(0, "ann@example.org", "周一的计划", kind="stream", channel="plans", topic="Monday"),  # a topic's case is no matter
+            message(1, "bob@example.org", "闲聊\n第二行", kind="stream", topic="lunch"),
+            message(2, "aki@example.org", "我接着说", kind="stream", channel="plans", topic="monday", sender_id=9),  # an agent
+            message(3, "aki@example.org", "@**bot** 请看", kind="stream", topic="lunch", flags=["mentioned"], sender_id=9),
+            message(4, "ann@example.org", "私信"),
+            topic_event(5, "general", "Later", True),  # the server followed it for the account (it spoke there)
+            message(6, "ann@example.org", "后来的话题", kind="stream", topic="later"),
+            topic_event(7, "plans", "Monday", False),
+            message(8, "ann@example.org", "不再关注了", kind="stream", channel="plans", topic="Monday"),
+            message(9, "carl@example.org", "也在闲聊", kind="stream", topic="lunch"),
+        ]
+        await self.until(lambda: len(self.of("message")) == 4)
+        self.assertEqual([(m["content"], m["why"]) for m in self.of("message")],
+                         [("周一的计划", "followed"), ("@**bot** 请看", "mention"), ("私信", "direct"), ("后来的话题", "followed")])  # fmt: skip
+        await self.until(lambda: self.of("digest"))
+        (signal,) = [signal for output, signal in self.got if output == "digest"]
+        self.assertTrue(signal.quiet)  # it starts no turn
+        lunch, monday = signal.data["topics"]
+        self.assertEqual((lunch["channel"], lunch["stream_id"], lunch["topic"], lunch["count"]), ("general", 5, "lunch", 2))
+        self.assertEqual((lunch["senders"], lunch["first_id"], lunch["last_id"], lunch["last"]), (["bob", "carl"], 1001, 1009, "也在闲聊"))
+        self.assertEqual((monday["topic"], monday["count"], monday["senders"]), ("monday", 2, ["aki", "ann"]))
+        self.assertTrue(signal.data["from"] <= signal.data["to"])
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.of("digest")), 1)  # nothing more to tell
+        self.assertEqual(sorted(i for _, _, ids in FakeZulip.read for i in ids), [1000, 1003, 1004, 1006])  # what a digest tells stays unread
+
+    @settings(config={"deliver": "conversations"})
+    async def test_a_topic_is_followed_and_no_longer(self):
+        await self.until(lambda: FakeZulip.registered == 1)
+        self.peer.send("follow", jsonsig({"channel": "plans", "topic": "Friday"}))
+        await self.until(lambda: FakeZulip.topic_requests)
+        self.assertEqual(FakeZulip.topic_requests[0], {"stream_id": "6", "topic": "Friday", "visibility_policy": "3"})
+        FakeZulip.events.append(message(0, "ann@example.org", "周五见", kind="stream", channel="plans", topic="friday"))
+        await self.until(lambda: self.of("message"))
+        self.assertEqual(self.of("message")[0]["why"], "followed")
+        self.peer.send("follow", jsonsig({"channel": "plans", "topic": "Friday", "follow": False}))
+        self.peer.send("follow", jsonsig({"channel": "nowhere", "topic": "t"}))
+        self.peer.send("follow", jsonsig({"channel": "plans"}))
+        await self.until(lambda: len(FakeZulip.topic_requests) == 2 and len(self.of("error")) == 2)
+        self.assertEqual(FakeZulip.topic_requests[1]["visibility_policy"], "0")
+        FakeZulip.events.append(message(1, "ann@example.org", "改天", kind="stream", channel="plans", topic="Friday"))
+        await asyncio.sleep(0.5)
+        self.assertEqual(len(self.of("message")), 1)
+        errors = sorted(error["error"] for error in self.of("error"))
+        self.assertIn("Invalid channel name", errors[0])
+        self.assertIn('"channel" and "topic"', errors[1])
+
+    @settings(config={"deliver": "conversations"})
+    async def test_conversations_catch_up_on_the_topics_followed(self):
+        FakeZulip.followed.add((5, "hello"))
+        a = message(0, "ann@example.org", "A")
+        FakeZulip.events.append(a)
+        FakeZulip.history.append(stored(a))
+        await self.until(lambda: self.of("message"))
+        FakeZulip.history += [stored(message(1, "bob@example.org", "followed", kind="stream")),
+                              stored(message(2, "bob@example.org", "not followed", kind="stream", topic="other"))]  # fmt: skip
+        FakeZulip.forget_queue = True
+        await self.until(lambda: len(self.of("message")) == 2)
+        await asyncio.sleep(0.3)
+        caught = self.of("message")[1]
+        self.assertEqual((caught["content"], caught["why"], caught["caught_up"]), ("followed", "followed", True))
+        self.assertEqual(self.of("digest"), [])  # a digest is not caught up
 
     async def test_delivered_messages_are_marked_read_and_the_account_is_present(self):
         await self.until(lambda: FakeZulip.presence)

@@ -4,6 +4,16 @@
 
 ## 未发布
 
+- **Zulip：`deliver = "conversations"`**。从前频道里的话只有 @ 了才到，同一个话题里接着说、没有再 @ 的话，Mindform 收不到；
+  `all` 又让每一句都叫醒它。新的一档：私信、@，再加上账号**关注的话题**里的每一句。关注的话题是 Zulip 自己的（网页里话题的铃铛），
+  模块注册时读到、之后跟着 `user_topic` 事件更新；服务器可以替账号自动关注（被 @ 的、发过言的，见模块 README 的两个设置）。
+  - 消息多了 `why`：`direct`、`mention`、`followed`、`channel`（`all` 时）。
+  - 输入 `follow`：`{"channel", "topic", "follow": true|false}`，Mindform 自己关注一个话题、或不再关注。
+  - `agents`：别的 Mindform 的用户 ID（或地址）。`conversations`、`all` 时它们在频道里的话不 @ 就不送，两个 Mindform 在同一个话题里不再互相叫醒。
+  - 输出 `digest`：`conversations`、`all` 时没有送到的频道消息，每 `digest_minutes`（默认 30，0 是不要）合成一条，按话题列出条数、谁说的、
+    最新一句的开头和 id 范围。它是**安静**的信号：不叫醒 Mindform，随下一个回合交给它。断线期间的不补摘要。
+  - 断线后的补读在 `conversations` 时也补关注的话题（`is:followed`）。默认仍是 `direct+mentions`；`deliver` 写错了模块不再默默当作默认，而是起不来并说出原因。
+
 - **安静的信号**：模块可以把一个信号标成安静的（`Signal(..., quiet=True)`，线上是 Patchbay 的扩展属性 `x-quiet`）。
   内核不为它开始回合，也不在回合中途写进去：它等着，和下一个不安静的信号（最迟是下一个心跳）一起交给 Mindform。
   从前带 `flush` 的状态在 Mindform 空闲时照样单独开一个回合；不想叫醒 Mindform 的东西（摘要、远处的变化）现在有地方放了。

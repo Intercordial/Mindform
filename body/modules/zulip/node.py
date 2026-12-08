@@ -2,15 +2,24 @@
 """The Zulip module: a Patchbay node for one Zulip account, over the Zulip REST API.
 
     out message   application/json   a message that arrived: {"sender", "sender_id", "sender_name",
-                                     "kind": direct|channel, "channel", "topic", "to", "content", "id", "mentioned"}
+                                     "kind": direct|channel, "channel", "topic", "to", "content", "id", "mentioned",
+                                     "why": direct|mention|followed|channel}
+    out digest    application/json   quiet: the channel messages that were not handed over, every `digest_minutes`
+                                     at most: {"from", "to", "topics": [{"channel", "stream_id", "topic", "count",
+                                     "senders", "first_id", "last_id", "last"}]}
     in  send      application/json   {"to": address or user ID, or a list, "content"}  or  {"channel", "topic", "content"}
-    out error     application/json   a message that could not be sent: {"error", "request"}
+    in  follow    application/json   {"channel", "topic", "follow": true|false}: follow a topic, or no longer
+    out error     application/json   a request that failed: {"error", "request"}
     out health    application/json   the server cannot be reached (after 5 failures in a row), and again when it can
                                      (see lib/health.py)
 
-`deliver` chooses what arrives: "direct" (direct messages), "direct+mentions" (the default) or "all" (also every
-message of the channels the account is subscribed to). The API key comes from the environment variable named by
-`key_env` (default ZULIP_API_KEY), so that several instances can watch several accounts.
+`deliver` chooses what arrives: "direct" (direct messages), "direct+mentions" (the default), "conversations" (also
+every message of a topic the account follows: Zulip's followed topics, which the server can follow by itself for
+the account, see the README) or "all" (every message of the channels the account is subscribed to). With
+"conversations" and "all", what the users in `agents` (other Mindforms) write in a channel arrives only when it
+mentions the account, and the channel messages that do not arrive are told in a digest, a quiet signal: the kernel
+gives it to the mind with its next turn, and starts none for it. The API key comes from the environment variable
+named by `key_env` (default ZULIP_API_KEY), so that several instances can watch several accounts.
 
 While it runs, the node reports the account as present, and it marks each message it hands over as read: the
 server then does not also send the message by email as one that was missed.
@@ -18,7 +27,8 @@ server then does not also send the message by email as one that was missed.
 The server forgets an event queue that nobody polls for about ten minutes (a laptop that slept, a network that was
 gone, the module stopped). Whenever the node registers a queue, it first fetches what arrived since the last
 message it handed over (`state.json` in the data directory keeps its ID), with the same choice of what arrives, and
-hands those over marked `"caught_up": true`. At the very first start nothing before it is delivered.
+hands those over marked `"caught_up": true`. At the very first start nothing before it is delivered. What a digest
+would have told meanwhile is not caught up.
 """
 
 import argparse
@@ -32,6 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 
 import durable
@@ -43,6 +54,18 @@ from patchbay import Node, Port, jsonsig
 log = logging.getLogger("zulip")
 CATCH_UP = 500  # messages fetched at most after a lost queue
 RETRY = (10, 300)  # seconds before listening again after a failure: the first, and at most
+FOLLOWED = 3  # a user_topic's visibility_policy for a followed topic
+DELIVER = ("direct", "direct+mentions", "conversations", "all")
+MENTIONS = {"mentioned", "wildcard_mentioned", "stream_wildcard_mentioned", "topic_wildcard_mentioned"}  # flags
+
+
+def iso(epoch):
+    return datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
+
+
+def first_line(text, limit=80):
+    line = next((part.strip() for part in text.splitlines() if part.strip()), "")
+    return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
 class Zulip:
@@ -53,6 +76,14 @@ class Zulip:
         token = base64.b64encode(f"{self.email}:{os.environ.get(config.get('key_env', 'ZULIP_API_KEY'), '')}".encode()).decode()
         self.auth = f"Basic {token}"
         self.deliver_what = config.get("deliver", "direct+mentions")
+        if self.deliver_what not in DELIVER:
+            raise SystemExit(f"deliver is one of {', '.join(DELIVER)}, not {self.deliver_what!r}")
+        # other Mindforms: in a channel, what they say arrives only when they mention the account
+        self.agents = {str(who).lower() for who in config.get("agents", [])}
+        self.digest_every = float(config.get("digest_minutes", 30)) * 60
+        self.followed = set()  # (stream_id, topic in lower case): the topics the account follows
+        self.gathered = {}  # (stream_id, topic in lower case) -> what the next digest says of the topic
+        self.gathered_at = None  # when the first message of the next digest came
         self.pending = deque(maxlen=1000)
         self.user_id = None
         self.delivered = []  # IDs of messages handed over and not yet marked as read
@@ -66,17 +97,21 @@ class Zulip:
                     "send",
                     ["application/json"],
                     doc='{"to": "a@b" | [...], "content"} | {"channel", "topic", "content"}',
-                )
+                ),
+                Port("follow", ["application/json"], doc='{"channel", "topic", "follow": true|false}'),
             ],
             outputs=[
                 Port("message", ["application/json"], doc=f"Zulip messages for {self.email} at {self.site}"),
-                Port("error", ["application/json"], doc="a message that could not be sent"),
+                Port("digest", ["application/json"], doc="quiet: the channel messages that were not handed over"),
+                Port("error", ["application/json"], doc="a request that failed"),
                 HEALTH,
             ],
         )
         self.health = Health(self.node)
         self.node.on_hello = lambda conn: conn.patch_same_name()
-        self.node.on_signal = lambda conn, input_id, signal, meta: asyncio.create_task(self.send(signal.data))
+        self.node.on_signal = lambda conn, input_id, signal, meta: asyncio.create_task(
+            self.follow(signal.data) if input_id == "follow" else self.send(signal.data)
+        )
 
     def call(self, method, path, params, timeout=30):
         """One request to the Zulip API. Runs in a thread. Returns the JSON reply, also for an API error."""
@@ -94,14 +129,32 @@ class Zulip:
             except ValueError:
                 raise exc from None
 
-    def payload(self, event):
-        message, flags = event["message"], event.get("flags", [])
+    def why(self, message, flags):
+        """Why a message is handed over (direct, mention, followed, channel), "digest" when only a digest tells of
+        it, or None."""
         if message.get("sender_id") == self.user_id or message.get("sender_email") == self.email:
             return None  # my own message; the server may show my address as userN@..., so compare the ID
-        direct = message.get("type") in ("private", "direct")
-        mentioned = "mentioned" in flags or "wildcard_mentioned" in flags
-        if not direct and self.deliver_what != "all" and not (mentioned and "mentions" in self.deliver_what):
+        if message.get("type") in ("private", "direct"):
+            return "direct"
+        if MENTIONS & set(flags) and self.deliver_what != "direct":
+            return "mention"
+        if self.deliver_what not in ("conversations", "all"):
             return None
+        sender = {str(message.get("sender_id")), str(message.get("sender_email", "")).lower()}
+        if not sender & self.agents:
+            if self.deliver_what == "all":
+                return "channel"
+            if self.topic_key(message) in self.followed:
+                return "followed"
+        return "digest" if self.digest_every > 0 else None
+
+    @staticmethod
+    def topic_key(message):
+        return message.get("stream_id"), str(message.get("subject", "")).lower()  # Zulip's topics ignore case
+
+    def payload(self, message, flags, why):
+        direct = why == "direct"
+        mentioned = bool(MENTIONS & set(flags))
         recipients = message.get("display_recipient")
         return {
             "sender": message.get("sender_email", ""),
@@ -114,15 +167,43 @@ class Zulip:
             "content": message.get("content", ""),
             "id": message.get("id"),
             "mentioned": mentioned,
+            "why": why,
         }
+
+    def gather(self, message):
+        """A channel message that is not handed over: for the next digest."""
+        entry = self.gathered.setdefault(self.topic_key(message), {
+            "channel": message.get("display_recipient", ""), "stream_id": message.get("stream_id"),
+            "topic": message.get("subject", ""), "count": 0, "senders": [], "first_id": message.get("id"),
+        })  # fmt: skip
+        name = message.get("sender_full_name") or message.get("sender_email", "")
+        entry["count"] += 1
+        entry["senders"] += [name] if name not in entry["senders"] else []
+        entry["last_id"], entry["last"] = message.get("id"), first_line(message.get("content", ""))
+        if self.gathered_at is None:
+            self.gathered_at = time.time()
+
+    def topics_followed(self, user_topics):
+        """The topics the account follows, from the server's `user_topics` at a registration."""
+        self.followed = {(t.get("stream_id"), str(t.get("topic_name", "")).lower()) for t in user_topics if t.get("visibility_policy") == FOLLOWED}
+
+    def topic_changed(self, event):
+        """A `user_topic` event: the account followed a topic, or no longer does."""
+        key = (event.get("stream_id"), str(event.get("topic_name", "")).lower())
+        if event.get("visibility_policy") == FOLLOWED:
+            self.followed.add(key)
+        else:
+            self.followed.discard(key)
 
     def narrows(self):
         """What `deliver` chooses, as narrows of GET /messages (one request each)."""
         if self.deliver_what == "all":
             return [[]]
         narrows = [[{"operator": "is", "operand": "private"}]]
-        if "mentions" in self.deliver_what:
+        if self.deliver_what in ("direct+mentions", "conversations"):
             narrows.append([{"operator": "is", "operand": "mentioned"}])
+        if self.deliver_what == "conversations":
+            narrows.append([{"operator": "is", "operand": "followed"}])
         return narrows
 
     def messages_after(self, anchor):
@@ -165,8 +246,12 @@ class Zulip:
             if message_id <= self.taken:
                 return
             self.taken = message_id
-        payload = self.payload({"message": message, "flags": flags})
-        if payload is not None:
+        why = self.why(message, flags)
+        if why == "digest":
+            if not caught_up:  # a digest is of what came while the node listened
+                self.gather(message)
+        elif why is not None:
+            payload = self.payload(message, flags, why)
             if caught_up:
                 payload["caught_up"] = True
             self.pending.append(payload)
@@ -197,11 +282,14 @@ class Zulip:
                         if me.get("result") != "success":
                             raise RuntimeError(me.get("msg", "users/me failed"))
                         self.user_id = me["user_id"]
+                    kinds = ["message", "user_topic"] if self.deliver_what == "conversations" else ["message"]
                     reply = await asyncio.to_thread(
-                        self.call, "POST", "register", {"event_types": '["message"]', "apply_markdown": "false"}
+                        self.call, "POST", "register", {"event_types": json.dumps(kinds), "apply_markdown": "false"}
                     )
                     if reply.get("result") != "success":
                         raise RuntimeError(reply.get("msg", "register failed"))
+                    if "user_topic" in kinds:
+                        self.topics_followed(reply.get("user_topics", []))
                     await self.catch_up()  # a failure here registers again: nothing is skipped
                     queue, last = reply["queue_id"], reply["last_event_id"]
                     log.info("listening to %s as %s", self.site, self.email)
@@ -217,6 +305,8 @@ class Zulip:
                     last = max(last, event["id"])
                     if event.get("type") == "message":
                         self.take(event["message"], event.get("flags", []))
+                    elif event.get("type") == "user_topic":
+                        self.topic_changed(event)
                 if failures:
                     log.info("listening works again after %d failures", failures)
                 failures = 0
@@ -253,6 +343,17 @@ class Zulip:
                     log.warning("marking as read failed: %s", exc)
             await asyncio.sleep(0.5)
 
+    async def digests(self):
+        """Tell of the channel messages that were not handed over, `digest_minutes` after the first of them: a quiet
+        signal, which the kernel gives to the mind with its next turn."""
+        while True:
+            if self.gathered and time.time() - self.gathered_at >= self.digest_every:
+                topics = sorted(self.gathered.values(), key=lambda entry: entry["first_id"] or 0)
+                digest = {"from": iso(self.gathered_at), "to": iso(time.time()), "topics": topics}
+                if self.node.send("digest", jsonsig(digest, time=time.time(), quiet=True)):
+                    self.gathered, self.gathered_at = {}, None
+            await asyncio.sleep(1)
+
     async def present(self):
         """Report the account as present every minute; the server takes it for absent after 140 seconds."""
         params = {"status": "active", "ping_only": "true", "new_user_input": "false"}
@@ -283,9 +384,29 @@ class Zulip:
             log.warning("sending failed: %s", exc)
             self.node.send("error", jsonsig({"error": f"{type(exc).__name__}: {exc}", "request": request}))
 
+    async def follow(self, request):
+        """Follow a topic (`"follow": true`, the default), or no longer follow it."""
+        try:
+            if not isinstance(request, dict) or not all(isinstance(request.get(k), str) for k in ("channel", "topic")):
+                raise ValueError('a request is a JSON object with "channel" and "topic"')
+            reply = await asyncio.to_thread(self.call, "GET", "get_stream_id", {"stream": request["channel"]})
+            if reply.get("result") != "success":
+                raise RuntimeError(reply.get("msg", "no such channel"))
+            stream_id, follow = reply["stream_id"], request.get("follow", True) is not False
+            params = {"stream_id": stream_id, "topic": request["topic"], "visibility_policy": FOLLOWED if follow else 0}
+            reply = await asyncio.to_thread(self.call, "POST", "user_topics", params)
+            if reply.get("result") != "success":
+                raise RuntimeError(reply.get("msg", "following failed"))
+            self.topic_changed({"stream_id": stream_id, "topic_name": request["topic"], "visibility_policy": params["visibility_policy"]})
+        except Exception as exc:
+            log.warning("following failed: %s", exc)
+            self.node.send("error", jsonsig({"error": f"{type(exc).__name__}: {exc}", "request": request}))
+
     async def run(self):
         await self.node.listen("127.0.0.1", self.port)
         tasks = [self.listen(), self.deliver()]
+        if self.deliver_what in ("conversations", "all") and self.digest_every > 0:
+            tasks.append(self.digests())
         if self.config.get("presence", True):  # off for a person's account: do not show them online around the clock
             tasks.append(self.present())
         await asyncio.gather(*tasks)
