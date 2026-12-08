@@ -1197,6 +1197,19 @@ class Life(unittest.TestCase):
         self.body_sends("a", "places", {"here": "phone", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
         self.idle_after(turns + 4)
         self.assertEqual(self.told("a/places")[-1], {"here": "phone", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
+        # but one that replaces a change the mind has been given already wakes it no more: it comes to the mac and is
+        # busy (read together), and then a place closes elsewhere
+        self.body_sends("a", "places", {"here": "mac", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
+        self.body_sends("a", "text", "WAIT: 3")
+        self.until(lambda: "WAIT: 3" in self.calls()[-1]["prompt"], what="the slow turn")
+        self.assertEqual(self.told("a/places")[-1]["here"], "mac")
+        self.body_sends("a", "places", {"here": "mac", "places": [{"place": "mac", "since": 3}]})
+        self.idle_after(turns + 5)
+        time.sleep(2)
+        self.assertEqual(len(self.calls()), turns + 5)
+        self.body_sends("a", "touch", {})
+        self.idle_after(turns + 6)
+        self.assertEqual(self.told("a/places")[-1], {"here": "mac", "places": [{"place": "mac", "since": 3}]})
 
     def test_the_letters_go_with_the_mind(self):
         self.add_body("a", 5)
