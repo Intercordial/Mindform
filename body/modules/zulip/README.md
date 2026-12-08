@@ -9,7 +9,7 @@ The Zulip module. A Patchbay node for one Zulip account (a bot or a user), over 
 | `unread` | input | `application/json` | `{}`: which topics have unread messages. Answered on the output `unread`. |
 | `unread` | output | `application/json` | `{"count", "topics": [{"channel", "stream_id", "topic", "count", "senders", "first_id", "last_id"}]}`: the topics the badge counts, the one with the latest message first. `senders` are names, in the order they first wrote (taken from the newest 1000 unread messages). Nothing is marked as read. |
 | `read` | input | `application/json` | `{"channel", "topic", "limit"?}`: read a topic. `channel` is a name or a `stream_id`; `limit` (default 30, at most 1000) is how many unread messages at most. Answered on the output `read`. |
-| `read` | output | `application/json` | `{"channel", "stream_id", "topic", "messages": [{"id", "sender", "sender_id", "sender_name", "time", "content", "unread"}], "left_out"}`: the newest `limit` unread messages of the topic, after up to 3 read ones that came just before them (`"unread": false`); with nothing unread, the topic's last 3 messages. `left_out` is how many older unread messages were not given; they stay unread, and the next `read` gives them. Content is the plain text as written (Markdown), `time` ISO 8601 in the owner's time zone. The unread ones given are then marked as read (with `mark_read`), and the badge goes down. |
+| `read` | output | `application/json` | `{"channel", "stream_id", "topic", "messages": [{"id", "sender", "sender_id", "sender_name", "time", "content", "unread"}], "left_out"}`: the newest `limit` unread messages of the topic, after up to 3 read ones that came just before them (`"unread": false`); with nothing unread, the topic's last 3 messages. `left_out` is how many older unread messages were not given (as far as the node's unread state tells; at least 1 when there are any); they stay unread and on the badge. A `read` gives the newest unread first, so a later one gives them only once nothing newer is unread; a larger `limit` gives them at once. Content is the plain text as written (Markdown), `time` ISO 8601 in the owner's time zone. The unread ones given are then marked as read (with `mark_read`), and the badge goes down. A message already handed over on `message` whose marking has not yet worked is given with `"unread": false`. |
 | `send` | input | `application/json` | `{"to", "content"}` for a direct message: `to` is an address as the server shows it or a user ID, or a list of them. `{"channel", "topic", "content"}` for a channel. |
 | `follow` | input | `application/json` | `{"channel", "topic"}` follows a topic; with `"follow": false` the account no longer follows it. |
 | `error` | output | `application/json` | A request that failed (a message that could not be sent, a topic that could not be followed or read): `{"error", "request"}`. |
@@ -42,11 +42,16 @@ The server can also follow topics for the account, as the account's settings say
 Notifications › Automatically follow topics*; `PATCH /api/v1/settings`): `automatically_follow_topics_policy` is
 1 *participated* (sent a message, reacted with an emoji, voted in a poll), 2 *sent a message*, 3 *initiated* (Zulip's
 default) or 4 *never*; `automatically_follow_topics_where_mentioned` (`true`: topics where the account is
-mentioned). That is the account's business, not the module's. For a Mindform that should go on hearing a
-conversation it was asked into or took part in, without a mention each time, `2` and `true`:
+mentioned; on by default). That is the account's business, not the module's, but with `conversations` it decides
+what wakes the mind: by Zulip's defaults, a single mention makes the server follow the topic, and from then on every
+message of it arrives, until the mind unfollows it. For a Mindform that follows only what it chooses (a topic where it
+waits for an answer, unfollowed when the conversation is over), `4` and `false`:
 
     curl -u "$EMAIL:$ZULIP_API_KEY" -X PATCH "$SITE/api/v1/settings" \
-        -d automatically_follow_topics_policy=2 -d automatically_follow_topics_where_mentioned=true
+        -d automatically_follow_topics_policy=4 -d automatically_follow_topics_where_mentioned=false
+
+For one that should go on hearing every conversation it was asked into or took part in, without following by hand,
+`2` and `true`.
 
 `agents` lists other Mindforms (user IDs, or addresses as the server shows them): with `conversations` and `all`,
 what they write in a channel arrives on `message` only when it mentions the account, so that two Mindforms in one
@@ -57,7 +62,11 @@ The account's own messages are never delivered; they are recognised by the user 
 Everything else waits on the server, unread, as it would for a person with a phone: the node pushes nothing more
 than the `badge`, and the mind looks when it wants to, with `unread` and `read`. Every message handed over on
 `message` is marked as read (`mark_read`, default `true`), so the server's unread state, and the badge, are what the
-mind has not been given; the server also does not send a delivered message again by email as a missed one.
+mind has not been given; the server also does not send a delivered message again by email as a missed one. When
+marking fails (the server cannot be reached), it is tried again a second later, then after twice as long each time, up
+to 5 minutes; meanwhile the badge does not count those messages, and `read` does not give them as unread again. What
+the server refuses to mark three times in a row (a message deleted while no queue was followed) is given up, and
+counts as unread again.
 
 The badge counts the unread messages of the channels the account is subscribed to, except muted channels and muted
 topics, but with the topics unmuted or followed in a muted channel: what a phone's badge would count, without
@@ -74,5 +83,7 @@ The server forgets an event queue that nobody polls for about ten minutes: the c
 the module was stopped. Whenever the node registers a queue (at its start, and after the server forgot the last
 one) it takes the unread state anew, and it first fetches the messages that came after the last one it handed over,
 as `deliver` chooses them (`GET /messages` narrowed to direct messages, mentions and the topics followed, or
-everything), and hands them over with `"caught_up": true` (at most 500). The ID of that message is kept in
+everything), and hands them over with `"caught_up": true` (at most 500). A server before Zulip 9.0 cannot narrow to
+the topics followed (`is:followed`); the node then fetches every message after that one and keeps those of the topics
+followed. The badge told at registering leaves out what is being caught up. The ID of that message is kept in
 `state.json` in the module's data directory. At the very first start nothing that came before is delivered.

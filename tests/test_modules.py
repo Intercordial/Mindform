@@ -509,12 +509,16 @@ class FakeZulip(BaseHTTPRequestHandler):
     `topics` the visibility policies: (stream_id, topic in lower case) -> 1 muted, 2 unmuted, 3 followed. A message of
     `history` is unread while its "flags" lack "read"; marking it as read adds the flag.
 
+    `flag_failures` say how the next requests to mark messages fail: "down" (a proxy's error page, no JSON) or
+    "refuse" (the server's own error). Without `knows_followed` it is a server before Zulip 9.0, without is:followed.
+
     Like a server that hides addresses, it shows the account bot@example.org as user7@zulip.example.
     Its API key is "secret"; `auths` holds the Authorization header of every request."""
 
     events, sent, registered, forget_queue, read, presence, auths = [], [], 0, False, [], [], []
     history = []  # the messages the account can see, for GET /messages: each with its "flags"
     topics, topic_requests, muted, registers = {}, [], set(), []
+    flag_failures, knows_followed = [], True
     channels = {"general": 5, "plans": 6, "quiet": 8}
     KEY = "Basic Ym90QGV4YW1wbGUub3JnOnNlY3JldA=="  # bot@example.org:secret
 
@@ -568,6 +572,15 @@ class FakeZulip(BaseHTTPRequestHandler):
             return self.reply({"result": "success"})
         if self.path.endswith("/messages/flags"):
             ids = json.loads(params["messages"])
+            if cls.flag_failures:
+                cls.read.append((cls.flag_failures[0], params["flag"], ids))
+                if cls.flag_failures.pop(0) == "refuse":
+                    return self.reply({"result": "error", "code": "BAD_REQUEST", "msg": "Invalid message(s)"}, 400)
+                body = b"<html>502 Bad Gateway</html>"
+                self.send_response(502)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
             cls.read.append((params["op"], params["flag"], ids))
             for m in cls.history:
                 if m["id"] in ids and params["op"] == "add" and params["flag"] not in m["flags"]:
@@ -585,6 +598,8 @@ class FakeZulip(BaseHTTPRequestHandler):
     def matches(self, m, term):
         cls, operator, operand = type(self), term["operator"], term["operand"]
         if operator == "is":
+            if operand == "followed" and not cls.knows_followed:
+                raise LookupError("Invalid narrow operator: unknown 'is' operand")
             muted = m["type"] == "stream" and (cls.topics.get((m["stream_id"], m["subject"].lower())) == 1 or
                                                any(cls.channels[name] == m["stream_id"] for name in cls.muted))  # fmt: skip
             found = {"private": m["type"] == "private", "dm": m["type"] == "private", "mentioned": "mentioned" in m["flags"],
@@ -671,6 +686,7 @@ class Zulip(ModuleCase):
         FakeZulip.events, FakeZulip.sent, FakeZulip.registered, FakeZulip.forget_queue = [], [], 0, False
         FakeZulip.read, FakeZulip.presence, FakeZulip.auths, FakeZulip.history = [], [], [], []
         FakeZulip.topics, FakeZulip.topic_requests, FakeZulip.muted, FakeZulip.registers = {}, [], set(), []
+        FakeZulip.flag_failures, FakeZulip.knows_followed = [], True
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeZulip)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.config = {"site": f"http://127.0.0.1:{self.server.server_port}/", "email": "bot@example.org"}
@@ -861,6 +877,7 @@ class Zulip(ModuleCase):
         second = self.of("read")[1]
         self.assertEqual([(m["id"], m["unread"]) for m in second["messages"]], [(1001, False), (1002, False), (1003, False), (1004, True), (1005, True)])
         self.assertEqual(second["left_out"], 0)
+        await self.until(lambda: len(FakeZulip.read) == 2)
         await self.badge(1, "Monday 1")
         self.peer.send("read", jsonsig({"channel": "general", "topic": "lunch"}))  # nothing unread: the latest three
         await self.until(lambda: len(self.of("read")) == 3)
@@ -960,6 +977,64 @@ class Zulip(ModuleCase):
         await self.until(lambda: self.of("message"))
         await asyncio.sleep(0.3)
         self.assertEqual([(m["content"], m["caught_up"]) for m in self.of("message")], [("E", True)])
+
+    @settings(config={"deliver": "conversations"})
+    async def test_a_server_without_followed_topics_is_caught_up_on_everything(self):
+        FakeZulip.knows_followed = False  # before Zulip 9.0
+        FakeZulip.topics[(5, "hello")] = 3
+        a = message(0, "ann@example.org", "A")
+        FakeZulip.events.append(a)
+        FakeZulip.history.append(stored(a))
+        await self.until(lambda: self.of("message"))
+        FakeZulip.history += [stored(message(1, "bob@example.org", "followed", kind="stream")),
+                              stored(message(2, "bob@example.org", "not followed", kind="stream", topic="other"))]  # fmt: skip
+        FakeZulip.forget_queue = True
+        await self.until(lambda: len(self.of("message")) == 2)
+        await asyncio.sleep(0.3)
+        self.assertEqual([(m["content"], m["why"]) for m in self.of("message")], [("A", "direct"), ("followed", "followed")])
+        self.assertEqual(FakeZulip.registered, 2)  # the catch-up did not fail, so there was no registering again
+
+    @settings(config={"badge_seconds": 0.1})
+    async def test_the_badge_at_registering_leaves_out_what_is_caught_up(self):
+        a = message(0, "ann@example.org", "A")
+        FakeZulip.events.append(a)
+        FakeZulip.history.append(stored(a))
+        await self.until(lambda: self.of("message"))
+        unread((1, "bob@example.org", "general", "lunch"))
+        FakeZulip.history.append(stored(message(2, "bob@example.org", "@**bot** 看", kind="stream", topic="lunch", flags=["mentioned"])))
+        FakeZulip.forget_queue = True
+        await self.until(lambda: len(self.of("message")) == 2)
+        await self.until(lambda: ("add", "read", [1002]) in FakeZulip.read)
+        await asyncio.sleep(0.5)
+        # the mention is handed over (caught up), so it is not unread for the mind, not even for a moment
+        self.assertEqual(self.of("badge"), [{"count": 0}, {"count": 1, "text": "lunch 1"}])
+
+    @settings(config={"badge_seconds": 0.1})
+    async def test_marking_as_read_is_tried_again_and_nothing_is_given_twice(self):
+        FakeZulip.flag_failures = ["down", "refuse"]
+        mention = message(0, "bob@example.org", "@**bot** 看", kind="stream", topic="lunch", flags=["mentioned"])
+        FakeZulip.history.append(stored(mention))
+        FakeZulip.events += [mention, message(1, "ann@example.org", "私信")]
+        await self.until(lambda: FakeZulip.read)
+        FakeZulip.events.append({"type": "delete_message", "id": 2, "message_id": 1001, "message_type": "private"})
+        self.peer.send("read", jsonsig({"channel": "general", "topic": "lunch"}))
+        await self.until(lambda: self.of("read"))
+        self.assertEqual([(m["id"], m["unread"]) for m in self.of("read")[0]["messages"]], [(1000, False)])  # handed over already
+        await self.until(lambda: len(FakeZulip.read) == 3, seconds=10)
+        # after a second, and after two more; the deleted message is not asked for again
+        self.assertEqual(FakeZulip.read, [("down", "read", [1000, 1001]), ("refuse", "read", [1000]), ("add", "read", [1000])])
+        await asyncio.sleep(0.6)
+        self.assertEqual(len(FakeZulip.read), 3)
+        self.assertEqual({b["count"] for b in self.of("badge")}, {0})  # the mention never counted as unread
+
+    async def test_what_the_server_refuses_to_mark_three_times_is_given_up(self):
+        FakeZulip.flag_failures = ["refuse"] * 3
+        FakeZulip.events.append(message(0, "ann@example.org", "A"))
+        await self.until(lambda: len(FakeZulip.read) == 3, seconds=10)
+        FakeZulip.events.append(message(1, "ann@example.org", "B"))
+        await self.until(lambda: len(FakeZulip.read) == 4)
+        await asyncio.sleep(0.6)
+        self.assertEqual(FakeZulip.read, [("refuse", "read", [1000])] * 3 + [("add", "read", [1001])])
 
     async def test_sends_and_reports_errors(self):
         self.peer.send("send", jsonsig({"to": "ann@example.org", "content": "私信"}))

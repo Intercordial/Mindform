@@ -29,14 +29,17 @@ several instances can watch several accounts.
 
 While it runs, the node reports the account as present, and it marks each message it hands over as read: the
 server then does not also send the message by email as one that was missed, and what stays unread on the server
-is what the mind has not been given. The badge is the server's count of those: the node takes the unread messages
-from the server at registering and follows every change after (new messages, messages read anywhere, muting,
-subscriptions, messages deleted or moved).
+is what the mind has not been given. When marking fails, it is tried again (after a second, doubled each time, up
+to five minutes); until then the node itself leaves those messages out of what it counts and of what `read` gives
+as unread. The badge is the server's count of the rest: the node takes the unread messages from the server at
+registering and follows every change after (new messages, messages read anywhere, muting, subscriptions, messages
+deleted or moved).
 
 The server forgets an event queue that nobody polls for about ten minutes (a laptop that slept, a network that was
 gone, the module stopped). Whenever the node registers a queue, it first fetches what arrived since the last
 message it handed over (`state.json` in the data directory keeps its ID), with the same choice of what arrives, and
-hands those over marked `"caught_up": true`. At the very first start nothing before it is delivered.
+hands those over marked `"caught_up": true`; a server before Zulip 9.0, which cannot narrow to the followed topics,
+is asked for every message instead. At the very first start nothing before it is delivered.
 """
 
 import argparse
@@ -62,8 +65,11 @@ from patchbay import Node, Port, jsonsig
 log = logging.getLogger("zulip")
 CATCH_UP = 500  # messages fetched at most after a lost queue
 RETRY = (10, 300)  # seconds before listening again after a failure: the first, and at most
+MARK_RETRY = (1, 300)  # seconds before marking as read again after a failure: the first, and at most
+REFUSED = 3  # times in a row the server may refuse to mark messages as read before they are given up
 MUTED, UNMUTED, FOLLOWED = 1, 2, 3  # a user_topic's visibility_policy
 DELIVER = ("direct", "direct+mentions", "conversations", "all")
+FOLLOWED_NARROW = [{"operator": "is", "operand": "followed"}]  # since Zulip 9.0
 MENTIONS = {"mentioned", "wildcard_mentioned", "stream_wildcard_mentioned", "topic_wildcard_mentioned"}  # flags
 EVENTS = ["message", "update_message_flags", "user_topic", "subscription", "delete_message", "update_message"]
 BADGE_TOPICS = 2  # topics the badge's text names
@@ -102,7 +108,10 @@ class Zulip:
         self.badge_told = None  # the badge told last
         self.pending = deque(maxlen=1000)
         self.user_id = None
-        self.delivered = []  # IDs of messages handed over and not yet marked as read
+        self.to_mark = []  # IDs of messages handed over (on `message` or `read`) and not yet marked as read
+        self.mark_failures = self.mark_refusals = 0  # in a row: failures of any kind, and the server's refusals
+        self.mark_after = 0.0  # when (monotonic) marking as read may be tried again, after a failure
+        self.marking = asyncio.Lock()  # one request to mark at a time
         self.state_path = Path(data) / "state.json"
         self.last_id = durable.load_json(self.state_path, {}, dict, log)[0].get("last_id")  # the last message handed over
         self.taken = self.last_id or 0  # the highest message ID taken in, handed over or not
@@ -197,21 +206,32 @@ class Zulip:
         if self.deliver_what in ("direct+mentions", "conversations"):
             narrows.append([{"operator": "is", "operand": "mentioned"}])
         if self.deliver_what == "conversations":
-            narrows.append([{"operator": "is", "operand": "followed"}])
+            narrows.append(FOLLOWED_NARROW)
         return narrows
+
+    def fetch_after(self, narrow, anchor, found):
+        """The messages of a narrow after the ID `anchor`, into `found`, until it holds CATCH_UP. Runs in a thread."""
+        after = anchor
+        while len(found) < CATCH_UP:
+            batch, reply = self.messages(narrow, after, 0, 100, include_anchor=False)
+            batch = [m for m in batch if m["id"] > after]
+            found.update((m["id"], m) for m in batch)
+            if reply.get("found_newest", True) or not batch:
+                break
+            after = max(m["id"] for m in batch)
 
     def messages_after(self, anchor):
         """The messages after the ID `anchor` of each narrow, oldest first, at most CATCH_UP. Runs in a thread."""
         found = {}
         for narrow in self.narrows():
-            after = anchor
-            while len(found) < CATCH_UP:
-                batch, reply = self.messages(narrow, after, 0, 100, include_anchor=False)
-                batch = [m for m in batch if m["id"] > after]
-                found.update((m["id"], m) for m in batch)
-                if reply.get("found_newest", True) or not batch:
-                    break
-                after = max(m["id"] for m in batch)
+            try:
+                self.fetch_after(narrow, anchor, found)
+            except RuntimeError as exc:  # the server answered, and refused
+                if narrow != FOLLOWED_NARROW:
+                    raise
+                # a server before Zulip 9.0 knows no is:followed: every message, of which `take` keeps the followed
+                log.warning("catching up on every message, as the topics followed cannot be asked for: %s", exc)
+                self.fetch_after([], anchor, found)
         return [found[key] for key in sorted(found)][:CATCH_UP]
 
     def newest(self):
@@ -293,12 +313,16 @@ class Zulip:
         policy = self.policies.get(topic_key(stream_id, topic), 0)
         return policy in (UNMUTED, FOLLOWED) if channel["muted"] else policy != MUTED
 
+    def given(self):
+        """The IDs of the messages that are handed over or about to be, though the server has them unread still."""
+        return set(self.to_mark) | {p["id"] for p in self.pending}
+
     def topics(self):
         """The unread messages that count, by topic: [{"stream_id", "topic", "ids"}], the topic named as its latest
-        message names it."""
-        found = {}
+        message names it. What is handed over, or about to be, is not counted, though the server has it unread."""
+        found, given = {}, self.given()
         for message_id, (stream_id, topic) in sorted(self.unread.items()):
-            if self.counted(stream_id, topic):
+            if message_id not in given and self.counted(stream_id, topic):
                 entry = found.setdefault(topic_key(stream_id, topic), {"stream_id": stream_id, "ids": []})
                 entry["topic"] = topic
                 entry["ids"].append(message_id)
@@ -345,8 +369,10 @@ class Zulip:
                 elif event.get("property") == "in_home_view":  # the name of old, meaning the opposite
                     self.channels[event["stream_id"]]["muted"] = not event.get("value")
         elif kind == "delete_message":
-            for message_id in event.get("message_ids", [event.get("message_id")]):
+            deleted = set(event.get("message_ids", [event.get("message_id")]))
+            for message_id in deleted:
                 self.unread.pop(message_id, None)
+            self.to_mark = [message_id for message_id in self.to_mark if message_id not in deleted]  # gone: no marking
         elif kind == "update_message" and ("new_stream_id" in event or "subject" in event):  # messages moved
             for message_id in event.get("message_ids", []):
                 if message_id in self.unread:
@@ -373,20 +399,41 @@ class Zulip:
                     self.badge_told = badge
             await asyncio.sleep(0.2)
 
-    async def mark_read(self, ids):
-        """Mark messages as read on the server; they no longer count as unread. False when that failed."""
+    async def mark_read(self):
+        """Mark what was handed over as read on the server. When that fails, the same messages are tried again later
+        (MARK_RETRY), and meanwhile they count neither on the badge nor as unread for `read`; only what the server
+        refuses REFUSED times in a row (a message deleted while no queue was followed) is given up."""
+        async with self.marking:
+            if self.to_mark and time.monotonic() >= self.mark_after:
+                await self.mark_now()
+
+    async def mark_now(self):
+        ids = sorted(set(self.to_mark))
+        refused = False
         try:
             params = {"messages": json.dumps(ids), "op": "add", "flag": "read"}
             reply = await asyncio.to_thread(self.call, "POST", "messages/flags", params)
             if reply.get("result") != "success":
+                refused = reply.get("code") != "RATE_LIMIT_HIT"  # too many requests is no refusal: wait, and again
                 raise RuntimeError(reply.get("msg", "marking as read failed"))
         except Exception as exc:
-            log.warning("marking as read failed: %s", exc)
-            return False
-        for message_id in ids:
-            self.unread.pop(message_id, None)
+            self.mark_failures += 1
+            self.mark_refusals = self.mark_refusals + 1 if refused else 0
+            if self.mark_refusals >= REFUSED:
+                log.warning("the server refused %d times to mark %s as read: given up: %s", REFUSED, ids, exc)
+                self.mark_failures = self.mark_refusals = 0
+            else:
+                delay = min(MARK_RETRY[0] * 2 ** (self.mark_failures - 1), MARK_RETRY[1])
+                self.mark_after = time.monotonic() + delay
+                log.warning("marking %d messages as read failed (%d in a row), again in %d seconds: %s", len(ids), self.mark_failures, delay, exc)
+                return
+        else:
+            self.mark_failures = self.mark_refusals = 0
+            for message_id in ids:
+                self.unread.pop(message_id, None)
+        done = set(ids)
+        self.to_mark = [message_id for message_id in self.to_mark if message_id not in done]  # not those added meanwhile
         self.changed()
-        return True
 
     # --------------------------------------------------------------------------------------- listening
 
@@ -442,17 +489,16 @@ class Zulip:
             handed = None
             while self.pending and self.node.send("message", jsonsig(self.pending[0], time=time.time())):
                 handed = self.pending.popleft()["id"]
-                self.delivered.append(handed)
+                if self.mark:  # not for someone else's account: its unread state is left alone
+                    self.to_mark.append(handed)
+                self.changed()  # no longer about to be handed over
             # what is kept is the last message handed over; with nothing left to hand over, the last one taken in
             # (what was not chosen, my own messages), so that a catch-up does not fetch those again
             done = self.taken if not self.pending else handed
             if isinstance(done, int) and done > (self.last_id or 0):
                 self.remember(done)
             self.health.flush()
-            if self.delivered:
-                ids, self.delivered = self.delivered, []
-                if self.mark:  # not for someone else's account: its unread state is left alone
-                    await self.mark_read(ids)
+            await self.mark_read()
             await asyncio.sleep(0.5)
 
     async def present(self):
@@ -533,7 +579,8 @@ class Zulip:
 
     def topic_messages(self, channel, topic, limit):
         """A topic's newest `limit` unread messages, after up to CONTEXT read ones before the first of them (the
-        newest CONTEXT messages when none is unread), and how many unread ones were left out. Runs in a thread."""
+        newest CONTEXT messages when none is unread), and whether older unread ones were left out. Runs in a thread:
+        it touches nothing the event loop changes."""
         narrow = [{"operator": "stream", "operand": channel}, {"operator": "topic", "operand": topic}]
         unread, reply = self.messages([*narrow, {"operator": "is", "operand": "unread"}], "newest", limit)
         if unread:
@@ -545,11 +592,7 @@ class Zulip:
                 context.insert(0, message)
         else:
             context, _ = self.messages(narrow, "newest", CONTEXT)
-        left_out = 0
-        if unread and not reply.get("found_oldest", True):
-            known = sum(1 for at in self.unread.values() if topic_key(*at) == topic_key(unread[0].get("stream_id"), topic))
-            left_out = max(known - len(unread), 1)
-        return context, unread, left_out
+        return context, unread, bool(unread) and not reply.get("found_oldest", True)
 
     async def answer_read(self, request):
         """`read`: a topic's unread messages, with a little before them; then they are read (unless `mark_read` is
@@ -562,8 +605,13 @@ class Zulip:
                 raise ValueError('"channel" is the name of a channel, or its stream_id')
             if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= LIMIT[1]:
                 raise ValueError(f'"limit" is a number from 1 to {LIMIT[1]}')
-            context, unread, left_out = await asyncio.to_thread(self.topic_messages, channel, request["topic"], limit)
-            shown, fresh = context + unread, {m["id"] for m in unread}
+            context, unread, more = await asyncio.to_thread(self.topic_messages, channel, request["topic"], limit)
+            left_out = 0
+            if more:  # how many, as far as the unread state tells; counted here, where it changes, not in the thread
+                key = topic_key(unread[0].get("stream_id"), unread[0].get("subject", request["topic"]))
+                left_out = max(sum(1 for at in self.unread.values() if topic_key(*at) == key) - len(unread), 1)
+            # what was handed over on `message` (or is about to be) and is not yet marked as read is not new here
+            shown, fresh = context + unread, {m["id"] for m in unread} - self.given()
             answer = {
                 "channel": shown[-1].get("display_recipient", "") if shown else channel,
                 "stream_id": shown[-1].get("stream_id") if shown else (channel if isinstance(channel, int) else None),
@@ -577,8 +625,10 @@ class Zulip:
                 "left_out": left_out,
             }
             self.node.send("read", jsonsig(answer, time=time.time()))
-            if unread and self.mark:
-                await self.mark_read([m["id"] for m in unread])
+            if fresh and self.mark:  # with what `message` hands over: tried again as that is, when it fails
+                self.to_mark += sorted(fresh)
+                self.changed()
+                await self.mark_read()
         except Exception as exc:
             self.failed("reading", exc, request)
 
