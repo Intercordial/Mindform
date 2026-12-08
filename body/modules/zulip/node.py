@@ -608,7 +608,9 @@ class Zulip:
         newest CONTEXT messages when none is unread), and whether older unread ones were left out. Runs in a thread:
         it touches nothing the event loop changes."""
         narrow = [{"operator": "stream", "operand": channel}, {"operator": "topic", "operand": topic}]
-        unread, reply = self.messages([*narrow, {"operator": "is", "operand": "unread"}, self.not_mine()], "newest", limit)
+        # one more than given: the server's found_oldest is false whenever it gives as many as asked for, older or not
+        unread, _ = self.messages([*narrow, {"operator": "is", "operand": "unread"}, self.not_mine()], "newest", limit + 1)
+        more, unread = len(unread) > limit, unread[-limit:]
         if unread:
             before, _ = self.messages(narrow, unread[0]["id"], CONTEXT, include_anchor=False)
             context = []
@@ -618,7 +620,7 @@ class Zulip:
                 context.insert(0, message)
         else:
             context, _ = self.messages(narrow, "newest", CONTEXT)
-        return context, unread, bool(unread) and not reply.get("found_oldest", True)
+        return context, unread, more
 
     async def answer_read(self, request):
         """`read`: a topic's unread messages, with a little before them; then they are read (unless `mark_read` is

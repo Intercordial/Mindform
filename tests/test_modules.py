@@ -639,7 +639,7 @@ class FakeZulip(BaseHTTPRequestHandler):
                 older, newer = [m for m in chosen if m["id"] < anchor], [m for m in chosen if m["id"] > anchor]
                 at = [m for m in chosen if m["id"] == anchor and params.get("include_anchor", "true") == "true"]
             found = (older[-before:] if before else []) + at + newer[:after]
-            return self.reply({"result": "success", "messages": found, "found_oldest": len(older) <= before, "found_newest": len(newer) <= after})
+            return self.reply({"result": "success", "messages": found, "found_oldest": len(older) < before, "found_newest": len(newer) < after})  # as a server: not when it gives as many as asked for
         if cls.forget_queue:
             cls.forget_queue = False
             return self.reply({"result": "error", "code": "BAD_EVENT_QUEUE_ID", "msg": "Bad event queue ID"}, 400)
@@ -881,9 +881,13 @@ class Zulip(ModuleCase):
         self.assertEqual(second["left_out"], 0)
         await self.until(lambda: len(FakeZulip.read) == 2)
         await self.badge(1, "Monday 1")
-        self.peer.send("read", jsonsig({"channel": "general", "topic": "lunch"}))  # nothing unread: the latest three
+        self.peer.send("read", jsonsig({"channel": "plans", "topic": "Monday", "limit": 1}))  # as many as there are: none left out
         await self.until(lambda: len(self.of("read")) == 3)
-        self.assertEqual([(m["id"], m["unread"]) for m in self.of("read")[2]["messages"]], [(1006, False), (1007, False), (1008, False)])
+        self.assertEqual(([m["id"] for m in self.of("read")[2]["messages"]], self.of("read")[2]["left_out"]), ([1009], 0))
+        await self.badge(0)
+        self.peer.send("read", jsonsig({"channel": "general", "topic": "lunch"}))  # nothing unread: the latest three
+        await self.until(lambda: len(self.of("read")) == 4)
+        self.assertEqual([(m["id"], m["unread"]) for m in self.of("read")[3]["messages"]], [(1006, False), (1007, False), (1008, False)])
         self.peer.send("read", jsonsig({"channel": "general"}))
         self.peer.send("read", jsonsig({"channel": "nowhere", "topic": "t"}))
         self.peer.send("read", jsonsig({"channel": "general", "topic": "t", "limit": 0}))
@@ -892,7 +896,7 @@ class Zulip(ModuleCase):
         self.assertIn('"channel" and "topic"', errors['{"channel": "general"}'])
         self.assertIn("unknown channel", errors['{"channel": "nowhere", "topic": "t"}'])
         self.assertIn('"limit"', errors['{"channel": "general", "limit": 0, "topic": "t"}'])
-        self.assertEqual(len(FakeZulip.read), 2)
+        self.assertEqual(len(FakeZulip.read), 3)
 
     @settings(config={"badge_seconds": 0.1})
     async def test_my_own_messages_are_never_unread_to_me(self):
