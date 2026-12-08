@@ -205,6 +205,21 @@ class Nodes(unittest.IsolatedAsyncioTestCase):
             await ws.recv()
         self.assertEqual(ws.close_code, 4007)
 
+    async def test_ending_says_who_closed_and_why(self):
+        node = self.node("pub", outputs=[Port("x", ["text/plain"])])
+        endings = []
+        node.on_close = lambda conn: endings.append(conn.ending())
+        ws = await self.raw(node)
+        await ws.close(4000, "bye")
+        self.assertTrue(await until(lambda: endings == ["closed by the peer (4000 bye)"]))
+        ws = await self.raw(node)
+        self.assertTrue(await until(lambda: node.conns))
+        await next(iter(node.conns)).ws.close(1001)
+        self.assertTrue(await until(lambda: endings[1:] == ["closed by us (1001)"]))
+        ws = await self.raw(node)
+        ws.transport.abort()  # the network went away: no close frame either way
+        self.assertTrue(await until(lambda: endings[2:] == ["lost without a close"]))
+
     async def test_nothing_before_hello_and_unknown_ops_ignored(self):
         node = self.node("pub", outputs=[Port("x", ["text/plain"])])
         ws = await self.raw(node)

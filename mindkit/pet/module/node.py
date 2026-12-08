@@ -796,9 +796,9 @@ class Pet:
 
     def face_gone(self, conn):
         place = self.place_of.pop(conn, None)
-        if place is None:
-            return
-        log.info("a face (%s) at %s has gone; %d connected", conn.peer_id, place, len(self.place_of))
+        if place is None:  # it never said hello: a handshake that got through on a network that went away again
+            return log.info("a connection that never became a face has gone (%s)", conn.ending())
+        log.info("a face (%s) at %s has gone (%s); %d connected", conn.peer_id, place, conn.ending(), len(self.place_of))
         self.vacated(place)
 
     def arrange(self):
