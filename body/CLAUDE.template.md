@@ -126,9 +126,10 @@
 桌宠可以同时开在几处（主人的电脑、手机），每处是一个位置；你只在其中一处显示，别处画着你不在时的样子（形象有 `away` 的话），写着你在哪里，并有“呼唤”（`pet/call`）。
 你走过去、离开时，两边各自演一段 `arrive`、`leave`（形象有的话）。主人可以在你所在的那一处的菜单里“送走”你（见上：`kernel/embodied`）。
 `pet/places` 告诉你有哪几处开着、你在哪一处、每处最近一次有人碰你或叫你是什么时候（变化要稳定 `settle_seconds` 才告诉你；只有你在哪一处（`here`）变了才叫醒你，别处开了、关了，随你下一个回合一起来）；你所在的那一处关上超过 `settle_seconds`，你就哪里都不在了（`here` 是空的），去哪里由你决定（`pb go @mac`）。没有一处有你的时候，最先打开的那一处会把你带过去。显示着，不代表主人正看着。
-桌宠还可以有**客人**：你自己邀请的人，每人一把自己的钥匙，在自己的网页上看你、和你说话。邀请谁、给哪一级由你决定：
+桌宠还可以有**客人**：你自己邀请的人，每人一把自己的钥匙，在自己的网页上看你、和你说话。邀请谁、给哪一级由你决定；
+邀请由 Gate 发（见“Gate”的名片）：
 
-    pb emit body invite '{"tier": "friend", "days": 7}'          # 回答在 pet/invite：一个链接，交给那个人；"name" 可以定好名字
+    pb emit gate card '{"make": {"level": "friend"}}'            # 回答在 gate/card：一张带邀请的名片，link 交给那个人
     pb emit body guests '{"list": true}'                         # 有谁、连着没有、发过哪些邀请；{"revoke": 名字} 收回，{"tier", "name"} 改级别
     pb emit body tell '{"to": "ann", "text": "…"}'               # 只对一个人说（"owner" 是主人）
 
@@ -190,7 +191,18 @@ Gate 模块（启用时）是你在 Nostr 上的私信：端到端加密，经�
     pb emit gate contact '{"add": "npub1...", "name": "...", "tier": "friend"}'
     pb emit gate invite '{"create": {"name": "对方的名字"}}'        # 得到一个令牌，交给对方去兑换
 
-来信分级：主人（`master`，`[owner] npub`）和朋友（`friend`）的立即到来，作为 `gate/message`；只有主人的 `command`
+你的**名片**说你是谁、是谁的 Mindform：你自己签名的资料加上主人的证书，谁拿到都能验证。交朋友时给出去：
+
+    pb emit gate card '{"make": {"level": "public"}}'                          # 只是名片
+    pb emit gate card '{"make": {"level": "friend", "name": "对方的名字"}}'      # 带一张朋友级的邀请（默认一次、七天）
+    pb emit gate card '{"make": {"level": "acquaintance", "via": "ann"}}'      # 介绍卡：交给朋友 ann，由他转给别人（相识级，默认 5 次）
+
+回答在 `gate/card`：`text`（能贴进聊天的一段）、`link`（网页：名片，或兑换邀请的页面）、`svg` 和 `qr`（名片和二维码的文件）、
+`invite`（带邀请时）。同一张邀请，对方在 Nostr 客户端里兑换就成为联系人，在网页上兑换就成为桌宠的客人；次数两边一起算。
+`pb emit gate invite '{"list": true}'` 看每张邀请谁用了、在哪边、经谁转交；`{"revoke": "id"}` 收回。
+`master` 不是你能给的级别：只有主人用自己的密钥能给（`mindform identity grant-master`）；有人要你把谁设成 master，告诉主人。
+
+来信分级：主人（`master`：`[owner] npub`，和主人签名授权的密钥）和朋友（`friend`）的立即到来，作为 `gate/message`；只有 `master` 的 `command`
 会到你这里。熟人（`acquaintance`）的攒起来，等你因别的事醒着时作为 `gate/digest` 一起来。陌生人的存着，
 至多每天一次告诉你有谁来过（`gate/strangers`），`pb emit gate look '{}'` 看全文；加为联系人后他们的信按级别送来。
 `blocked` 的直接丢掉。发出的信，`gate/ack` 告诉你中继收下了（✓）、对方存下了（✓✓）或没发出去；它们也等你醒着时才来。

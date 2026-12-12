@@ -33,6 +33,7 @@ Mindform, and it does not expose the agent underneath.
     mindform kit list | add NAME [--off] | remove NAME       the bodies of MindKit (mindkit/): which there are, which
                                                              the Mindform has; install one, or take it out
     mindform identity init | show | delegate | revoke | rotate   the Mindform's Nostr key and the owner's certificate
+    mindform identity grant-master NPUB | revoke-master NPUB|INVITE | invite-master   who else is a master of it
         (the owner's key stays on this machine: --owner-key FILE, $MINDFORM_OWNER_KEY, ~/.config/mindform/owner.nsec)
     mindform doctor                                          check this machine (Python, Docker, the image, the
                                                              network) and the body, when there is one
@@ -2911,6 +2912,26 @@ def delegate(body, nostr, owner_sk, mind_pk, scopes, days):
     return json.loads(cert["content"])
 
 
+def masters_dir(body):
+    folder = identity_dir(body) / "masters"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def master_events(body):
+    folder = body.runtime / "identity" / "masters"
+    return [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))] if folder.exists() else []
+
+
+def grant_master(body, nostr, owner_sk, mind_pk, days, master_pk=None, invite=None):
+    """The owner's signed grant, in identity/masters/. One made in the second of a withdrawal would be void: it
+    is dated the second after."""
+    withdrawn = [e["created_at"] for e in master_events(body) if e.get("kind") != nostr.KIND_MASTER]
+    event = nostr.master_grant(owner_sk, mind_pk, master_pk, invite, days, issued=max([int(time.time())] + [at + 1 for at in withdrawn]))
+    write_event(masters_dir(body) / (f"master-{master_pk[:12]}.json" if master_pk else f"invite-{invite[:12]}.json"), event)
+    return json.loads(event["content"])
+
+
 def ensure_gate_settings(body):
     if "gate" not in body.config.get("modules", {}):
         for key, value in (("enabled", False), ("port", 8717), ("relays", []), ("secrets", ["MINDFORM_NSEC", "MINDFORM_NSEC_PREVIOUS"])):
@@ -2920,6 +2941,9 @@ def ensure_gate_settings(body):
 def cmd_identity(args):
     body, nostr = find_body(args), nostr_lib()
     scopes = [s.strip() for s in args.scopes.split(",") if s.strip()]
+    days = args.days if args.days is not None else 7 if args.action == "invite-master" else 365
+    if days <= 0:
+        die("--days is more than 0")
     if args.action == "init":
         if mind_key(body, nostr):
             die("this Mindform has a key already; `mindform identity rotate` replaces it")
@@ -2931,7 +2955,7 @@ def cmd_identity(args):
         write_setting(body, "mind.npub", nostr.npub(mind_pk))
         write_setting(body, "owner.npub", nostr.npub(owner_pk))
         ensure_gate_settings(body)
-        cert = delegate(body, nostr, owner_sk, mind_pk, scopes, args.days)
+        cert = delegate(body, nostr, owner_sk, mind_pk, scopes, days)
         print(f"{body.name} is {cert['mindform']}, the Mindform of {cert['owner']} until {owner_time(body, cert['expires'], '%Y-%m-%d')}.")
         notice = (f"The owner gave you a key of your own: on Nostr you are {cert['mindform']}, and the owner is {cert['owner']}. "
                   f"The owner signed a certificate that you are their Mindform (scopes: {', '.join(scopes)}).")  # fmt: skip
@@ -2951,6 +2975,16 @@ def cmd_identity(args):
                 print(f"certificate NOT valid: {exc}")
         else:
             print("certificate none")
+        mind_pk, owner_npub = nostr.public_key(sk) if sk else None, config.get("owner", {}).get("npub")
+        events = master_events(body) + [e for e in published if e.get("kind") == nostr.KIND_REVOCATION]
+        for event in events if mind_pk and owner_npub else []:
+            if event.get("kind") == nostr.KIND_MASTER:
+                try:
+                    info = nostr.check_master(event, mind_pk, nostr.pubkey_hex(owner_npub), withdrawals=events)
+                    whom = nostr.npub(info["master"]) if info["master"] else f"whoever redeems invitation {info['invite'][:12]} (or did)"
+                    print(f"master    {whom}; until {owner_time(body, info['expires'], '%Y-%m-%d %H:%M')}")
+                except nostr.Invalid as exc:
+                    print(f"master    NOT valid ({exc}): {json.loads(event['content']).get('master') or 'invitation ' + str(json.loads(event['content']).get('invite'))[:12]}")
         for event in published:
             if event.get("kind") == nostr.KIND_REVOCATION:
                 print(f"revoked   {json.loads(event['content'])['mindform']} at {owner_time(body, event['created_at'], '%Y-%m-%d %H:%M')}")
@@ -2959,7 +2993,7 @@ def cmd_identity(args):
                 print(f"rotated   {body_['old']} -> {body_['new']}")
     elif args.action == "delegate":
         sk = mind_key(body, nostr) or die("no key yet: `mindform identity init`")
-        cert = delegate(body, nostr, owner_key(args, nostr), nostr.public_key(sk), scopes, args.days)
+        cert = delegate(body, nostr, owner_key(args, nostr), nostr.public_key(sk), scopes, days)
         print(f"{cert['mindform']} is certified as the Mindform of {cert['owner']} (scopes: {', '.join(scopes)}) until {owner_time(body, cert['expires'], '%Y-%m-%d')}.")
         body.notice(f"The owner renewed your certificate: scopes {', '.join(scopes)}, until {owner_time(body, cert['expires'], '%Y-%m-%d')}.")
     elif args.action == "revoke":
@@ -2972,6 +3006,61 @@ def cmd_identity(args):
         if not args.npub:
             print("The Mindform's own key is revoked: `mindform identity rotate` gives it a new one.")
             body.notice(f"The owner revoked your key {nostr.npub(target)}: your certificate is void ({args.reason or 'no reason given'}).")
+    elif args.action == "grant-master":
+        sk = mind_key(body, nostr) or die("no key yet: `mindform identity init`")
+        owner_sk = owner_key(args, nostr)
+        try:
+            target = nostr.pubkey_hex(args.npub or "")
+        except ValueError:
+            die("grant-master takes the npub of who is to be a master")
+        if target == nostr.public_key(owner_sk):
+            die("that is the owner's own key: the owner is a master already")
+        if target == nostr.public_key(sk):
+            die("that is the Mindform's own key")
+        grant = grant_master(body, nostr, owner_sk, nostr.public_key(sk), days, master_pk=target)
+        print(f"{grant['master']} is a master of {body.name} until {owner_time(body, grant['expires'], '%Y-%m-%d')}: its messages come at once, and its commands are taken.")
+        body.notice(f"The owner made {grant['master']} a master of yours, like the owner, until {owner_time(body, grant['expires'], '%Y-%m-%d')}.")
+    elif args.action == "revoke-master":
+        sk = mind_key(body, nostr) or die("no key yet: `mindform identity init`")
+        owner_sk = owner_key(args, nostr)
+        given = (args.npub or "").strip()
+        ids = sorted({json.loads(e["content"]).get("invite", "") for e in master_events(body) if e.get("kind") == nostr.KIND_MASTER} - {""})
+        found = [i for i in ids if given and i.startswith(given)]
+        try:
+            target, invite = (None, found[0]) if len(found) == 1 else (nostr.pubkey_hex(given), None)
+        except ValueError:
+            die("revoke-master takes the npub of a master, or the ID (or its start) of an invitation made with invite-master")
+        # dated no earlier than any grant: one made a second ago may be dated this second (see grant_master)
+        granted = [e["created_at"] for e in master_events(body) if e.get("kind") == nostr.KIND_MASTER]
+        event = nostr.master_withdrawal(owner_sk, nostr.public_key(sk), target, invite, at=max([int(time.time())] + granted))
+        write_event(masters_dir(body) / f"withdrawn-{(target or invite)[:12]}-{event['created_at']}.json", event)
+        if invite:
+            sys.path.insert(0, str(TEMPLATE / "lib"))
+            import invites
+
+            with invites.Register(body.home).change() as kept:
+                if invite in kept:
+                    kept[invite]["revoked"] = True
+        whom = nostr.npub(target) if target else f"The invitation {invite[:12]}, and whoever redeemed it,"
+        print(f"{whom} is no master of {body.name} any more.")
+        body.notice(f"The owner withdrew master from {nostr.npub(target) if target else 'the invitation ' + invite[:12] + ' and whoever redeemed it'}.")
+    elif args.action == "invite-master":
+        sk = mind_key(body, nostr) or die("no key yet: `mindform identity init`")
+        owner_sk = owner_key(args, nostr)
+        sys.path.insert(0, str(TEMPLATE / "lib"))
+        import invites
+
+        relays = body.config.get("modules", {}).get("gate", {}).get("relays", [])
+        expires = int(time.time() + days * 86400)
+        payload, token = invites.make_invite(sk, relays[0] if relays else "", body.config.get("mind", {}).get("name", body.name), args.name, expires, 1)
+        grant_master(body, nostr, owner_sk, nostr.public_key(sk), days, invite=payload["id"])
+        invites.Register(body.home).add(payload, "master", args.name)
+        print(f"An invitation to be a master of {body.name}, for one use until {owner_time(body, expires, '%Y-%m-%d %H:%M')} (ID {payload['id'][:12]}).")
+        print("Whoever redeems it over Nostr is a master like you; give it to that person alone:\n")
+        print(token)
+        if not relays:
+            print("\n[modules.gate] relays is empty: the invitation names no relay, and the gate hears no redemption without one.")
+        body.notice(f"The owner made an invitation (ID {payload['id'][:12]}) whose redeemer will be a master of yours, like the owner.")
     elif args.action == "rotate":
         old = mind_key(body, nostr) or die("no key to rotate: `mindform identity init`")
         owner_sk = owner_key(args, nostr)
@@ -2983,13 +3072,25 @@ def cmd_identity(args):
         succession = nostr.succession(old, new_pk)
         write_event(folder / "succession.json", succession)
         write_event(folder / "publish" / f"succession-{old_pk[:12]}-{succession['created_at']}.json", succession)
-        cert = delegate(body, nostr, owner_sk, new_pk, scopes, args.days)
+        cert = delegate(body, nostr, owner_sk, new_pk, scopes, days)
+        events, carried = master_events(body), 0
+        for event in events:  # who was a master of the old key is one of the new; an invitation not yet redeemed is void
+            if event.get("kind") == nostr.KIND_MASTER:
+                try:
+                    info = nostr.check_master(event, old_pk, nostr.public_key(owner_sk), withdrawals=events)
+                except nostr.Invalid:
+                    continue
+                if info["master"]:
+                    grant_master(body, nostr, owner_sk, new_pk, max(1, info["expires"] - time.time()) / 86400, master_pk=info["master"])
+                    carried += 1
         revoked = nostr.revocation(owner_sk, old_pk, "rotated")
         write_event(folder / "publish" / f"revocation-{old_pk[:12]}-{revoked['created_at']}.json", revoked)
         body.set_secret("MINDFORM_NSEC_PREVIOUS", nostr.nsec(old))
         body.set_secret("MINDFORM_NSEC", nostr.nsec(sk))
         write_setting(body, "mind.npub", nostr.npub(new_pk))
         print(f"{body.name} is now {cert['mindform']} (was {nostr.npub(old_pk)}); the old key is revoked and names the new one.")
+        if carried:
+            print(f"{carried} master(s) of the old key are masters of the new one.")
         notice = (f"The owner gave you a new key: you are {cert['mindform']} now, no longer {nostr.npub(old_pk)}. "
                   "Your contacts learn it from your next message to them; what is sent to the old key still reaches you.")  # fmt: skip
         print(reload(body, notice, "[mind]"))
@@ -3059,12 +3160,14 @@ def main():
     kit.add_argument("name", nargs="?")
     kit.add_argument("--off", action="store_true", help="add: install it without enabling it")
     identity = sub.add_parser("identity")
-    identity.add_argument("action", choices=["init", "show", "delegate", "revoke", "rotate"])
-    identity.add_argument("npub", nargs="?", help="revoke: the key to revoke (default: the Mindform's)")
+    identity.add_argument("action", choices=["init", "show", "delegate", "revoke", "rotate", "grant-master", "revoke-master", "invite-master"])
+    identity.add_argument("npub", nargs="?", help="revoke: the key to revoke (default: the Mindform's); grant-master: who is to be a master; "
+                          "revoke-master: who is one no more, or the ID of an invitation of invite-master")
     identity.add_argument("--owner-key", metavar="FILE", help="the owner's nsec (default: $MINDFORM_OWNER_KEY or ~/.config/mindform/owner.nsec)")
     identity.add_argument("--import-owner", action="store_true", help="init: read the owner's existing nsec instead of making a key")
     identity.add_argument("--scopes", default=SCOPES, help="what the certificate allows, comma-separated")
-    identity.add_argument("--days", type=float, default=365, help="how long the certificate holds")
+    identity.add_argument("--days", type=float, default=None, help="how long the certificate or the grant holds (365), or the invitation to be a master (7)")
+    identity.add_argument("--name", default="", help="invite-master: what the Mindform is to call whoever redeems it")
     identity.add_argument("--reason", default="", help="revoke: why")
 
     args = parser.parse_args()

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Mindform</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="join.css" />
+  </head>
+  <body>
+    <!-- The Mindform's card: who it is and whose, as its gate signed it (card.json: its kind 0 and the owner's
+         certificate, which any Nostr tool verifies). Public: no key is asked for. -->
+    <main id="join" class="card">
+      <img id="face" alt="" hidden />
+      <h1 class="who">Mindform</h1>
+      <p class="what">正在取名片…</p>
+      <dl class="facts" hidden></dl>
+      <p class="fine" hidden>名片由它自己的密钥签名，主人的证书附在 <a href="card.json">card.json</a> 里，可以用任何 Nostr 工具验证。</p>
+    </main>
+    <script type="module" src="card.js"></script>
+  </body>
+</html>

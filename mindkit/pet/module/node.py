@@ -20,8 +20,8 @@ Toward the Mindform, on 127.0.0.1:<port>:
     in  tap       application/json   {} | {"pattern": "light" | "double" | "long"}: a touch on his wrist or in his hand
     in  tell      application/json   {"to": "owner" | a guest's name, "text"}: say it to that one alone
     in  guests    application/json   {"list": true} | {"revoke": name} | {"tier", "name"}: the guests, answered on `guests`
-    in  invite    application/json   {"tier"?, "uses"?, "days"?, "name"?} | {"revoke": id} | {"list": true}: an invitation
-                                     to redeem on the page `/join`, answered on `invite`
+    in  invite    application/json   no longer made here: answered on `error` with where they are made (the gate's
+                                     `card` and `invite`)
     out text      text/plain         what the owner typed to the pet, where the Mindform is; from a guest, wherever
                   application/json   the guest is: {"text", "place", "who", "tier"}
     out touch     application/json   the owner touched the pet, where the Mindform is: {"kind": "pet", "seconds": 2.4}
@@ -39,8 +39,8 @@ Toward the Mindform, on 127.0.0.1:<port>:
     out company   application/json   retained: who else is on the same desktop, where the Mindform is:
                                      {"place", "others": [{"name", "here", "x", "y", "w", "h"}]}
     out guests    application/json   the answer to `guests`: {"event": "list" | "revoked" | "tier", ...}
-    out invite    application/json   the answer to `invite`: {"event": "created" | "revoked" | "list", ...}
-    out joined    application/json   someone redeemed an invitation and is a guest now: {"who", "tier", "invite", "place"}
+    out joined    application/json   someone redeemed an invitation and is a guest now: {"who", "tier", "invite", "place",
+                                     "via"?}
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
 Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key. A face
@@ -108,8 +108,10 @@ to the node's server, which listens on 127.0.0.1 only.
 
 The key comes from the environment variable PET_KEY, in `Authorization: Bearer <key>` or `?key=`; without it the
 module does not listen for faces. That key is the owner's. Besides it the module admits the keys of guests: people
-the Mindform invited itself (`invite`), each with a key of their own that the page `/join` gave them for the
-invitation, kept here as a hash (`guests.json` in the data folder). A guest's face is at the guest's own place
+the Mindform invited itself (the gate's `card` and `invite`), each with a key of their own that the page `/join` gave
+them for the invitation, kept here as a hash (`guests.json` in the data folder). An invitation is the gate's signed
+token: this module holds no key of the Mindform's, verifies the token with the Mindform's public key, and counts its
+use in the register the modules share (lib/invites.py). A guest's face is at the guest's own place
 (`guest:<name>`), is shown the Mindform wherever the Mindform is, and what the guest types and how the guest pets it
 reach the Mindform from there, with `who` and `tier`; only the owner sends it away, reads its letters, glances and
 acts over HTTP. Keys that fail are counted by the address they come from: after `fail_limit` of them that address
@@ -141,6 +143,8 @@ import unicodedata
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
+import invites
+import nostr
 import otlp
 import patchbay
 from patchbay import Node, Port, jsonsig, text
@@ -186,13 +190,13 @@ BODY_WAIT = 300.0  # seconds a client has to send that body (a photo on a slow l
 OWNER = "owner"  # who holds the key PET_KEY; no guest has this name
 TIERS = ("acquaintance", "friend")  # what a guest can be; the owner is not a tier the Mindform gives
 GUESTS = "guests.json"  # in the data folder: the guests, each with the hash of their key, and the hashes of keys taken back
-INVITES = "invites.json"  # in the data folder: the invitations the Mindform made
-INVITE_KEY = "invite.key"  # in the data folder: what the invitations are signed with (HMAC-SHA256)
+GATE = "invitations are made by the gate, which has the Mindform's key: `pb emit gate card '{\"make\": {\"level\": \"friend\"}}'` (a card with a link to the page /join) or gate's `invite`; they are listed and taken back there too"
+CARD_FILES = {"/card.json": ("card.json", "application/json"), "/avatar.png": ("avatar.png", "image/png")}  # of the folder the gate keeps the card in
+VERIFIED = 256  # tokens whose signature was checked, remembered: a page asks three times with the same one
 GUEST_PLACE = "guest:"  # the place of a guest's faces: guest:<name>
 GUEST_NAME = 32  # characters of a guest's name
 GUEST_RATE = (30, 60.0)  # what one guest may send (text, touch, call) in so many seconds; more is dropped
 REVOKED_KEEP = 1000  # hashes of keys taken back that are remembered: such a key is refused, not counted as a guess
-INVITE_USES, INVITE_DAYS = 100, 365  # the most an invitation can be for
 JOIN_LIMIT = 4096  # bytes of the body of `POST /join`
 JOIN_WAIT = 20.0  # seconds a client has to send it
 FAIL_LIMIT = 5  # wrong keys from one address before it has to wait (`fail_limit`; 0: never)
@@ -597,20 +601,6 @@ def write_json(path, data):
     os.replace(partial, path)
 
 
-def invite_token(secret, invite_id):
-    """An invitation as it is handed out: `v1.<id>.<HMAC of both>`. What it invites to is kept by the module."""
-    mac = hmac.new(secret, f"v1.{invite_id}".encode(), hashlib.sha256).digest()[:15]
-    return f"v1.{invite_id}.{base64.urlsafe_b64encode(mac).decode()}"
-
-
-def invite_id_of(secret, token):
-    """The id of an invitation this module signed, or None: for a token that is not one, or not ours."""
-    parts = token.split(".") if isinstance(token, str) and len(token) <= 200 else []
-    if len(parts) != 3 or parts[0] != "v1" or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", parts[1]):
-        return None
-    return parts[1] if hmac.compare_digest(invite_token(secret, parts[1]).encode(), token.encode("utf-8", "replace")) else None
-
-
 # ------------------------------------------------------------------------------------------ where a request comes from
 
 
@@ -701,8 +691,9 @@ class Pet:
         self.guests = {name: g for name, g in kept.get("guests", {}).items() if isinstance(g, dict) and isinstance(g.get("hash"), str)} if isinstance(kept.get("guests"), dict) else {}
         self.revoked = [h for h in kept.get("revoked", []) if isinstance(h, str)] if isinstance(kept.get("revoked"), list) else []
         self.guest_keys = {guest["hash"]: name for name, guest in self.guests.items()}  # the hash of a key -> whose it is
-        self.invites = {i: v for i, v in read_json(self.data / INVITES, {}).items() if isinstance(v, dict)}
-        self.invite_secret = None  # what invitations are signed with: made when the first one is
+        self.register = invites.Register(self.home)  # the invitations: the gate enters them, this module notes their use
+        self.verified = {}  # the hash of a token whose signature was checked -> the id of its invitation
+        self.settings = (None, {})  # mindform.toml, as last read
         self.sent_by = {}  # a guest -> when each of the last things they sent came (GUEST_RATE)
         self.trusted = networks(config.get("trusted_proxies", []))
         self.fail_limit = int(config.get("fail_limit", FAIL_LIMIT))
@@ -760,11 +751,7 @@ class Pet:
                 Port("guests", ["application/json"], doc='your guests, the people you invited: {"list": true} (who they are, their tier, '
                      'whether they are connected; and the invitations); {"revoke": name}: take the key back, their faces are '
                      'disconnected at once; {"tier": "acquaintance" | "friend", "name"}: change the tier. Answered on `guests`'),
-                Port("invite", ["application/json"], doc='make an invitation: {"tier": "acquaintance" | "friend" (default acquaintance), '
-                     '"uses": 1, "days": 7, "name"?: the guest\'s name, fixed (one use)}. The answer on `invite` has `link`: give it to the '
-                     "person, by whatever way you talk to them; whoever opens it types a name and is your guest, with a key of their "
-                     'own. Whom to invite, and at which tier, is yours to decide. {"revoke": id}: it invites no one any more (who '
-                     'joined stays); {"list": true}'),
+                Port("invite", ["application/json"], doc="invitations are not made here any more: " + GATE),
             ],
             outputs=[
                 Port("text", ["text/plain", "application/json"], doc="what the owner typed to the pet, at the place where you are (text/plain); "
@@ -801,12 +788,10 @@ class Pet:
                      "(where it stands, as in `where`)}]}. Sent when someone comes or goes, at most every few minutes when they only "
                      "move. Only names and places: what they say comes on `heard`"),
                 Port("guests", ["application/json"], doc='the answer to `guests`: {"event": "list", "guests": [{"name", "tier", "created", '
-                     '"by", "place", "connected"}], "invites": [...]}, {"event": "revoked", "name"} or {"event": "tier", "name", "tier"}'),
-                Port("invite", ["application/json"], doc='the answer to `invite`: {"event": "created", "id", "link", "tier", "uses", "expires", '
-                     '"name"?, "note"?}, {"event": "revoked", "id"} or {"event": "list", "invites": [...]}. The link is the invitation: '
-                     "whoever has it can join"),
+                     '"by", "via"?, "where", "place", "connected"}], "invites": [...]} (`by`: invite:<id>, `via`: the friend who passed the card on; the '
+                     'invitations are the register\'s, with who used each over Nostr too), {"event": "revoked", "name"} or {"event": "tier", "name", "tier"}'),
                 Port("joined", ["application/json"], doc='someone opened an invitation of yours and is your guest now: {"who": the name they '
-                     'chose, "tier", "invite": its id, "place"}'),
+                     'chose, "tier", "invite": its id, "place", "via"?: the friend who passed it on}'),
                 Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not; "
                      "a move, look, see, locate or tap that could not be done (not allowed by the owner, no face that can); a tell, "
                      "guests or invite that could not be done"),
@@ -923,7 +908,7 @@ class Pet:
         elif input_id == "guests":
             self.manage_guests(data)
         elif input_id == "invite":
-            self.manage_invites(data)
+            self.error(GATE, {"invite": data if isinstance(data, dict) else {}})
 
     def mind_hello(self, conn):
         conn.patch_same_name()
@@ -1173,28 +1158,6 @@ class Pet:
         except OSError as exc:
             log.warning("the guests are not kept: %s", exc)
 
-    def keep_invites(self):
-        try:
-            write_json(self.data / INVITES, self.invites)
-        except OSError as exc:
-            log.warning("the invitations are not kept: %s", exc)
-
-    def secret(self):
-        """What invitations are signed with: 32 random bytes in the data folder, made when first needed."""
-        if self.invite_secret is None:
-            path = self.data / INVITE_KEY
-            try:
-                kept = base64.b64decode(path.read_text(encoding="ascii"), validate=True)
-            except (OSError, ValueError):
-                kept = b""
-            if len(kept) != 32:
-                kept = secrets.token_bytes(32)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="ascii") as handle:
-                    handle.write(base64.b64encode(kept).decode())
-            self.invite_secret = kept
-        return self.invite_secret
-
     def faces_of(self, who):
         return [conn for conn, holder in self.who_of.items() if holder == who and not conn.closed and conn in self.place_of]
 
@@ -1218,13 +1181,12 @@ class Pet:
     def guests_list(self):
         listed = []
         for name, guest in sorted(self.guests.items()):
-            listed.append({"name": name, **{k: guest.get(k) for k in ("tier", "created", "by", "place")}, "connected": len(self.faces_of(name))})
+            more = {"via": guest["via"]} if guest.get("via") else {}
+            listed.append({"name": name, **{k: guest.get(k) for k in ("tier", "created", "by", "place")}, **more, "where": "web", "connected": len(self.faces_of(name))})
         return listed
 
     def invites_list(self):
-        now = time.time()
-        state = lambda v: "revoked" if v.get("revoked") else "expired" if v["expires"] <= now else "used up" if v["used"] >= v["uses"] else "open"  # noqa: E731
-        return [{"id": i, **v, "state": state(v)} for i, v in sorted(self.invites.items(), key=lambda item: item[1]["created"])]
+        return self.register.listing()
 
     def manage_guests(self, data):
         """`guests`: list them, take a key back, change a tier. A key taken back stops working at once: the faces
@@ -1263,88 +1225,63 @@ class Pet:
             return self.mind.send("guests", jsonsig({"event": "list", "guests": self.guests_list(), "invites": self.invites_list()}, time=now))
         return self.error('`guests` takes {"list": true}, {"revoke": name} or {"tier", "name"}', request)
 
-    def join_link(self, token):
-        """(link, note): the address of the page that redeems an invitation, the token after `#` (a browser does not
-        send that part: it is in no server's log). Under `public_url`; without it, under face_listen, with a note."""
-        base = str(self.config.get("public_url") or "").strip().rstrip("/")
-        if base:
-            return f"{base}/join#{token}", None
-        listen = self.config.get("face_listen", "0.0.0.0:8716")
-        return (f"http://{listen}/join#{token}", "`public_url` is not set: this link uses face_listen as it is set, which a person elsewhere "
-                "cannot open. Set [modules.pet] public_url to the address people reach the pet at (https://…), or put that "
-                "address in place of the one before /join")
-
-    def manage_invites(self, data):
-        """`invite`: make an invitation (a link to the page `/join`), take one back, list them."""
-        request, now = {"invite": data if isinstance(data, dict) else {}}, time.time()
-        usage = '`invite` takes {"tier"?, "uses"?, "days"?, "name"?}, {"revoke": id} or {"list": true}'
-        if not isinstance(data, dict) or set(data) - {"tier", "uses", "days", "name", "revoke", "list"}:
-            return self.error(usage, request)
-        if "revoke" in data:
-            found = [i for i in self.invites if isinstance(data["revoke"], str) and data["revoke"] and i.startswith(data["revoke"])]
-            if len(found) != 1:
-                return self.error(f"{data['revoke']!r} is {'none' if not found else 'more than one'} of the invitations", request)
-            self.invites[found[0]]["revoked"] = True
-            self.keep_invites()
-            return self.mind.send("invite", jsonsig({"event": "revoked", "id": found[0]}, time=now))
-        if "list" in data:
-            return self.mind.send("invite", jsonsig({"event": "list", "invites": self.invites_list()}, time=now))
-        if not self.key:
-            return self.error("the secret PET_KEY is not set: the pet does not listen for faces, so nobody could join", request)
-        tier, uses, days, name = data.get("tier", TIERS[0]), data.get("uses", 1), data.get("days", 7), data.get("name")
-        if tier not in TIERS:
-            return self.error(f"`tier` is one of {', '.join(TIERS)} (the owner's key is not yours to give)", request)
-        if not (positive(uses, integer=True) and uses <= INVITE_USES and positive(days) and days <= INVITE_DAYS):
-            return self.error(f"`uses` is 1 to {INVITE_USES}, `days` up to {INVITE_DAYS}", request)
-        if name is not None:
-            fixed = guest_name(name)
-            if fixed is None or uses != 1:
-                return self.error(f"`name` is the guest's name, 1 to {GUEST_NAME} characters, for an invitation of one use", request)
-            if self.name_taken(fixed):
-                return self.error(f"there is a guest {fixed!r} already", request)
-            name = fixed
-        try:
-            invite_id = secrets.token_urlsafe(9)
-            token = invite_token(self.secret(), invite_id)
-        except OSError as exc:
-            return self.error(f"the invitation could not be signed: {exc}", request)
-        expires = now + days * 86400
-        self.invites[invite_id] = {"tier": tier, "uses": uses, "used": 0, "created": now, "expires": expires, "by": [], **({"name": name} if name else {})}
-        self.keep_invites()
-        link, note = self.join_link(token)
-        log.info("an invitation %s (%s, %d use%s)", invite_id, tier, uses, "" if uses == 1 else "s")
-        created = {"event": "created", "id": invite_id, "link": link, "tier": tier, "uses": uses, "expires": expires}
-        self.mind.send("invite", jsonsig({**created, **({"name": name} if name else {}), **({"note": note} if note else {})}, time=now))
-
     def name_taken(self, name):
         return name.casefold() in {taken.casefold() for taken in self.guests} | {OWNER, self.name.casefold()}
 
+    def mind_key(self):
+        """The Mindform's public key in hex, or None: `npub` of the module's settings, else `[mind] npub` of
+        mindform.toml (read again when the file changes). The public key is all this module has of it."""
+        given = self.config.get("npub")
+        if not given:
+            try:
+                file = self.home / "mindform.toml"
+                mtime = file.stat().st_mtime
+                if self.settings[0] != mtime:
+                    with open(file, "rb") as handle:
+                        self.settings = (mtime, tomllib.load(handle))
+                given = self.settings[1].get("mind", {}).get("npub")
+            except (OSError, tomllib.TOMLDecodeError, AttributeError):
+                given = None
+        try:
+            return nostr.pubkey_hex(given) if isinstance(given, str) and given else None
+        except ValueError:
+            return None
+
     def invited(self, token):
         """(id, invitation, why not): the invitation a token is for. `id` is None for a token that is not one of
-        ours (a guess); else it is ours, and `why not` says why it invites no one now."""
-        try:
-            invite_id = invite_id_of(self.secret(), token)
-        except OSError:
-            invite_id = None
-        invite = self.invites.get(invite_id) if invite_id else None
-        if invite is None:
+        ours (a guess): not a token, not signed by the Mindform's key, not in the register, or an invitation to
+        what no page gives. Else it is ours, and `why not` says why it invites no one now."""
+        issuer = self.mind_key()
+        if issuer is None or not isinstance(token, str) or not token:
             return None, None, "unknown"
-        why = "revoked" if invite.get("revoked") else "expired" if invite["expires"] <= time.time() else "used up" if invite["used"] >= invite["uses"] else None
-        return invite_id, invite, why
+        mark = hashlib.sha256(issuer.encode() + token.encode("utf-8", "replace")).digest()
+        invite_id = self.verified.get(mark)
+        if invite_id is None:
+            invite_id, invite = self.register.find(token, issuer)  # the signature is checked here, with the public key
+            if invite_id is None:
+                return None, None, "unknown"
+            if len(self.verified) >= VERIFIED:
+                self.verified.pop(next(iter(self.verified)))
+            self.verified[mark] = invite_id
+        else:
+            invite = self.register.read().get(invite_id)
+        if invite is None or invite.get("tier") not in TIERS:  # a master's is redeemed over Nostr, with the owner's signature
+            return None, None, "unknown"
+        return invite_id, invite, invites.why_not(invite)
 
-    def join(self, invite_id, invite, name):
+    def join(self, invite_id, name):
         """Redeem an invitation: the one who has it is a guest from now, by `name`, with a key of their own, which
-        is given once and kept here as a hash. The Mindform hears `joined`."""
+        is given once and kept here as a hash. The Mindform hears `joined`. Raises invites.Refused when the
+        invitation was used up, taken back or ran out in the meantime (the gate redeems the same ones)."""
         key, now = "g1." + secrets.token_urlsafe(32), time.time()
+        invite = self.register.use(invite_id, name, "web", now, allow=lambda entry: None if entry.get("tier") in TIERS else "unknown invitation")
         place = guest_place(name, {guest["place"] for guest in self.guests.values()})
-        self.guests[name] = {"hash": key_hash(key), "tier": invite["tier"], "created": now, "by": f"invite:{invite_id}", "place": place}
+        via = {"via": invite["via"]} if invite.get("via") else {}
+        self.guests[name] = {"hash": key_hash(key), "tier": invite["tier"], "created": now, "by": f"invite:{invite_id}", **via, "place": place}
         self.guest_keys[self.guests[name]["hash"]] = name
-        invite["used"] += 1
-        invite["by"].append(name)
         self.keep_guests()
-        self.keep_invites()
-        log.info("an invitation %s was redeemed: a guest more (%s), %d in all", invite_id, invite["tier"], len(self.guests))
-        if not self.mind.send("joined", jsonsig({"who": name, "tier": invite["tier"], "invite": invite_id, "place": place}, time=now)):
+        log.info("an invitation %s was redeemed: a guest more (%s), %d in all", invite_id[:12], invite["tier"], len(self.guests))
+        if not self.mind.send("joined", jsonsig({"who": name, "tier": invite["tier"], "invite": invite_id, "place": place, **via}, time=now)):
             log.warning("the Mindform is not connected: it will see the guest in `guests`")
         return {"key": key, "who": name, "tier": invite["tier"], "place": place, "mindform": self.name}
 
@@ -2056,6 +1993,10 @@ class Pet:
             if method not in ("GET", "HEAD"):
                 return 405, [("Content-Type", "text/plain"), ("Allow", "GET, HEAD, POST")], b"method not allowed\n"
             return page("/join.html")
+        if path == "/card" or path in CARD_FILES:  # the Mindform's card is public: who it is and whose, signed
+            if method not in ("GET", "HEAD"):
+                return 405, [("Content-Type", "text/plain"), ("Allow", "GET, HEAD")], b"method not allowed\n"
+            return page("/card.html") if path == "/card" else self.card_file(*CARD_FILES[path])
         if path in ("/glance", "/skin", "/act"):
             who = self.holder(target, headers)
             if who is None and path == "/skin" and any(self.invited(token)[2] is None for token in self.given(target, headers)[:1]):
@@ -2178,6 +2119,14 @@ class Pet:
             return reply(400, {"error": why, "here": self.here})
         return reply(200, {"passed": why is None, "here": self.here, **({"why": why} if why else {})})
 
+    def card_file(self, name, kind):
+        """A file of the card the gate made, from the folder the modules share; 404 without a gate."""
+        try:
+            body = (self.register.folder / name).read_bytes()
+        except OSError:
+            return reply(404, {"error": "this Mindform has no card (its gate makes it)"})
+        return 200, [("Content-Type", kind), ("Cache-Control", "no-cache"), ("X-Content-Type-Options", "nosniff"), ("Access-Control-Allow-Origin", "*")], body
+
     async def http_join(self, headers, reader, writer, source):
         """`POST /join` {"token", "name"?}: without `name`, what the invitation is (whose, which tier, the name it
         fixes); with it, redeem it: the answer has the guest's key, once. A token that is not ours is a wrong key."""
@@ -2202,15 +2151,22 @@ class Pet:
             return reply(403, {"error": "this is not an invitation of this pet", "reason": "unknown"})
         if why is not None:
             return reply(403, {"error": f"this invitation is {why}", "reason": why})
-        about = {"mindform": self.name, "tier": invite["tier"], "expires": invite["expires"], **({"name": invite["name"]} if invite.get("name") else {})}
+        fixed = guest_name(invite.get("name")) if invite.get("uses") == 1 else None  # an invitation for one person, by name
+        about = {"mindform": self.name, "tier": invite["tier"], "expires": invite["expires"], **({"name": fixed} if fixed else {}), **({"via": invite["via"]} if invite.get("via") else {})}
         if "name" not in request:
             return reply(200, {**about, "skin": self.skin["hash"] if self.skin else None})
-        name = invite.get("name") or guest_name(request["name"])
+        name = fixed or guest_name(request["name"])
         if name is None:
             return reply(400, {"error": f"a name is 1 to {GUEST_NAME} characters, and not `{OWNER}`", "field": "name"})
         if self.name_taken(name):
             return reply(409, {"error": "someone here has that name already", "field": "name"})
-        return reply(200, self.join(invite_id, invite, name))
+        try:
+            return reply(200, self.join(invite_id, name))
+        except invites.Refused as exc:  # used over Nostr, or taken back, since it was looked at
+            return reply(403, {"error": f"this invitation is {exc.reason}", "reason": exc.reason})
+        except OSError as exc:
+            log.error("the register of invitations cannot be written: %s", exc)
+            return reply(503, {"error": "the invitation could not be noted; try again"})
 
     async def run(self):
         stopping = asyncio.Event()
