@@ -19,6 +19,7 @@ import hashlib
 import json
 import struct
 import time
+import unicodedata
 import zlib
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -166,6 +167,22 @@ def short_npub(npub):
     return f"{npub[:12]}…{npub[-6:]}" if len(npub) > 20 else npub
 
 
+def fit(text, size, width):
+    """`text` cut, with `…`, to about `width` at `size` pixels: a wide character (CJK) is about one em, another
+    about half of one. A guess, not a measurement: the card clips its text to the left of the QR code besides."""
+    def em(char):
+        return 1.0 if unicodedata.east_asian_width(char) in "WF" else 0.62 if char.isupper() else 0.55
+
+    if sum(em(c) for c in text) * size <= width:
+        return text
+    kept, room = "", width / size - em("…")
+    for char in text:
+        if (room := room - em(char)) < 0:
+            break
+        kept += char
+    return kept.rstrip() + "…"
+
+
 def profile(sk, name, about="", url="", harness="", model="", owner="", version="", picture_sha256="", created_at=None):
     """The Mindform's kind 0, signed with its key. `url` is where its pet is reached (the card is at `<url>/card`,
     the avatar at `<url>/avatar.png`); without it the card names no address."""
@@ -228,20 +245,21 @@ def svg(content, npub, link, avatar_png=None, caption=""):
         data = base64.b64encode(avatar_png).decode()
         picture = f'<image x="32" y="32" width="112" height="112" href="data:image/png;base64,{data}" style="image-rendering:pixelated"/>'
     owner = made_of.get("owner", "")
-    lines = [
+    lines = [  # the left of the card, up to x = 376: the QR code is to its right
         (176, 78, 30, "600", "#1f2328", content.get("name") or "Mindform"),
-        (176, 108, 14, "400", "#57606a", "Mindform · " + short_npub(npub)),
-        (32, 184, 14, "400", "#1f2328", (content.get("about") or "")[:40]),
+        (176, 108, 13, "400", "#57606a", f"Mindform · {npub[:9]}…{npub[-4:]}" if len(npub) > 20 else f"Mindform · {npub}"),
+        (32, 184, 14, "400", "#1f2328", content.get("about") or ""),
         (32, 214, 13, "400", "#57606a", f"主人 {short_npub(owner)}" if owner else ""),
         (32, 238, 13, "400", "#57606a", " · ".join(part for part in (made_of.get("harness"), made_of.get("model")) if part)),
-        (32, 262, 13, "400", "#57606a", (content.get("website") or "")[:48]),
-        (32, 294, 13, "600", "#1f2328", caption[:48]),
+        (32, 262, 13, "400", "#57606a", content.get("website") or ""),
+        (32, 294, 13, "600", "#1f2328", caption),
     ]
-    texts = "".join(f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" fill="{fill}">{escape(text)}</text>' for x, y, size, weight, fill, text in lines if text)
+    texts = "".join(f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" fill="{fill}">{escape(fit(text, size, 372 - x))}</text>'
+                    for x, y, size, weight, fill, text in lines if text)  # fmt: skip
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320" width="640" height="320" font-family="system-ui, -apple-system, \'PingFang SC\', \'Noto Sans CJK SC\', sans-serif">'
         '<rect width="640" height="320" rx="20" fill="#ffffff"/><rect x="0.5" y="0.5" width="639" height="319" rx="20" fill="none" stroke="#d0d7de"/>'
-        f"{picture}{texts}"
+        f'{picture}<clipPath id="left"><rect width="376" height="320"/></clipPath><g clip-path="url(#left)">{texts}</g>'
         f'<rect x="392" y="52" width="216" height="216" fill="#ffffff"/><path fill="#000000" d="{qr_path(code, 392 + 2 * module, 52 + 2 * module, module)}"/>'
         "</svg>\n"
     )

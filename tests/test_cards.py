@@ -183,6 +183,16 @@ class Card(unittest.TestCase):
         self.assertIn("mindform/claude-code · opus", texts)
         self.assertTrue(tree.getElementsByTagName("image")[0].getAttribute("href").startswith("data:image/png;base64,iVBOR"))
         self.assertGreater(len(tree.getElementsByTagName("path")[0].getAttribute("d")), 500)
+        # what is too long for the left of the card is cut there, and nothing is drawn under the QR code
+        long = {**content, "about": "一个很安静的 Mindform，" * 4, "name": "a name much longer than a card has room for"}
+        tree = xml.dom.minidom.parseString(cards.svg(long, npub, "https://pet.example.org/card", None, "相识的邀请 · 经 " + "ann" * 16))
+        texts = [node.firstChild.data for node in tree.getElementsByTagName("text")]
+        self.assertTrue(texts[0].startswith("a name") and texts[0].endswith("…") and len(texts[0]) < 20, texts[0])
+        self.assertTrue(texts[2].startswith("一个很安静的") and texts[2].endswith("…") and len(texts[2]) < len(long["about"]), texts[2])
+        self.assertTrue(texts[-1].endswith("…"), texts[-1])
+        self.assertEqual(texts[1], f"Mindform · {npub[:9]}…{npub[-4:]}")
+        self.assertEqual(tree.getElementsByTagName("text")[0].parentNode.getAttribute("clip-path"), "url(#left)")
+        self.assertEqual(cards.fit("短的", 14, 100), "短的")
         text = cards.describe(content, npub, "https://pet.example.org/join#x.y", "friend", {"uses": 1, "expires": int(time.time()) + 86400}, "mindgate-invite://abc")
         for part in ("aki", npub, self.fields["owner"], "https://pet.example.org/card", "https://pet.example.org/join#x.y", "mindgate-invite://abc", "朋友"):
             self.assertIn(part, text)
