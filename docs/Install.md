@@ -194,6 +194,10 @@ Mac 上开着 Clash 之类的系统代理时：`127.0.0.1` 通常本来就在代
 
 手机的浏览器也可以是一处位置：打开 `http://<地址>:8716/?key=<PET_KEY>&place=phone`。手机要能到这个地址，
 最好放在一个带 TLS 的反向代理后面（key 在地址里），见 `mindkit/pet/module/README.md`。
+
+要让别人（一个团队）也来看它，不要把 `PET_KEY` 发出去：经公网发布（`publish` 只在 `127.0.0.1`，前面放 nginx 终止 TLS，
+`public_url` 和 `trusted_proxies` 设好；README 的 “Behind a reverse proxy, on the public internet” 有 nginx 的例子），
+然后由 Mindform 自己发邀请：每个人打开链接、填个名字，得到一把自己的钥匙，是它的客人（README 的 “Guests”）。
 `mindkit/pet/ios/` 的 iPhone App 是实验性的，不在第一个发布里。
 
 ## 网络和代理

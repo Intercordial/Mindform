@@ -4,6 +4,22 @@
 
 ## 未发布
 
+- **桌宠的客人、网页兑换、公网加固。** 从前桌宠的所有 face 共用一把 `PET_KEY`，Mindform 分不出谁在说话，握手失败不限次数。
+  - 客人：Mindform 用 `invite` 发邀请（`{"tier": "acquaintance" | "friend", "uses", "days", "name"?}`），得到链接
+    `<public_url>/join#<令牌>`（令牌在 `#` 后，不进服务器日志）；对方在页面 `/join` 上填个名字，得到一把自己的钥匙（模块只存哈希，
+    `guests.json`），页面存进浏览器，就是客人的 face。Mindform 收到 `joined`。不经过主人；主人的 `PET_KEY` 照旧。
+  - 客人不受“只在一处”的限制：Mindform 在哪里客人都看得见它、听得见它说的话，客人打的字、摸从自己的那一处（`guest:<名字>`）转给它，
+    带 `place`、`who`、`tier`（客人的 `text` 是 JSON，主人的仍是纯文本）。`here` 只管它对主人画在哪里、在哪里走动和看；
+    客人的 face 不把它带过去，它可以自己 `go` 过去看那里的桌面和摄像头（受那个 face 的开关管）。只有主人能送走它、读信、`/glance`、`/act`。
+  - 新端口：输入 `invite`、`guests`（`list`、`revoke`、`tier`；收回后立刻断开）、`tell`（只对一个人说）；输出 `invite`、`guests`、`joined`。
+    `places` 里客人的那一处带 `who`、`tier`。
+  - 错的钥匙按来源地址记数：到 `fail_limit`（默认 5）次起这个地址要等，每次加倍，至多 `fail_seconds`（默认 300 秒），其间一律 429。
+    在反向代理后面只信 `trusted_proxies` 里的代理给的 `X-Forwarded-For`。新设置 `public_url`、`trusted_proxies`、`fail_limit`、`fail_seconds`。
+  - 文档：模块 README 的 “Guests” 和 “Behind a reverse proxy, on the public internet”（nginx 的例子：443 终止 TLS、WebSocket 升级、
+    日志不记查询串；`face_listen` 只发布在 `127.0.0.1`）。邀请的令牌是 pet 自己签的（HMAC），还不和 Gate 的 `mindgate-invite://` 相通：
+    取舍和以后怎么合在 `docs/Design.md`。
+  - 已有的本体：`mindform upgrade` 合并模块；`mindform.toml` 的 `[modules.pet]` 里自己加 `public_url`、`trusted_proxies`。
+    手册（`CLAUDE.md`）的“桌宠”一节多了客人的一段，升级时只告诉 Mindform，由它自己改。
 - **Zulip：像拿着手机的人那样**（2026-12-08 主人定）。从前频道里的话只有 @ 了才到，同一个话题里接着说、
   没有再 @ 的，Mindform 收不到；`all` 又让每一句都叫醒它。现在叫醒它的是私信、@，和新的一档 `deliver = "conversations"`
   里账号**关注的话题**的每一句；别的不推给它，只有一个红点告诉它攒了多少，它想看时自己去拉。默认仍是 `direct+mentions`。

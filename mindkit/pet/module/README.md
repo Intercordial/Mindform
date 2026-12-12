@@ -24,6 +24,9 @@ Mindform node ── 127.0.0.1:<port> ── pet module ── <face_listen>/?ke
                                                                         └─ GET /glance, POST /act (a watch, a widget)
 ```
 
+Besides the owner, the Mindform can have **guests**: people it invited itself, each with a key of their own. A
+guest sees the Mindform and talks to it from a page of their own, wherever the Mindform is; see [Guests](#guests).
+
 A place can be **carried** (a phone, a watch): when it is not open, it is in the owner's pocket, and the Mindform
 can still be there; what it says there waits for him to take it out (see [Places](#places)). The design of the
 phone and the watch is `docs/Mobile.md`.
@@ -44,10 +47,13 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `see` | input | `application/json` | `{}` or `{"facing": "back" \| "front"}`: one picture from the camera of the face where the Mindform is, answered on `sight`; only if the owner has allowed it, else `error`. A phone takes `back` when `facing` is not given, and cannot while it is in the pocket. |
 | `locate` | input | `application/json` | `{}`: where the place where the Mindform is is, roughly, answered on `location`; only if the owner has allowed it on that face (允许知道大概位置, off by default), else `error`. See [The carried place](#the-carried-place). |
 | `tap` | input | `application/json` | `{}` or `{"pattern": "light" \| "double" \| "long"}` (`light` by default): touch the owner lightly, a tap on the wrist or in the hand, through the faces where the Mindform is that take it (a face takes it only while the owner allows it: 允许她碰我); else `error`. |
-| `text` | output | `text/plain` | What the owner typed to the pet, at the place where the Mindform is. |
-| `touch` | output | `application/json` | The owner touched the pet, at the place where the Mindform is: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. |
-| `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mac" \| null, "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}`. See [Places](#places). |
-| `call` | output | `application/json` | `{"place": "phone"}`: someone at a place where the Mindform is not asked it to come (呼唤 on the face). The module does not move it. |
+| `tell` | input | `application/json` | `{"to": "owner" \| "<a guest's name>", "text"}`: say it to that one alone: a bubble on that guest's faces, or on the owner's where the Mindform is. Nobody connected by that name is an `error`. See [Guests](#guests). |
+| `guests` | input | `application/json` | `{"list": true}`, `{"revoke": "ann"}` or `{"tier": "friend", "name": "ann"}`: the guests; answered on `guests`. |
+| `invite` | input | `application/json` | `{"tier"?, "uses"?, "days"?, "name"?}`: make an invitation; `{"revoke": "<id>"}`; `{"list": true}`; answered on `invite`. |
+| `text` | output | `text/plain`, `application/json` | What the owner typed to the pet, at the place where the Mindform is: `text/plain`, the words. What a guest typed, wherever the guest is: `application/json`, `{"text", "place": "guest:ann", "who": "ann", "tier": "friend"}`. |
+| `touch` | output | `application/json` | The owner touched the pet, at the place where the Mindform is: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. A guest's touch, from wherever the guest is, has `"place"`, `"who"` and `"tier"` besides. |
+| `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mac" \| null, "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?, "who"?, "tier"?}]}`. See [Places](#places); an entry with `who` is a guest's place. |
+| `call` | output | `application/json` | `{"place": "phone"}`: someone at a place where the Mindform is not asked it to come (呼唤 on the face). The module does not move it. From a guest: `{"place", "who", "tier"}`. |
 | `sent_off` | output | `application/json` | `{"place": "mac", "by": "owner"}`: someone at the place where the Mindform was sent it away (送走 on the face). It is at no place now; see [Places](#places). The kernel tells the Mindform as a move, `kernel/embodied` with `"by": "owner"` and `"sent_off": true`. |
 | `read` | output | `application/json` | The owner opened a letter for the first time: `{"id", "title", "time"}`, `time` when it was opened. |
 | `where` | output, `retain` | `application/json` | Where the pet is on the screen: `{"place", "x", "y", "w", "h", "screen", "screens", "peek", "by"}`, sent with `flush`. See [The screen and the eyes](#the-screen-and-the-eyes). |
@@ -55,7 +61,10 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `location` | output | `application/json` | The answer to `locate`: `{"place", "lat", "lon", "accuracy", "area"?, "at"}`. WGS-84, to two decimals (about a kilometre); `accuracy` in metres; `area` the district as the device names it ("東京都港区"). |
 | `heard` | output | `application/json` | Another Mindform on the same desktop (a guest of the same Mac app) said something: `{"place", "from": "Aki", "text"}`; See [Several on one desktop](#several-on-one-desktop). |
 | `company` | output, `retain` | `application/json` | Who else is on the same desktop: `{"place", "others": [{"name", "here", "x", "y", "w", "h"}]}`, sent with `flush`. See [Several on one desktop](#several-on-one-desktop). |
-| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it; a `move`, `look`, `see`, `locate` or `tap` no face could carry out (also because the place is in the pocket), or that the owner has not allowed, with `request` `{"look": {}}` and so on). |
+| `guests` | output | `application/json` | The answer to `guests`: `{"event": "list", "guests": [{"name", "tier", "created", "by", "place", "connected"}], "invites": [...]}`, `{"event": "revoked", "name"}`, `{"event": "tier", "name", "tier"}`. |
+| `invite` | output | `application/json` | The answer to `invite`: `{"event": "created", "id", "link", "tier", "uses", "expires", "name"?, "note"?}`, `{"event": "revoked", "id"}`, `{"event": "list", "invites": [{"id", "tier", "uses", "used", "created", "expires", "by", "state"}]}`. |
+| `joined` | output | `application/json` | Someone redeemed an invitation and is a guest now: `{"who": "ann", "tier": "friend", "invite": "<id>", "place": "guest:ann"}`. |
+| `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (a `tell`, `guests` or `invite` that could not be done; an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it; a `move`, `look`, `see`, `locate` or `tap` no face could carry out (also because the place is in the pocket), or that the owner has not allowed, with `request` `{"look": {}}` and so on). |
 
 The kernel sends `letters` and `go`, and takes `places` and `read` (see the kernel's "身体" in `docs/Design.md`):
 the Mindform writes a letter with `pb emit body letter`, and moves with `pb go @phone`.
@@ -107,7 +116,8 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
   elsewhere still does. It comes back there when it goes there (`go`, after a call, say). The record is cleared
   whenever the Mindform is at a place again.
 - Only the faces where the Mindform is are offered `state`, `say`, `express`, `letters`, `move`, `look` and `see`,
-  and only their `text`, `touch`, `where`, `heard` and `company` are passed on: elsewhere it is not there to be seen or touched. Every face is offered `skin`:
+  and only their `text`, `touch`, `where`, `heard` and `company` are passed on: elsewhere it is not there to be seen or touched.
+  (So for the faces with the owner's key. A guest's face is another matter: see [Guests](#guests).) Every face is offered `skin`:
   where the Mindform is not, the face draws the skin's `away`, and `arrive` and `leave` as it comes and goes. `read` counts from any face (a
   face may have opened a letter it kept from before).
 - **Carried** places (a face that says `"x-carried": true` in its hello has been there: the phone's app, the
@@ -130,6 +140,68 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
 
 This replaces the output `faces` of before (`{"count", "faces"}`): `places` says the same and more, and one signal
 wakes the Mindform once.
+
+### Guests
+
+The key `PET_KEY` is the owner's: whoever holds it is the owner, at every face. A pet that many people come to (a
+team's) needs to know who is talking, and must not hand everyone the owner's key. So the Mindform has **guests**:
+people it invited itself. Whom to invite is the Mindform's to decide, as whom to write to is; the owner sets up
+nothing for it but the address (`public_url`). (These are not the guests of a Mac desktop, the other Mindforms
+there: see [Several on one desktop](#several-on-one-desktop).)
+
+- **An invitation** (`invite` `{"tier": "acquaintance" | "friend", "uses": 1, "days": 7, "name"?}`; the defaults
+  are `acquaintance`, one use, seven days; at most 100 uses and 365 days) is answered on `invite` with a `link`:
+  `<public_url>/join#<token>`. The Mindform gives the link to the person by whatever way it talks to them. The
+  token is after `#`, which a browser sends to no server: it is in no proxy's log. `name` fixes the guest's name
+  (one use only). Without `public_url` the link is under `face_listen` as it is set, and the answer has a `note`
+  that says so. `{"revoke": id}` (the beginning of an id is enough) ends an invitation: who joined by it stays.
+- **The token** is `v1.<id>.<HMAC-SHA256 of both, 15 bytes>`, signed with a secret of the module (`invite.key` in
+  its data folder, made with the first invitation). What the invitation is for (tier, uses, expiry, who used it)
+  the module keeps in `invites.json`; the signature only tells a token of ours from a guess without looking it up.
+  It is not Gate's `mindgate-invite://`: see `docs/Design.md` for why, and how the two would be one.
+- **Joining**: the page `/join` (part of `web/`: `join.html`) reads the token, asks the module what the invitation
+  is (`POST /join` `{"token"}`: `{"mindform", "tier", "expires", "name"?, "skin"}`), shows the Mindform's name and
+  look, and takes a name: 1 to 32 characters, not `owner`, not the Mindform's, not one a guest has (whatever the
+  case). `POST /join` `{"token", "name"}` redeems it: the module makes a key (256 random bits, `g1.…`), keeps its
+  SHA-256 in `guests.json` (`{"hash", "tier", "created", "by": "invite:<id>", "place"}` by name; the key itself is
+  nowhere on disk), and gives it once in the answer (`{"key", "who", "tier", "place", "mindform"}`). The page keeps
+  it in the browser (local storage, where the pet's page keeps its settings) and opens the pet's page. The
+  Mindform hears `joined`. Refusals: 403 `{"error", "reason": "unknown" | "expired" | "used up" | "revoked"}`, 400
+  for a name that cannot be one, 409 for one that is taken (`"field": "name"`; the invitation is not used up).
+- **A guest's face** connects like any face, with the guest's key. It is at the guest's own place, whatever it
+  says in its hello: `guest:<name>`, or `guest:<8 or more hex digits>` when the name cannot be part of the name of
+  a place. All faces of one guest are at that one place.
+- **A guest is not bound to "one place at a time".** The owner's desk is one desk, and the pet stands on it or
+  not; a guest's page is a window to the pet, and there is no sense in the pet leaving a team to visit one of
+  them. So a guest's face is offered `state`, `say` and `express` wherever the Mindform is, and the guest's `text`
+  and `touch` are passed on from the guest's own place, with `place`, `who` and `tier`. What the Mindform says
+  (`say`) is heard where it is and by every guest connected: it is one pet, speaking aloud. Words for one person
+  alone go by `tell`.
+- **Where the Mindform is** (`here`) still is one place, and still says where it is drawn *for the owner* and where
+  it walks and looks. A guest's place is in `places` (with `who` and `tier`) while a face of the guest is
+  connected, so `places` says who is there; a guest's face never brings the Mindform to its place (`here` stays
+  `null` with guests alone: the Mindform is seen by them all the same), and a guest's place is never carried. The
+  Mindform may `go` there: then that guest's faces are also offered `said`, `move`, `look` and `see`, and it can
+  walk on that screen and look at it or through that camera, under the switches of that face, as at the owner's.
+  `presence` says the same to everyone; a face that holds a guest's key draws the Mindform whatever `here` is (the
+  page does when its settings have `guest`).
+- **What only the owner does**: send the Mindform away (`send_off` from a guest's face is dropped: `sent_off`
+  always is the owner's doing), open its letters (a guest's face is not offered `letters`, and its `read` is
+  dropped), show it a photo (`show`), be located or tapped (`locate`, `tap`), say who else is on a desktop and
+  what they said (`company`, `heard`: a guest could speak in another's name), and everything over HTTP but the
+  skin: `GET /glance` and `POST /act` answer a guest's key with 403.
+- **`call`** from a guest's face is passed on with `who` and `tier`, when the Mindform is not at that place.
+- **Tiers** are `acquaintance` and `friend`; the module passes the tier on with every signal and does not treat
+  them differently: what a friend may ask that an acquaintance may not is the Mindform's to judge. The owner is
+  not a tier the Mindform can give.
+- **Managing them** (`guests`): `{"list": true}` (also the invitations, each with its `state`: `open`, `used up`,
+  `expired`, `revoked`); `{"tier", "name"}`; `{"revoke": name}`: the key stops working at once, the faces that
+  hold it are disconnected (close code 4001), and the name is free again. The module remembers the hashes of the
+  last 1000 keys taken back, so that such a key is refused without being counted as a guess (below).
+- One guest's `text`, `touch` and `call` are passed on at most 30 in a minute; more are dropped. Each wakes the
+  Mindform and spends its usage: a guest who does this is one to take the key back from.
+- A guest's words are a guest's: the Mindform treats what they ask as it treats a stranger's letter, by its own
+  judgment, and never as the owner's.
 
 ### Several on one desktop
 
@@ -240,7 +312,21 @@ The node `pet` again, listening on `face_listen`. A face connects to `ws://<host
 subprotocol `patchbay.v1`, or without `?key=` and with the header `Authorization: Bearer <PET_KEY>` (a native app
 sends the header: a key in the address ends up in the logs of a reverse proxy). A handshake without the right key is
 refused with HTTP 401; any `Origin` is accepted with it. Without the secret `PET_KEY` the module does not listen for
-faces at all. Any number of faces may be connected.
+faces at all. Any number of faces may be connected. The key is the owner's, or a guest's (see [Guests](#guests)):
+the tables below are for a face with the owner's key; a guest's face is offered `state`, `say`, `express`, `skin`,
+`presence` and `digest` wherever the Mindform is, and `said`, `move`, `look` and `see` besides where it is at the
+guest's place.
+
+**Wrong keys** are counted by the address they come from (an IPv4 address; the /64 of an IPv6 address). After
+`fail_limit` of them (default 5) that address waits: one second, and twice as long for each one more, at most
+`fail_seconds` (default 300); while it waits, every request from it that carries a key (a handshake, `/glance`,
+`/skin`, `/act`, `POST /join`) is answered 429 with `Retry-After`, the right key too: who is behind an address is
+not known, and a guess that is let through when it is right is not slowed down. The files of the page are served
+all the same. A token that is no invitation of ours counts as a wrong key; a request with no key at all, a key that
+was a guest's and was taken back, and an invitation of ours that is over do not: they are no guesses. An address is
+forgotten an hour after its last wrong key. `fail_limit = 0` turns the counting off. Everyone behind one address
+(an office, and every client of a reverse proxy that is not named in `trusted_proxies`, below) waits together:
+that is why the wait is short.
 
 Every connection on `face_listen` first reaches a small HTTP front in the module: it answers the page and the three
 requests below itself, and passes a WebSocket handshake through, byte for byte, to the node's own server, which
@@ -303,7 +389,9 @@ it. Opened as
 
     http(s)://<address of face_listen>/?key=<PET_KEY>&place=phone
 
-the page connects back to where it came from (`ws(s)://` the same host) as a face at the place `phone`. A tap is a
+the page connects back to where it came from (`ws(s)://` the same host) as a face at the place `phone`. (A guest
+does not open it so: `/join#<token>` gives the guest a key and keeps it; from then on the plain address is the
+guest's face.) A tap is a
 click, pressing on the head and moving is petting; there is no right-click menu on a touch screen (a long press
 gives it in some browsers, not in Safari), so the settings are reached only while the Mindform is elsewhere (the
 line at the bottom of the page, or its corner when the skin has `away`), and 送走 perhaps not at all from a phone. The page does not walk the pet or take pictures: it does
@@ -344,6 +432,10 @@ a face: it does not make a place come and does not bring the Mindform anywhere; 
 `GET /skin`: the data of the `skin` signal, `{"hash", "manifest", "files"}`, with `ETag: "<hash>"`;
 `If-None-Match` with that hash (quoted or not, `W/` or not) is answered 304 without a body. 404 before there is a skin.
 
+`POST /join` with `{"token", "name"?}`, without a key: what an invitation is, or redeem it; `GET /join` is the page
+that does both. See [Guests](#guests). `GET /skin` also takes an open invitation as its key (`Authorization: Bearer
+<token>`), so that the page can show who invites; `/glance` and `/act` are the owner's (a guest's key: 403).
+
 `POST /act` with `{"place", "input", "data"}` (`Content-Length` needed; a photo fits): one input, as a carried face
 at `place` that connects, sends it and leaves at once. `input` is `text` (`data` a string), `touch`
 (`{"kind", "seconds"}`), `call`, `send_off` (`data` may be left out: `{}`), `read` (`{"id"}`) or `show` (a photo,
@@ -355,6 +447,72 @@ more. The answer, 200: `{"passed": true, "here"}` when the input was passed on (
 is dropped"; a call again within 10 seconds; the Mindform's node not connected). 400 `{"error"}` for a body that
 is not well-formed (the input's `data` too); 405 for another method; 411 without `Content-Length`; 413 above about
 16 MiB.
+
+## Behind a reverse proxy, on the public internet
+
+`face_listen` speaks plain HTTP and WebSocket. To let people elsewhere reach the pet (guests, the owner's phone),
+put a reverse proxy that ends TLS in front of it, and nothing else:
+
+- **Publish `face_listen` on the host's loopback or a private address only**: `publish = "127.0.0.1:8716"`, never
+  `0.0.0.0`. The proxy is the one door.
+- **Name the proxy in `trusted_proxies`**, as the module sees it. The module runs in a container: a proxy on the
+  host reaches it through Docker, so its address there is the gateway of the container's network (often
+  `172.17.0.1`; `docker network inspect bridge` says), not `127.0.0.1`. Only from an address in this list is
+  `X-Forwarded-For` believed, and of it the last address that is not itself in the list: what the client wrote
+  before the proxy's own entry is not. Without it every client has the proxy's address, and five wrong keys from
+  anyone make everyone wait.
+- **Set `public_url`** to the address people open (`https://pet.example.org`, or with a path): invitations link to
+  `<public_url>/join`.
+- **Keep the query out of the proxy's log.** A browser cannot send a header with a WebSocket handshake, so the page
+  connects with `?key=…`: over TLS nobody on the way reads it, but the proxy would write it down. Invitations are
+  not in any address the proxy sees (they are after `#`).
+
+nginx, for `https://pet.example.org/`:
+
+```nginx
+# in http { }: a log line without the query string ($uri is the path alone; $request and $request_uri have the key)
+log_format pet '$remote_addr [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent';
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+
+server {
+    listen 443 ssl;
+    server_name pet.example.org;
+    ssl_certificate     /etc/letsencrypt/live/pet.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/pet.example.org/privkey.pem;
+
+    access_log /var/log/nginx/pet.access.log pet;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Referrer-Policy "no-referrer" always;
+    client_max_body_size 20m;             # a photo to `POST /act`
+
+    location / {
+        proxy_pass http://127.0.0.1:8716; # where `publish` put face_listen
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 75s;           # longer than the 30 s a glance waits and the 10 s between pings
+        proxy_buffering off;
+    }
+}
+```
+
+and in `mindform.toml`:
+
+```toml
+[modules.pet]
+publish = "127.0.0.1:8716"
+public_url = "https://pet.example.org"
+trusted_proxies = ["172.17.0.1"]
+```
+
+Under a path (`location /aki/ { proxy_pass http://127.0.0.1:8716/; }`, `public_url = "https://example.org/aki"`)
+everything works the same: the module counts paths by their last part, and the pages ask beside themselves.
+
+What this does not do: the owner's key is still one key, the same at every face of the owner's, and a wrong key is
+only slowed down, by address. Whoever holds a guest's key is that guest: a key is as private as the browser it is
+kept in.
 
 ## The skin
 
@@ -461,4 +619,13 @@ same before the Mindform is told of a change; default 2), `say_limit` (the longe
 characters; longer text is cut with "…"; 0: no limit; default 280), `where_seconds` (how often at most `where` is
 passed on; default 5), `sight_keep` (how many pictures are kept in `sight/`; default 20), `sight_wait_seconds` (how
 long a face has to answer `look`, `see` or `locate`; default 90), `pocket_seconds` (how long a carried place stays in
-the pocket without a word from it; default 43200, twelve hours), `secrets = ["PET_KEY"]`.
+the pocket without a word from it; default 43200, twelve hours), `public_url` (the address people elsewhere reach
+the pet at, `https://…`: invitations link to `<public_url>/join`; empty: the links are under `face_listen`, and say
+so), `trusted_proxies` (the reverse proxies whose `X-Forwarded-For` is believed, addresses or networks as the module
+sees them; default none), `fail_limit` (wrong keys from one address before it waits; default 5; 0: never),
+`fail_seconds` (the longest it waits; default 300), `secrets = ["PET_KEY"]`.
+
+In the data folder the module keeps, besides what is said above: `guests.json` (the guests, each with the hash of
+their key; the hashes of keys taken back), `invites.json` (the invitations) and `invite.key` (what they are signed
+with), readable by the body's user only. Deleting `guests.json` takes every guest's key back; deleting `invite.key`
+ends every invitation.
