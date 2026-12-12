@@ -1,4 +1,5 @@
-"""The boot tool, the launcher and the kernel, with a stand-in for the agent (tests/fake_claude.py).
+"""The boot tool, the launcher and the kernel, with a stand-in for the agent (tests/fake_claude.py; for the Codex
+substrate, tests/fake_codex.py).
 
 Each test creates a body with `mindform init`, runs the launcher on it as the container would, and talks to the
 mind through the console and the control socket.
@@ -27,7 +28,11 @@ import store  # noqa: E402
 PORT = 18700
 
 
-class Life(unittest.TestCase):
+class Body(unittest.TestCase):
+    """A body made by `mindform init`, its launcher, and the ways to talk to the mind in it."""
+
+    AGENT = "fake_claude.py"
+
     def setUp(self):
         global PORT
         PORT += 10
@@ -41,7 +46,7 @@ class Life(unittest.TestCase):
             "init", str(self.home), "--name", "testa", "--description", str(self.tmp / "seed.md"), "--owner", "测试员",
             "--owner-address", "owner@example.org", "--timezone", "Europe/Berlin", "--oauth-token-file", str(self.tmp / "token"),
         )  # fmt: skip
-        self.set("agent.command", str(REPO / "tests" / "fake_claude.py"))
+        self.set("agent.command", str(REPO / "tests" / self.AGENT))
         self.set("agent.retry_seconds", 1)
         self.set("patchbay.listen", f"127.0.0.1:{self.port}")
         self.set("modules.time.port", self.port + 1)
@@ -145,8 +150,17 @@ class Life(unittest.TestCase):
         self.start()
         self.idle_after(2)
 
-    # -- tests
+    def say_without_waiting(self, text):
+        return subprocess.Popen(
+            [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}", "--once", text, "--timeout", "30"],
+            env=self.env, stdout=subprocess.PIPE, text=True,
+        )  # fmt: skip
 
+    def turns(self):
+        return [json.loads(line) for line in (self.home / ".mindform" / "logs" / "turns.jsonl").read_text().splitlines()]
+
+
+class Life(Body):
     def test_init_makes_a_body(self):
         config = store.load_config(self.home)
         self.assertEqual(config["mind"]["name"], "testa")
@@ -541,12 +555,6 @@ class Life(unittest.TestCase):
         self.assertIn("session 的第 1 个回合", after["prompt"])
         self.assertNotIn("梦见了测试", after["prompt"])  # the mind reads its timeline itself
         self.assertNotIn("暗号是蓝莓", after["prompt"])
-
-    def say_without_waiting(self, text):
-        return subprocess.Popen(
-            [sys.executable, str(REPO / "system" / "console.py"), "--url", f"ws://127.0.0.1:{self.port}", "--once", text, "--timeout", "30"],
-            env=self.env, stdout=subprocess.PIPE, text=True,
-        )  # fmt: skip
 
     def test_a_signal_is_read_after_the_tool_call_in_progress(self):
         self.born()
@@ -1281,6 +1289,190 @@ class Life(unittest.TestCase):
         self.assertIn("· 在 p · ", self.calls()[-1]["prompt"])
 
 
+class CodexLife(Body):
+    """The same life on the Codex substrate: `codex app-server`, played by tests/fake_codex.py."""
+
+    AGENT = "fake_codex.py"
+
+    def setUp(self):
+        super().setUp()
+        self.set("agent.substrate", "codex")
+        login = self.home / ".mindform" / "codex" / "auth.json"  # what `codex login` leaves: a ChatGPT subscription
+        login.parent.mkdir(parents=True)
+        login.write_text("{}\n")
+
+    def test_birth_then_first_waking(self):
+        self.set("agent.model", "a-model")
+        self.set("agent.effort", "high")
+        self.born()
+        birth, first = self.calls()[:2]
+        self.assertIn("[诞生]", birth["prompt"])
+        self.assertEqual(birth["argv"], ["app-server", "-c", 'cli_auth_credentials_store="file"'])
+        # a new thread, in the body, with no approvals and no sandbox; the model and the effort of the settings
+        opened = {"cwd": str(self.home), "approvalPolicy": "never", "sandbox": "danger-full-access", "model": "a-model"}
+        self.assertEqual((birth["resumed"], birth["opened"], birth["effort"]), (False, opened, "high"))
+        self.assertEqual((birth["codex_home"], birth["home"]), (str(self.home / ".mindform" / "codex"), str(self.home / ".mindform" / "home")))
+        self.assertEqual((birth["logins"], birth["api_key"]), ([], None))  # the Claude token of the body does not reach Codex
+        self.assertIn("你叫 Testa", birth["system"])
+        self.assertIn("birth: testa", self.git_log())
+        self.assertNotEqual(first["thread"], birth["thread"])  # the first waking is a new session: a new thread
+        self.assertIn("我是测试里出生的", first["system"])
+        self.assertIn("## creed/identity/core.md", first["system"])
+        self.assertIn("kernel/boot", first["prompt"])
+        # Codex does not read CLAUDE.md: the manual goes with the instructions, until the body has an AGENTS.md
+        self.assertIn("\n## CLAUDE.md\n\n# testa 的手册", first["system"])
+        threads = json.loads((self.home / ".mindform" / "codex-threads.json").read_text())
+        self.assertEqual(threads[self.state()["session"]["id"]], first["thread"])
+        self.assertEqual(self.state()["session"]["turns"], 1)
+        self.assertEqual(self.pb("status")["auth"], "chatgpt")
+        turn = self.turns()[1]
+        self.assertEqual((turn["ok"], turn["cost_usd"], turn["wrote"]), (True, 0.0, ["嗯。"]))
+        self.assertGreater(turn["context_tokens"], 1000)
+
+    def test_one_session_is_one_thread_and_is_resumed(self):
+        (self.home / "AGENTS.md").write_text("# 给 Codex 的手册\n")
+        self.born()
+        out = self.say("SAY: 想一想\nSPEAK: 你好，测试员")
+        self.assertIn("testa: 你好，测试员", out)  # what it says with `pb say`
+        self.assertNotIn("想一想", out)  # what it writes is its own thinking
+        self.assertIn("[testa 没有说话]", self.say("第二句"))
+        first, third, fourth = self.calls()[1], *self.calls()[2:4]
+        self.assertNotIn("## CLAUDE.md", first["system"])  # the body has an AGENTS.md, which Codex reads by itself
+        for call in (third, fourth):  # one session: one thread, and one process for it
+            self.assertEqual((call["thread"], call["pid"], call["resumed"]), (first["thread"], first["pid"], False))
+        self.assertEqual(self.turns()[2]["wrote"], ["想一想"])
+        self.stop()
+        self.start()
+        self.idle_after(5)
+        after = self.calls()[4]
+        self.assertIn("kernel/boot", after["prompt"])
+        self.assertEqual((after["thread"], after["resumed"]), (first["thread"], True))  # the session goes on in its thread
+        self.assertNotEqual(after["pid"], first["pid"])
+        self.assertEqual(after["system"], first["system"])
+        self.assertEqual(self.state()["session"]["turns"], 4)
+
+    def test_a_signal_is_put_into_the_turn_in_progress(self):
+        self.born()
+        first = self.say_without_waiting("WAIT: 2\nSAY: 原来的事做完了")
+        self.until(lambda: len(self.calls()) == 3, what="the first message")
+        self.say("SAY: 插进来的话")  # arrives during the slow step: `turn/steer`
+        slow, steered = self.calls()[2:4]
+        self.assertTrue(steered["injected"])
+        self.assertEqual((steered["turn"], steered["pid"]), (slow["turn"], slow["pid"]))  # the same turn of the same process
+        self.assertIn("── console/text · ", steered["prompt"])
+        self.assertEqual(first.wait(10), 0)
+        first.stdout.close()
+        turns = self.turns()
+        self.assertEqual(len(turns), 3)  # birth, boot, and one turn that read both messages
+        self.assertEqual(len(turns[2]["prompts"]), 2)
+        self.assertEqual(turns[2]["wrote"], ["插进来的话", "原来的事做完了"])
+        self.assertEqual(self.pb("status")["pending"], 0)
+
+    def test_a_signal_the_turn_does_not_take_starts_the_next(self):
+        self.born()
+        (self.home / ".mindform" / "fake-no-steer").touch()
+        first = self.say_without_waiting("WAIT: 2\nSAY: 原来的事做完了")
+        self.until(lambda: len(self.calls()) == 3, what="the first message")
+        self.say("SAY: 等到做完才看到")  # Codex refuses it for the turn in progress
+        slow, after = self.calls()[2:4]
+        self.assertFalse(after["injected"])
+        self.assertEqual((after["turn"], after["pid"]), (slow["turn"] + 1, slow["pid"]))  # the next turn, without a new process
+        self.assertEqual(first.wait(10), 0)
+        first.stdout.close()
+        self.assertEqual([turn["wrote"] for turn in self.turns()[2:]], [["原来的事做完了"], ["等到做完才看到"]])
+        self.assertEqual(self.pb("status")["pending"], 0)
+
+    def test_a_failed_turn_keeps_its_signals(self):
+        self.born()
+        (self.home / ".mindform" / "fail-once").touch()
+        self.say("SAY: 这句不能丢")
+        self.idle_after(4)
+        failed, retried = self.calls()[2:4]
+        self.assertIn("这句不能丢", failed["prompt"])
+        self.assertIn("这句不能丢", retried["prompt"])
+        self.assertIn("· 又一次：上一个回合读到过它", retried["prompt"])  # it was read in the turn that failed
+        self.assertEqual((retried["thread"], retried["resumed"]), (failed["thread"], True))  # a new process, the same thread
+        self.assertNotEqual(retried["pid"], failed["pid"])
+        self.assertEqual(self.pb("status")["pending"], 0)
+        turns = self.turns()
+        self.assertEqual([turn["ok"] for turn in turns], [True, True, False, True])
+        self.assertEqual(turns[2]["error"], "overloaded (server overloaded)")
+
+    def test_a_thread_that_is_gone_fails_the_turn(self):
+        self.born()
+        thread = self.calls()[1]["thread"]
+        self.stop()
+        (self.home / ".mindform" / "fake-threads" / thread).unlink()
+        self.start()
+        self.until(lambda: "codex thread/resume: no rollout found" in (self.home / ".mindform" / "logs" / "kernel.log").read_text(), what="the failed turn")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_the_resource_module_accounts_for_the_agent(self):
+        self.born()
+        self.say("RUN: pb emit resource ask '{}'")
+        asked, answer = self.calls()[2:4]
+        self.assertTrue(answer["injected"])  # the answer came back within the turn that asked
+        usage = json.loads(answer["prompt"].split("── resource/usage · ")[1].split("\n", 1)[1])
+        # the limits of the ChatGPT subscription, in the shape the resource module knows
+        window = usage["limits"]["unifiedWindows"]["seven_day"]
+        self.assertEqual((usage["billing"], usage["limits"]["status"], window["utilization"], window["status"]), ("subscription", "allowed", 0.1, "allowed"))
+        self.assertIn("resets", window)
+        self.assertEqual(usage["own"]["last_hour"]["turns"], 2)
+        self.assertEqual((usage["own"]["last_hour"]["output"], usage["own"]["last_hour"]["cost_usd"]), (10, 0))  # Codex tells no cost
+        turns = self.turns()
+        self.assertEqual(turns[1]["tokens"]["output"], 5)
+        self.assertEqual((turns[1]["tokens"]["input"], turns[1]["tokens"]["cache_write"]), (10, 0))
+        self.assertGreater(turns[1]["tokens"]["cache_read"], 1000)
+        # the tool call is recorded as Claude Code's are: the call, then what it returned
+        self.assertEqual(turns[2]["ok"], True)
+
+    def test_a_mind_at_its_limit_rests_until_the_limit_resets(self):
+        self.env["MINDFORM_REST_MARGIN"] = "1"
+        self.born()
+        runtime = self.home / ".mindform"
+        resets = int(time.time()) + 12
+        limits = {"limitId": "codex", "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": resets},
+                  "secondary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": resets + 86400}, "rateLimitReachedType": "rate_limit_reached"}  # fmt: skip
+        fail = {"times": 1, "error": "You've hit your usage limit. Try again later.", "info": "usageLimitExceeded", "rate_limit": limits}
+        (runtime / "fail-times").write_text(json.dumps(fail))
+        first = self.say_without_waiting("SAY: 第一句")
+        self.until(lambda: self.state()["status"] == "unwell", what="the mind resting")
+        trouble = self.state()["trouble"]
+        self.assertEqual((trouble["kind"], trouble["failures"]), ("limit", 1))
+        self.assertEqual(datetime.fromisoformat(trouble["resting_until"]).timestamp(), resets + 1)  # the reset, and the margin
+        told = self.state()["rate_limit"]
+        self.assertEqual((told["status"], told["rateLimitType"], told["resetsAt"]), ("rejected", "five_hour", resets))
+        self.assertEqual(told["unifiedWindows"]["five_hour"], {"utilization": 1.0, "status": "rejected", "resetsAt": resets})
+        self.assertEqual(told["unifiedWindows"]["seven_day"]["utilization"], 0.4)
+        time.sleep(3)
+        self.assertLess(time.time(), resets, "the test ran too slowly to see the rest")
+        self.assertEqual(len(self.calls()), 3)
+        self.idle_after(4)
+        self.assertGreaterEqual(time.time(), resets + 1)
+        prompt = self.calls()[3]["prompt"]
+        self.assertIn("第一句", prompt)
+        self.assertIn("── kernel/trouble", prompt)
+        self.assertIn("── resource/alert · ", prompt)
+        self.assertIsNone(self.state()["trouble"])
+        first.wait(30)
+        first.stdout.close()
+
+    def test_an_api_key_is_given_over_the_protocol(self):
+        (self.tmp / "key").write_text("sk-test-openai\n")
+        self.boot("-C", str(self.home), "secret", "set", "OPENAI_API_KEY", "--file", str(self.tmp / "key"))
+        self.set("agent.auth", "openai_api_key")
+        self.born()
+        call = self.calls()[1]
+        self.assertEqual((call["api_key"], call["logins"]), ("sk-test-openai", []))  # not in the environment of what it runs
+        self.assertEqual(call["argv"], ["app-server", "-c", 'cli_auth_credentials_store="ephemeral"'])  # nor in a file
+        self.assertEqual(self.pb("status")["auth"], "openai_api_key")
+        self.assertNotIn("rate_limit", self.state())  # an API key has no windows
+        self.say("RUN: pb emit resource ask '{}'")
+        answer = self.calls()[3]["prompt"]
+        usage = json.loads(answer.split("── resource/usage · ")[1].split("\n", 1)[1])
+        self.assertEqual((usage["billing"], usage["limits"]), ("api", None))
+
+
 class Pieces(unittest.TestCase):
     def test_the_plan_of_a_reload(self):
         import main
@@ -1893,6 +2085,72 @@ class Telemetry(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(ValueError, "agent.auth"):
                     store.load_config(home)
+
+    def test_how_codex_logs_in(self):
+        """Codex logs in with the `auth.json` of a ChatGPT subscription in its CODEX_HOME, or with an OpenAI API key,
+        which never is in its environment."""
+        import agent
+
+        home, key = self.tmp / "codex-body", {"OPENAI_API_KEY": "sk-openai", "ANTHROPIC_API_KEY": "sk-ant-key"}
+        (home / ".mindform" / "codex").mkdir(parents=True)
+        codex = {**store.DEFAULTS["agent"], "substrate": "codex", "command": "codex"}
+        inherited = {"OPENAI_API_KEY": "of-the-container", "CODEX_API_KEY": "x", "ANTHROPIC_API_KEY": "y", "OTEL_EXPORTER_OTLP_ENDPOINT": "z"}
+        for login, given, secrets, auth, billing, kept in [
+            (False, {}, {}, None, None, "file"),
+            (False, {}, key, "openai_api_key", "api", "ephemeral"),
+            (True, {}, key, "chatgpt", "subscription", "file"),  # the subscription first, as with Claude Code
+            (True, {"auth": "openai_api_key"}, key, "openai_api_key", "api", "ephemeral"),
+            (False, {"auth": "chatgpt"}, key, "chatgpt", "subscription", "file"),  # chosen, and missing: the turns say so
+        ]:
+            (home / ".mindform" / "codex" / "auth.json").write_text("{}") if login else (home / ".mindform" / "codex" / "auth.json").unlink(missing_ok=True)
+            with self.subTest(login=login, given=given, secrets=sorted(secrets)), unittest.mock.patch.dict(os.environ, inherited):
+                substrate = agent.Codex({**codex, **given}, home, secrets, store.DEFAULTS["telemetry"], "testa")
+                env = substrate.env()
+                self.assertEqual((substrate.auth, substrate.billing), (auth, billing))
+                self.assertEqual([k for k in env if k in agent.LOGINS or k.startswith("OTEL_")], [])
+                self.assertEqual(env["CODEX_HOME"], str(home / ".mindform" / "codex"))
+                self.assertEqual(substrate.argv(), ["codex", "app-server", "-c", f'cli_auth_credentials_store="{kept}"'])
+        (home / "mindform.toml").write_text('[agent]\nsubstrate = "codex"\n')
+        self.assertEqual(store.load_config(home)["agent"]["command"], "codex")  # the substrate's own command
+        for value, ok in (("chatgpt", True), ("openai_api_key", True), ("oauth", False)):
+            (home / "mindform.toml").write_text(f'[agent]\nsubstrate = "codex"\nauth = "{value}"\n')
+            if ok:
+                self.assertEqual(store.load_config(home)["agent"]["auth"], value)
+            else:
+                with self.assertRaisesRegex(ValueError, 'agent.auth must be "chatgpt" or "openai_api_key"'):
+                    store.load_config(home)
+
+    def test_what_codex_reports(self):
+        import agent
+
+        known = {}
+        both = {"primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1900000000}, "planType": "plus",
+                "secondary": {"usedPercent": 60, "windowDurationMins": 10080, "resetsAt": 1900500000}}  # fmt: skip
+        info = agent.codex_limits(both, known)
+        self.assertEqual(info["status"], "allowed")
+        self.assertEqual(info["unifiedWindows"], {"five_hour": {"utilization": 0.25, "status": "allowed", "resetsAt": 1900000000},
+                                                  "seven_day": {"utilization": 0.6, "status": "allowed", "resetsAt": 1900500000}})  # fmt: skip
+        # a report that leaves a window out keeps what was known of it; a window that is full is the one that refuses
+        info = agent.codex_limits({"primary": None, "secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1900500000}}, known)
+        self.assertEqual((info["status"], info["rateLimitType"], info["resetsAt"]), ("rejected", "seven_day", 1900500000))
+        self.assertEqual(info["unifiedWindows"]["five_hour"]["utilization"], 0.25)
+        import main
+
+        self.assertEqual(main.reset_in_limits(info), 1900500000)  # the kernel reads when it resets
+        other = agent.codex_limits({"primary": {"usedPercent": 5, "windowDurationMins": 60}, "rateLimitReachedType": "workspace_owner_credits_depleted"}, {})
+        self.assertEqual((other["status"], other["unifiedWindows"]), ("rejected", {"60_minutes": {"utilization": 0.05, "status": "allowed"}}))
+        # the error of a turn, in words the kernel tells the causes apart by
+        for error, said, kind in [
+            ({"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}, "You've hit your usage limit. (usage limit exceeded)", "limit"),
+            ({"message": "unexpected status 401 Unauthorized", "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}}}, "unexpected status 401 Unauthorized (http connection failed)", "auth"),
+            ({"message": "stream closed", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}}, "stream closed (response stream disconnected)", "network"),
+            ({"message": "boom", "codexErrorInfo": "other"}, "boom", "other"),
+            ({"message": "", "codexErrorInfo": "unauthorized"}, "(unauthorized)", "auth"),
+        ]:  # fmt: skip
+            self.assertEqual((agent.codex_error(error), main.Mind.trouble_kind(agent.codex_error(error))), (said, kind))
+        self.assertEqual(agent.codex_returned({"type": "commandExecution", "status": "completed", "aggregatedOutput": "x", "exitCode": 3}), ("x", True))
+        self.assertEqual(agent.codex_returned({"type": "fileChange", "status": "completed", "changes": [{"path": "a.md", "kind": {"type": "add"}, "diff": ""}]}), ("completed\nadd a.md", False))
+        self.assertEqual(agent.codex_returned({"type": "mcpToolCall", "status": "failed", "error": {"message": "no"}}), ("no", True))
 
     def test_the_settings(self):
         home = self.tmp / "body"
