@@ -79,6 +79,8 @@ Mindform 容器的本体，加上 `-C` 的那个；容器是宿主机上所有�
 | `home/` | 容器内的 `HOME`。 |
 | `secrets.env` | 密钥，每行 `NAME=value`，权限 0600。 |
 | `modules/<名字>/` | 各模块自己的数据。 |
+| `identity/` | 身份事件：主人的证书、要发布的事件（`publish/`）、主人签的 master 授权（`masters/`）。boot 工具写，gate 读（见“身份与 Gate”）。 |
+| `social/` | 模块共用的：邀请的登记（`invites.json`，旁边是它的锁和备份）、名片（`card.json`、`avatar.png`、`cards/` 里做好的图）。gate 写，pet 读、记邀请的使用。 |
 | `good/` | 上一个正常运转过的代码版本。 |
 | `broken/<时间>/` | 被回滚或修复替换下来的代码版本。 |
 | `base/`、`base.json` | 本体的代码来自仓库的哪个版本：那时仓库 `body/` 的副本，和版本、提交。`init`、`repair`、`upgrade` 写入。 |
@@ -514,15 +516,16 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 - **客人**：`PET_KEY` 是主人的钥匙，拿着它的就是主人。一只大家都来看的桌宠（一个团队的）需要知道是谁在说话，也不能把
   主人的钥匙发给每个人。所以 Mindform 有客人：它自己邀请的人，每人一把自己的钥匙。邀请谁、给哪一级由 Mindform 决定，
   和它给谁写信一样，不经过主人；主人只需要给它一个别人到得了的地址（`public_url`）。
-  - 邀请：输入 `invite` `{"tier": "acquaintance" | "friend", "uses", "days", "name"?}`（默认相识、一次、七天），回答在输出
-    `invite` 上，带一个链接 `<public_url>/join#<令牌>`。令牌在 `#` 后面，浏览器不把这一段发给任何服务器，所以不进代理的日志。
-    令牌是 `v1.<id>.<HMAC>`，用模块数据目录里的一个密钥（`invite.key`）签；邀请的内容（级别、次数、期限、谁用过）在 `invites.json`。
-    `{"revoke": id}` 收回，`{"list": true}` 列出。
-  - 兑换：页面 `/join`（`web/join.html`）读出令牌，`POST /join` `{"token"}` 问这张邀请是什么（Mindform 的名字、级别；形象用令牌当钥匙取
-    `GET /skin`），让人填一个名字，`POST /join` `{"token", "name"}` 兑换。模块验证令牌是自己签的、没收回、没过期、没用完，
-    生成一把钥匙（256 位随机数），只把它的 SHA-256 存进 `guests.json`（`{name: {"hash", "tier", "created", "by", "place"}}`），
-    钥匙本身只在这一次回答里给出；页面存进浏览器，打开桌宠的页面。Mindform 收到 `joined` `{"who", "tier", "invite", "place"}`。
+  - 邀请由 Gate 签发，pet 自己不发（见“身份与 Gate”的“名片与邀请”）：链接是 `<public_url>/join#<令牌>`。令牌在 `#` 后面，
+    浏览器不把这一段发给任何服务器，所以不进代理的日志。pet 的输入 `invite` 只回答一个 `error`，说去哪里发。
+    没有启用 Gate 的 Mindform 发不了网页邀请。
+  - 兑换：页面 `/join`（`web/join.html`）读出令牌，`POST /join` `{"token"}` 问这张邀请是什么（Mindform 的名字、级别、`via`；形象用令牌当钥匙取
+    `GET /skin`；名片取 `card.json`），让人填一个名字，`POST /join` `{"token", "name"}` 兑换。模块用 Mindform 的**公钥**验证令牌的签名
+    （`npub` 设置，或 `mindform.toml` 的 `[mind] npub`），在共用的登记里查它没收回、没过期、没用完，并在登记的锁下记一次使用（`where: web`）；
+    然后生成一把钥匙（256 位随机数），只把它的 SHA-256 存进 `guests.json`（`{name: {"hash", "tier", "created", "by", "via"?, "place"}}`），
+    钥匙本身只在这一次回答里给出；页面存进浏览器，打开桌宠的页面。Mindform 收到 `joined` `{"who", "tier", "invite", "place", "via"?}`。
     名字 1 到 32 个字，不能是 `owner`、Mindform 自己的名字或已有客人的名字（不分大小写；重名是 409，不耗次数）。
+    登记里级别是 `master` 的邀请（主人签的）页面不兑换，当作不认识的令牌。
   - 客人的 face 用客人的钥匙连接，和别的 face 一样；它的位置由模块定，不由它自报：`guest:<名字>`（名字不合位置名规则时是
     `guest:<哈希的前几位>`），一个客人的所有 face 在同一处。
   - **客人不受“只在一处”的限制。** 主人的桌面是一张桌子，桌宠站在上面或者不在；客人的页面是看桌宠的一扇窗，让桌宠为了去看
@@ -540,14 +543,12 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   - 级别只有相识和朋友，模块原样带在每个信号上，不区别对待：朋友能要求什么、相识不能，由 Mindform 判断。主人不是 Mindform 能给的级别。
     管理：输入 `guests` `{"list": true}`、`{"tier", "name"}`、`{"revoke": 名字}`；收回后那把钥匙立刻不能用，拿着它的 face 被断开（关闭码 4001）。
     一个客人的 `text`、`touch`、`call` 每分钟至多转 30 个，多的丢弃。
-  - 取舍：令牌没有用 Gate 的 `mindgate-invite://`。那种邀请用 Gate 的 Nostr 私钥做 Schnorr 签名，次数和收回记在 Gate 的状态里；
-    pet 要验证它，就得读 Gate 的公钥和状态，并在两个进程之间共用“用了几次”，而模块之间只通过 Patchbay 说话、各管各的数据目录。
-    第一版只做网页兑换，pet 自己签。以后合起来的做法：邀请由 Gate 签发（名片模块调它），链接仍是 `/join#<令牌>`；pet 用 Gate 公布的
-    公钥验证签名（不需要共享密钥），兑换时经 Mindform 的节点向 Gate 发一个 `invite` `{"redeem_web": id, "name"}` 记次数、查收回，
-    Gate 回答后 pet 才发钥匙；同一张邀请在 Nostr 上兑换成联系人，在网页上兑换成客人。pet 的 `guests.json` 和输出 `joined` 不用变。
+  - 取舍：pet 不拿 Mindform 的私钥。它连着公网，是本体里最容易被攻破的进程；内核只把 `secrets` 里列出的密钥给模块，pet 的只有
+    `PET_KEY`。所以邀请只能由 Gate 签，pet 只验签、查登记、记使用。两个模块不经 Patchbay 互相问（星形，都只连内核；兑换时再绕
+    Mindform 的节点一圈，就要在回合之外替它转信号），而是读同一个文件：它们在同一个本体里。
 - **错的钥匙**：带着钥匙的请求（握手、`/glance`、`/skin`、`/act`、`POST /join`）钥匙不对时，按来源地址记数（IPv4 按地址，IPv6 按 /64）。
   到 `fail_limit`（默认 5）次起这个地址要等：1 秒，每多一次加倍，至多 `fail_seconds`（默认 300）；等的时候它带钥匙的请求一律 429
-  （带 `Retry-After`），对的钥匙也一样：地址后面是谁无从知道，猜对了就放行等于没有限制。不是我们签的令牌算错的钥匙；没带钥匙、
+  （带 `Retry-After`），对的钥匙也一样：地址后面是谁无从知道，猜对了就放行等于没有限制。不是 Mindform 的密钥签的、登记里没有的令牌算错的钥匙；没带钥匙、
   带的是收回了的客人钥匙（模块记着最近 1000 个的哈希）、是我们签的但已作废的邀请，都不算：它们不是猜。最后一次错的一小时后忘掉。
   同一个地址后面的人一起等（一个办公室；没写进 `trusted_proxies` 的反向代理后面的所有人），所以等得不长；这是可以被人用来
   挡住同一地址后面的人的，换来的是猜钥匙被拖慢。
@@ -603,8 +604,51 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   （与 eidopsyche 的 MindGate 相同）、回执（✓ 中继收下，✓✓ 对方存下）、按礼物包装和 rumor 的 ID 去重、
   MindGate 格式的邀请令牌、多个中继（NIP-42 AUTH）。没有用 MindGate 的 Go 守护进程作为后端：它带着自己的 SQLite、
   联系人和唤醒机制，要 Go 工具链才能构建；纯 Python 的实现能和其他模块一样测试，并与 `eidos gate` 互通（见“测试”）。
+- **master 只由主人给。** 从前 Mindform 经自己的端口就能造出 master（`invite create`、`contact add/set`、`invite redeem` 的
+  `tier` 都收 `master`），而 master 的 `command` 是会被执行的：说动 Mindform 发一个信号，就得到了主人的权限。现在：
+  - gate 的所有输入端口拒绝 `master`，报错里写着主人该用哪个命令。
+  - `tier()` 给 `master` 只有两种：`[owner] npub` 本人；带着主人签名的授权的密钥。授权是 kind 30571 的事件
+    （`MindformSpec.md` 的“身份”），由 boot 工具用主人的私钥签，放在 `.mindform/identity/masters/`；收回是 kind 1572，
+    主人对那个密钥的吊销（1570）也算。gate 每次判断时读这个文件夹（有缓存，文件变了或过了一分钟就重读），不必重启。
+    联系人表里存的级别永远不是 `master`：`contact list` 显示的是算出来的。
+  - 授权绑定 Mindform 的密钥（一个主人的两个 Mindform 不共用 master），换钥时 boot 工具为新密钥重签。授权不发布到中继：
+    谁是 master 不关别人的事。
+  - 主人的邀请（`invite-master`）：令牌仍是 Mindform 的密钥签的 `mindgate-invite://`（boot 工具读得到它的私钥，任何 MindGate
+    客户端都能兑换），另有一张主人签的、指着这张邀请的 ID 的授权。兑换时 gate 验这张授权当时有效；兑换的人在联系人里记着
+    是凭哪张邀请、什么时候（`master_invite`），之后每次判断仍要这张授权没被收回。只能在 Nostr 上兑换，一次。
+  - 选号：30571 紧挨着委托证书的 30570（都是可寻址的：同一个对象的新授权替换旧的），1572 接着 1570、1571；
+    NIP 的 kind 表里这几个号没有人用（2026-12 查）。
+  - 从前经端口设成 master 的联系人读出来是朋友，日志里说一次；主人用 `grant-master` 补回。旧的 master 邀请变成朋友级。
+
+  | 命令 | 作用 |
+  |---|---|
+  | `mindform identity grant-master NPUB [--days N]` | 主人签一张授权：这个密钥是这个 Mindform 的 master（默认 365 天）。 |
+  | `mindform identity revoke-master NPUB\|邀请的 ID` | 主人收回：那个密钥，或那张邀请和凭它兑换的人，不再是 master。 |
+  | `mindform identity invite-master [--days N] [--name 名字]` | 一张 master 级的邀请（一次，默认 7 天），打印令牌；交给那一个人。 |
+
+- **名片与邀请。** 名片要 Mindform 的私钥和中继，所以在 gate 里，不另起模块。
+  - 名片本身是两个事件：Mindform 自己签的 kind 0（`name`、`about`、`picture`、`website`，另加 `mindform`：
+    `harness`（`mindform/<[agent] substrate>`）、`model`、`owner`、`version`、`picture_sha256`）和主人的委托证书。谁拿到都能离线验证：
+    kind 0 是这个密钥签的，证书说这个密钥是谁的 Mindform（`lib/card.py` 的 `verify`）。头像是 `look/` 里 `idle` 的第一帧，放大。
+    gate 启动时、每次 tick 时看名片说的东西（名字、头像、底层、模型、地址、主人、证书）变没变：变了才重签（`created_at` 晚于上一张），
+    发布到自己的中继，并写进 `.mindform/social/card.json`、`avatar.png`，pet 的页面 `/card`、`/card.json`、`/avatar.png` 从那里给。
+  - `public_url` 取 `[modules.pet] public_url`，`[modules.gate] public_url` 可以覆盖。都没有时名片没有网址：公开名片的链接是
+    `nostr:<npub>`，邀请只有 `mindgate-invite://` 令牌，回答的 `note` 里说明。
+  - 输入 `card`：`{"make": {"level": "public" | "acquaintance" | "friend", "uses"?, "days"?, "name"?, "via"?}}`、`{"show": true}`；回答
+    `{"level", "link", "text", "svg", "qr", "invite"?, "note"?}`。`public` 不发邀请；另两级各发一张那一级的邀请（默认一次、七天，至多 100 次、
+    365 天）。`via` 是介绍卡：只能是相识级，默认 5 次，交给一位朋友转给别人；兑换的人带着 `via`。`level` 不收 `master`。
+  - 图不加依赖：SVG 名片（头像内嵌、二维码画成方块）和只有二维码的 PNG（每像素一位，`zlib` 写）。二维码编码器是 Project Nayuki 的
+    `qrcodegen`（MIT，`lib/qrcodegen.py`，去掉了汉字模式），不自己写：纠错和掩码写错了扫不出来，而它有十年的使用。
+  - **令牌只有一种**：gate 签的 `mindgate-invite://`。同一张在 Nostr 上兑换成联系人，在页面 `/join#…` 上兑换成客人。
+    页面的链接里是它的短写 `<id>.<签名>`（各自 base64url，130 个字符；整张令牌约 570 个）：被签的其余字段在登记里，
+    二维码因此在 53 格见方上下（版本 9），手机对着屏幕扫得出。整张令牌贴进页面也认。
+  - **登记**（`lib/invites.py`）：`.mindform/social/invites.json`，两个模块都从 `MINDFORM_HOME` 算出路径；改动在旁边的锁文件
+    （`flock`）下读、改、原子地写回（`durable`，留 `.bak`）。每张：`tier`、`uses`、`used`、`created`、`expires`、`revoked`、`name`、`via`、
+    `payload`（令牌里除签名以外的字段）、`by`（`[{"who": npub 或客人的名字, "where": "nostr" | "web", "time"}]`）。
+    次数、期限、收回只在这里算。登记不存签名：`invite list` 的输出进信号、进遥测，读到登记的人手里没有一张能用的邀请。
+    gate 从前自己存的邀请在第一次启动时搬进来。
 - **分级**决定一条消息怎样到来：`blocked` 丢掉；陌生人存下，至多每 `stranger_hours`（24）小时一份名单；
-  `acquaintance` 攒成 `digest`；`friend` 立即；`master`（主人）立即，并且只有它的 `command` 送达。
+  `acquaintance` 攒成 `digest`；`friend` 立即；`master`（主人，和主人签名授权的密钥）立即，并且只有它的 `command` 送达。
   名单、`digest` 和回执是“安静”的：gate 订阅 Mindform 的 `state`，不是 `awake` 时它们等着，因此不单独开启回合；
   `digest` 最迟 `digest_hours`（12）小时后送出。出示了同一个主人的有效证书的 Mindform 按 `friend` 对待。
 - **证书的验证**：签名、自洽（内容的 `owner` 是签名者，`mindform` 等于 `d` 和 `p`，`issued` 等于 `created_at`）、
@@ -655,6 +699,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | `mindform kit list` / `add NAME [--off]` / `remove NAME` | MindKit 的身体：有哪些、本体装了哪些；装上（`modules/<名字>/` 和带 `embodiment = true` 的 `[modules.<名字>]`，并启用，`--off` 不启用）；拿走（模块和设置收进 `.mindform/removed/`，`look/` 不动）。见 `mindkit/README.md`。 |
 | `mindform doctor` | 检查这台机器：Python、git、Docker（装了没有、在不在运行、能不能用）、镜像（有没有，没有时仓库到不到得了；有本体时是本体记着的镜像在不在、和这份代码的是不是同一个、容器是不是在用它）、到不到得了 Claude 的 API；有本体时再查设置、登录（用哪一个、是否设了；用 API key 时本体的内核是否认得它）、密钥、端口。没有本体时提示 `init`。 |
 | `mindform identity init\|show\|delegate\|revoke\|rotate` | Mindform 的 Nostr 密钥和主人的证书（见“身份与 Gate”）。 |
+| `mindform identity grant-master\|revoke-master\|invite-master` | 谁还是它的 master：只有主人的密钥能给（见“身份与 Gate”）。 |
 
 除 `init`、`build`、`images` 外，命令作用于 `-C DIR`、`$MINDFORM_HOME` 或当前目录的本体（`doctor` 没有本体时只查这台机器）。
 要用 Docker 的命令先问一次 `docker version`：没装、没在运行、没有权限时说出是哪一种、怎么办，不做别的。
@@ -720,7 +765,7 @@ Ctrl-C 什么都不留下。
 `[embodiment]`（`start`：没有记录时所在的身体）、
 `[telemetry]`（`enabled`、`endpoint`、`token_env`、`claude_code`，见“遥测”）。
 身体的 `[modules.<名字>]` 带 `embodiment = true`，由 `kit add` 从模块的 `defaults.toml` 写入。
-`[modules.pet]` 另有 `face_listen`、`publish`、`skin`（默认 `look`）、`poll_seconds`、`settle_seconds`、`public_url`（别人到得了的地址，邀请的链接用它）、`trusted_proxies`、`fail_limit`、`fail_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
+`[modules.pet]` 另有 `face_listen`、`publish`、`skin`（默认 `look`）、`poll_seconds`、`settle_seconds`、`public_url`（别人到得了的地址，名片和邀请的链接用它）、`npub`（验证邀请用的公钥，默认取 `[mind] npub`）、`trusted_proxies`、`fail_limit`、`fail_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
 `[modules.gate]` 另有 `relays`、`digest_hours`、`stranger_hours`、`stranger_days`、`publish_timeout`；`init` 写入时它是停用的。
 `[modules.*]`、`[dream]`、`[owner]`、`[embodiment]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
 
@@ -771,7 +816,11 @@ Ctrl-C 什么都不留下。
 - 客人的钥匙存在浏览器的 local storage 里：换一个浏览器就得再要一张邀请（名字要先收回才能再用），拿到这把钥匙的人就是这位客人。
   客人的名字是自己填的，模块只保证不重名、不是 `owner`：它不证明这个人是谁。
 - Mindform 的 `say` 所有连着的客人都听得到，包括它在主人桌面上回答主人的话；只对主人说要用 `tell`。内核的 `pb say` 不区分。
-- 邀请和 Gate 的 `mindgate-invite://` 不通；没有名片、没有“公开”和“主人”两级（见上面的取舍）。
+- 名片页不在浏览器里验签：`card.json` 里是签好的事件，谁要验证，用 Nostr 的工具（或 `lib/card.py` 的 `verify`）。名片没有“存成图片”。
+- 主人的授权防的是 Mindform 经自己的端口（被人说动、被注入）造出 master，不防它改自己的文件：gate 的代码、联系人里
+  “谁兑换了主人的邀请”都在本体里，Mindform 改得了。要防后者，得把验证放到本体之外。
+- 换钥之后，旧密钥签的邀请在网页上不再认（pet 只认当前的公钥）；在 Nostr 上寄给旧密钥的兑换照旧。没兑换的 master 邀请作废。
+- 没有启用 Gate 的 Mindform 没有名片，也发不了网页邀请。
 - Mac 和 iPhone 的 App 没有做客人：它们用客人的钥匙能连上，但仍按 `presence` 画（Mindform 不在客人那一处时画 `away`）。客人用页面。
 - `pet/places` 说的是 face 连着，不是主人在场：内核判断主人是否在场时不看它。
 - 位置由 face 自报：持有密钥的 face 可以自称任何位置，包括别的 face 所在的那一处（它们就在同一处）。
@@ -832,7 +881,8 @@ Chrome 跑桌宠网页的测试（`mindkit/pet/web-dev/`）。推到 main 和打
   （同时只运行一个身体、换身体与回退、换位置、`body`、信、重启后的所在之处、重新加载）。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
 - `tests/test_pet.py`：`pet` 模块（`mindkit/pet/module/`）：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面；
-  客人（邀请、兑换、别处的客人说话、只有主人能做的、收回）和错的钥匙（按地址等待、只信列出的代理的 `X-Forwarded-For`）。
+  客人（Gate 签的邀请在页面上兑换、别的密钥签的被拒、模块里没有 Mindform 的私钥、别处的客人说话、只有主人能做的、收回）
+  和错的钥匙（按地址等待、只信列出的代理的 `X-Forwarded-For`）。
   页面的兑换在 `mindkit/pet/web-dev/test-join.mjs`（浏览器对真的模块）。
 - `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级；
   升级和 `repair` 都不动本体的形象；pet 的代码从 `mindkit/` 升级，没装 pet 的本体不会得到它。
@@ -846,6 +896,12 @@ Chrome 跑桌宠网页的测试（`mindkit/pet/web-dev/`）。推到 main 和打
   被另一个 Mindform 或别的程序占着的端口、向导挑空着的端口。
 - `tests/test_gate.py`：BIP-340 和 NIP-44 的官方向量（`tests/fixtures/`）、NIP-19、礼物包装、证书（过期、吊销、
   别的主人、伪造）、`mindform identity`、中继的规则，以及两个 gate 进程经过中继：回执、去重、分级、证书、换钥、
-  邀请、普通 NIP-17 客户端。设了 `MINDFORM_EIDOS`（`eidos` 的路径）时，还和 eidopsyche 的 `eidos gate` 互相邀请、
+  邀请、普通 NIP-17 客户端；主人的授权（别的主人、别的 Mindform、过期、收回）、共用的登记、`mindform identity` 的
+  `grant-master`、`revoke-master`、`invite-master`，以及 gate 的端口造不出 master（`invite create`、`contact add/set`、`invite redeem`、
+  `card`）、主人签了才是、收回后不是、从前设成 master 的联系人读成朋友、主人的邀请兑换后是 master。设了 `MINDFORM_EIDOS`（`eidos` 的路径）时，还和 eidopsyche 的 `eidos gate` 互相邀请、
   收发、回执。
+- `tests/test_cards.py`：二维码（公开的 Reed–Solomon 例子；一个矩阵，与 python-qrcode 对同一版本、级别、掩码的输出相同）、
+  二维码的 PNG、PNG 的读回、头像；名片的 kind 0（验签、证书、改一个字段就不成立）；gate 的 `card`（三级、master 被拒、
+  发布到中继、内容变了才重签）；一个 gate 和一个 pet 共用一个本体：同一张邀请网页兑换后 Nostr 上按次数拒绝，反过来也是，
+  收回、过期两边都拒，别的密钥签的令牌 `/join` 不认，pet 的进程里没有 `MINDFORM_NSEC`，`/card.json`、`/avatar.png`、`/card`。
 - `tests/live_mail.py`：邮件模块对真实邮箱的回环测试，需要 `MAIL_PASSWORD`。

@@ -1,6 +1,7 @@
 // The page that redeems an invitation of the Mindform's (mindkit/pet/module/README.md, "Guests"). It is opened as
 // `<address of the pet>/join#<token>`: the token is after `#`, which a browser sends to no server, so it is in no
-// log; this page posts it, in a body. It shows who invites (the name, and the look when it can be had), takes a name,
+// log; this page posts it, in a body. It shows who invites (the name, the look when it can be had, and the card:
+// whose Mindform it is and what it is made of, when its gate made one), takes a name,
 // and receives a key of the guest's own, which it keeps where the pet's page keeps its settings (local storage);
 // then it opens the pet's page, which is a guest's face from then on.
 //
@@ -9,9 +10,10 @@
 import { buildSkin, placeholderSkin, storeCached } from './skin.js';
 import { Player } from './sprite.js';
 import { saveSettings } from './settings.js';
+import { fetchCard, showFacts } from './card.js';
 
 const TIER = { friend: '朋友', acquaintance: '相识' };
-const REFUSED = { expired: '这张邀请过期了。', 'used up': '这张邀请已经用完了。', revoked: '这张邀请被收回了。', unknown: '这不是这里的邀请。' };
+const REFUSED = { expired: '这张邀请过期了。', 'used up': '这张邀请已经用完了。', revoked: '这张邀请被收回了。', unknown: '这不是这里的邀请。', 'unknown invitation': '这不是这里的邀请。' };
 
 const $ = (selector) => document.querySelector(selector);
 const form = $('form');
@@ -73,9 +75,12 @@ async function open() {
     return say('邀请', '连不上，请检查网络后重新打开。');
   }
   if (answer.status !== 200) return say('邀请', refusal(answer));
-  const { mindform, tier, name } = answer.data;
-  say(mindform || 'Mindform', `想认识你（${TIER[tier] || tier}）`);
-  document.title = `${mindform || 'Mindform'} 的邀请`;
+  const { mindform, tier, name, via } = answer.data;
+  const card = await fetchCard(); // who invites, as it signed it: shown before anything is redeemed
+  const who = (card && card.name) || mindform || 'Mindform';
+  say(who, `想认识你（${TIER[tier] || tier}${via ? `，经 ${via} 介绍` : ''}）`);
+  document.title = `${who} 的邀请`;
+  if (card) showFacts($('.facts'), card);
   if (name) {
     field.value = name; // the invitation says who it is for
     field.readOnly = true;

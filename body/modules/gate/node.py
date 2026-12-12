@@ -5,8 +5,9 @@ wraps) through a few relays, with MindGate's envelope v1, acks and invitations, 
     in  send      {"to": npub | contact name, "text", "ref"?}
     in  contact   {"add": npub, "name", "tier"?, "relays"?} | {"set": who, ...} | {"block": who} | {"remove": who}
                   | {"list": true}
-    in  invite    {"create": {"name"?, "tier"?, "uses"?, "days"?}} | {"redeem": token, "name"?, "tier"?}
+    in  invite    {"create": {"name"?, "tier"?, "uses"?, "days"?, "via"?}} | {"redeem": token, "name"?, "tier"?}
                   | {"revoke": id} | {"list": true}
+    in  card      {"make": {"level": public | acquaintance | friend, "uses"?, "days"?, "name"?, "via"?}} | {"show": true}
     in  look      {"from"?: npub}: the messages of strangers, in full
     in  state     the mind's state: what is quiet waits until the mind is awake
     out message   a message from master or friend
@@ -14,38 +15,45 @@ wraps) through a few relays, with MindGate's envelope v1, acks and invitations, 
     out strangers {"senders": [...]} at most once per stranger_hours; {"messages": [...]} for `look`
     out ack       {"id", "to", "name", "status": relayed | stored | failed, "relays"?, "error"?, "text"}
     out invite    {"event": created | redeemed | joined | refused | revoked | list, ...}
+    out card      {"level", "link", "text", "svg", "qr", "invite"?, "note"?}: the Mindform's card, to hand to someone
     out contacts  {"contacts": [...], "changed"?}
     out error     {"error", "request"}
 
 The key is the secret MINDFORM_NSEC (MINDFORM_NSEC_PREVIOUS: the one before a rotation, still read). The owner's
-certificate and the identity events to publish are in .mindform/identity/ (see the boot tool's `identity`).
+certificate and the identity events to publish are in .mindform/identity/ (see the boot tool's `identity`), and so
+are the owner's grants of `master` (masters/): no port of this module makes a master. The invitations are in the
+register the modules of a body share (lib/invites.py), the card in the folder beside it.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
-import hashlib
 import json
 import logging
 import os
 import re
 import time
 import tomllib
+import zlib
 from pathlib import Path
 
+import card as cards
 import durable
+import invites
 import nostr
 import otlp
+from invites import INVITE_SCHEME, go_json, invite_digest, make_invite, read_invite  # noqa: F401  (the token's home is the library)
 from patchbay import Node, Port, jsonsig
 from relays import Pool
 
 log = logging.getLogger("gate")
 VERSION = "0.1.0"
-TIERS = ("master", "friend", "acquaintance", "blocked")
+TIERS = ("friend", "acquaintance", "blocked")  # what a port can make of a contact; `master` is the owner's to give
+OWNERS = "a master is the owner's to make, with the owner's key: `mindform identity grant-master NPUB` or `mindform identity invite-master`"
 KIND_REDEEM = 25001
-INVITE_SCHEME = "mindgate-invite://"
+CARD_LEVELS = ("public", "acquaintance", "friend")
+CARD_USES, CARD_DAYS = 100, 365  # the most a card's invitation can be for
 MAX_TEXT = 40000  # bytes; with the envelope and two layers of encryption it stays under NIP-44's 64 KiB
 KEEP_SEEN, KEEP_OUTBOX, KEEP_STRANGERS = 20000, 500, 500
 
@@ -54,55 +62,18 @@ def short(text, n=280):
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def go_json(obj):
-    """JSON as Go's encoding/json writes a map: sorted keys, no spaces, <>& and U+2028/9 escaped. Invite
-    signatures are over this form, so that MindGate and this module verify each other's tokens."""
-    text = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    for char, escaped in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"), ("\u2028", "\\u2028"), ("\u2029", "\\u2029")):
-        text = text.replace(char, escaped)
-    return text
-
-
-INVITE_FIELDS = ("v", "issuer_npub", "issuer_relay", "issuer_label_hint", "redeemer_label_hint", "id", "expires_at", "max_uses")
-
-
-def invite_digest(payload):
-    return hashlib.sha256(go_json({**{k: payload[k] for k in INVITE_FIELDS}, "sig": ""}).encode()).digest()
-
-
-def make_invite(sk, relay, issuer_label, redeemer_label, expires_at, max_uses):
-    payload = {
-        "v": 1, "issuer_npub": nostr.npub(nostr.public_key(sk)), "issuer_relay": relay, "issuer_label_hint": issuer_label,
-        "redeemer_label_hint": redeemer_label, "id": os.urandom(32).hex(), "expires_at": expires_at, "max_uses": max_uses,
-    }  # fmt: skip
-    payload["sig"] = nostr.schnorr_sign(sk, invite_digest(payload)).hex()
-    return payload, INVITE_SCHEME + base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
-
-
-def read_invite(token):
-    """-> the payload of a token whose signature is its issuer's. Raises ValueError."""
-    body = token.strip().removeprefix(INVITE_SCHEME)
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-        issuer = nostr.pubkey_hex(payload["issuer_npub"])
-        good = nostr.schnorr_verify(bytes.fromhex(issuer), invite_digest(payload), bytes.fromhex(payload["sig"]))
-    except (ValueError, KeyError, TypeError):
-        raise ValueError("not an invitation") from None
-    if not good:
-        raise ValueError("the invitation's signature is not its issuer's")
-    if payload["expires_at"] and payload["expires_at"] <= time.time():
-        raise ValueError("the invitation has expired")
-    return payload
-
-
 class Gate:
     def __init__(self, port, data, config):
         self.port, self.config = port, config
         self.data = Path(data)
         self.data.mkdir(parents=True, exist_ok=True)
-        home = Path(os.environ.get("MINDFORM_HOME", "."))
+        self.home = home = Path(os.environ.get("MINDFORM_HOME", "."))
         self.identity = Path(config.get("identity") or home / ".mindform" / "identity")
         self.settings_file = home / "mindform.toml"
+        self.register = invites.Register(home)
+        self.social = self.register.folder  # the card is kept beside the invitations: the pet's page shows it
+        self.master_cache = (None, 0, {})  # (what the grants looked like, when, key -> is it a master)
+        self.files = {}
         try:
             self.sk = nostr.decode_nsec(os.environ.get("MINDFORM_NSEC", "")).hex()
         except ValueError:
@@ -116,12 +87,17 @@ class Gate:
         self.pending = [tuple(item) for item in self.state.pop("undelivered", [])]  # (output, data) for the mind
         self.quiet = []  # signals that wait for the mind to be awake
         self.awake = None  # unknown until the mind's state arrives: then nothing waits
-        self.files = {}
+        self.profile = None  # our kind 0, once the card is made
         self.pool = Pool(self.secret_keys, self.on_wrap, since=lambda: self.state["since"], on_connect=self.on_connect)
         doc = {
             "send": '{"to": npub | contact name, "text", "ref"?: id of the message answered}',
-            "contact": '{"add": npub, "name", "tier"?: master|friend|acquaintance|blocked, "relays"?} | {"set": who, ...} | {"block": who} | {"remove": who} | {"list": true}',
-            "invite": '{"create": {"name"?, "tier"?, "uses"?, "days"?}} | {"redeem": token, "name"?, "tier"?} | {"revoke": id} | {"list": true}',
+            "contact": '{"add": npub, "name", "tier"?: friend|acquaintance|blocked, "relays"?} | {"set": who, ...} | {"block": who} | {"remove": who} | {"list": true}. '
+                       "A master is the owner's to make, not yours",
+            "invite": '{"create": {"name"?, "tier"?: friend|acquaintance, "uses"?, "days"?, "via"?}} | {"redeem": token, "name"?, "tier"?} | {"revoke": id} | {"list": true}: '
+                      "the same invitation is redeemed over Nostr (a contact) or on the pet's page (a guest); the list says who used each, where, through whom",
+            "card": 'your card, to hand to someone: {"make": {"level": "public" | "acquaintance" | "friend", "uses"?: 1, "days"?: 7, "name"?, "via"?}} | {"show": true}. '
+                    "`public` says who you are and whose; the other levels carry an invitation besides, to that tier. `via`: the name of the friend you hand "
+                    "it to, to pass on to people they know (acquaintance, 5 uses unless you say). Answered on `card`",
             "look": '{"from"?: npub}: the held messages of strangers, in full',
         }
         self.node = Node(
@@ -133,6 +109,8 @@ class Gate:
                 Port("strangers", ["application/json"], doc="who wrote without being a contact (at most daily), or their messages for `look`"),
                 Port("ack", ["application/json"], doc="relayed ✓ / stored ✓✓ / failed, for what you sent"),
                 Port("invite", ["application/json"], doc="invitations made, redeemed, joined"),
+                Port("card", ["application/json"], doc='{"level", "link", "text": to paste into a chat, "svg", "qr": files of the card and of the QR code alone, '
+                     '"invite"?: {"id", "token", "tier", "uses", "expires", "via"?}, "note"?}'),
                 Port("contacts", ["application/json"], doc="the contacts after a change"),
                 Port("error", ["application/json"], doc="a request that failed"),
             ],
@@ -148,7 +126,30 @@ class Gate:
         state, _ = durable.load_json(self.data / "state.json", {}, dict, log)
         defaults = {"contacts": {}, "invites": {}, "outbox": {}, "seen": [], "strangers": [], "acquaintances": [],
                     "summarized": 0, "revocations": {}, "since": int(time.time()) - 7 * 86400}  # fmt: skip
-        return {**defaults, **state}
+        state = {**defaults, **state}
+        # Before the owner's grants, a port could make a contact a master. Such a contact is a friend from now on.
+        demoted = [c for c in state["contacts"].values() if isinstance(c, dict) and c.get("tier") == "master"]
+        for contact in demoted:
+            contact["tier"] = "friend"
+        if demoted:
+            log.warning("%d contact(s) were set to master through a port (%s): they are friends now. %s", len(demoted),
+                        ", ".join(c.get("name") or "?" for c in demoted), OWNERS[0].upper() + OWNERS[1:])  # fmt: skip
+        self.adopt(state.pop("invites"))
+        return state
+
+    def adopt(self, old):
+        """The invitations this module kept for itself before the register: entered there, once."""
+        if not old:
+            return
+        with self.register.change() as kept:
+            for invite_id, invite in old.items():
+                if invite_id in kept or not isinstance(invite, dict):
+                    continue
+                tier = invite.get("tier") if invite.get("tier") in invites.TIERS else "friend"  # a master's is void: the owner makes those
+                kept[invite_id] = {"tier": tier, "uses": invite.get("uses", 1), "used": invite.get("used", 0), "created": invite.get("created", 0),
+                                   "expires": invite.get("expires", 0), "revoked": bool(invite.get("revoked")), "name": invite.get("name", ""), "via": "",
+                                   "payload": None, "by": [{"who": who, "where": "nostr", "time": 0} for who in invite.get("by", [])]}  # fmt: skip
+        log.info("%d invitation(s) moved to the register %s", len(old), self.register.path)
 
     def save(self):
         self.state["seen"] = self.state["seen"][-KEEP_SEEN:]
@@ -173,15 +174,16 @@ class Gate:
                 self.files[path] = (mtime, None)
         return self.files[path][1]
 
-    def setting(self, section, key):
-        """A setting of mindform.toml, read again whenever the file changes."""
+    def setting(self, section, key, sub=None):
+        """A setting of mindform.toml (`[section] key`, or `[section.key] sub`), read again whenever the file changes."""
         try:
             mtime = self.settings_file.stat().st_mtime
             if self.files.get("settings", (None,))[0] != mtime:
                 with open(self.settings_file, "rb") as handle:
                     self.files["settings"] = (mtime, tomllib.load(handle))
-            return self.files["settings"][1].get(section, {}).get(key, "")
-        except (OSError, tomllib.TOMLDecodeError):
+            found = self.files["settings"][1].get(section, {}).get(key, "")
+            return found if sub is None else found.get(sub, "") if isinstance(found, dict) else ""
+        except (OSError, tomllib.TOMLDecodeError, AttributeError):
             return ""
 
     def owner(self):
@@ -206,6 +208,40 @@ class Gate:
         events = [self.read_json(path) for path in sorted((self.identity / "publish").glob("*.json"))]
         return [e for e in events if isinstance(e, dict)]
 
+    # -- masters
+
+    def master_events(self):
+        """What the owner signed about masters (grants, withdrawals; not published), and the revocations of keys."""
+        events = [self.read_json(path) for path in sorted((self.identity / "masters").glob("*.json"))]
+        return [e for e in events if isinstance(e, dict)] + [e for e in self.identity_events() if e.get("kind") == nostr.KIND_REVOCATION]
+
+    def master_grants(self, now=None, key=None):
+        """What the owner's valid grants say, each as check_master gives it. `now`: when they have to hold;
+        `key`: the key that redeemed an invitation, whose withdrawal voids the invitation's grant for it."""
+        owner, events, found = self.owner(), self.master_events(), []
+        for grant in events if owner else []:
+            if grant.get("kind") == nostr.KIND_MASTER:
+                try:
+                    found.append(nostr.check_master(grant, self.pk, owner, now=now, withdrawals=events, master_pk=key))
+                except nostr.Invalid:
+                    pass
+        return found
+
+    def granted(self, key):
+        """Is this key a master by the owner's signature? By a grant for the key that holds now, or by a grant
+        for an invitation that held when this key redeemed it and was not withdrawn since."""
+        folders = [self.identity / "masters", self.identity / "publish"]
+        stamp = sorted((str(p), p.stat().st_mtime) for folder in folders for p in folder.glob("*.json")), self.owner()
+        if self.master_cache[0] != stamp or time.time() - self.master_cache[1] > 60:
+            self.master_cache = (stamp, time.time(), {})
+        known = self.master_cache[2]
+        if key not in known:
+            redeemed = self.state["contacts"].get(key, {}).get("master_invite") or {}
+            known[key] = any(g["master"] == key for g in self.master_grants()) or bool(redeemed) and any(
+                g["invite"] == redeemed.get("id") for g in self.master_grants(now=redeemed.get("time"), key=key)
+            )
+        return known[key]
+
     # -- Patchbay
 
     def on_hello(self, conn):
@@ -220,7 +256,7 @@ class Gate:
                 self.summarize()
                 self.flush()
             return
-        handler = {"send": self.send, "contact": self.contact, "invite": self.invite, "look": self.look}[input_id]
+        handler = {"send": self.send, "contact": self.contact, "invite": self.invite, "look": self.look, "card": self.card}[input_id]
         asyncio.create_task(self.safely(handler, signal.data))
 
     async def safely(self, handler, request):
@@ -259,9 +295,11 @@ class Gate:
         return nostr.pubkey_hex(who)
 
     def contact_list(self):
-        return [{"npub": nostr.npub(k), **c, **({"owner": nostr.npub(c["owner"])} if c.get("owner") else {})} for k, c in self.state["contacts"].items()]
+        return [{"npub": nostr.npub(k), **c, "tier": self.tier(k), **({"owner": nostr.npub(c["owner"])} if c.get("owner") else {})} for k, c in self.state["contacts"].items()]
 
     def put_contact(self, key, name=None, tier=None, relays=None):
+        if tier == "master":
+            raise ValueError(OWNERS)
         if tier is not None and tier not in TIERS:
             raise ValueError(f"tier is one of {', '.join(TIERS)}")
         if name and any(c.get("name", "").lower() == name.lower() for k, c in self.state["contacts"].items() if k != key):
@@ -302,8 +340,12 @@ class Gate:
     def tier(self, key, delegation=None):
         if key == self.owner():
             return "master"
+        if self.state["contacts"].get(key, {}).get("tier") == "blocked":
+            return "blocked"
+        if self.granted(key):
+            return "master"  # by the owner's signature, never by what the contacts say
         if key in self.state["contacts"]:
-            return self.state["contacts"][key]["tier"]
+            return self.state["contacts"][key]["tier"] if self.state["contacts"][key]["tier"] != "master" else "friend"
         if delegation and nostr.pubkey_hex(delegation["owner"]) == self.owner():
             return "friend"  # another Mindform of our owner
         return None
@@ -364,7 +406,7 @@ class Gate:
     def on_connect(self, conn):
         """Publish our identity on every relay we reach: the certificate, revocations, successions, and the
         relays where we read our messages (NIP-17's kind 10050)."""
-        events = [e for e in [self.read_json(self.identity / "delegation.json")] + self.identity_events() if isinstance(e, dict)]
+        events = [e for e in [self.read_json(self.identity / "delegation.json")] + self.identity_events() + [self.profile] if isinstance(e, dict)]
         if self.relays:
             events.append(nostr.sign_event(self.sk, 10050, "", [["relay", url] for url in self.relays]))
         for event in events:
@@ -514,7 +556,7 @@ class Gate:
         if not mine:
             return
         self.state["strangers"] = [m for m in self.state["strangers"] if m["from"] != npub]
-        tier = self.state["contacts"][key]["tier"]
+        tier = self.tier(key)
         if tier != "blocked":
             for message in mine:
                 self.deliver(tier, {**message, "tier": tier, "name": self.state["contacts"][key].get("name", "")})
@@ -556,20 +598,34 @@ class Gate:
 
     # -- invitations
 
+    def issue(self, tier, uses, days, name="", via=""):
+        """Sign an invitation and enter it in the register: (payload, token)."""
+        expires = int(time.time() + days * 86400) if days else 0
+        label = self.config.get("name") or self.setting("mind", "name")
+        payload, token = make_invite(self.sk, self.relays[0] if self.relays else "", label, name, expires, uses)
+        self.register.add(payload, tier, name, via)
+        return payload, token
+
+    def join_link(self, payload):
+        """Where the pet's page redeems an invitation: the short token after `#`, which a browser sends to no server."""
+        base = self.public_url()
+        return f"{base}/join#{invites.short_of(payload)}" if base else ""
+
     async def invite(self, request):
-        invites = self.state["invites"]
         if "create" in request:
             spec = request["create"] if isinstance(request["create"], dict) else {}
             tier = spec.get("tier", "friend")
-            if tier not in TIERS or tier == "blocked":
-                raise ValueError("tier is master, friend or acquaintance")
-            days, uses = spec.get("days", 7), int(spec.get("uses", 1))
-            expires = int(time.time() + days * 86400) if days else 0
-            payload, token = make_invite(self.sk, self.relays[0] if self.relays else "", self.config.get("name") or self.setting("mind", "name"), spec.get("name", ""), expires, uses)
-            invites[payload["id"]] = {"created": int(time.time()), "expires": expires, "uses": uses, "used": 0, "by": [],
-                                      "tier": tier, "name": spec.get("name", ""), "revoked": False}  # fmt: skip
-            self.save()
-            self.emit("invite", {"event": "created", "id": payload["id"], "token": token, "expires": expires, "uses": uses, "tier": tier})
+            if tier == "master":
+                raise ValueError(OWNERS)
+            if tier not in invites.TIERS:
+                raise ValueError("tier is friend or acquaintance")
+            days, uses, name, via = spec.get("days", 7), int(spec.get("uses", 1)), spec.get("name", ""), spec.get("via", "")
+            if not isinstance(name, str) or not isinstance(via, str) or uses < 0 or not isinstance(days, (int, float)) or days < 0:
+                raise ValueError("name and via are text; uses and days are not negative (0: without limit)")
+            payload, token = self.issue(tier, uses, days, name, via)
+            link = self.join_link(payload)
+            self.emit("invite", {"event": "created", "id": payload["id"], "token": token, "expires": payload["expires_at"], "uses": uses, "tier": tier,
+                                 **({"via": via} if via else {}), **({"link": link} if link else {})})  # fmt: skip
         elif "redeem" in request:
             payload = read_invite(request["redeem"])
             issuer = nostr.pubkey_hex(payload["issuer_npub"])
@@ -590,45 +646,151 @@ class Gate:
             if not accepted:
                 raise RuntimeError("no relay took the redemption: " + "; ".join(f"{u}: {m}" for u, (_, m) in results.items()))
         elif "revoke" in request:
-            matches = [i for i in invites if i.startswith(str(request["revoke"]))]
-            if len(matches) != 1:
-                raise ValueError("no single invitation has that ID")
-            invites[matches[0]]["revoked"] = True
-            self.save()
-            self.emit("invite", {"event": "revoked", "id": matches[0]})
+            self.emit("invite", {"event": "revoked", "id": self.register.revoke(str(request["revoke"]))})
         elif request.get("list"):
-            self.emit("invite", {"event": "list", "invites": [{"id": i, **v} for i, v in invites.items()]})
+            self.emit("invite", {"event": "list", "invites": self.register.listing()})
         else:
             raise ValueError("one of create, redeem, revoke, list")
 
     async def redeemed(self, inner):
-        sender = inner["pubkey"]
+        sender, now = inner["pubkey"], time.time()
         try:
             body = json.loads(inner["content"])
-            invite = self.state["invites"].get(body["invite_id"])
+            invite_id = body["invite_id"]
         except (ValueError, KeyError, TypeError):
             return
-        reason = (
-            "unknown invitation" if invite is None
-            else "revoked" if invite["revoked"]
-            else "expired" if invite["expires"] and invite["expires"] <= time.time()
-            else "already redeemed by this key" if nostr.npub(sender) in invite["by"]
-            else "used up" if invite["uses"] and invite["used"] >= invite["uses"]
-            else None
-        )  # fmt: skip
-        if reason:
-            self.emit("invite", {"event": "refused", "id": body.get("invite_id"), "from": nostr.npub(sender), "reason": reason})
+        if not isinstance(invite_id, str):
             return
-        invite["used"] += 1
-        invite["by"].append(nostr.npub(sender))
-        name = invite["name"] or body.get("redeemer_label_hint") or f"invitee-{body['invite_id'][:8]}"
+
+        def owners(entry):  # an invitation to master counts only with the owner's signature for it, valid now
+            if entry["tier"] == "master" and not any(g["invite"] == invite_id for g in self.master_grants(now=now)):
+                return "not the owner's"
+            return None
+
+        try:
+            invite = self.register.use(invite_id, nostr.npub(sender), "nostr", now, allow=owners)
+        except invites.Refused as exc:
+            self.emit("invite", {"event": "refused", "id": invite_id, "from": nostr.npub(sender), "reason": exc.reason})
+            return
+        name = invite["name"] or body.get("redeemer_label_hint") or f"invitee-{invite_id[:8]}"
         if sender not in self.state["contacts"]:
             while any(c.get("name", "").lower() == name.lower() for c in self.state["contacts"].values()):
                 name += "+"
             relay = body.get("redeemer_relay")
-            self.put_contact(sender, name, invite["tier"], [relay] if isinstance(relay, str) and relay else [])
-        self.emit("invite", {"event": "joined", "id": body["invite_id"], "from": nostr.npub(sender),
-                             "name": self.state["contacts"][sender]["name"], "tier": self.state["contacts"][sender]["tier"]})  # fmt: skip
+            contact = self.put_contact(sender, name, invite["tier"] if invite["tier"] in TIERS else "friend", [relay] if isinstance(relay, str) and relay else [])
+            contact.update(invite=invite_id, **({"via": invite["via"]} if invite.get("via") else {}))
+        if invite["tier"] == "master":  # who redeemed the owner's invitation, and when: what `granted` asks the grant about
+            self.state["contacts"][sender]["master_invite"] = {"id": invite_id, "time": int(now)}
+            self.master_cache = (None, 0, {})
+        self.emit("invite", {"event": "joined", "id": invite_id, "from": nostr.npub(sender), "name": self.state["contacts"][sender]["name"],
+                             "tier": self.tier(sender), "where": "nostr", **({"via": invite["via"]} if invite.get("via") else {})})  # fmt: skip
+
+    # -- the card
+
+    def public_url(self):
+        """Where people reach the pet's page: `public_url` of our own settings, else of [modules.pet]."""
+        return str(self.config.get("public_url") or self.setting("modules", "pet", "public_url") or "").strip().rstrip("/")
+
+    def card_fields(self):
+        """What the card says now: (the fields of the kind 0, the avatar as a PNG or None)."""
+        try:
+            avatar = cards.avatar(self.home / (self.setting("modules", "pet", "skin") or "look"))
+        except (OSError, ValueError, zlib.error) as exc:
+            avatar = None
+            if getattr(self, "avatar_fault", None) != str(exc):
+                log.info("the card has no picture: %s", exc)
+            self.avatar_fault = str(exc)
+        base = self.read_json(self.home / ".mindform" / "base.json")
+        owner = self.owner()
+        return {
+            "name": self.config.get("name") or self.setting("mind", "name") or "", "about": str(self.config.get("about") or ""), "url": self.public_url(),
+            "harness": f"mindform/{self.config.get('harness') or self.setting('agent', 'substrate') or 'claude-code'}", "model": self.setting("agent", "model") or "",
+            "owner": nostr.npub(owner) if owner else "", "version": (base or {}).get("version") or VERSION, "picture_sha256": cards.sha256(avatar) if avatar else "",
+        }, avatar  # fmt: skip
+
+    def refresh_card(self):
+        """Make the card anew when what it says changed (the name, the picture, the harness, the model, the
+        address, the owner, the certificate): the kind 0 is signed again, and the pet's page finds the card in the
+        folder the modules share. -> has the kind 0 changed?"""
+        fields, avatar = self.card_fields()
+        kept = self.read_json(self.social / "card.json") or {}
+        event, cert = kept.get("profile") if isinstance(kept, dict) else None, self.certificate()
+        wanted = json.loads(cards.profile(self.sk, **fields)["content"])
+        try:
+            same = event["pubkey"] == self.pk and nostr.verify_event(event) and json.loads(event["content"]) == wanted
+        except (TypeError, KeyError, ValueError):
+            same = False
+        if not same:  # dated after the one it replaces: a relay keeps the newer of two kind 0s
+            before = event.get("created_at") if isinstance(event, dict) and isinstance(event.get("created_at"), int) else 0
+            event = cards.profile(self.sk, **fields, created_at=max(int(time.time()), min(before, int(time.time()) + nostr.SKEW) + 1))
+        self.profile = event
+        doc = {"profile": event, "delegation": cert, "npub": self.npub, "relays": self.relays}
+        if doc != kept or (avatar is not None and not (self.social / "avatar.png").exists()):
+            self.social.mkdir(parents=True, exist_ok=True)
+            if avatar is not None:
+                durable.write(self.social / "avatar.png", avatar)
+            else:
+                (self.social / "avatar.png").unlink(missing_ok=True)
+            durable.write_json(self.social / "card.json", doc, indent=1)
+            log.info("the card is %s", "the same, with another certificate" if same else "signed anew")
+        return not same
+
+    def announce_card(self):
+        if self.refresh_card():
+            for conn in self.pool.conns.values():
+                if conn.up:
+                    asyncio.create_task(conn.publish(self.profile, 10))
+
+    async def card(self, request):
+        if request.get("show"):
+            spec = {"level": "public"}
+        elif isinstance(request.get("make"), dict):
+            spec = request["make"]
+        else:
+            raise ValueError('one of {"make": {"level", ...}}, {"show": true}')
+        level = spec.get("level", "public")
+        if level == "master":
+            raise ValueError(OWNERS)
+        if level not in CARD_LEVELS:
+            raise ValueError(f"level is one of {', '.join(CARD_LEVELS)}")
+        self.announce_card()
+        content, base, notes = json.loads(self.profile["content"]), self.public_url(), []
+        avatar = (self.social / "avatar.png").read_bytes() if (self.social / "avatar.png").exists() else None
+        answer, invite, token, via = {"level": level}, None, "", ""
+        if not base:
+            notes.append("no `public_url` is set ([modules.pet] or [modules.gate]): the card names no address, and its picture is in no place others can load it from")
+        if level == "public":
+            if set(spec) - {"level"}:
+                raise ValueError("a public card takes nothing but its level: it invites no one")
+            link, caption, stem = (f"{base}/card" if base else f"nostr:{self.npub}"), "", "public"
+        else:
+            via, name = spec.get("via", ""), spec.get("name", "")
+            uses, days = spec.get("uses", 5 if via else 1), spec.get("days", 7)
+            if not isinstance(via, str) or not isinstance(name, str) or len(via) > 64 or len(name) > 64:
+                raise ValueError("name and via are text, at most 64 characters")
+            if via and level != "acquaintance":
+                raise ValueError("a card to pass on (`via`) invites acquaintances; a friend is invited by a card of their own")
+            if not isinstance(uses, int) or isinstance(uses, bool) or not 1 <= uses <= CARD_USES or not isinstance(days, (int, float)) or not 0 < days <= CARD_DAYS:
+                raise ValueError(f"uses is 1 to {CARD_USES}, days up to {CARD_DAYS}")
+            payload, token = self.issue(level, uses, days, name, via)
+            invite = {"id": payload["id"], "token": token, "tier": level, "uses": uses, "expires": payload["expires_at"], **({"via": via} if via else {})}
+            link = self.join_link(payload) or token
+            if not base:
+                notes.append("the invitation is the `mindgate-invite://` token alone: it is redeemed in a Nostr client that knows MindGate's invitations, not on a page")
+            caption = {"friend": "朋友的邀请", "acquaintance": "相识的邀请"}[level] + (f" · 经 {via}" if via else "")
+            stem = f"{level}-{payload['id'][:12]}"
+            answer["invite"] = invite
+        folder = self.social / "cards"
+        folder.mkdir(parents=True, exist_ok=True)
+        code = cards.qr(link)
+        durable.write(folder / f"{stem}.svg", cards.svg(content, self.npub, link, avatar, caption))
+        durable.write(folder / f"{stem}.png", cards.qr_png(code))
+        answer.update(link=link, text=cards.describe(content, self.npub, link, level, invite, token, via), svg=str(folder / f"{stem}.svg"), qr=str(folder / f"{stem}.png"))
+        if request.get("show"):
+            answer.update(profile=self.profile, delegation=self.certificate())
+        if notes:
+            answer["note"] = "; ".join(notes)
+        self.emit("card", answer)
 
     # -- running
 
@@ -640,6 +802,10 @@ class Gate:
                 for conn in self.pool.conns.values():
                     if conn.up:
                         self.on_connect(conn)
+            try:
+                self.announce_card()
+            except OSError as exc:
+                log.warning("the card could not be written: %s", exc)
             if any(conn.up for conn in self.pool.conns.values()):
                 self.state["since"] = max(self.state["since"], int(time.time()) - 60)
             keep = time.time() - self.config.get("stranger_days", 30) * 86400
@@ -651,6 +817,10 @@ class Gate:
     async def run(self):
         await self.node.listen("127.0.0.1", self.port)
         log.info("gate for %s on %s", self.npub, ", ".join(self.relays) or "no relays")
+        try:
+            self.refresh_card()
+        except OSError as exc:
+            log.warning("the card could not be written: %s", exc)
         self.pool.ensure(self.relays + [r for c in self.state["contacts"].values() for r in c.get("relays", [])])
         await self.tick()
 

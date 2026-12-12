@@ -83,6 +83,8 @@ Mindform 之间、Mindform 与人之间的通讯走 Nostr。身份是密钥，�
 | 委托证书 | 30570（可寻址） | 主人 | `{"v":1,"mindform","owner","scopes":[字符串],"issued","expires"}` | `d`、`p`：Mindform 的公钥；`expiration`：`expires`（NIP-40） | `issued` |
 | 吊销 | 1570 | 主人 | `{"v":1,"mindform","owner","reason"}` | `p`：被吊销的公钥 | 吊销的时间 |
 | 换钥 | 1571 | 旧密钥 | `{"v":1,"old","new"}` | `p`：新公钥 | 换钥的时间 |
+| master 授权 | 30571（可寻址） | 主人 | `{"v":1,"mindform","owner","master"`（npub）或 `"invite"`（邀请的 ID）`,"issued","expires"}` | `d`：`<Mindform 的公钥>:<master 的公钥>` 或 `<Mindform 的公钥>:invite:<ID>`；`p`：Mindform 的公钥；`expiration` | `issued` |
+| master 收回 | 1572 | 主人 | `{"v":1,"mindform","owner","master"` 或 `"invite"}` | `p`：Mindform 的公钥 | 收回的时间 |
 
 - 证书有效，当且仅当：签名有效；`owner` 是签名者，`mindform` 等于 `d` 和 `p`，`issued` 等于 `created_at`；
   `issued` 不晚于现在 600 秒以上；`expires` 晚于现在；签名者没有为这个公钥发过 `created_at` 不早于 `issued` 的吊销。
@@ -98,5 +100,13 @@ Mindform 之间、Mindform 与人之间的通讯走 Nostr。身份是密钥，�
   `{"v":1,"issuer_npub","issuer_relay","issuer_label_hint","redeemer_label_hint","id","expires_at","max_uses","sig"}`；
   `sig` 是发出者对“`sig` 为空字符串、键按字母排序、Go 的 `encoding/json` 写法”的 SHA-256 的 BIP-340 签名。
   兑换是寄给发出者的 kind 25001 rumor：`{"v":1,"invite_id","redeemer_relay","redeemer_label_hint"}`。
-- 联系人分级：`master`（主人，可以下命令）、`friend`、`acquaintance`、`blocked`；不是联系人的是陌生人。
+  网页链接里是它的短写：`<id>.<sig>`，各是原始字节的 base64url（无填充）；其余字段由发出者自己记着。
+- master 授权说：对这个 Mindform，这个密钥（或兑换了这张邀请的密钥）和主人一样是 master。有效，当且仅当：签名有效；
+  `owner` 是签名者，也是这个 Mindform 的主人；`mindform` 是这个 Mindform，等于 `p`，`d` 如上；`issued` 等于 `created_at`、
+  不晚于现在 600 秒以上；`expires` 晚于现在（指着邀请的：晚于兑换的时间）；主人没有发过 `created_at` 不早于 `issued` 的、
+  同一个 Mindform 同一个对象的收回，也没有这样吊销过那个密钥。授权不必发布：它只对这个 Mindform 有意义。
+- 名片：Mindform 自己签的 kind 0（NIP-01）加上委托证书。kind 0 的 `content`：
+  `{"name","about","picture"?,"website"?,"mindform":{"harness","model","owner","version","picture_sha256"?}}`；
+  `picture` 是头像的地址，`picture_sha256` 是它的 SHA-256，`owner` 是主人的 npub（由证书证明，不由这一行）。
+- 联系人分级：`master`（主人和主人授权的密钥，可以下命令）、`friend`、`acquaintance`、`blocked`；不是联系人的是陌生人。
   分级决定一条消息叫不叫醒 Mindform、能不能下命令。
