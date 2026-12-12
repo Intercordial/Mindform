@@ -1,0 +1,113 @@
+/* The page that redeems an invitation (join.html): one card, for a phone first. The colours are style.css's. */
+
+:root {
+  --paper: #fffdf8;
+  --ink: #2b2723;
+  --soft: #7a726a;
+  --line: #2b2723;
+  --wash: #f1ece3;
+  --accent: #d9622b;
+  color-scheme: light dark;
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #26231f;
+    --ink: #f3eee6;
+    --soft: #a89f94;
+    --line: #f3eee6;
+    --wash: #38332d;
+    --accent: #ff9a62;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--backdrop, #6f8f8a);
+  color: var(--ink);
+}
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 16px;
+}
+
+#join {
+  width: 100%;
+  max-width: 340px;
+  padding: 20px 20px 22px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  text-align: center;
+}
+#pet {
+  display: block;
+  margin: 0 auto 6px;
+  image-rendering: pixelated;
+}
+.who {
+  margin: 0;
+  font-size: 18px;
+}
+.what {
+  margin: 4px 0 0;
+  color: var(--soft);
+}
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  text-align: left;
+}
+label {
+  color: var(--soft);
+  font-size: 13px;
+}
+input,
+button {
+  font: inherit;
+  color: inherit;
+  height: 40px; /* a finger's */
+  border-radius: 8px;
+}
+input {
+  width: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--soft);
+  outline: none;
+  background: var(--paper);
+  font-size: 16px; /* smaller, and Safari on a phone zooms in */
+}
+input:focus {
+  border-color: var(--accent);
+}
+input[readonly] {
+  background: var(--wash);
+}
+button.primary {
+  margin-top: 6px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+button:disabled {
+  opacity: 0.6;
+}
+.problem {
+  margin: 0;
+  color: var(--accent);
+  font-size: 13px;
+}

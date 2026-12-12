@@ -511,6 +511,50 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
   每封信（同一个 `id` 被替换算另一封）模块在 `read` 上报给内核一次 `{"id", "title", "time"}`，直到内核的 `letters` 说它已读；
   内核没连着时等它连上，内核还没交来信时等信来了再对。旧的 pet 自己存的 `letters.json` 留在原处，由内核接管。
 - 模块被停下（换了身体、重启）时，先告诉所有 face Mindform 不在任何一处，face 演 `leave`（或淡出），而不是显示离线。
+- **客人**：`PET_KEY` 是主人的钥匙，拿着它的就是主人。一只大家都来看的桌宠（一个团队的）需要知道是谁在说话，也不能把
+  主人的钥匙发给每个人。所以 Mindform 有客人：它自己邀请的人，每人一把自己的钥匙。邀请谁、给哪一级由 Mindform 决定，
+  和它给谁写信一样，不经过主人；主人只需要给它一个别人到得了的地址（`public_url`）。
+  - 邀请：输入 `invite` `{"tier": "acquaintance" | "friend", "uses", "days", "name"?}`（默认相识、一次、七天），回答在输出
+    `invite` 上，带一个链接 `<public_url>/join#<令牌>`。令牌在 `#` 后面，浏览器不把这一段发给任何服务器，所以不进代理的日志。
+    令牌是 `v1.<id>.<HMAC>`，用模块数据目录里的一个密钥（`invite.key`）签；邀请的内容（级别、次数、期限、谁用过）在 `invites.json`。
+    `{"revoke": id}` 收回，`{"list": true}` 列出。
+  - 兑换：页面 `/join`（`web/join.html`）读出令牌，`POST /join` `{"token"}` 问这张邀请是什么（Mindform 的名字、级别；形象用令牌当钥匙取
+    `GET /skin`），让人填一个名字，`POST /join` `{"token", "name"}` 兑换。模块验证令牌是自己签的、没收回、没过期、没用完，
+    生成一把钥匙（256 位随机数），只把它的 SHA-256 存进 `guests.json`（`{name: {"hash", "tier", "created", "by", "place"}}`），
+    钥匙本身只在这一次回答里给出；页面存进浏览器，打开桌宠的页面。Mindform 收到 `joined` `{"who", "tier", "invite", "place"}`。
+    名字 1 到 32 个字，不能是 `owner`、Mindform 自己的名字或已有客人的名字（不分大小写；重名是 409，不耗次数）。
+  - 客人的 face 用客人的钥匙连接，和别的 face 一样；它的位置由模块定，不由它自报：`guest:<名字>`（名字不合位置名规则时是
+    `guest:<哈希的前几位>`），一个客人的所有 face 在同一处。
+  - **客人不受“只在一处”的限制。** 主人的桌面是一张桌子，桌宠站在上面或者不在；客人的页面是看桌宠的一扇窗，让桌宠为了去看
+    一个人而离开其他人没有意义。所以客人的 face 不论 Mindform 在哪里都被提供 `state`、`say`、`express`，客人的 `text`、`touch`
+    从客人自己的那一处转给 Mindform，带 `place`、`who`、`tier`（客人的 `text` 是 `application/json` 的 `{"text", …}`，主人的仍是
+    `text/plain`：没有 `who` 的就是主人的钥匙发来的）。Mindform 说的话（`say`）在它所在的那一处和所有连着的客人那里都听得到：
+    它是一只桌宠，说话是出声的；只对一个人说用 `tell` `{"to": "owner" | 名字, "text"}`。
+  - `here` 仍然只有一处，说的是它**对主人**画在哪里、在哪里走动和看。客人的那一处在 face 连着时列在 `places` 里（带 `who`、`tier`），
+    所以 `places` 也说出谁在；客人的 face 不把 Mindform 带过去（只有客人连着时 `here` 是空的，客人照样看得见它），客人的位置不算随身的。
+    Mindform 可以 `go` 过去：那位客人的 face 这时还被提供 `said`、`move`、`look`、`see`，它可以在那块屏幕上走、看那里的桌面和摄像头，
+    和在主人那里一样受那个 face 自己的开关管。`call` 从客人那里来时带 `who`、`tier`。
+  - 只有主人能做的：送走（客人的 face 发来的 `send_off` 丢弃，所以 `sent_off` 和 `kernel/embodied` 的 `by: owner` 对持有主人钥匙的
+    face 才成立）、读信（客人的 face 不被提供 `letters`，它的 `read` 丢弃）、给它看照片（`show`）、`locate`、`tap`，以及 HTTP 上除了
+    `GET /skin` 以外的一切（`/glance`、`/act` 对客人的钥匙回答 403）。
+  - 级别只有相识和朋友，模块原样带在每个信号上，不区别对待：朋友能要求什么、相识不能，由 Mindform 判断。主人不是 Mindform 能给的级别。
+    管理：输入 `guests` `{"list": true}`、`{"tier", "name"}`、`{"revoke": 名字}`；收回后那把钥匙立刻不能用，拿着它的 face 被断开（关闭码 4001）。
+    一个客人的 `text`、`touch`、`call` 每分钟至多转 30 个，多的丢弃。
+  - 取舍：令牌没有用 Gate 的 `mindgate-invite://`。那种邀请用 Gate 的 Nostr 私钥做 Schnorr 签名，次数和收回记在 Gate 的状态里；
+    pet 要验证它，就得读 Gate 的公钥和状态，并在两个进程之间共用“用了几次”，而模块之间只通过 Patchbay 说话、各管各的数据目录。
+    第一版只做网页兑换，pet 自己签。以后合起来的做法：邀请由 Gate 签发（名片模块调它），链接仍是 `/join#<令牌>`；pet 用 Gate 公布的
+    公钥验证签名（不需要共享密钥），兑换时经 Mindform 的节点向 Gate 发一个 `invite` `{"redeem_web": id, "name"}` 记次数、查收回，
+    Gate 回答后 pet 才发钥匙；同一张邀请在 Nostr 上兑换成联系人，在网页上兑换成客人。pet 的 `guests.json` 和输出 `joined` 不用变。
+- **错的钥匙**：带着钥匙的请求（握手、`/glance`、`/skin`、`/act`、`POST /join`）钥匙不对时，按来源地址记数（IPv4 按地址，IPv6 按 /64）。
+  到 `fail_limit`（默认 5）次起这个地址要等：1 秒，每多一次加倍，至多 `fail_seconds`（默认 300）；等的时候它带钥匙的请求一律 429
+  （带 `Retry-After`），对的钥匙也一样：地址后面是谁无从知道，猜对了就放行等于没有限制。不是我们签的令牌算错的钥匙；没带钥匙、
+  带的是收回了的客人钥匙（模块记着最近 1000 个的哈希）、是我们签的但已作废的邀请，都不算：它们不是猜。最后一次错的一小时后忘掉。
+  同一个地址后面的人一起等（一个办公室；没写进 `trusted_proxies` 的反向代理后面的所有人），所以等得不长；这是可以被人用来
+  挡住同一地址后面的人的，换来的是猜钥匙被拖慢。
+- **反向代理**：模块只在来源是 `trusted_proxies`（地址或网段，默认空）里的代理时才信 `X-Forwarded-For`，取其中从右往左第一个
+  不在这个列表里的地址：代理自己追加的是真的，客户端先写进去的不是。模块在容器里，宿主机上的代理经 Docker 过来，它看到的代理地址
+  是容器网络的网关（常是 `172.17.0.1`），不是 `127.0.0.1`。公网发布的做法（`publish` 只在回环或私有地址、nginx 终止 TLS、
+  日志不记查询串）在 `mindkit/pet/module/README.md` 的 “Behind a reverse proxy”。
 - **屏幕与眼睛**：所在那处的 face 还被提供 `move`、`look`、`see`，能做到的 face（Mac App）订阅它们，做不到的（手机的页面）不订阅。
   Mindform 的 `move`（`{"x", "y"}`、`{"dx", "dy"}` 或 `{"to": "left" | "right" | "center" | "bottom"}`，格式不对的以 `error` 回报）
   转给所在那处订阅了的 face；没有这样的 face（或不在任何一处）时以 `error` 回报。face 走过去，到了报告 `where`。
@@ -676,7 +720,7 @@ Ctrl-C 什么都不留下。
 `[embodiment]`（`start`：没有记录时所在的身体）、
 `[telemetry]`（`enabled`、`endpoint`、`token_env`、`claude_code`，见“遥测”）。
 身体的 `[modules.<名字>]` 带 `embodiment = true`，由 `kit add` 从模块的 `defaults.toml` 写入。
-`[modules.pet]` 另有 `face_listen`、`publish`、`skin`（默认 `look`）、`poll_seconds`、`settle_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
+`[modules.pet]` 另有 `face_listen`、`publish`、`skin`（默认 `look`）、`poll_seconds`、`settle_seconds`、`public_url`（别人到得了的地址，邀请的链接用它）、`trusted_proxies`、`fail_limit`、`fail_seconds`；向导里不要桌宠时它是停用的，要时 `settle_seconds = 300`。
 `[modules.gate]` 另有 `relays`、`digest_hours`、`stranger_hours`、`stranger_days`、`publish_timeout`；`init` 写入时它是停用的。
 `[modules.*]`、`[dream]`、`[owner]`、`[embodiment]` 的改动在 `pb reload` 后生效，其余在内核重启后生效；`publish` 的改动在新建容器后生效。
 
@@ -721,8 +765,14 @@ Ctrl-C 什么都不留下。
 ## 未指定与未实现
 
 - Patchbay 连接没有认证，`pet` 面向 face 的一面除外。其余节点只在容器内的 `127.0.0.1` 上监听；`patchbay.publish` 会把 Mindform 的节点暴露给宿主机上的任何进程。
-- face 只凭一个共享的密钥认证：`PET_KEY` 写在 URL 里，连接是明文的 `ws://`，TLS 由宿主机负责；握手的尝试次数不设限。
-  持有密钥的 face 都能向 Mindform 发 `text`，Mindform 无从区分一条 `text` 来自哪个 face。
+- 主人的 face 只凭一个共享的密钥认证：`PET_KEY` 写在 URL 里（浏览器的 WebSocket 握手带不了请求头），连接是明文的 `ws://`，
+  TLS 由宿主机的反向代理负责；错的钥匙只按来源地址拖慢，不封。持有 `PET_KEY` 的 face 都是“主人”，Mindform 无从区分主人的
+  一条 `text` 来自哪个 face；客人各有各的钥匙，带着 `who`。
+- 客人的钥匙存在浏览器的 local storage 里：换一个浏览器就得再要一张邀请（名字要先收回才能再用），拿到这把钥匙的人就是这位客人。
+  客人的名字是自己填的，模块只保证不重名、不是 `owner`：它不证明这个人是谁。
+- Mindform 的 `say` 所有连着的客人都听得到，包括它在主人桌面上回答主人的话；只对主人说要用 `tell`。内核的 `pb say` 不区分。
+- 邀请和 Gate 的 `mindgate-invite://` 不通；没有名片、没有“公开”和“主人”两级（见上面的取舍）。
+- Mac 和 iPhone 的 App 没有做客人：它们用客人的钥匙能连上，但仍按 `presence` 画（Mindform 不在客人那一处时画 `away`）。客人用页面。
 - `pet/places` 说的是 face 连着，不是主人在场：内核判断主人是否在场时不看它。
 - 位置由 face 自报：持有密钥的 face 可以自称任何位置，包括别的 face 所在的那一处（它们就在同一处）。
   `pet` 不记得自己在哪一处：模块重启后最先连上的 face 所在的那处成为“在”，内核在随后一分钟里把 Mindform 带回记着的位置。
@@ -732,7 +782,7 @@ Ctrl-C 什么都不留下。
 - 身体模块自己崩溃、被内核重新启动后，内核不把它带回记着的位置（只在内核启动、`pb go`、`pb reload` 之后的一分钟里带）；
   它报告的 `here` 成为所在的位置。`pb reload` 换了身体时不发 `kernel/embodied`，只写在回复（和 `kernel/reload`）里。
 - 身体的 `call`（有人在一个不在的位置上叫 Mindform）照常作为信号交给 Mindform；内核不因它换位置。
-- `send_off` 来自所在那处任何持有密钥的 face，模块和内核都把它报告为 `by: owner`，无从验证按下“送走”的是不是主人。
+- `send_off` 来自所在那处任何持有主人密钥（`PET_KEY`）的 face，模块和内核都把它报告为 `by: owner`，无从验证按下“送走”的是不是主人；客人的钥匙发来的丢弃。
 - `pb reload` 不更新 `good/`：它只在内核启动后完成第一个回合时更新。回滚换回的是那时的模块和设置，之后重新加载的改动留在 `broken/`。
 - 模块的指纹只含它的设置、密钥、主人的时区和它脚本所在文件夹顶层的 `*.py`；它导入的 `lib/` 或别处的代码变了，`pb reload` 不重启它。
 - 时区：桌宠的面孔（网页、Mac、iPhone）显示信、记录的时间按它所在设备的时区（主人在那里看），只有“歇到 HH:MM”照内核写的
@@ -781,7 +831,9 @@ Chrome 跑桌宠网页的测试（`mindkit/pet/web-dev/`）。推到 main 和打
 - `tests/test_kernel.py`：boot 工具、启动器、内核，用 `tests/fake_claude.py` 代替 Agent，用 `tests/fake_body.py` 代替身体模块
   （同时只运行一个身体、换身体与回退、换位置、`body`、信、重启后的所在之处、重新加载）。
 - `tests/test_modules.py`：三个模块；Zulip 对一个假的服务器。
-- `tests/test_pet.py`：`pet` 模块（`mindkit/pet/module/`）：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面。
+- `tests/test_pet.py`：`pet` 模块（`mindkit/pet/module/`）：皮肤的读取与检查，面向 Mindform 的一面，面向 face 的一面；
+  客人（邀请、兑换、别处的客人说话、只有主人能做的、收回）和错的钥匙（按地址等待、只信列出的代理的 `X-Forwarded-For`）。
+  页面的兑换在 `mindkit/pet/web-dev/test-join.mjs`（浏览器对真的模块）。
 - `tests/test_upgrade.py`：`mindform upgrade`：干净的合并、冲突、新增和删除的模块、没有基准的旧本体、检查不过、运行中的升级；
   升级和 `repair` 都不动本体的形象；pet 的代码从 `mindkit/` 升级，没装 pet 的本体不会得到它。
 - `tests/test_mindkit.py`：`mindform kit`；MindKit 之前的本体（`modules/pet/skin/` 里是它自己的样子）升级以后，样子原样在

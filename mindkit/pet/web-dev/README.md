@@ -30,6 +30,7 @@ page's warnings to the terminal.
 | `npm test` | The page in a headless browser against the fake module: everything the pet does (places, the look where it is not, 呼唤 and 送走 included), and, without a browser, `presence.js` (`unit.mjs`). The page is held to the Content-Security-Policy the module serves it with. Screenshots go to `shots/` (`PET_SHOTS=0`: none). `PET_BROWSER=chrome` (default), `chromium` or `webkit` picks the browser. |
 | `npm run test:webkit` | The same in WebKit, in Playwright's container (Docker). |
 | `npm run test:real` | The page against the real module `../module/node.py` with the look of a new body, `real-mindform.py` standing in for the Mindform and its kernel (needs `uv`). |
+| `npm run test:join` | An invitation redeemed in a browser, against the real module, which serves the pages itself: `/join#<token>`, a name, the pet as a guest sees it, the key taken back (needs `uv`, or a `python3` that has `websockets`). |
 
 `npm run skin` writes the test skins again. Each animation of `skin/` has its own body colour, so a test can tell
 from one pixel which animation is on the canvas.

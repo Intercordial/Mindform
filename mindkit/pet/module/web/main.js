@@ -6,6 +6,10 @@
 // nothing of it is drawn, the window fades out and lets every click through, and the menu-bar item (in a browser, a
 // line on the page) says where it is and can call it here. Where it is, the menu can send it away (送走).
 //
+// With a guest's key (settings.guest: the page `/join` redeemed an invitation) the Mindform is shown here wherever it
+// is: the module offers a guest's face `state`, `say` and `express` always, and passes on what the guest types and how
+// the guest pets it from the guest's own place. A guest does not send it away or call it, and has no letters.
+//
 // The page does not walk the pet or take pictures: it does not take the module's `move`, `look` and `see` (only the Mac
 // app does), and the module answers the Mindform with an error that no face here can.
 
@@ -48,7 +52,7 @@ let awaited = null; // an expression that came before a skin that has it: {name,
 let building = false; // a skin that arrived is being read
 let asked = new Set(); // the letters whose `read` went out on this connection
 let presence = null; // the last `presence`: {here, name}, where the Mindform is
-let away = loadAway(); // the Mindform is at another place: here is what is there while it is not (or nothing)
+let away = !settings.guest && loadAway(); // the Mindform is at another place: here is what is there while it is not (or nothing)
 
 /** The place this face is at. */
 const place = () => placeOf(settings);
@@ -110,7 +114,7 @@ const link = new Link({
     if (input === 'presence') {
       if (!data || typeof data !== 'object' || !('here' in data)) return;
       presence = data;
-      setAway(data.here !== place());
+      setAway(!settings.guest && data.here !== place()); // a guest sees it wherever it is
     } else if (input === 'state') {
       if (!data || typeof data !== 'object' || typeof data.status !== 'string') return;
       state = data;
@@ -330,6 +334,7 @@ const settingsPanel = setupSettings($('settings'), {
   place: () => 'browser',
   onSave(changes) {
     const moved = changes.url !== settings.url || changes.key !== settings.key;
+    if (moved) changes.guest = ''; // another key: whose it is, the module knows
     const placed = changes.place !== settings.place;
     const resized = changes.scale !== settings.scale;
     Object.assign(settings, changes);
@@ -372,7 +377,7 @@ const actions = {
     return away ? call : null;
   },
   get sendOff() {
-    return away ? null : sendOff;
+    return away || settings.guest ? null : sendOff; // only the owner sends it away
   },
   settings() {
     closePanels();
@@ -385,7 +390,7 @@ const actions = {
     historyPanel.open();
   },
   get letters() {
-    return away ? null : () => letterPanels.openList(); // the letters are at the Mindform's feet, where it is
+    return away || settings.guest ? null : () => letterPanels.openList(); // the letters are at the Mindform's feet, where it is; they are the owner's
   },
   reconnect: connect,
 };
@@ -435,6 +440,7 @@ window.pet = {
   debug: () => ({
     online: link.online,
     place: place(),
+    guest: settings.guest || null,
     away,
     presence,
     calling: caller.phase,
