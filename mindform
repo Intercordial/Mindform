@@ -7,6 +7,8 @@ Mindform, and it does not expose the agent underneath.
     mindform auth [--api-key] [--token-file FILE] [--check]  set what the agent logs in with: the OAuth token of a
                                                              Claude subscription, or an Anthropic API key; --check
                                                              asks Claude's API whether it takes it
+    mindform auth --chatgpt | --openai-api-key               make Codex the agent: log in to a ChatGPT subscription
+                                                             (a device code), or store an OpenAI API key
     mindform secret set NAME [--file FILE] | list            set a secret for a module
     mindform config get [KEY] | set KEY VALUE                read or change mindform.toml
         (after `secret set` and `config set`, a running Mindform applies at once what it can: `pb reload`)
@@ -174,7 +176,13 @@ ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # What the agent logs in with, by `[agent] auth` (the kernel has the same rule, in kernel/agent.py): the secret, and
 # what it is. Empty `auth`: the OAuth token when it is set, else the API key.
 CREDENTIALS = {"oauth": "CLAUDE_CODE_OAUTH_TOKEN", "api_key": "ANTHROPIC_API_KEY"}
-LOGINS = {"oauth": "the OAuth token (a Claude subscription)", "api_key": "the API key (billed per token)"}
+LOGINS = {"oauth": "the OAuth token (a Claude subscription)", "api_key": "the API key (billed per token)",
+          "chatgpt": "a ChatGPT subscription (Codex)", "openai_api_key": "the OpenAI API key (Codex; billed per token)"}  # fmt: skip
+# The same for each agent substrate (`[agent] substrate`), with its command. A ChatGPT subscription has no secret:
+# `codex login` leaves its login in the body, in .mindform/codex/auth.json, and Codex renews it there.
+WAYS = {"claude-code": CREDENTIALS, "codex": {"chatgpt": None, "openai_api_key": "OPENAI_API_KEY"}}
+COMMANDS = {"claude-code": "claude", "codex": "codex"}
+AUTH_FLAGS = {"oauth": "", "api_key": " --api-key", "chatgpt": " --chatgpt", "openai_api_key": " --openai-api-key"}
 SCOPES = "chat"
 FACTORY_PB = ["env", "MINDFORM_HOME=/mind", "python3", "/opt/mindform/factory/bin/pb"]
 # one request on the kernel's control socket: `python3 -c CONTROL SOCKET REQUEST`. It does not depend on the `pb`
@@ -214,13 +222,14 @@ timezone = {timezone}
 addresses = {addresses}             # where the owner writes from and can be reached
 
 [agent]
-substrate = "claude-code"
-command = "claude"
+substrate = "claude-code"      # what it thinks with: "claude-code", or "codex" (OpenAI's Codex: `mindform auth --chatgpt`
+command = "claude"             # or `--openai-api-key` sets both; see "Agent 的调用" in docs/Design.md for what differs)
 model = {model}                # an alias or a full model name; empty: the default of the account
 effort = {effort}              # low | medium | high | xhigh | max; empty: the default
 auth = {auth}                  # how it logs in: "oauth" (a Claude subscription's token, `mindform auth`) or "api_key"
-                               # (`mindform auth --api-key`); empty: the token when it is set, else the key
-disallowed_tools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"]
+                               # (`mindform auth --api-key`); empty: the token when it is set, else the key.
+                               # With Codex: "chatgpt" (a ChatGPT subscription) or "openai_api_key"
+disallowed_tools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"]  # of Claude Code; Codex ignores it
 turn_timeout_minutes = 30
 
 [patchbay]
@@ -741,26 +750,41 @@ def check_ports(body, wanted, own=()):
     die(f"{body.name} cannot publish its ports on this host:\n" + "\n".join(lines))
 
 
-def credential(config, secrets):
-    """How the agent will log in: (the way, "oauth" or "api_key", or None when nothing is set; whether its secret
-    is set)."""
+def substrate_of(config):
+    return (config.get("agent") or {}).get("substrate") or "claude-code"
+
+
+def credential(config, secrets, home=None):
+    """How the agent will log in: (the way, one of its substrate's (`WAYS`), or None when nothing is set; whether it
+    is set: its secret, or for a ChatGPT subscription the login Codex left in the body, `home`)."""
+    ways = WAYS.get(substrate_of(config), CREDENTIALS)
+
+    def is_set(kind):
+        return bool(secrets.get(ways[kind])) if ways[kind] else home is not None and (Path(home) / ".mindform" / "codex" / "auth.json").is_file()
+
     chosen = (config.get("agent") or {}).get("auth") or ""
     if chosen:
-        return chosen, chosen in CREDENTIALS and bool(secrets.get(CREDENTIALS[chosen]))
-    kind = next((kind for kind, name in CREDENTIALS.items() if secrets.get(name)), None)
+        return chosen, chosen in ways and is_set(chosen)
+    kind = next((kind for kind in ways if is_set(kind)), None)
     return kind, kind is not None
 
 
-def login_problem(config, secrets):
+def login_problem(config, secrets, home=None):
     """What keeps the agent from logging in, as the owner should hear it; None when nothing does."""
-    kind, ok = credential(config, secrets)
+    kind, ok = credential(config, secrets, home)
     if ok:
         return None
+    codex = substrate_of(config) == "codex"
+    ways = WAYS.get(substrate_of(config), CREDENTIALS)
+    if kind is None and codex:
+        return "nothing for the agent (Codex) to log in with: `mindform auth --chatgpt` (a ChatGPT subscription) or `mindform auth --openai-api-key`"
     if kind is None:
         return "nothing for the agent to log in with: `mindform auth` (a Claude subscription's token) or `mindform auth --api-key`"
-    if kind not in CREDENTIALS:
-        return f'agent.auth is {kind!r}: it must be "oauth", "api_key" or empty'
-    return f'agent.auth is "{kind}", and its secret {CREDENTIALS[kind]} is not set: `mindform auth{" --api-key" if kind == "api_key" else ""}`'
+    if kind not in ways:
+        return f"agent.auth is {kind!r}: " + ("with agent.substrate \"codex\" " if codex else "") + f"it must be {', '.join(json.dumps(way) for way in ways)} or empty"
+    if ways[kind] is None:
+        return f'agent.auth is "{kind}", and Codex has not logged in (no .mindform/codex/auth.json): `mindform auth --chatgpt`'
+    return f'agent.auth is "{kind}", and its secret {ways[kind]} is not set: `mindform auth{AUTH_FLAGS[kind]}`'
 
 
 def trailing_comment(line):
@@ -1470,44 +1494,87 @@ def local_timezone(localtime="/etc/localtime", environ=os.environ):
     return next((name for name in found if name and not name.startswith("/") and valid_zone(name)), None)
 
 
+def codex_login(body):
+    """Log Codex in to a ChatGPT subscription with a device code: `codex login --device-auth` of the body's image (the
+    Codex the Mindform runs), which shows an address and a code to enter in a browser, on any machine. The login
+    it leaves is the body's: .mindform/codex/auth.json."""
+    need_docker()
+    pinned = body.image(record=False)
+    image = pinned["id"] if pinned else IMAGE
+    if image_id(image) is None:
+        die(pinned_gone(body, pinned) if pinned else f"the image {IMAGE} is not there yet: `mindform build` first (Codex is in the image)")
+    home = body.runtime / "codex"
+    home.mkdir(parents=True, exist_ok=True)
+    argv = ["docker", "run", "--rm", "-it" if sys.stdin.isatty() else "-i", "--user", ":".join(map(str, body.user()))]
+    argv += ["-v", f"{home}:/codex", "-e", "CODEX_HOME=/codex", "-e", "HOME=/tmp", "--entrypoint", "codex", image, "login", "--device-auth"]
+    if run(*argv, check=False).returncode != 0 or not (home / "auth.json").is_file():
+        die("Codex did not log in. Nothing changed.")
+    os.chmod(home / "auth.json", 0o600)
+
+
 def cmd_auth(args):
     """Store what the agent logs in with: the OAuth token (`claude setup-token`), or with --api-key an Anthropic API
-    key. The one set last is the one used: when the other is set too, `[agent] auth` is set to this one."""
+    key; for Codex, with --chatgpt the login of a ChatGPT subscription (`codex_login`), or with --openai-api-key an
+    OpenAI API key. The one set last is the one used: it sets `[agent] substrate`, and, when another way of that
+    substrate is set too, `[agent] auth`."""
     body = find_body(args)
-    kind = "api_key" if args.api_key else "oauth"
-    what = {"oauth": "the OAuth token", "api_key": "the API key"}[kind]
-    if args.token_file:
-        value = Path(args.token_file).read_text()
-    elif sys.stdin.isatty():
-        prompt = "Anthropic API key (sk-ant-api…): " if args.api_key else "OAuth token of the agent substrate (`claude setup-token` prints one): "
-        value = getpass.getpass(prompt)
+    kind = "chatgpt" if args.chatgpt else "openai_api_key" if args.openai_api_key else "api_key" if args.api_key else "oauth"
+    substrate = next(name for name, ways in WAYS.items() if kind in ways)
+    ways, flag = WAYS[substrate], AUTH_FLAGS[kind]
+    what = {"oauth": "the OAuth token", "api_key": "the API key", "chatgpt": "the login of the ChatGPT subscription", "openai_api_key": "the OpenAI API key"}[kind]
+    if substrate == "codex" and args.check:
+        die("--check asks Claude's API only; what Codex logs in with is checked when it takes a turn")
+    if kind == "chatgpt":
+        if args.token_file:
+            die("a ChatGPT subscription has no token to store: `mindform auth --chatgpt` logs Codex in with a device code")
+        codex_login(body)
     else:
-        value = sys.stdin.read()
-    value = value.strip()
-    if not value:
-        die(f"{what} is empty")
-    if looks_like(value) not in (None, kind):
-        other = {"oauth": "an OAuth token (sk-ant-oat…)", "api_key": "an API key (sk-ant-api…)"}[looks_like(value)]
-        die(f"that is {other}, not {what}: " + ("`mindform auth` without --api-key" if args.api_key else "`mindform auth --api-key`"))
-    if doubts := credential_doubts(kind, value):
-        print(f"Warning: {what} looks odd: {'; '.join(doubts)}." + ("" if args.check else
-              f" It is stored all the same; `mindform auth{' --api-key' if args.api_key else ''} --check` asks Claude's API whether it takes it."))  # fmt: skip
-    if args.check:
-        ok, said = check_credential(kind, value)
-        if ok is False:
-            die(f"{said}. Nothing was stored.")
-        print(f"{said}." + ("" if ok else " It is stored all the same."))
-    body.set_secret(CREDENTIALS[kind], value)
+        if args.token_file:
+            value = Path(args.token_file).read_text()
+        elif sys.stdin.isatty():
+            prompt = {"oauth": "OAuth token of the agent substrate (`claude setup-token` prints one): ", "api_key": "Anthropic API key (sk-ant-api…): ", "openai_api_key": "OpenAI API key (sk-…): "}[kind]
+            value = getpass.getpass(prompt)
+        else:
+            value = sys.stdin.read()
+        value = value.strip()
+        if not value:
+            die(f"{what} is empty")
+        if looks_like(value) not in (None, kind):
+            other = {"oauth": "an OAuth token (sk-ant-oat…)", "api_key": "an API key (sk-ant-api…)"}[looks_like(value)]
+            if substrate == "codex":
+                die(f"that is {other} of Claude, not {what}: `mindform auth{AUTH_FLAGS[looks_like(value)]}`")
+            die(f"that is {other}, not {what}: " + ("`mindform auth` without --api-key" if args.api_key else "`mindform auth --api-key`"))
+        if substrate == "codex":
+            doubts = ["it has spaces or line breaks in it"] if re.search(r"\s", value) else []
+        else:
+            doubts = credential_doubts(kind, value)
+        if doubts:
+            print(f"Warning: {what} looks odd: {'; '.join(doubts)}." + ("" if args.check or substrate == "codex" else
+                  f" It is stored all the same; `mindform auth{flag} --check` asks Claude's API whether it takes it."))  # fmt: skip
+        if args.check:
+            ok, said = check_credential(kind, value)
+            if ok is False:
+                die(f"{said}. Nothing was stored.")
+            print(f"{said}." + ("" if ok else " It is stored all the same."))
+        body.set_secret(ways[kind], value)
+    told, changed, config = "", [], body.config.get("agent", {})
+    if substrate_of(body.config) != substrate:  # the other agent: its command too, unless the owner set another
+        changed.append(write_setting(body, "agent.substrate", substrate))
+        told += f" {changed[0]}: the agent is {'Codex' if substrate == 'codex' else 'Claude Code'}."
+        if config.get("command", "claude") in COMMANDS.values():
+            write_setting(body, "agent.command", COMMANDS[substrate])
+        if (config.get("auth") or "") not in ("", *ways):
+            write_setting(body, "agent.auth", "")
     secrets, chosen = body.secrets(), body.config.get("agent", {}).get("auth") or ""
-    other = next(name for name in CREDENTIALS if name != kind)
-    told = ""
-    if chosen != kind and (chosen or secrets.get(CREDENTIALS[other])):
-        write_setting(body, "agent.auth", kind)
-        told = f' agent.auth = "{kind}": the agent logs in with it.'
-        if secrets.get(CREDENTIALS[other]):
+    others = [name for name in ways if name != kind and credential({"agent": {"substrate": substrate, "auth": name}}, secrets, body.home)[1]]
+    if chosen != kind and (chosen or others):
+        changed.append(write_setting(body, "agent.auth", kind))
+        told += f' agent.auth = "{kind}": the agent logs in with it.'
+        for other in others:
             told += f" {LOGINS[other][0].upper()}{LOGINS[other][1:]} stays; `mindform config set agent.auth {other}` goes back to it."
-    body.notice(f"The owner set {what} the agent logs in with, with the boot tool" + (f" (agent.auth = \"{kind}\")" if told else "") + ".")
-    print(f"{what[0].upper()}{what[1:]} is stored in .mindform/secrets.env.{told} It takes effect when the kernel restarts (`mindform restart`).")
+    body.notice(f"The owner set {what} the agent logs in with, with the boot tool" + (f" ({', '.join(changed)})" if changed else "") + ".")
+    where = ".mindform/codex/auth.json" if kind == "chatgpt" else ".mindform/secrets.env"
+    print(f"{what[0].upper()}{what[1:]} is stored in {where}.{told} It takes effect when the kernel restarts (`mindform restart`).")
 
 
 def cmd_secret(args):
@@ -1779,7 +1846,7 @@ def cmd_start(args):
         die(body.foreign())
     if body.locked():
         die(f"another instance of {body.name} holds the lock of this body: {(body.runtime / 'pid').read_text()}")
-    if problem := login_problem(body.config, body.secrets()):
+    if problem := login_problem(body.config, body.secrets(), body.home):
         die(problem)
     before = body.grants() if state != "absent" else {"root": False, "host": False}
     grants = {name: before[name] if getattr(args, name, None) is None else getattr(args, name) for name in before}
@@ -1882,8 +1949,8 @@ def cmd_status(args):
               + (f"; its container still runs {short(runs)}: `mindform restart --recreate`" if runs and runs != pinned["id"] else ""))
     elif container != "unknown":
         print(f"  image      none yet: its first start takes this checkout's, {IMAGE}")
-    kind, _ = credential(body.config, body.secrets())
-    problem = login_problem(body.config, body.secrets())
+    kind, _ = credential(body.config, body.secrets(), body.home)
+    problem = login_problem(body.config, body.secrets(), body.home)
     print(f"  login      " + (f"PROBLEM: {problem}" if problem else LOGINS[kind]))
     state_path = body.runtime / "state.json"
     try:
@@ -1912,8 +1979,11 @@ def cmd_status(args):
         print(f"             last error: {trouble.get('error') or '(none given)'}")
         hint = {"auth": "the agent cannot log in: run `mindform auth`", "limit": "the subscription's limit is reached: it tries again, and recovers when the limit resets",
                 "network": "the network or the provider cannot be reached: it tries again, at once when you speak to it"}.get(trouble.get("kind"))  # fmt: skip
-        if (state.get("auth") or kind) == "api_key":
-            hint = {"auth": "the agent cannot log in with the API key: check it, `mindform auth --api-key`",
+        if (state.get("auth") or kind) == "chatgpt" and trouble.get("kind") == "auth":
+            hint = "Codex cannot log in to the ChatGPT subscription: log in again, `mindform auth --chatgpt`"
+        if (state.get("auth") or kind) in ("api_key", "openai_api_key"):
+            flag = AUTH_FLAGS[state.get("auth") or kind]
+            hint = {"auth": f"the agent cannot log in with the API key: check it, `mindform auth{flag}`",
                     "limit": "the API key's rate limit, or its credit balance, is reached: it tries again"}.get(trouble.get("kind"), hint)  # fmt: skip
         if trouble.get("resting_until"):
             hint = f"the subscription's limit is reached: resting until {clock(trouble['resting_until'])}, when it has reset, and trying again then"
@@ -2732,6 +2802,7 @@ def upgrade_notice(plan, manual, settings, hot, running, restarting, old, new, s
 
 # what `doctor` tries to reach: any HTTP answer, even a refusal, means the way there is open
 CLAUDE_API = "https://api.anthropic.com/v1/models"
+OPENAI_API = "https://api.openai.com/v1/models"  # for a body whose agent is Codex
 # the folders Docker Desktop shares with its VM by default (Settings › Resources › File sharing)
 MAC_SHARED = ("/Users", "/Volumes", "/private", "/tmp", "/var/folders")
 
@@ -2781,9 +2852,11 @@ def preflight(body=None):
                 f"the image {IMAGE} is not there yet, and {REGISTRY or 'no registry'} cannot be reached ({why}): `mindform build` builds it "
                 "here, which needs Docker Hub, Debian's mirrors and npm (see the network and proxies in docs/Install.md)")  # fmt: skip
         checks.append(("FAIL" if body else "WARN", told + ("" if body else "; `mindform start` would do it too")))
-    why = reachable(CLAUDE_API)
-    checks.append(("ok", "Claude's API (api.anthropic.com) can be reached from here") if why is None else
-                   ("WARN", f"Claude's API (api.anthropic.com) cannot be reached from here ({why}): the Mindform thinks with it, from "
+    codex = body is not None and substrate_of(body.config) == "codex"
+    api, host = ("OpenAI's API", "api.openai.com") if codex else ("Claude's API", "api.anthropic.com")
+    why = reachable(OPENAI_API if codex else CLAUDE_API)
+    checks.append(("ok", f"{api} ({host}) can be reached from here") if why is None else
+                   ("WARN", f"{api} ({host}) cannot be reached from here ({why}): the Mindform thinks with it, from "
                             "inside its container (see the network and proxies in docs/Install.md)"))  # fmt: skip
     return checks
 
@@ -2802,12 +2875,15 @@ def cmd_doctor(args):
         sys.exit(1 if any(level == "FAIL" for level, _ in checks) else 0)
     body = Body(home)
     found = [("mindform.toml parses", bool(body.config))]
-    kind, _ = credential(body.config, body.secrets())
-    problem = login_problem(body.config, body.secrets())
+    kind, _ = credential(body.config, body.secrets(), body.home)
+    problem = login_problem(body.config, body.secrets(), body.home)
     found.append((problem or f"the agent logs in with {LOGINS[kind]}", not problem))
     if kind == "api_key" and not problem:  # a kernel older than API keys passes on only the OAuth token
         agent = body.home / "kernel" / "agent.py"
         found.append(("the body's kernel knows API keys (else `mindform upgrade`)", agent.exists() and "ANTHROPIC_API_KEY" in agent.read_text()))
+    if substrate_of(body.config) == "codex":  # a kernel older than the Codex substrate does not start with it
+        agent = body.home / "kernel" / "agent.py"
+        found.append(("the body's kernel knows Codex (else `mindform upgrade`, which also moves it to an image that has Codex)", agent.exists() and "class Codex" in agent.read_text()))
     found += [
         ("the body is a git repository", (body.home / ".git").exists()),
         ("the kernel is in place", (body.home / "kernel" / "main.py").exists()),
@@ -3018,6 +3094,8 @@ def main():
     init.add_argument("--kit", metavar="NAMES", help="the bodies of MindKit to install, comma-separated (default: pet; \"\": none)")
     auth = sub.add_parser("auth")
     auth.add_argument("--api-key", action="store_true", help="an Anthropic API key (ANTHROPIC_API_KEY), not the OAuth token")
+    auth.add_argument("--chatgpt", action="store_true", help="Codex, on a ChatGPT subscription: log in with a device code")
+    auth.add_argument("--openai-api-key", action="store_true", help="Codex, with an OpenAI API key (OPENAI_API_KEY)")
     auth.add_argument("--token-file", help="read it from this file")
     auth.add_argument("--check", action="store_true", help="ask Claude's API whether it takes it (costs nothing), before storing it")
     secret = sub.add_parser("secret")

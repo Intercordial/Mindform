@@ -66,6 +66,25 @@ token 在建立本体时粘贴进向导，或者以后用 `./mindform -C 本体 
 Mindform 知道这一点，记账时的 `cost_usd` 就是真的花费。两个都设了时，最后存入的那个是它用的（`[agent] auth`），
 `mindform status` 的 `login` 一行和 `mindform doctor` 说它用的是哪一个。
 
+## 改用 Codex
+
+Mindform 也可以用 OpenAI 的 Codex 思考（`[agent] substrate = "codex"`），跑在 ChatGPT 订阅或 OpenAI 的 API key 上。镜像里带着
+Codex（版本见 `system/Dockerfile`）。向导不问这个：建本体时登录那一步直接回车跳过，建好以后（先 `./mindform build`）：
+
+```sh
+./mindform -C 本体 auth --chatgpt          # ChatGPT 订阅：它给一个网址和一个码，在任何机器的浏览器里输入
+./mindform -C 本体 auth --openai-api-key   # 或者：粘贴 OpenAI 的 API key（不显示），每个 token 都付钱
+```
+
+两个命令都会把 `[agent] substrate` 设成 `codex`；`mindform doctor` 和 `mindform status` 的 `login` 一行说它用的是哪一个。
+订阅的登录存在本体的 `.mindform/codex/auth.json` 里（只有你的用户能读，不进 git），Codex 自己续期；失效了再登录一次。
+已经在运行的 Mindform 改用 Codex：同样的命令，然后 `./mindform -C 本体 restart`（镜像是加入 Codex 之前的，先 `upgrade`）。
+换回 Claude Code：`./mindform -C 本体 auth`。
+
+和 Claude Code 相比，现在还没有的：帮手（子代理）不进记录，本体的 skills（`.claude/skills/`）Codex 不读，Codex 自己的遥测不导出，
+费用不报（`cost_usd` 总是 0，只有 token）。细节见 `docs/Design.md` 的“Codex 底层”。运行时要能到 OpenAI 的 API
+（`api.openai.com`；订阅还要 `chatgpt.com`），代理的设置同“网络和代理”。
+
 ## 在 Mac 上
 
 ### 1. 取得仓库，构建镜像
@@ -330,6 +349,11 @@ whether it takes it, and stores nothing when it is refused. Unchecked, a wrong o
 `mindform status`.
 An Anthropic API key (`sk-ant-api…`) works instead: paste it into the wizard or `mindform auth --api-key`; it is
 billed per token and has no subscription limits. When both are set, the one stored last is used (`[agent] auth`).
+
+**Codex instead.** After `mindform init` (skip the token) and `mindform build`: `mindform auth --chatgpt` logs OpenAI's
+Codex in to a ChatGPT subscription with a device code (kept in the body, `.mindform/codex/auth.json`), or
+`mindform auth --openai-api-key` stores an OpenAI API key; either sets `[agent] substrate = "codex"`. Not there yet
+on Codex: a record of its helpers, the body's skills, its own telemetry, and costs (tokens only).
 
 **Install (Mac or Linux).**
 
