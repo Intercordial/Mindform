@@ -12,6 +12,7 @@
     "test": "node --test unit.mjs test.mjs",
     "test:webkit": "sh test-webkit.sh",
     "test:real": "node --test test-real.mjs",
+    "test:join": "node --test test-join.mjs",
     "skin": "node make-skin.mjs"
   },
   "devDependencies": {

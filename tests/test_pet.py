@@ -310,6 +310,7 @@ class Pet(PetCase):
         refusal = caught.exception  # websockets before 14 gives the status; later versions give the response
         return refusal.status_code if hasattr(refusal, "status_code") else refusal.response.status_code
 
+    @settings(config={"fail_limit": 0})  # many wrong keys from one address: here nobody waits for them (see Door)
     async def test_the_handshake_needs_the_key(self):
         base = f"ws://127.0.0.1:{self.face_port}"
         for url in (base, f"{base}/", f"{base}/?key=", f"{base}/?key=wrong", f"{base}/?other={KEY}", self.url(KEY[:-1]), self.url(KEY + "x"), self.url() + "&key=wrong"):
@@ -356,9 +357,10 @@ class Pet(PetCase):
         self.assertEqual(toward_mind.peer_id, "pet")
         self.assertEqual(
             (sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)),
-            (["express", "go", "letters", "locate", "look", "move", "say", "see", "state", "tap"],
-             ["call", "company", "error", "heard", "location", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
+            (["express", "go", "guests", "invite", "letters", "locate", "look", "move", "say", "see", "state", "tap", "tell"],
+             ["call", "company", "error", "guests", "heard", "invite", "joined", "location", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
         )
+        self.assertEqual(toward_mind.peer_outputs["text"].types, ["text/plain", "application/json"])  # the owner's words; a guest's, with who
         self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"company", "places", "where"})
 
     async def test_a_face_receives_the_retained_skin_and_state(self):
@@ -1295,6 +1297,7 @@ class Mobile(PetCase):
         self.assertEqual(self.places()[-1]["here"], "phone")
         self.assertIn("pocket", self.entry("phone"))
 
+    @settings(config={"fail_limit": 0})  # many wrong keys from one address: here nobody waits for them (see Door)
     async def test_the_key_in_a_header_or_in_the_address(self):
         for path, method, body in (("/glance?place=phone", "GET", None), ("/skin", "GET", None), ("/act", "POST", {"place": "phone", "input": "call"})):
             self.assertEqual((await self.http(method, path, body, key=None))[0], 401, path)
@@ -1410,6 +1413,351 @@ class Mobile(PetCase):
         await self.until(lambda: len(phone.seen("see")) == 2 and len(self.of("error")) == 8)
         self.assertEqual([sorted(asked.items())[0] for asked in phone.seen("see")], [("facing", "front"), ("id", phone.seen("see")[1]["id"])])
         self.assertEqual(self.of("error")[7], {"error": '`see` takes {} or {"facing": "back" | "front"}', "request": {"see": {"facing": "up"}}})
+
+
+class Guests(PetCase):
+    """The people the Mindform invited itself: each with a key of their own, redeemed on the page `/join`; shown
+    the Mindform wherever it is, and heard from their own places; and what only the owner does."""
+
+    http = Mobile.http
+
+    def places(self):
+        return self.of("places")
+
+    async def invite(self, **spec):
+        """An invitation: (what the Mindform hears of it, its token)."""
+        before = len(self.of("invite"))
+        self.peer.send("invite", jsonsig(spec))
+        await self.until(lambda: len(self.of("invite")) > before)
+        made = self.of("invite")[-1]
+        self.assertEqual(made["event"], "created", made)
+        return made, made["link"].partition("#")[2]
+
+    async def join(self, token, name=None, status=200):
+        body = {"token": token, **({"name": name} if name is not None else {})}
+        got, headers, answer = await self.http("POST", "/join", body, key=None)
+        self.assertEqual(got, status, answer)
+        return answer
+
+    async def guest(self, name="ann", tier="friend"):
+        """Someone joins by an invitation: the key they were given."""
+        _, token = await self.invite(tier=tier)
+        return (await self.join(token, name))["key"]
+
+    async def guest_face(self, key, name="page", able=False, place=None):
+        """A face that holds a guest's key, patched: it is offered the Mindform's state and words wherever it is."""
+        node = face_node(name, place, able)
+        node.dial(self.url(key))
+        self.open_faces.append(node)
+        wanted = sorted(["express", "presence", "say", "skin", "state"])
+        await self.until(lambda: node.conns and all(next(iter(node.conns)).subscribers(port) for port in ("text", "touch", "call")) and all(port in held(node) for port in wanted))
+        return node
+
+    async def test_an_invitation_is_redeemed_on_the_page_for_a_key_of_ones_own(self):
+        made, token = await self.invite(tier="friend")
+        self.assertEqual((made["tier"], made["uses"]), ("friend", 1))
+        self.assertTrue(time.time() + 6.9 * 86400 < made["expires"] < time.time() + 7.1 * 86400)
+        self.assertEqual(made["link"], f"http://127.0.0.1:{self.face_port}/join#{token}")
+        self.assertIn("public_url", made["note"])  # no address for people elsewhere is set: the Mindform is told
+        self.assertNotIn("token", made)
+
+        status, headers, body = await self.http("GET", "/join", key=None)  # the page, without a key: the token is not sent to get it
+        self.assertEqual((status, headers["Content-Type"]), (200, "text/html; charset=utf-8"))
+        self.assertEqual(body, (load("pet").WEB / "join.html").read_bytes())
+        self.assertEqual((await self.http("GET", "/aki/join", key=None))[0], 200)  # behind a proxy that keeps its prefix
+        self.assertEqual((await self.http("GET", "/join.js", key=None))[0], 200)
+
+        about = await self.join(token)  # looked at: nothing is used
+        self.assertEqual((about["mindform"], about["tier"], about["expires"]), ("", "friend", made["expires"]))
+        self.assertRegex(about["skin"], r"^[0-9a-f]{64}$")
+        status, _, skin = await self.http("GET", "/skin", key=token)  # the invitation shows the look of the one who invites
+        self.assertEqual((status, skin["hash"]), (200, about["skin"]))
+        self.assertEqual((await self.http("GET", "/glance", key=token))[0], 401)  # and nothing else
+        self.assertEqual(self.of("joined"), [])
+
+        for name in ("", "   ", "owner", "Owner", "x" * 33, "a\x00b", 5):
+            self.assertEqual((await self.join(token, name, status=400))["field"], "name", name)
+        answer = await self.join(token, "  安  ann ")
+        self.assertEqual((answer["who"], answer["tier"], answer["mindform"]), ("安 ann", "friend", ""))
+        self.assertRegex(answer["place"], r"^guest:[0-9a-f]{8}$")  # a name that cannot be part of the name of a place
+        self.assertRegex(answer["key"], r"^g1\.[A-Za-z0-9_-]{43}$")
+        await self.until(lambda: self.of("joined"))
+        self.assertEqual(self.of("joined"), [{"who": "安 ann", "tier": "friend", "invite": made["id"], "place": answer["place"]}])
+        self.assertEqual((await self.join(token, "bob", status=403))["reason"], "used up")  # one use
+
+        kept = json.loads((Path(self.data) / "guests.json").read_text())  # the key itself is nowhere on disk
+        self.assertEqual(sorted(kept["guests"]["安 ann"]), ["by", "created", "hash", "place", "tier"])
+        self.assertEqual(kept["guests"]["安 ann"]["by"], f"invite:{made['id']}")
+        for file in Path(self.data).iterdir():
+            if file.is_file():
+                self.assertNotIn(answer["key"], file.read_text(errors="replace"), file.name)
+                self.assertEqual(file.stat().st_mode & 0o077, 0, file.name)
+
+        face = await self.guest_face(answer["key"])  # the key works, as the key of a face
+        self.assertEqual(face.seen("presence")[-1]["here"], None)
+
+    @settings(config={"public_url": "https://pet.example.org/aki/", "fail_limit": 0})
+    async def test_invitations_that_invite_no_one(self):
+        made, token = await self.invite()
+        self.assertEqual(made["link"], f"https://pet.example.org/aki/join#{token}")
+        self.assertEqual(made["tier"], "acquaintance")
+        self.assertNotIn("note", made)
+        head, invite_id, mac = token.split(".")
+        for forged in (f"{head}.{invite_id}.{mac[:-1]}{'A' if mac[-1] != 'A' else 'B'}", f"{head}.{'x' * 12}.{mac}", f"v2.{invite_id}.{mac}", "", "nonsense", "x" * 500):
+            self.assertEqual((await self.join(forged, "ann", status=403))["reason"], "unknown", forged)
+        self.assertEqual((await self.http("POST", "/join", {"name": "ann"}, key=None))[0], 400)
+        self.assertEqual((await self.http("POST", "/join", b"{not json", key=None))[0], 400)
+        self.assertEqual((await self.http("POST", "/join", b"x" * 5000, key=None))[0], 413)
+        self.assertEqual((await self.http("PUT", "/join", {}, key=None))[0], 405)
+
+        self.peer.send("invite", jsonsig({"revoke": made["id"][:6]}))  # taken back
+        await self.until(lambda: self.of("invite")[-1] == {"event": "revoked", "id": made["id"]})
+        self.assertEqual((await self.join(token, status=403))["reason"], "revoked")
+        self.assertEqual((await self.join(token, "ann", status=403))["reason"], "revoked")
+
+        _, short = await self.invite(days=0.000005)  # 0.43 seconds
+        await asyncio.sleep(0.6)
+        self.assertEqual((await self.join(short, "ann", status=403))["reason"], "expired")
+
+        _, twice = await self.invite(uses=2, tier="friend")
+        await self.join(twice, "ann")
+        self.assertEqual((await self.join(twice, "ANN", status=409))["field"], "name")  # taken, whatever the case: not used up by it
+        await self.join(twice, "bob")
+        self.assertEqual((await self.join(twice, "cy", status=403))["reason"], "used up")
+        self.assertEqual([j["who"] for j in self.of("joined")], ["ann", "bob"])
+
+        fixed, named = await self.invite(name="dee", tier="friend")  # an invitation for one person, by name
+        self.assertEqual((fixed["name"], (await self.join(named))["name"]), ("dee", "dee"))
+        self.assertEqual((await self.join(named, "someone else"))["who"], "dee")
+
+        for bad in ({"tier": "master"}, {"tier": "owner"}, {"uses": 0}, {"uses": 1000}, {"days": -1}, {"name": "ann"}, {"name": "eve", "uses": 2}, {"name": "owner"}, {"more": 1}, {"revoke": "nothing"}):
+            before = len(self.of("error"))
+            self.peer.send("invite", jsonsig(bad))
+            await self.until(lambda: len(self.of("error")) > before)
+            self.assertEqual(self.of("error")[-1]["request"], {"invite": bad})
+        self.peer.send("invite", jsonsig({"list": True}))
+        await self.until(lambda: self.of("invite")[-1]["event"] == "list")
+        self.assertEqual([i["state"] for i in self.of("invite")[-1]["invites"]], ["revoked", "expired", "used up", "used up"])
+        self.assertEqual(self.of("invite")[-1]["invites"][2]["by"], ["ann", "bob"])
+        self.assertEqual(self.of("joined")[-1]["who"], "dee")
+        self.assertEqual(len(self.of("joined")), 3)
+
+    async def test_a_guest_is_heard_from_their_own_place_and_hears_the_mindform(self):
+        desk = await self.face(place="mac")  # the owner's: the Mindform is here
+        phone = await self.face(place="phone", here=False)  # the owner's, elsewhere
+        ann = await self.guest_face(await self.guest("ann"), place="mac")  # whatever place it says: it is at ann's
+        self.assertEqual(offered(ann), ["digest", "express", "presence", "say", "skin", "state"])  # no letters, nothing to walk or look with
+        self.assertEqual(ann.seen("presence")[-1]["here"], "mac")
+        await self.until(lambda: self.places() and len(self.places()[-1]["places"]) == 3)
+        report = self.places()[-1]
+        self.assertEqual(report["here"], "mac")
+        self.assertEqual([(p["place"], p.get("who"), p.get("tier")) for p in report["places"]], [("guest:ann", "ann", "friend"), ("mac", None, None), ("phone", None, None)])
+
+        self.state("idle")
+        self.peer.send("say", text("大家好"))
+        self.peer.send("express", text("happy"))
+        await self.until(lambda: ann.seen("say") == ["大家好"] and ann.seen("express") == ["happy"] and desk.seen("say") == ["大家好"])
+        self.assertEqual(ann.seen("state")[-1]["status"], "idle")
+        self.assertEqual(phone.seen("say"), [])  # the owner's face elsewhere: as before
+
+        ann.send("text", text(" 你好呀 "))
+        ann.send("touch", jsonsig({"kind": "pet", "seconds": 1.5}))
+        phone.send("text", text("from the owner's phone"))  # dropped, as before: the Mindform is not there
+        desk.send("text", text("主人说"))
+        await self.until(lambda: len(self.of("text")) == 2 and self.of("touch"))
+        texts = [(signal.type, signal.data) for name, signal in self.got if name == "text"]
+        self.assertEqual(texts, [("application/json", {"text": "你好呀", "place": "guest:ann", "who": "ann", "tier": "friend"}), ("text/plain", "主人说")])
+        self.assertEqual(self.of("touch"), [{"kind": "pet", "seconds": 1.5, "place": "guest:ann", "who": "ann", "tier": "friend"}])
+        ann.send("call", jsonsig({}))
+        await self.until(lambda: self.of("call"))
+        self.assertEqual(self.of("call"), [{"place": "guest:ann", "who": "ann", "tier": "friend"}])
+
+        # to one alone
+        bob = await self.guest_face(await self.guest("bob", tier="acquaintance"), name="bobs")
+        self.peer.send("tell", jsonsig({"to": "ann", "text": "只对你说"}))
+        self.peer.send("tell", jsonsig({"to": "owner", "text": "只对主人说"}))
+        await self.until(lambda: ann.seen("say")[-1] == "只对你说" and desk.seen("say")[-1] == "只对主人说")
+        await asyncio.sleep(0.2)
+        self.assertEqual((bob.seen("say"), ann.seen("say"), desk.seen("say")), ([], ["大家好", "只对你说"], ["大家好", "只对主人说"]))
+        for bad in ({"to": "cy", "text": "x"}, {"to": "ann"}, {"text": "x"}):
+            before = len(self.of("error"))
+            self.peer.send("tell", jsonsig(bad))
+            await self.until(lambda: len(self.of("error")) > before)
+        await bob.close()
+        before = len(self.of("error"))
+        self.peer.send("tell", jsonsig({"to": "bob", "text": "在吗"}))
+        await self.until(lambda: len(self.of("error")) > before)
+        self.assertIn("nobody heard", self.of("error")[-1]["error"])
+
+    async def test_a_guest_does_not_bring_the_mindform_and_is_gone_to_for_looking(self):
+        key = await self.guest("ann")
+        ann = await self.guest_face(key, able=True)
+        await self.until(lambda: self.places())
+        self.assertEqual(self.places()[-1]["here"], None)  # a guest's face does not bring it: nobody's desk is taken
+        self.assertEqual(ann.seen("presence")[-1]["here"], None)
+        self.state("awake")
+        ann.send("text", text("在吗"))  # and still she sees it and talks to it
+        self.peer.send("say", text("在"))
+        await self.until(lambda: self.of("text") and ann.seen("say") == ["在"])
+        self.assertEqual(self.of("text")[-1]["who"], "ann")
+        self.peer.send("look", jsonsig({}))
+        await self.until(lambda: self.of("error"))
+        self.assertIn("no place", self.of("error")[-1]["error"])
+
+        self.peer.send("go", jsonsig({"place": "guest:ann"}))  # it goes there: to walk and to look, where her face can and she allows
+        await self.until(lambda: self.places()[-1]["here"] == "guest:ann")
+        await self.until(lambda: "look" in held(ann) and "see" in held(ann) and "move" in held(ann))
+        self.assertEqual(offered(ann), ["digest", "express", "look", "move", "presence", "said", "say", "see", "skin", "state"])  # never the letters
+        self.peer.send("look", jsonsig({}))
+        await self.until(lambda: ann.seen("look"))
+        ann.send("sight", jsonsig({"id": ann.seen("look")[-1]["id"], "kind": "screen", "jpeg": base64.b64encode(JPEG_BLOB).decode(), "w": 4, "h": 3}))
+        await self.until(lambda: self.of("sight"))
+        self.assertEqual((self.of("sight")[-1]["kind"], self.of("sight")[-1]["place"]), ("screen", "guest:ann"))
+
+        # only the owner sends it away; the letters and showing a photo are the owner's too
+        ann.send("send_off", jsonsig({}))
+        ann.send("read", jsonsig({"id": "l1"}))
+        ann.send("show", jsonsig({"jpeg": base64.b64encode(JPEG_BLOB).decode(), "w": 4, "h": 3}))
+        ann.send("text", text("还在"))
+        await self.until(lambda: len(self.of("text")) == 2)
+        await asyncio.sleep(0.3)
+        self.assertEqual((self.places()[-1]["here"], self.of("sent_off"), len(self.of("sight"))), ("guest:ann", [], 1))
+
+        owner = await self.face(place="mac", here=False)  # the owner's face comes: the Mindform is where it went
+        self.assertEqual(owner.seen("presence")[-1]["here"], "guest:ann")
+        await ann.close()  # her place goes with her face, and the Mindform is at no place
+        await self.until(lambda: self.places()[-1]["here"] is None)
+
+    async def test_over_http_a_guest_has_the_look_and_nothing_more(self):
+        key = await self.guest("ann")
+        self.assertEqual((await self.http("GET", "/skin", key=key))[0], 200)
+        self.assertEqual((await self.http("GET", "/skin", key=key, by="query"))[0], 200)
+        self.assertEqual((await self.http("GET", "/glance?place=guest:ann", key=key))[0], 403)
+        self.assertEqual((await self.http("POST", "/act", {"place": "mac", "input": "send_off"}, key=key))[0], 403)
+        self.assertEqual((await self.http("POST", "/act", {"place": "mac", "input": "text", "data": "x"}, key=key))[0], 403)
+        self.assertEqual((self.of("text"), self.places()), ([], []))
+        with self.assertRaises(Exception):  # the owner's face does not take a guest's place
+            await asyncio.wait_for(self.face(place="guest:ann"), 1.5)
+
+    async def test_the_mindform_takes_a_key_back_and_changes_a_tier(self):
+        key, other = await self.guest("ann", tier="acquaintance"), await self.guest("bob")
+        ann, bob = await self.guest_face(key), await self.guest_face(other, name="bobs")
+        self.peer.send("guests", jsonsig({"list": True}))
+        await self.until(lambda: self.of("guests"))
+        listed = self.of("guests")[-1]
+        self.assertEqual(listed["event"], "list")
+        self.assertEqual([(g["name"], g["tier"], g["place"], g["connected"]) for g in listed["guests"]], [("ann", "acquaintance", "guest:ann", 1), ("bob", "friend", "guest:bob", 1)])
+        self.assertTrue(all("hash" not in g and g["by"].startswith("invite:") and g["created"] <= time.time() for g in listed["guests"]))
+        self.assertEqual(len(listed["invites"]), 2)
+
+        self.peer.send("guests", jsonsig({"tier": "friend", "name": "ann"}))
+        await self.until(lambda: self.of("guests")[-1] == {"event": "tier", "name": "ann", "tier": "friend"})
+        ann.send("text", text("hi"))
+        await self.until(lambda: self.of("text"))
+        self.assertEqual(self.of("text")[-1]["tier"], "friend")
+
+        self.peer.send("guests", jsonsig({"revoke": "ann"}))
+        await self.until(lambda: self.of("guests")[-1] == {"event": "revoked", "name": "ann"})
+        await self.until(lambda: not any(not conn.closed and conn.peer_id for conn in ann.conns))  # disconnected at once
+        await ann.close()
+        base = f"ws://127.0.0.1:{self.face_port}"
+        for _ in range(8):  # the key is refused from now on; it was a real one, so it is not counted as a guess
+            self.assertEqual(await Pet.refused(self, self.url(key)), 401)
+        self.assertEqual((await self.http("GET", "/skin", key=key))[0], 401)
+        self.assertEqual((await self.http("GET", "/skin", key=other))[0], 200)  # nobody waits
+        bob.send("text", text("still here"))
+        await self.until(lambda: len(self.of("text")) == 2)
+        await self.until(lambda: self.places() and len(self.places()[-1]["places"]) == 1)
+        self.assertEqual(self.places()[-1]["places"][0]["who"], "bob")
+
+        for bad in ({"revoke": "ann"}, {"tier": "master", "name": "bob"}, {"tier": "friend", "name": "nobody"}, {}, {"list": False}):
+            before = len(self.of("error"))
+            self.peer.send("guests", jsonsig(bad))
+            await self.until(lambda: len(self.of("error")) > before)
+            self.assertEqual(self.of("error")[-1]["request"], {"guests": bad})
+
+        await self.stop_module()  # the guests are kept across a restart of the module
+        await self.start_module()
+        again = await self.guest_face(other, name="bobs")
+        again.send("text", text("back"))
+        await self.until(lambda: self.of("text") and self.of("text")[-1]["text"] == "back")
+        self.assertEqual(await Pet.refused(self, self.url(key)), 401)
+
+    async def test_a_guest_who_sends_too_much_is_not_passed_on(self):
+        ann = await self.guest_face(await self.guest("ann"))
+        for index in range(40):
+            ann.send("text", text(f"line {index}"))
+        await self.until(lambda: len(self.of("text")) >= 30)
+        await asyncio.sleep(0.4)
+        self.assertEqual([t["text"] for t in self.of("text")], [f"line {index}" for index in range(30)])
+
+
+class Door(PetCase):
+    """Wrong keys are counted by where they come from; behind a proxy, by what the proxy says."""
+
+    http = Mobile.http
+
+    async def wrong(self, times, **headers):
+        for _ in range(times):
+            self.assertEqual((await self.http("GET", "/skin", key="wrong", headers=headers))[0], 401)
+
+    @settings(config={"fail_limit": 3})
+    async def test_wrong_keys_make_an_address_wait_twice_as_long_each_time(self):
+        self.assertEqual((await self.http("GET", "/skin", key=None))[0], 401)  # no key at all is no guess
+        self.assertEqual((await self.http("GET", "/index.html", key=None))[0], 200)
+        await self.wrong(2)
+        self.assertEqual((await self.http("GET", "/skin"))[0], 200)  # under the limit nobody waits
+        await self.wrong(1)  # the third
+        status, headers, body = await self.http("GET", "/skin")  # the right key waits too: who is behind an address is not known
+        self.assertEqual((status, headers["Retry-After"], body["retry_after"]), (429, "1", 1))
+        self.assertEqual(await Pet.refused(self, self.url()), 429)  # a face's handshake as well
+        self.assertEqual((await self.http("POST", "/join", {"token": "v1.x.y"}, key=None))[0], 429)
+        self.assertEqual((await self.http("POST", "/act", {"place": "phone", "input": "call"}))[0], 429)
+        self.assertEqual((await self.http("GET", "/index.html", key=None))[0], 200)  # the page itself holds no secret
+        self.assertEqual((await self.http("GET", "/join", key=None))[0], 200)
+        await asyncio.sleep(1.1)
+        self.assertEqual((await self.http("GET", "/skin"))[0], 200)
+        face = await self.face(place="mac")
+        self.assertEqual(face.seen("presence")[-1]["here"], "mac")
+        self.assertEqual(await Pet.refused(self, self.url("wrong")), 401)  # the fourth: two seconds
+        status, headers, _ = await self.http("GET", "/skin")
+        self.assertEqual((status, headers["Retry-After"]), (429, "2"))
+        face.send("text", text("still connected"))  # who is connected stays
+        await self.until(lambda: self.of("text") == ["still connected"])
+
+    @settings(config={"fail_limit": 2, "fail_seconds": 1})
+    async def test_an_invitation_that_is_not_ours_is_a_wrong_key_and_the_wait_has_an_end(self):
+        for _ in range(2):
+            self.assertEqual((await self.http("POST", "/join", {"token": "v1.abcdefghijkl.AAAAAAAAAAAAAAAAAAAA", "name": "ann"}, key=None))[0], 403)
+        self.assertEqual((await self.http("POST", "/join", {"token": "v1.abcdefghijkl.AAAAAAAAAAAAAAAAAAAA"}, key=None))[0], 429)
+        for _ in range(3):  # however many more: never longer than fail_seconds
+            await asyncio.sleep(1.1)
+            await self.wrong(1)
+            self.assertEqual((await self.http("GET", "/skin"))[1]["Retry-After"], "1")
+        await asyncio.sleep(1.1)
+        self.assertEqual((await self.http("GET", "/skin"))[0], 200)
+
+    @settings(config={"fail_limit": 2, "trusted_proxies": ["127.0.0.0/8", "10.0.0.1", "not an address"]})
+    async def test_behind_a_trusted_proxy_the_address_is_what_it_forwards(self):
+        await self.wrong(2, **{"X-Forwarded-For": "203.0.113.9"})
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "203.0.113.9"}))[0], 429)
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "198.51.100.7"}))[0], 200)  # someone else
+        self.assertEqual((await self.http("GET", "/skin"))[0], 200)  # the proxy itself
+        # what the client wrote before the proxy's own entry is not believed: the last address that is not a proxy counts
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "198.51.100.7, 203.0.113.9"}))[0], 429)
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "203.0.113.9, 198.51.100.7"}))[0], 200)
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "198.51.100.7, 203.0.113.9, 10.0.0.1"}))[0], 429)  # through two of ours
+        await self.face(place="mac")  # a handshake without the header: the proxy's own address, which does not wait
+        # IPv6: a host has a whole /64
+        await self.wrong(2, **{"X-Forwarded-For": "2001:db8:1:2::1"})
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "2001:db8:1:2:ffff::9"}))[0], 429)
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "2001:db8:1:3::1"}))[0], 200)
+
+    @settings(config={"fail_limit": 2})
+    async def test_without_trusted_proxies_the_header_is_not_believed(self):
+        await self.wrong(2, **{"X-Forwarded-For": "203.0.113.9"})  # anyone can write the header
+        self.assertEqual((await self.http("GET", "/skin", headers={"X-Forwarded-For": "198.51.100.7"}))[0], 429)
+        self.assertEqual((await self.http("GET", "/skin"))[0], 429)
 
 
 class PetWithoutKey(PetCase):

@@ -18,7 +18,12 @@ Toward the Mindform, on 127.0.0.1:<port>:
     in  see       application/json   {} | {"facing": "back" | "front"}: one picture from the camera, if the owner allows it
     in  locate    application/json   {}: where the place is, roughly, if the owner allows it
     in  tap       application/json   {} | {"pattern": "light" | "double" | "long"}: a touch on his wrist or in his hand
-    out text      text/plain         what the owner typed to the pet, where the Mindform is
+    in  tell      application/json   {"to": "owner" | a guest's name, "text"}: say it to that one alone
+    in  guests    application/json   {"list": true} | {"revoke": name} | {"tier", "name"}: the guests, answered on `guests`
+    in  invite    application/json   {"tier"?, "uses"?, "days"?, "name"?} | {"revoke": id} | {"list": true}: an invitation
+                                     to redeem on the page `/join`, answered on `invite`
+    out text      text/plain         what the owner typed to the pet, where the Mindform is; from a guest, wherever
+                  application/json   the guest is: {"text", "place", "who", "tier"}
     out touch     application/json   the owner touched the pet, where the Mindform is: {"kind": "pet", "seconds": 2.4}
     out places    application/json   retained: {"here", "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}
     out call      application/json   someone at a place where the Mindform is not asks it to come: {"place"}
@@ -33,6 +38,9 @@ Toward the Mindform, on 127.0.0.1:<port>:
                                      {"place", "from", "text"}
     out company   application/json   retained: who else is on the same desktop, where the Mindform is:
                                      {"place", "others": [{"name", "here", "x", "y", "w", "h"}]}
+    out guests    application/json   the answer to `guests`: {"event": "list" | "revoked" | "tier", ...}
+    out invite    application/json   the answer to `invite`: {"event": "created" | "revoked" | "list", ...}
+    out joined    application/json   someone redeemed an invitation and is a guest now: {"who", "tier", "invite", "place"}
     out error     application/json   a request that could not be carried out: {"error", "request"}
 
 Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key. A face
@@ -72,7 +80,8 @@ pass without a word from it. `"x-expires"` (Unix time) is when the app of a face
 Only the faces at the place where the Mindform is are offered state, say, express, letters, move, look and see: each face is
 described to with the outputs that are its own (Patchbay lets a node describe itself per connection), and a face
 that is somewhere else has `presence` and `skin` alone (the skin draws what is there while the Mindform is not:
-its state `away`, and `arrive` and `leave` as it comes and goes).
+its state `away`, and `arrive` and `leave` as it comes and goes). A guest's face is offered state, say and express
+wherever the Mindform is, never the letters, and move, look and see where the Mindform is at the guest's place.
 
 A face that can (the Mac app) subscribes to `move`, `look` and `see`; one that cannot (a phone's browser) does not,
 and the Mindform hears so on `error`. Looking at the screen and through the camera are the owner's to allow, on the
@@ -98,7 +107,14 @@ and goes at once). Every request comes to a small HTTP front on `face_listen`; a
 to the node's server, which listens on 127.0.0.1 only.
 
 The key comes from the environment variable PET_KEY, in `Authorization: Bearer <key>` or `?key=`; without it the
-module does not listen for faces. The skin is
+module does not listen for faces. That key is the owner's. Besides it the module admits the keys of guests: people
+the Mindform invited itself (`invite`), each with a key of their own that the page `/join` gave them for the
+invitation, kept here as a hash (`guests.json` in the data folder). A guest's face is at the guest's own place
+(`guest:<name>`), is shown the Mindform wherever the Mindform is, and what the guest types and how the guest pets it
+reach the Mindform from there, with `who` and `tier`; only the owner sends it away, reads its letters, glances and
+acts over HTTP. Keys that fail are counted by the address they come from: after `fail_limit` of them that address
+waits, each time twice as long (HTTP 429); behind a reverse proxy the address is the one `X-Forwarded-For` gives,
+believed only from the proxies named in `trusted_proxies`. The skin is
 a folder of the body, described in README.md; the module reads it again whenever its files change. The letters are
 the kernel's: the module keeps nothing of them on disk.
 """
@@ -110,15 +126,18 @@ import base64
 import hashlib
 import hmac
 import http
+import ipaddress
 import json
 import logging
 import math
 import os
 import re
+import secrets
 import signal
 import struct
 import time
 import tomllib
+import unicodedata
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
@@ -164,6 +183,22 @@ HEAD_LIMIT = 16 * 1024  # bytes of the head of an HTTP request
 HEAD_WAIT = 20.0  # seconds a client has to send the head of its request
 BODY_LIMIT = SIGHT_LIMIT * 4 // 3 + 64 * 1024  # bytes of the body of `POST /act`: a photo, in base64, and the rest
 BODY_WAIT = 300.0  # seconds a client has to send that body (a photo on a slow line)
+OWNER = "owner"  # who holds the key PET_KEY; no guest has this name
+TIERS = ("acquaintance", "friend")  # what a guest can be; the owner is not a tier the Mindform gives
+GUESTS = "guests.json"  # in the data folder: the guests, each with the hash of their key, and the hashes of keys taken back
+INVITES = "invites.json"  # in the data folder: the invitations the Mindform made
+INVITE_KEY = "invite.key"  # in the data folder: what the invitations are signed with (HMAC-SHA256)
+GUEST_PLACE = "guest:"  # the place of a guest's faces: guest:<name>
+GUEST_NAME = 32  # characters of a guest's name
+GUEST_RATE = (30, 60.0)  # what one guest may send (text, touch, call) in so many seconds; more is dropped
+REVOKED_KEEP = 1000  # hashes of keys taken back that are remembered: such a key is refused, not counted as a guess
+INVITE_USES, INVITE_DAYS = 100, 365  # the most an invitation can be for
+JOIN_LIMIT = 4096  # bytes of the body of `POST /join`
+JOIN_WAIT = 20.0  # seconds a client has to send it
+FAIL_LIMIT = 5  # wrong keys from one address before it has to wait (`fail_limit`; 0: never)
+FAIL_MAX = 300.0  # seconds it waits at most (`fail_seconds`): everyone behind that address waits with it
+FAIL_FORGET = 3600.0  # seconds after its last wrong key an address is forgotten
+FAIL_KEEP = 10000  # addresses remembered
 
 
 # ----------------------------------------------------------------------------------------------------- the skin
@@ -322,7 +357,11 @@ def parse_head(head):
             name, colon, value = line.partition(":")
             if not colon or not name or name != name.strip():
                 return None
-            headers.setdefault(name.lower(), value.strip())
+            name = name.lower()
+            if name == "x-forwarded-for" and name in headers:
+                headers[name] += ", " + value.strip()  # several lines of it are one list
+            else:
+                headers.setdefault(name, value.strip())
     return request[0], request[1], headers
 
 
@@ -510,6 +549,115 @@ def kept_said(path, now):
     return said
 
 
+# --------------------------------------------------------------------------------------------------- the guests
+
+
+def key_hash(key):
+    """What is kept of a guest's key: its SHA-256 (the key is 256 random bits; nothing slower is needed)."""
+    return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()
+
+
+def guest_name(value):
+    """A name as a guest typed it, as the name of a guest: its spaces single, 1 to GUEST_NAME characters that
+    print, not `owner`. None when it cannot be one."""
+    if not isinstance(value, str):
+        return None
+    name = " ".join(unicodedata.normalize("NFC", value).split())
+    if not name or len(name) > GUEST_NAME or not name.isprintable() or name.casefold() == OWNER:
+        return None
+    return name
+
+
+def guest_place(name, taken=()):
+    """The place of a guest's faces: `guest:<name>` when the name can be part of the name of a place, else
+    `guest:<some of its hash>`; never one of `taken`."""
+    place = GUEST_PLACE + name
+    digest = hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()
+    size = 8
+    while not NAME.match(place) or place in taken:
+        place, size = GUEST_PLACE + digest[:size], size + 4
+    return place
+
+
+def read_json(path, default):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+    return data if isinstance(data, type(default)) else default
+
+
+def write_json(path, data):
+    """Keep `data` in a file only this user reads, whole or not at all."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".part")
+    with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=1)
+    os.replace(partial, path)
+
+
+def invite_token(secret, invite_id):
+    """An invitation as it is handed out: `v1.<id>.<HMAC of both>`. What it invites to is kept by the module."""
+    mac = hmac.new(secret, f"v1.{invite_id}".encode(), hashlib.sha256).digest()[:15]
+    return f"v1.{invite_id}.{base64.urlsafe_b64encode(mac).decode()}"
+
+
+def invite_id_of(secret, token):
+    """The id of an invitation this module signed, or None: for a token that is not one, or not ours."""
+    parts = token.split(".") if isinstance(token, str) and len(token) <= 200 else []
+    if len(parts) != 3 or parts[0] != "v1" or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", parts[1]):
+        return None
+    return parts[1] if hmac.compare_digest(invite_token(secret, parts[1]).encode(), token.encode("utf-8", "replace")) else None
+
+
+# ------------------------------------------------------------------------------------------ where a request comes from
+
+
+def networks(listed):
+    """The addresses and networks of a setting (`trusted_proxies`): ["127.0.0.1", "172.17.0.0/16"]."""
+    found = []
+    for item in listed if isinstance(listed, list) else []:
+        try:
+            found.append(ipaddress.ip_network(item.strip(), strict=False))
+        except (ValueError, AttributeError):
+            log.warning("trusted_proxies: %r is not an address or a network", item)
+    return found
+
+
+def address(value):
+    """An IP address as text (also `[::1]:port`-less, IPv4 written as IPv6), or None."""
+    try:
+        found = ipaddress.ip_address(value.strip().strip("[]"))
+    except (ValueError, AttributeError):
+        return None
+    return found.ipv4_mapped or found if found.version == 6 else found
+
+
+def client_of(peer, forwarded, trusted):
+    """The address a request comes from. `peer` is who connected; when that is a proxy we trust, it is the last
+    address of `X-Forwarded-For` that is not such a proxy itself (what our own proxies appended is true, what the
+    client sent before it is not). From anyone else the header is not believed."""
+    client = address(peer or "")
+    if client is None or not any(client in net for net in trusted):
+        return client
+    for hop in reversed((forwarded or "").split(",")):
+        hop = address(hop)
+        if hop is None:
+            break  # not an address: believe nothing further left
+        client = hop
+        if not any(hop in net for net in trusted):
+            break
+    return client
+
+
+def source_of(client):
+    """What failures are counted by: an IPv4 address, the /64 of an IPv6 address (one host has all of it)."""
+    if client is None:
+        return "unknown"
+    return str(ipaddress.ip_network((client, 64), strict=False)) if client.version == 6 else str(client)
+
+
 # --------------------------------------------------------------------------------------------------- the module
 
 
@@ -546,6 +694,20 @@ class Pet:
         self.glances = 0  # glances waiting for a change
         self.inner = None  # the port of the node's own server for faces, on 127.0.0.1, behind the HTTP front
         self.skin_body = None  # (hash, bytes): the answer to `GET /skin`, made once per skin
+
+        # the guests
+        self.who_of = {}  # a face's connection -> who holds its key: OWNER, or the name of a guest
+        kept = read_json(self.data / GUESTS, {})
+        self.guests = {name: g for name, g in kept.get("guests", {}).items() if isinstance(g, dict) and isinstance(g.get("hash"), str)} if isinstance(kept.get("guests"), dict) else {}
+        self.revoked = [h for h in kept.get("revoked", []) if isinstance(h, str)] if isinstance(kept.get("revoked"), list) else []
+        self.guest_keys = {guest["hash"]: name for name, guest in self.guests.items()}  # the hash of a key -> whose it is
+        self.invites = {i: v for i, v in read_json(self.data / INVITES, {}).items() if isinstance(v, dict)}
+        self.invite_secret = None  # what invitations are signed with: made when the first one is
+        self.sent_by = {}  # a guest -> when each of the last things they sent came (GUEST_RATE)
+        self.trusted = networks(config.get("trusted_proxies", []))
+        self.fail_limit = int(config.get("fail_limit", FAIL_LIMIT))
+        self.fail_max = float(config.get("fail_seconds", FAIL_MAX))
+        self.fails = {}  # where requests come from -> {"count", "last", "until"}: the wrong keys from there
 
         # the letters
         self.letters = None  # as the kernel last gave them; None before it has
@@ -592,16 +754,32 @@ class Pet:
                      "Where he is is his: tell no one unless he wants you to"),
                 Port("tap", ["application/json"], doc='{} or {"pattern": "light" | "double" | "long"}: touch him lightly: a tap on his '
                      "wrist (the watch) or in his hand (the phone). Only where a face can and the owner has turned on 允许她碰我, else `error`"),
+                Port("tell", ["application/json"], doc='{"to": "owner" | a guest\'s name, "text"}: say it to that one alone, in a bubble on '
+                     "their faces. What you `say` is heard at the place where you are and by every guest who is connected; "
+                     "nobody connected by that name is an `error`"),
+                Port("guests", ["application/json"], doc='your guests, the people you invited: {"list": true} (who they are, their tier, '
+                     'whether they are connected; and the invitations); {"revoke": name}: take the key back, their faces are '
+                     'disconnected at once; {"tier": "acquaintance" | "friend", "name"}: change the tier. Answered on `guests`'),
+                Port("invite", ["application/json"], doc='make an invitation: {"tier": "acquaintance" | "friend" (default acquaintance), '
+                     '"uses": 1, "days": 7, "name"?: the guest\'s name, fixed (one use)}. The answer on `invite` has `link`: give it to the '
+                     "person, by whatever way you talk to them; whoever opens it types a name and is your guest, with a key of their "
+                     'own. Whom to invite, and at which tier, is yours to decide. {"revoke": id}: it invites no one any more (who '
+                     'joined stays); {"list": true}'),
             ],
             outputs=[
-                Port("text", ["text/plain"], doc="what the owner typed to the pet, at the place where you are"),
-                Port("touch", ["application/json"], doc='the owner touched the pet, at the place where you are: {"kind": "pet", "seconds": 2.4}'),
+                Port("text", ["text/plain", "application/json"], doc="what the owner typed to the pet, at the place where you are (text/plain); "
+                     'what a guest typed, wherever the guest is: {"text", "place", "who": the guest\'s name, "tier"} (application/json). '
+                     "A guest's words are a guest's, not the owner's"),
+                Port("touch", ["application/json"], doc='the owner touched the pet, at the place where you are: {"kind": "pet", "seconds": 2.4}; '
+                     'a guest did, wherever the guest is: with "place", "who" and "tier" besides'),
                 Port("places", ["application/json"], retain=True, doc='where faces show you, and where you are: {"here": "mac" | null, '
-                     '"places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?}]}; sent when it has stayed the same for a '
-                     "while, and at once when you go. `pocket`: since when the place (his phone) has been in his pocket: you can be "
+                     '"places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?, "who"?, "tier"?}]}; sent when it has stayed the same for a '
+                     "while, and at once when you go. A place with `who` is a guest's (guest:<name>): the guest is connected, sees you "
+                     "and can talk to you there without your going; going there is for walking and looking there. `pocket`: since when the place (his phone) has been in his pocket: you can be "
                      "there, and what you say there he reads when he takes it out, not before. `expires`: when the app there stops "
                      "opening until it is installed again"),
-                Port("call", ["application/json"], doc='someone at a place where you are not asks you to come: {"place"}. Going is yours to decide'),
+                Port("call", ["application/json"], doc='someone at a place where you are not asks you to come: {"place"}; a guest: with '
+                     '"who" and "tier". Going is yours to decide'),
                 Port("sent_off", ["application/json"], doc='the owner sent you away from the place where you were (送走): {"place", "by": "owner"}. '
                      "You are at no place now; you come back there when you go there"),
                 Port("read", ["application/json"], doc='the owner opened a letter for the first time: {"id", "title", "time"}'),
@@ -622,8 +800,16 @@ class Pet:
                      '"others": [{"name", "here": whether that Mindform is at this place (else its empty chair), "x", "y", "w", "h" '
                      "(where it stands, as in `where`)}]}. Sent when someone comes or goes, at most every few minutes when they only "
                      "move. Only names and places: what they say comes on `heard`"),
+                Port("guests", ["application/json"], doc='the answer to `guests`: {"event": "list", "guests": [{"name", "tier", "created", '
+                     '"by", "place", "connected"}], "invites": [...]}, {"event": "revoked", "name"} or {"event": "tier", "name", "tier"}'),
+                Port("invite", ["application/json"], doc='the answer to `invite`: {"event": "created", "id", "link", "tier", "uses", "expires", '
+                     '"name"?, "note"?}, {"event": "revoked", "id"} or {"event": "list", "invites": [...]}. The link is the invitation: '
+                     "whoever has it can join"),
+                Port("joined", ["application/json"], doc='someone opened an invitation of yours and is your guest now: {"who": the name they '
+                     'chose, "tier", "invite": its id, "place"}'),
                 Port("error", ["application/json"], doc="an expression the skin does not have; a skin that cannot be read; a place there is not; "
-                     "a move, look, see, locate or tap that could not be done (not allowed by the owner, no face that can)"),
+                     "a move, look, see, locate or tap that could not be done (not allowed by the owner, no face that can); a tell, "
+                     "guests or invite that could not be done"),
             ],
         )
         self.mind.on_hello = self.mind_hello
@@ -650,6 +836,10 @@ class Pet:
             Port("tap", ["application/json"], doc='{"pattern": "light" | "double" | "long"}: touch him; subscribe only while the owner allows it'),
             *self.away,
         ]
+        # A guest's faces: the Mindform is shown to them wherever it is (state, say, express); where it is at their
+        # place it can also walk and look there. The letters, where he is and touching him are the owner's.
+        self.guest_beside = [port for port in self.present if port.id in ("state", "say", "express")] + self.away
+        self.guest_here = [port for port in self.present if port.id not in ("letters", "locate", "tap")]
         self.faces = Node(
             config.get("id", "pet"),
             inputs=[
@@ -728,6 +918,12 @@ class Pet:
             self.locate(data)
         elif input_id == "tap":
             self.tap(data)
+        elif input_id == "tell":
+            self.tell_one(data)
+        elif input_id == "guests":
+            self.manage_guests(data)
+        elif input_id == "invite":
+            self.manage_invites(data)
 
     def mind_hello(self, conn):
         conn.patch_same_name()
@@ -754,37 +950,79 @@ class Pet:
 
     # -- the faces
 
-    def admit(self, path, headers=None):
-        """Does a request carry the key? In `Authorization: Bearer <key>` (what a native app sends: a key in the
-        address ends up in the logs of a proxy), or as `?key=` in `path`, its path and query."""
-        key = self.key.encode()
-        given = (headers.get("authorization") or "") if headers is not None else ""
-        scheme, _, token = given.strip().partition(" ")
-        if scheme.lower() == "bearer" and token.strip() and hmac.compare_digest(token.strip().encode(), key):
-            return True
-        given = [part[4:] for part in urllib.parse.urlsplit(path).query.split("&") if part.startswith("key=")]
-        if len(given) != 1:
-            return False
-        plain = hmac.compare_digest(urllib.parse.unquote(given[0]).encode(), key)
-        form = hmac.compare_digest(urllib.parse.unquote_plus(given[0]).encode(), key)  # a `+` that stands for a space
-        return plain or form
-
     @staticmethod
-    def place_named(conn):
-        """The place of a face: the `x-place` of its hello when it is the name of a place, else its node ID."""
+    def given(path, headers=None):
+        """What a request gives as its key: in `Authorization: Bearer <key>` (what a native app sends: a key in the
+        address ends up in the logs of a proxy), or as `?key=` in `path`, its path and query (read both ways: a
+        `+` may stand for a space). Empty when it gives none; `""` for what can be no key (two of them)."""
+        found = []
+        scheme, _, token = ((headers.get("authorization") or "") if headers is not None else "").strip().partition(" ")
+        if scheme.lower() == "bearer" and token.strip():
+            found.append(token.strip())
+        keys = [part[4:] for part in urllib.parse.urlsplit(path).query.split("&") if part.startswith("key=")]
+        if len(keys) == 1:
+            found += [urllib.parse.unquote(keys[0]), urllib.parse.unquote_plus(keys[0])]
+        elif keys:
+            found.append("")
+        return found
+
+    def holder(self, path, headers=None):
+        """Whose key a request carries: OWNER for PET_KEY, the name of a guest for a guest's, None for none or a
+        wrong one."""
+        for key in self.given(path, headers):
+            if key and self.key and hmac.compare_digest(key.encode("utf-8", "replace"), self.key.encode()):
+                return OWNER
+            if key and (name := self.guest_keys.get(key_hash(key))) is not None:
+                return name
+        return None
+
+    def admit(self, path, headers=None):
+        """Does a request carry a key, the owner's or a guest's?"""
+        return self.holder(path, headers) is not None
+
+    def taken_back(self, path, headers=None):
+        """Does a request carry a key that was a guest's and was taken back? It is refused, but it is no guess."""
+        return any(key and key_hash(key) in self.revoked for key in self.given(path, headers))
+
+    def holder_of(self, conn):
+        """Whose key the handshake of a face's connection carried (websockets before 14 keeps the path and the
+        headers on the connection, from 14 the request)."""
+        request = getattr(conn.ws, "request", None)
+        if request is not None:
+            return self.holder(request.path, request.headers)
+        return self.holder(getattr(conn.ws, "path", ""), getattr(conn.ws, "request_headers", None))
+
+    def place_named(self, conn):
+        """The place of a face: the `x-place` of its hello when it is the name of a place, else its node ID. A
+        guest's face is at the guest's place, whatever it says."""
+        guest = self.guests.get(self.who_of.get(conn))
+        if guest is not None:
+            return guest["place"]
         place = (getattr(conn, "peer_hello", None) or {}).get("x-place")
         return place if isinstance(place, str) and NAME.match(place) else conn.peer_id
 
+    def hang_up(self, conn, why):
+        log.info("the face %s is disconnected: %s", conn.peer_id, why)
+        asyncio.get_running_loop().create_task(conn.ws.close(4001, why[:100]))
+
     def face_hello(self, conn):
+        if conn not in self.who_of:
+            who = self.holder_of(conn)
+            if who is None:  # the key was a guest's and was taken back between the handshake and the hello
+                return self.hang_up(conn, "no key")
+            self.who_of[conn] = who
+        who = self.who_of[conn]
         place, before = self.place_named(conn), self.place_of.get(conn)
+        if who == OWNER and place.startswith(GUEST_PLACE):
+            return self.hang_up(conn, f"{place} is the name of a guest's place")
         hello = getattr(conn, "peer_hello", None) or {}
         self.place_of[conn] = place
         if before is None:
-            log.info("a face (%s) is connected at %s; %d connected", conn.peer_id, place, len(self.faces.conns))
+            log.info("a face (%s) of %s is connected at %s; %d connected", conn.peer_id, who if who == OWNER else "a guest", place, len(self.faces.conns))
         conn.patch_same_name()
-        if hello.get("x-carried") is True:
-            self.carried.add(place)
-        self.arrive(place)
+        if hello.get("x-carried") is True and who == OWNER:
+            self.carried.add(place)  # a guest's place is not carried: it goes when its faces have
+        self.arrive(place, bring=who == OWNER)
         expires = hello.get("x-expires")
         if number(expires) and expires > 0 and self.places[place].get("expires") != expires:
             self.places[place]["expires"] = expires  # the latest hello says it: an app installed again lasts longer
@@ -795,6 +1033,7 @@ class Pet:
         self.arrange()
 
     def face_gone(self, conn):
+        self.who_of.pop(conn, None)
         place = self.place_of.pop(conn, None)
         if place is None:
             return
@@ -808,7 +1047,11 @@ class Pet:
         for conn in list(self.faces.conns):
             if conn.closed or conn not in self.place_of:
                 continue
-            wanted = self.present if self.place_of[conn] == self.here else self.away
+            here = self.place_of[conn] == self.here
+            if self.who_of.get(conn) == OWNER:
+                wanted = self.present if here else self.away
+            else:
+                wanted = self.guest_here if here else self.guest_beside
             if list(conn.outputs) != [port.id for port in wanted]:
                 conn.describe(outputs=wanted)
         self.tell_presence()
@@ -821,17 +1064,37 @@ class Pet:
             self.stir()
 
     def from_face(self, conn, input_id, signal, meta):
-        self.take(self.place_of.get(conn), input_id, signal.data, f"the face {conn.peer_id}")
+        holder = self.who_of.get(conn)
+        if holder is None or conn not in self.place_of:
+            return  # a face that has not said hello, or one being disconnected
+        self.take(self.place_of[conn], input_id, signal.data, f"the face {conn.peer_id}", None if holder == OWNER else holder)
 
-    def take(self, place, input_id, data, who):
+    def take(self, place, input_id, data, who, guest=None):
         """Pass on what a face (or a `POST /act`) at `place` sends. It wakes the Mindform, so only what is
-        well-formed goes on, and the words and touches only of the place where the Mindform is: elsewhere the pet is
-        not there to be touched. None when it was taken; else why not, for the log and the answer to `/act`."""
+        well-formed goes on, and from the owner's faces the words and touches only of the place where the Mindform
+        is: elsewhere the pet is not there to be touched. `guest` is the name of the guest whose face it is: a guest
+        sees the pet wherever it is, so a guest's words and touches go on from the guest's own place, with who it is;
+        and a guest does not send it away, open its letters, show it photos or speak for other Mindforms. None when it was taken; else why not,
+        for the log and the answer to `/act`."""
         now = time.time()
 
         def dropped(why):
             log.warning("%s: %s", why, who) if why.startswith("malformed") else log.info("%s: %s", why, who)
             return why
+
+        by = {}
+        if guest is not None:
+            if guest not in self.guests:
+                return dropped("a guest whose key was taken back")
+            if input_id in ("read", "send_off", "show", "heard", "company"):  # the last two: who else stands on a desk, and what
+                return dropped(f"a {input_id} from a guest: that is the owner's to do")  # they say, is not a guest's to tell
+            if input_id in ("text", "touch", "call"):
+                count, seconds = GUEST_RATE
+                recent = [when for when in self.sent_by.get(guest, []) if when > now - seconds]
+                if len(recent) >= count:
+                    return dropped(f"more than {count} from one guest in {seconds:g}s: a {input_id} is dropped")
+                self.sent_by[guest] = recent + [now]
+            by = {"place": place, "who": guest, "tier": self.guests[guest]["tier"]}
 
         if input_id == "read":
             if isinstance(data, dict) and isinstance(data.get("id"), str):
@@ -847,7 +1110,7 @@ class Pet:
             log.info("a call from %s", place)
             if self.reported is None or place not in [p["place"] for p in self.reported["places"]]:
                 self.report()  # a place that calls can be gone to at once: the Mindform hears of it with the call
-            if not self.mind.send("call", jsonsig({"place": place}, time=now)):
+            if not self.mind.send("call", jsonsig({"place": place, **by}, time=now)):
                 return dropped(f"the Mindform is not connected: a call from {place} is lost")
             return None
         if input_id == "send_off":
@@ -865,7 +1128,7 @@ class Pet:
             if shown is None:
                 return dropped("malformed: a where is dropped")
             return self.tell_where({"place": place, **shown}, now)
-        if place is None or place != self.here:
+        if place is None or (place != self.here and not (guest is not None and input_id in ("text", "touch"))):
             return dropped(f"a {input_id} from {place}, where the Mindform is not, is dropped")
         if input_id == "show":
             return self.shown(data, place, now, dropped)
@@ -885,12 +1148,12 @@ class Pet:
             data = data.strip()
             if len(data) > TEXT_LIMIT:
                 data = data[:TEXT_LIMIT] + f"\n… (cut; the whole text has {len(data)} characters)"
-            passed = text(data, time=now)
+            passed = jsonsig({"text": data, **by}, time=now) if by else text(data, time=now)
         elif input_id == "touch" and isinstance(data, dict):
             kind, seconds = data.get("kind"), data.get("seconds")
             if not (isinstance(kind, str) and 0 < len(kind) <= 32 and number(seconds) and seconds >= 0):
                 return dropped('malformed: a touch is {"kind", "seconds"}')
-            passed = jsonsig({"kind": kind, "seconds": seconds}, time=now)
+            passed = jsonsig({"kind": kind, "seconds": seconds, **by}, time=now)
         else:
             return dropped(f"malformed: a {input_id} is dropped")
         self.contact(place, now)
@@ -902,11 +1165,231 @@ class Pet:
         if place in self.places:
             self.places[place]["last_contact"] = when
 
+    # -- the guests
+
+    def keep_guests(self):
+        try:
+            write_json(self.data / GUESTS, {"guests": self.guests, "revoked": self.revoked})
+        except OSError as exc:
+            log.warning("the guests are not kept: %s", exc)
+
+    def keep_invites(self):
+        try:
+            write_json(self.data / INVITES, self.invites)
+        except OSError as exc:
+            log.warning("the invitations are not kept: %s", exc)
+
+    def secret(self):
+        """What invitations are signed with: 32 random bytes in the data folder, made when first needed."""
+        if self.invite_secret is None:
+            path = self.data / INVITE_KEY
+            try:
+                kept = base64.b64decode(path.read_text(encoding="ascii"), validate=True)
+            except (OSError, ValueError):
+                kept = b""
+            if len(kept) != 32:
+                kept = secrets.token_bytes(32)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="ascii") as handle:
+                    handle.write(base64.b64encode(kept).decode())
+            self.invite_secret = kept
+        return self.invite_secret
+
+    def faces_of(self, who):
+        return [conn for conn, holder in self.who_of.items() if holder == who and not conn.closed and conn in self.place_of]
+
+    def tell_one(self, data):
+        """`tell`: words for one person alone, in a bubble on their faces: a guest's, wherever they are, or the
+        owner's where the Mindform is. Not kept in `said`."""
+        to, words = (data.get("to"), data.get("text")) if isinstance(data, dict) else (None, None)
+        if not (isinstance(to, str) and isinstance(words, str) and words.strip()):
+            return self.error('`tell` takes {"to": "owner" | a guest\'s name, "text"}', {"tell": data if isinstance(data, (dict, str)) else {}})
+        request = {"tell": {"to": to}}
+        if to != OWNER and to not in self.guests:
+            return self.error(f"there is no guest {to!r} (the guests: {', '.join(sorted(self.guests)) or 'none'})", request)
+        words, limit = words.strip(), int(self.config.get("say_limit", 280))
+        if limit and len(words) > limit:
+            words = words[: limit - 1].rstrip() + "…"
+        heard = sum(conn.send("say", text(words, time=time.time())) for conn in self.faces_of(to))
+        if not heard:
+            where = "at the place where you are" if to == OWNER else "now"
+            return self.error(f"{to} has no face connected {where}: nobody heard it", request)
+
+    def guests_list(self):
+        listed = []
+        for name, guest in sorted(self.guests.items()):
+            listed.append({"name": name, **{k: guest.get(k) for k in ("tier", "created", "by", "place")}, "connected": len(self.faces_of(name))})
+        return listed
+
+    def invites_list(self):
+        now = time.time()
+        state = lambda v: "revoked" if v.get("revoked") else "expired" if v["expires"] <= now else "used up" if v["used"] >= v["uses"] else "open"  # noqa: E731
+        return [{"id": i, **v, "state": state(v)} for i, v in sorted(self.invites.items(), key=lambda item: item[1]["created"])]
+
+    def manage_guests(self, data):
+        """`guests`: list them, take a key back, change a tier. A key taken back stops working at once: the faces
+        that hold it are disconnected, and it is remembered (as a hash) as one that was real."""
+        request, now = {"guests": data if isinstance(data, dict) else {}}, time.time()
+        if not isinstance(data, dict):
+            return self.error('`guests` takes {"list": true}, {"revoke": name} or {"tier", "name"}', request)
+        if "revoke" in data:
+            name = data["revoke"]
+            guest = self.guests.pop(name, None) if isinstance(name, str) else None
+            if guest is None:
+                return self.error(f"there is no guest {name!r} (the guests: {', '.join(sorted(self.guests)) or 'none'})", request)
+            self.guest_keys.pop(guest["hash"], None)
+            self.revoked = (self.revoked + [guest["hash"]])[-REVOKED_KEEP:]
+            self.sent_by.pop(name, None)
+            self.keep_guests()
+            for conn, holder in list(self.who_of.items()):
+                if holder == name:
+                    del self.who_of[conn]  # nothing more is taken from it: the name may be another guest's by then
+                    self.hang_up(conn, "the key was taken back")
+            log.info("a guest's key is taken back (%s)", guest.get("tier"))
+            return self.mind.send("guests", jsonsig({"event": "revoked", "name": name}, time=now))
+        if "tier" in data or "name" in data:
+            name, tier = data.get("name"), data.get("tier")
+            if tier not in TIERS:
+                return self.error(f"a guest's tier is one of {', '.join(TIERS)} (the owner's is not yours to give)", request)
+            if not isinstance(name, str) or name not in self.guests:
+                return self.error(f"there is no guest {name!r} (the guests: {', '.join(sorted(self.guests)) or 'none'})", request)
+            if self.guests[name]["tier"] != tier:
+                self.guests[name]["tier"] = tier
+                self.keep_guests()
+                if self.told(self.guests[name]["place"]):
+                    self.report()
+            return self.mind.send("guests", jsonsig({"event": "tier", "name": name, "tier": tier}, time=now))
+        if data.get("list") is True:
+            return self.mind.send("guests", jsonsig({"event": "list", "guests": self.guests_list(), "invites": self.invites_list()}, time=now))
+        return self.error('`guests` takes {"list": true}, {"revoke": name} or {"tier", "name"}', request)
+
+    def join_link(self, token):
+        """(link, note): the address of the page that redeems an invitation, the token after `#` (a browser does not
+        send that part: it is in no server's log). Under `public_url`; without it, under face_listen, with a note."""
+        base = str(self.config.get("public_url") or "").strip().rstrip("/")
+        if base:
+            return f"{base}/join#{token}", None
+        listen = self.config.get("face_listen", "0.0.0.0:8716")
+        return (f"http://{listen}/join#{token}", "`public_url` is not set: this link uses face_listen as it is set, which a person elsewhere "
+                "cannot open. Set [modules.pet] public_url to the address people reach the pet at (https://…), or put that "
+                "address in place of the one before /join")
+
+    def manage_invites(self, data):
+        """`invite`: make an invitation (a link to the page `/join`), take one back, list them."""
+        request, now = {"invite": data if isinstance(data, dict) else {}}, time.time()
+        usage = '`invite` takes {"tier"?, "uses"?, "days"?, "name"?}, {"revoke": id} or {"list": true}'
+        if not isinstance(data, dict) or set(data) - {"tier", "uses", "days", "name", "revoke", "list"}:
+            return self.error(usage, request)
+        if "revoke" in data:
+            found = [i for i in self.invites if isinstance(data["revoke"], str) and data["revoke"] and i.startswith(data["revoke"])]
+            if len(found) != 1:
+                return self.error(f"{data['revoke']!r} is {'none' if not found else 'more than one'} of the invitations", request)
+            self.invites[found[0]]["revoked"] = True
+            self.keep_invites()
+            return self.mind.send("invite", jsonsig({"event": "revoked", "id": found[0]}, time=now))
+        if "list" in data:
+            return self.mind.send("invite", jsonsig({"event": "list", "invites": self.invites_list()}, time=now))
+        if not self.key:
+            return self.error("the secret PET_KEY is not set: the pet does not listen for faces, so nobody could join", request)
+        tier, uses, days, name = data.get("tier", TIERS[0]), data.get("uses", 1), data.get("days", 7), data.get("name")
+        if tier not in TIERS:
+            return self.error(f"`tier` is one of {', '.join(TIERS)} (the owner's key is not yours to give)", request)
+        if not (positive(uses, integer=True) and uses <= INVITE_USES and positive(days) and days <= INVITE_DAYS):
+            return self.error(f"`uses` is 1 to {INVITE_USES}, `days` up to {INVITE_DAYS}", request)
+        if name is not None:
+            fixed = guest_name(name)
+            if fixed is None or uses != 1:
+                return self.error(f"`name` is the guest's name, 1 to {GUEST_NAME} characters, for an invitation of one use", request)
+            if self.name_taken(fixed):
+                return self.error(f"there is a guest {fixed!r} already", request)
+            name = fixed
+        try:
+            invite_id = secrets.token_urlsafe(9)
+            token = invite_token(self.secret(), invite_id)
+        except OSError as exc:
+            return self.error(f"the invitation could not be signed: {exc}", request)
+        expires = now + days * 86400
+        self.invites[invite_id] = {"tier": tier, "uses": uses, "used": 0, "created": now, "expires": expires, "by": [], **({"name": name} if name else {})}
+        self.keep_invites()
+        link, note = self.join_link(token)
+        log.info("an invitation %s (%s, %d use%s)", invite_id, tier, uses, "" if uses == 1 else "s")
+        created = {"event": "created", "id": invite_id, "link": link, "tier": tier, "uses": uses, "expires": expires}
+        self.mind.send("invite", jsonsig({**created, **({"name": name} if name else {}), **({"note": note} if note else {})}, time=now))
+
+    def name_taken(self, name):
+        return name.casefold() in {taken.casefold() for taken in self.guests} | {OWNER, self.name.casefold()}
+
+    def invited(self, token):
+        """(id, invitation, why not): the invitation a token is for. `id` is None for a token that is not one of
+        ours (a guess); else it is ours, and `why not` says why it invites no one now."""
+        try:
+            invite_id = invite_id_of(self.secret(), token)
+        except OSError:
+            invite_id = None
+        invite = self.invites.get(invite_id) if invite_id else None
+        if invite is None:
+            return None, None, "unknown"
+        why = "revoked" if invite.get("revoked") else "expired" if invite["expires"] <= time.time() else "used up" if invite["used"] >= invite["uses"] else None
+        return invite_id, invite, why
+
+    def join(self, invite_id, invite, name):
+        """Redeem an invitation: the one who has it is a guest from now, by `name`, with a key of their own, which
+        is given once and kept here as a hash. The Mindform hears `joined`."""
+        key, now = "g1." + secrets.token_urlsafe(32), time.time()
+        place = guest_place(name, {guest["place"] for guest in self.guests.values()})
+        self.guests[name] = {"hash": key_hash(key), "tier": invite["tier"], "created": now, "by": f"invite:{invite_id}", "place": place}
+        self.guest_keys[self.guests[name]["hash"]] = name
+        invite["used"] += 1
+        invite["by"].append(name)
+        self.keep_guests()
+        self.keep_invites()
+        log.info("an invitation %s was redeemed: a guest more (%s), %d in all", invite_id, invite["tier"], len(self.guests))
+        if not self.mind.send("joined", jsonsig({"who": name, "tier": invite["tier"], "invite": invite_id, "place": place}, time=now)):
+            log.warning("the Mindform is not connected: it will see the guest in `guests`")
+        return {"key": key, "who": name, "tier": invite["tier"], "place": place, "mindform": self.name}
+
+    # -- wrong keys
+
+    def barred(self, source):
+        """Seconds a source of requests still has to wait after its wrong keys; 0 when it need not."""
+        entry = self.fails.get(source)
+        return max(0.0, entry["until"] - time.time()) if entry else 0.0
+
+    def failed(self, source):
+        """A wrong key from a source. From the `fail_limit`th on it waits: a second, and twice as long for each one
+        more, at most `fail_seconds`. A source is forgotten FAIL_FORGET after its last one."""
+        if self.fail_limit <= 0:
+            return
+        now = time.time()
+        entry = self.fails.get(source)
+        if entry is None or now - entry["last"] > FAIL_FORGET:
+            if len(self.fails) >= FAIL_KEEP:
+                self.fails = {s: e for s, e in self.fails.items() if now - e["last"] <= FAIL_FORGET and e["until"] > now}
+            entry = self.fails[source] = {"count": 0, "last": now, "until": 0.0}
+        entry["count"] += 1
+        entry["last"] = now
+        over = entry["count"] - self.fail_limit
+        if over >= 0:
+            entry["until"] = now + min(self.fail_max, 2.0 ** min(over, 32))
+            log.warning("%d wrong keys from %s: it waits %.0fs", entry["count"], source, entry["until"] - now)
+
+    def comes_from(self, writer, headers):
+        peer = writer.get_extra_info("peername")
+        return source_of(client_of(peer[0] if peer else None, headers.get("x-forwarded-for"), self.trusted))
+
+    def refuse(self, source, target, headers):
+        """A request without a key that is good: count it when it is a guess (a key was given, and it never was a
+        guest's, nor is it an invitation of ours that is over)."""
+        given = self.given(target, headers)
+        if given and not self.taken_back(target, headers) and not any(self.invited(key)[0] for key in given):
+            self.failed(source)
+
     # -- the places
 
-    def arrive(self, place):
-        """A face is at a place. A place that is new comes; where the Mindform is nowhere, it is here now. A place
-        in the pocket is taken out (told once it has stayed so for settle_seconds)."""
+    def arrive(self, place, bring=True):
+        """A face is at a place. A place that is new comes; where the Mindform is nowhere, it is here now (`bring`:
+        a face of the owner's brings it, a guest's does not: the guest sees it anyway). A place in the pocket is
+        taken out (told once it has stayed so for settle_seconds)."""
         for timers in (self.leaving, self.expiring):
             timer = timers.pop(place, None)
             if timer is not None:
@@ -917,7 +1400,7 @@ class Pet:
             changed = True
         elif "pocket" in self.places[place]:
             changed = True
-        if self.here is None and place != self.sent_from:
+        if self.here is None and place != self.sent_from and bring:
             self.at(place)
             log.info("the Mindform is at %s, the first place to come", place)
             changed = True
@@ -1104,6 +1587,10 @@ class Pet:
             entry = {"place": place, **{k: v for k, v in info.items() if k != "pocket"}}
             if self.pocket_of(place) is not None:
                 entry["pocket"] = info["pocket"]
+            if place.startswith(GUEST_PLACE):
+                name = next((n for n, guest in self.guests.items() if guest["place"] == place), None)
+                if name is not None:
+                    entry.update(who=name, tier=self.guests[name]["tier"])
             listed.append(entry)
         return {"here": self.here, "places": listed}
 
@@ -1125,7 +1612,7 @@ class Pet:
         for entry in data["places"]:
             if "pocket" not in entry:  # told as open: its next time in the pocket starts afresh
                 self.places[entry["place"]].pop("pocket", None)
-        bare = lambda d: (d["here"], [tuple(p.get(k) for k in ("place", "since", "pocket", "expires")) for p in d["places"]])  # noqa: E731  without last_contact
+        bare = lambda d: (d["here"], [tuple(p.get(k) for k in ("place", "since", "pocket", "expires", "tier")) for p in d["places"]])  # noqa: E731  without last_contact
         if not force and self.reported is not None and bare(data) == bare(self.reported):
             return
         self.reported = data
@@ -1516,9 +2003,17 @@ class Pet:
             if request is None:
                 return respond(writer, 400, [("Content-Type", "text/plain")], b"bad request\n")
             method, target, headers = request
+            source = self.comes_from(writer, headers)
             if headers.get("upgrade", "").lower() == "websocket":
-                return await self.tunnel(head, reader, writer)
-            status, answer, body = await self.answer(method, target, headers, reader, writer)
+                if wait := self.barred(source):
+                    respond(writer, 429, [("Content-Type", "text/plain"), ("Retry-After", str(math.ceil(wait)))], b"too many wrong keys\n")
+                elif self.holder(target, headers) is None:
+                    self.refuse(source, target, headers)
+                    respond(writer, 401, [("Content-Type", "text/plain")], b"unauthorized\n")
+                else:
+                    return await self.tunnel(head, reader, writer)
+                return await writer.drain()
+            status, answer, body = await self.answer(method, target, headers, reader, writer, source)
             respond(writer, status, answer, body, head_only=method == "HEAD")
             await writer.drain()
         except (ConnectionError, OSError):
@@ -1548,12 +2043,28 @@ class Pet:
 
         await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))
 
-    async def answer(self, method, target, headers, reader, writer):
-        """(status, headers, body) for a request that is not a handshake: the three with the key, else the page."""
+    async def answer(self, method, target, headers, reader, writer, source="unknown"):
+        """(status, headers, body) for a request that is not a handshake: the three with the key, joining, else the
+        page. A glance and an act are the owner's; the skin is also a guest's, and theirs who holds an invitation."""
         path = "/" + PurePosixPath(urllib.parse.urlsplit(target).path).name  # behind a proxy that keeps its prefix: /aki/glance
+        if path in ("/glance", "/skin", "/act") or (path == "/join" and method == "POST"):
+            if wait := self.barred(source):
+                return reply(429, {"error": "too many wrong keys from this address", "retry_after": math.ceil(wait)}, [("Retry-After", str(math.ceil(wait)))])
+        if path == "/join":
+            if method == "POST":
+                return await self.http_join(headers, reader, writer, source)
+            if method not in ("GET", "HEAD"):
+                return 405, [("Content-Type", "text/plain"), ("Allow", "GET, HEAD, POST")], b"method not allowed\n"
+            return page("/join.html")
         if path in ("/glance", "/skin", "/act"):
-            if not self.admit(target, headers):
+            who = self.holder(target, headers)
+            if who is None and path == "/skin" and any(self.invited(token)[2] is None for token in self.given(target, headers)[:1]):
+                who = "invited"  # the page `/join` shows whom the invitation is from
+            if who is None:
+                self.refuse(source, target, headers)
                 return reply(401, {"error": "unauthorized"})
+            if who != OWNER and path != "/skin":
+                return reply(403, {"error": f"`{path}` is the owner's"})
             if path == "/act":
                 if method != "POST":
                     return reply(405, {"error": "`/act` takes POST"}, [("Allow", "POST")])
@@ -1666,6 +2177,40 @@ class Pet:
         if why is not None and why.startswith("malformed"):
             return reply(400, {"error": why, "here": self.here})
         return reply(200, {"passed": why is None, "here": self.here, **({"why": why} if why else {})})
+
+    async def http_join(self, headers, reader, writer, source):
+        """`POST /join` {"token", "name"?}: without `name`, what the invitation is (whose, which tier, the name it
+        fixes); with it, redeem it: the answer has the guest's key, once. A token that is not ours is a wrong key."""
+        length = headers.get("content-length", "")
+        if not length.isdigit():
+            return reply(411, {"error": "a POST needs Content-Length"})
+        if int(length) > JOIN_LIMIT:
+            return reply(413, {"error": f"the body is larger than {JOIN_LIMIT} bytes"})
+        if headers.get("expect", "").lower() == "100-continue":
+            writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        try:
+            request = json.loads(await asyncio.wait_for(reader.readexactly(int(length)), JOIN_WAIT))
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError):
+            return reply(400, {"error": "the body did not come whole"})
+        except ValueError:
+            request = None
+        if not isinstance(request, dict) or not isinstance(request.get("token"), str):
+            return reply(400, {"error": 'the body is JSON: {"token", "name"?}'})
+        invite_id, invite, why = self.invited(request["token"])
+        if invite_id is None:
+            self.failed(source)
+            return reply(403, {"error": "this is not an invitation of this pet", "reason": "unknown"})
+        if why is not None:
+            return reply(403, {"error": f"this invitation is {why}", "reason": why})
+        about = {"mindform": self.name, "tier": invite["tier"], "expires": invite["expires"], **({"name": invite["name"]} if invite.get("name") else {})}
+        if "name" not in request:
+            return reply(200, {**about, "skin": self.skin["hash"] if self.skin else None})
+        name = invite.get("name") or guest_name(request["name"])
+        if name is None:
+            return reply(400, {"error": f"a name is 1 to {GUEST_NAME} characters, and not `{OWNER}`", "field": "name"})
+        if self.name_taken(name):
+            return reply(409, {"error": "someone here has that name already", "field": "name"})
+        return reply(200, self.join(invite_id, invite, name))
 
     async def run(self):
         stopping = asyncio.Event()
