@@ -547,3 +547,84 @@ def check_succession(event):
     if old != event["pubkey"] or new != tag(event, "p"):
         raise Invalid("the succession contradicts itself")
     return old, new
+
+
+# ------------------------------------------------------------------------------------- masters of a Mindform
+
+KIND_MASTER = 30571  # addressable: the owner's latest grant for a subject replaces the earlier one
+KIND_MASTER_WITHDRAWN = 1572
+
+
+def _subject(body):
+    """What a grant or a withdrawal is about: a key in hex, or `invite:<id>`. Raises as its parts do."""
+    if "master" in body:
+        return pubkey_hex(body["master"])
+    if not isinstance(body["invite"], str) or not body["invite"]:
+        raise ValueError("no subject")
+    return "invite:" + body["invite"]
+
+
+def master_grant(owner_sk, mind_pk, master_pk=None, invite=None, days=365, issued=None):
+    """The owner's grant that, to the Mindform `mind_pk`, a key is a master like the owner: the key `master_pk`,
+    or the key of whoever redeems the invitation `invite` (its id) while the grant holds."""
+    issued = int(time.time()) if issued is None else int(issued)
+    expires = issued + int(days * 86400)
+    owner = npub(public_key(owner_sk))
+    body = {"v": 1, "mindform": npub(mind_pk), "owner": owner, **({"master": npub(master_pk)} if master_pk else {"invite": invite}), "issued": issued, "expires": expires}
+    whom = body.get("master") or f"whoever redeems invitation {invite[:12]}"
+    tags = [["d", f"{mind_pk}:{_subject(body)}"], ["p", mind_pk], ["expiration", str(expires)], ["alt", f"Mindform master: {owner} lets {whom} be a master of {body['mindform']}"]]
+    return sign_event(owner_sk, KIND_MASTER, json.dumps(body, separators=(",", ":")), tags, created_at=issued)
+
+
+def master_withdrawal(owner_sk, mind_pk, master_pk=None, invite=None, at=None):
+    """The owner withdraws every grant up to now that made a key, or an invitation, a master's of `mind_pk`."""
+    owner = npub(public_key(owner_sk))
+    body = {"v": 1, "mindform": npub(mind_pk), "owner": owner, **({"master": npub(master_pk)} if master_pk else {"invite": invite})}
+    tags = [["p", mind_pk], ["alt", f"Mindform master withdrawn by {owner} for {body['mindform']}"]]
+    return sign_event(owner_sk, KIND_MASTER_WITHDRAWN, json.dumps(body, separators=(",", ":")), tags, created_at=at)
+
+
+def withdraws(event, grant, master_pk=None):
+    """Does this event void this grant? A withdrawal by the same owner, for the same Mindform and the same subject
+    (or, for the grant of an invitation, for the key `master_pk` that redeemed it), or the owner's revocation of
+    the master's key; made no earlier than the grant."""
+    if not isinstance(event, dict) or not verify_event(event) or event["pubkey"] != grant["pubkey"] or event["created_at"] < grant["created_at"]:
+        return False
+    body, granted = _content(event), _content(grant)
+    try:
+        subject = _subject(granted)
+        keys = {subject, master_pk} - {None}
+        if event["kind"] == KIND_REVOCATION:
+            return tag(event, "p") in keys
+        return event["kind"] == KIND_MASTER_WITHDRAWN and body["mindform"] == granted["mindform"] and _subject(body) in keys
+    except (TypeError, KeyError, ValueError):
+        return False
+
+
+def check_master(grant, mind_pk, owner_pk, now=None, withdrawals=(), master_pk=None):
+    """-> {"master": key in hex or None, "invite": id or None, "issued", "expires"} of a valid grant by `owner_pk`
+    for the Mindform `mind_pk`. `now` is when it has to hold (for an invitation: when it was redeemed), and
+    `master_pk` the key that redeemed an invitation. Raises Invalid with the reason."""
+    now = time.time() if now is None else now
+    if not isinstance(grant, dict) or grant.get("kind") != KIND_MASTER or not verify_event(grant):
+        raise Invalid("not a signed grant")
+    body = _content(grant)
+    try:
+        mind, owner, subject = pubkey_hex(body["mindform"]), pubkey_hex(body["owner"]), _subject(body)
+        issued, expires = body["issued"], body["expires"]
+    except (TypeError, KeyError, ValueError):
+        raise Invalid("malformed grant") from None
+    if owner != grant["pubkey"] or tag(grant, "d") != f"{mind}:{subject}" or mind != tag(grant, "p") or issued != grant["created_at"] or not isinstance(expires, int):
+        raise Invalid("the grant contradicts itself")
+    if mind != mind_pk:
+        raise Invalid("the grant is for another Mindform")
+    if owner != owner_pk:
+        raise Invalid("the grant is by another owner")
+    if issued > now + SKEW:
+        raise Invalid("the grant is not valid yet")
+    if expires <= now:
+        raise Invalid("the grant has expired")
+    if any(withdraws(w, grant, master_pk) for w in withdrawals):
+        raise Invalid("the grant was withdrawn")
+    invite = subject.removeprefix("invite:") if subject.startswith("invite:") else None
+    return {"master": None if invite else subject, "invite": invite, "issued": issued, "expires": expires}

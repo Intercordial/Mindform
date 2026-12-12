@@ -20,6 +20,7 @@ LIB = REPO / "body" / "lib"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(LIB))
 
+import invites  # noqa: E402
 import nostr  # noqa: E402
 import websockets  # noqa: E402
 from patchbay import Node, Port, jsonsig  # noqa: E402
@@ -203,7 +204,102 @@ class Identity(unittest.TestCase):
             nostr.check_succession(nostr.sign_event(self.other, event["kind"], event["content"], event["tags"]))
 
 
+class Masters(unittest.TestCase):
+    """The owner's grant that a key, or whoever redeems an invitation, is a master of one Mindform."""
+
+    def setUp(self):
+        self.owner, self.mind, self.ann, self.eve = (nostr.generate_key() for _ in range(4))
+        self.owner_pk, self.mind_pk, self.ann_pk = (nostr.public_key(k) for k in (self.owner, self.mind, self.ann))
+
+    def test_a_grant_verifies(self):
+        grant = nostr.master_grant(self.owner, self.mind_pk, self.ann_pk, days=30)
+        self.assertEqual((grant["kind"], nostr.tag(grant, "d"), nostr.tag(grant, "p")), (30571, f"{self.mind_pk}:{self.ann_pk}", self.mind_pk))
+        info = nostr.check_master(grant, self.mind_pk, self.owner_pk)
+        self.assertEqual((info["master"], info["invite"], info["expires"] - info["issued"]), (self.ann_pk, None, 30 * 86400))
+        for_invite = nostr.master_grant(self.owner, self.mind_pk, invite="ab" * 32, days=7)
+        self.assertEqual(nostr.check_master(for_invite, self.mind_pk, self.owner_pk)["invite"], "ab" * 32)
+
+    def test_another_owner_another_mindform_expired_early_and_tampered(self):
+        grant = nostr.master_grant(self.owner, self.mind_pk, self.ann_pk, days=30)
+        now = time.time()
+        for pattern, args, kw in (
+            ("another owner", (grant, self.mind_pk, nostr.public_key(self.eve)), {}),
+            ("another Mindform", (grant, nostr.public_key(self.eve), self.owner_pk), {}),
+            ("expired", (grant, self.mind_pk, self.owner_pk), {"now": now + 31 * 86400}),
+            ("not valid yet", (grant, self.mind_pk, self.owner_pk), {"now": now - 3600}),
+            ("another owner", (nostr.master_grant(self.eve, self.mind_pk, self.ann_pk), self.mind_pk, self.owner_pk), {}),  # signed by someone else
+            ("not a signed grant", ({**grant, "content": grant["content"].replace(nostr.npub(self.ann_pk), nostr.npub(nostr.public_key(self.eve)))}, self.mind_pk, self.owner_pk), {}),
+            ("not a signed grant", (nostr.delegation(self.owner, self.mind_pk), self.mind_pk, self.owner_pk), {}),
+        ):
+            with self.assertRaisesRegex(nostr.Invalid, pattern):
+                nostr.check_master(*args, **kw)
+        # a grant whose content names another owner than its signer, or another key than its `d`
+        body = json.loads(grant["content"])
+        lying = nostr.sign_event(self.eve, 30571, json.dumps(body), grant["tags"], created_at=grant["created_at"])
+        with self.assertRaisesRegex(nostr.Invalid, "contradicts"):
+            nostr.check_master(lying, self.mind_pk, self.owner_pk)
+        moved = nostr.sign_event(self.owner, 30571, json.dumps({**body, "master": nostr.npub(nostr.public_key(self.eve))}), grant["tags"], created_at=grant["created_at"])
+        with self.assertRaisesRegex(nostr.Invalid, "contradicts"):
+            nostr.check_master(moved, self.mind_pk, self.owner_pk)
+
+    def test_withdrawal(self):
+        grant = nostr.master_grant(self.owner, self.mind_pk, self.ann_pk, issued=time.time() - 100)
+        at = grant["created_at"]
+        check = lambda *events, **kw: nostr.check_master(grant, self.mind_pk, self.owner_pk, withdrawals=events, **kw)  # noqa: E731
+        with self.assertRaisesRegex(nostr.Invalid, "withdrawn"):
+            check(nostr.master_withdrawal(self.owner, self.mind_pk, self.ann_pk))
+        with self.assertRaisesRegex(nostr.Invalid, "withdrawn"):
+            check(nostr.revocation(self.owner, self.ann_pk, "lost"))  # the owner revoked the master's key
+        check(nostr.master_withdrawal(self.owner, self.mind_pk, self.ann_pk, at=at - 1))  # an earlier one: the grant is newer
+        check(nostr.master_withdrawal(self.eve, self.mind_pk, self.ann_pk))  # not the owner's
+        check(nostr.master_withdrawal(self.owner, nostr.public_key(self.eve), self.ann_pk))  # for another Mindform
+        check(nostr.master_withdrawal(self.owner, self.mind_pk, nostr.public_key(self.eve)))  # for another key
+        check(nostr.master_withdrawal(self.owner, self.mind_pk, invite="ab" * 32))
+        for_invite = nostr.master_grant(self.owner, self.mind_pk, invite="ab" * 32, issued=at)
+        gone = nostr.master_withdrawal(self.owner, self.mind_pk, self.ann_pk)  # whoever redeemed it is withdrawn by key
+        nostr.check_master(for_invite, self.mind_pk, self.owner_pk, withdrawals=[gone])
+        with self.assertRaisesRegex(nostr.Invalid, "withdrawn"):
+            nostr.check_master(for_invite, self.mind_pk, self.owner_pk, withdrawals=[gone], master_pk=self.ann_pk)
+        with self.assertRaisesRegex(nostr.Invalid, "withdrawn"):
+            nostr.check_master(for_invite, self.mind_pk, self.owner_pk, withdrawals=[nostr.master_withdrawal(self.owner, self.mind_pk, invite="ab" * 32)])
+
+
 class Invites(unittest.TestCase):
+    def test_the_register_counts_in_one_place(self):
+        sk = nostr.generate_key()
+        register = invites.Register(tempfile.mkdtemp(prefix="mindform-register-"))
+        payload, token = invites.make_invite(sk, "wss://relay.example", "aki", "bob", int(time.time()) + 60, 2)
+        register.add(payload, "friend", "bob", via="ann")
+        self.assertNotIn(payload["sig"], register.path.read_text())  # who reads the register holds no invitation
+        self.assertEqual(register.path.stat().st_mode & 0o077, 0)
+        short = invites.short_of(payload)
+        self.assertEqual((register.find(token)[0], register.find(short)[0], register.find(short, nostr.public_key(sk))[0]), (payload["id"],) * 3)
+        self.assertEqual(register.find(short, nostr.public_key(nostr.generate_key())), (None, None))  # another Mindform's key
+        self.assertEqual(register.find(short[:-2] + "AA"), (None, None))
+        self.assertEqual(register.find(invites.token_of({**payload, "max_uses": 99})), (None, None))  # not what was signed
+        self.assertEqual(register.use(payload["id"], "ann", "web")["used"], 1)
+        other = invites.Register(register.folder.parent.parent)  # another process: the same file
+        self.assertEqual(other.use(payload["id"], "npub1x", "nostr")["used"], 2)
+        for who, where in (("cy", "web"), ("npub1y", "nostr")):
+            with self.assertRaises(invites.Refused) as refused:
+                register.use(payload["id"], who, where)
+            self.assertEqual(refused.exception.reason, "used up")
+        with self.assertRaises(invites.Refused) as refused:
+            register.use(payload["id"], "npub1x", "nostr")
+        self.assertEqual(refused.exception.reason, "already redeemed by this key")
+        with self.assertRaises(invites.Refused) as refused:
+            register.use("00" * 32, "cy", "web")
+        self.assertEqual(refused.exception.reason, "unknown invitation")
+        listed = register.listing()
+        self.assertEqual((listed[0]["state"], listed[0]["via"], [(b["who"], b["where"]) for b in listed[0]["by"]]), ("used up", "ann", [("ann", "web"), ("npub1x", "nostr")]))
+        self.assertNotIn("payload", listed[0])
+        with self.assertRaises(ValueError):
+            register.add(payload, "blocked")
+        self.assertEqual(register.revoke(payload["id"][:8]), payload["id"])
+        self.assertEqual(register.listing()[0]["state"], "revoked")
+        with self.assertRaises(ValueError):
+            register.revoke("")
+
     def test_tokens(self):
         sk = nostr.generate_key()
         payload, token = gate_mod.make_invite(sk, "wss://relay.example", "Aki <&>", "Bob", int(time.time()) + 60, 1)
@@ -295,6 +391,64 @@ class BootIdentity(unittest.TestCase):
         self.assertIn("certificate NOT valid: the key was revoked", self.boot("identity", "show").stdout)
         everything = out + shown + self.boot("identity", "show").stdout
         for key in (sk, new, owner):
+            self.assertNotIn(key, everything)
+            self.assertNotIn(nostr.nsec(key), everything)
+
+    def masters(self):
+        return [json.loads(p.read_text()) for p in sorted((self.home / ".mindform" / "identity" / "masters").glob("*.json"))]
+
+    def test_masters_are_the_owners_to_make(self):
+        self.boot("identity", "init")
+        sk, owner = nostr.decode_nsec(self.secrets()["MINDFORM_NSEC"]).hex(), nostr.decode_nsec(self.owner_file.read_text().strip()).hex()
+        mind_pk, owner_pk = nostr.public_key(sk), nostr.public_key(owner)
+        ann, bob = nostr.public_key(nostr.generate_key()), nostr.generate_key()
+        out = self.boot("identity", "grant-master", nostr.npub(ann), "--days", "30").stdout
+        self.assertIn(nostr.npub(ann), out)
+        (grant,) = self.masters()
+        info = nostr.check_master(grant, mind_pk, owner_pk)
+        self.assertEqual((info["master"], round((info["expires"] - info["issued"]) / 86400)), (ann, 30))
+        self.assertEqual(list((self.home / ".mindform" / "identity" / "publish").glob("*master*")), [])  # who is a master is not published
+        self.assertIn(f"master    {nostr.npub(ann)}", self.boot("identity", "show").stdout)
+        for bad in ([], ["not-an-npub"], [nostr.npub(owner_pk)], [nostr.npub(mind_pk)]):
+            self.assertNotEqual(self.boot("identity", "grant-master", *bad, check=False).returncode, 0, bad)
+        self.owner_file.rename(self.owner_file.with_suffix(".away"))  # without the owner's key nobody is made a master
+        self.assertIn("no owner key", self.boot("identity", "grant-master", nostr.npub(nostr.public_key(bob)), check=False).stderr)
+        self.assertIn("no owner key", self.boot("identity", "invite-master", check=False).stderr)
+        self.owner_file.with_suffix(".away").rename(self.owner_file)
+
+        self.boot("identity", "revoke-master", nostr.npub(ann))
+        events = self.masters()
+        with self.assertRaisesRegex(nostr.Invalid, "withdrawn"):
+            nostr.check_master(grant, mind_pk, owner_pk, withdrawals=events)
+        self.assertIn("master    NOT valid (the grant was withdrawn)", self.boot("identity", "show").stdout)
+        self.boot("identity", "grant-master", nostr.npub(ann))  # again, in the same second or not: it holds
+        again = next(e for e in self.masters() if e["kind"] == 30571)
+        self.assertEqual(nostr.check_master(again, mind_pk, owner_pk, now=again["created_at"], withdrawals=self.masters())["master"], ann)
+
+        out = self.boot("identity", "invite-master", "--name", "bob").stdout
+        token = next(line for line in out.splitlines() if line.startswith("mindgate-invite://"))
+        payload = invites.read_invite(token)  # signed with the Mindform's key: any MindGate client redeems it
+        self.assertEqual((payload["issuer_npub"], payload["max_uses"], payload["redeemer_label_hint"]), (nostr.npub(mind_pk), 1, "bob"))
+        self.assertAlmostEqual(payload["expires_at"] - time.time(), 7 * 86400, delta=10)
+        for_invite = next(e for e in self.masters() if e["kind"] == 30571 and "invite" in json.loads(e["content"]))
+        self.assertEqual(nostr.check_master(for_invite, mind_pk, owner_pk, withdrawals=self.masters())["invite"], payload["id"])
+        register = invites.Register(self.home)
+        self.assertEqual((register.read()[payload["id"]]["tier"], register.find(token)[0]), ("master", payload["id"]))
+        self.assertIn("whoever redeems invitation", self.boot("identity", "show").stdout)
+        self.boot("identity", "revoke-master", payload["id"][:10])
+        with self.assertRaisesRegex(nostr.Invalid, "withdrawn"):
+            nostr.check_master(for_invite, mind_pk, owner_pk, withdrawals=self.masters())
+        self.assertTrue(register.read()[payload["id"]]["revoked"])
+        self.assertNotEqual(self.boot("identity", "revoke-master", "nothing", check=False).returncode, 0)
+
+        self.boot("identity", "rotate")  # a master of the old key is one of the new
+        new_pk = nostr.public_key(nostr.decode_nsec(self.secrets()["MINDFORM_NSEC"]).hex())
+        carried = [e for e in self.masters() if e["kind"] == 30571 and nostr.tag(e, "p") == new_pk]
+        self.assertEqual([nostr.check_master(e, new_pk, owner_pk, now=e["created_at"], withdrawals=self.masters())["master"] for e in carried], [ann])
+        notices = "".join(p.read_text() for p in (self.home / ".mindform" / "notices").glob("*"))
+        self.assertIn(f"made {nostr.npub(ann)} a master", notices)
+        everything = out + self.boot("identity", "show").stdout + notices
+        for key in (sk, owner):
             self.assertNotIn(key, everything)
             self.assertNotIn(nostr.nsec(key), everything)
 
@@ -665,6 +819,148 @@ class GateCase(GateRelayCase):
         mio.emit("invite", {"redeem": "mindgate-invite://garbage"})
         error = await mio.wait("error")
         self.assertIn("not an invitation", error["error"])
+
+    async def error_for(self, mind, port, request):
+        before = len(mind.of("error"))
+        mind.emit(port, request)
+        await self.until(lambda: len(mind.of("error")) > before, 10, f"no error for {request}")
+        self.assertEqual(mind.of("error")[-1]["request"], request)
+        return mind.of("error")[-1]["error"]
+
+    async def test_no_port_makes_a_master(self):
+        aki, mio = await self.mind("aki"), await self.mind("mio")
+        await self.connected(aki, mio)
+        self.assertIn("mindform identity", await self.error_for(aki, "invite", {"create": {"tier": "master"}}))
+        self.assertIn("mindform identity", await self.error_for(aki, "contact", {"add": mio.npub, "name": "mio", "tier": "master"}))
+        await self.befriend(aki, mio)
+        self.assertIn("mindform identity", await self.error_for(aki, "contact", {"set": "mio", "tier": "master"}))
+        mio.emit("invite", {"create": {}})
+        created = await mio.wait("invite", lambda d: d["event"] == "created")
+        self.assertIn("mindform identity", await self.error_for(aki, "invite", {"redeem": created["token"], "tier": "master"}))
+        self.assertIn("mindform identity", await self.error_for(aki, "card", {"make": {"level": "master"}}))
+        self.assertIn("friend or acquaintance", await self.error_for(aki, "invite", {"create": {"tier": "blocked"}}))
+        aki.emit("contact", {"list": True})
+        listed = await aki.wait("contacts", lambda d: "changed" not in d)
+        self.assertEqual([(c["name"], c["tier"]) for c in listed["contacts"]], [("mio", "friend")])
+        self.assertEqual([i for i in invites.Register(aki.home).read().values() if i["tier"] == "master"], [])
+        self.assertEqual(aki.of("invite"), [])
+
+    def command(self, client, to, sk, name):
+        """A command to a gate, from a key, as a client sends one: the id of its rumor."""
+        envelope = {"v": 1, "type": "command", "command": {"name": name, "args": {}}}
+        inner = nostr.rumor(nostr.public_key(sk), 14, json.dumps(envelope), [["p", to.pk]])
+        return client.ask(["EVENT", nostr.wrap(sk, to.pk, inner)]), inner["id"]
+
+    async def taken(self, client, to, sk, name):
+        """Is a command from this key taken by the gate? Sent with one from the owner after it, which always is."""
+        sent, _ = self.command(client, to, sk, name)
+        await sent
+        await asyncio.sleep(0.3)
+        sent, _ = self.command(client, to, self.owner, f"after-{name}")
+        await sent
+        await to.wait("message", lambda d: d.get("command", {}).get("name") == f"after-{name}")
+        return any(d.get("command", {}).get("name") == name and d["tier"] == "master" for d in to.of("message"))
+
+    async def test_a_master_is_one_by_the_owners_signature(self):
+        self.owner, ann, eve = (nostr.generate_key() for _ in range(3))
+        aki = await self.mind("aki", owner=nostr.npub(nostr.public_key(self.owner)))
+        await self.connected(aki)
+        client = await Client.connect(self.url)
+        ann_pk, masters = nostr.public_key(ann), aki.identity / "masters"
+        masters.mkdir()
+        await self.befriend(aki, type("C", (), {"npub": nostr.npub(ann_pk), "name": "ann"}))
+        self.assertFalse(await self.taken(client, aki, ann, "one"))  # a friend's command is dropped
+
+        # signed by someone else, or by the owner for another Mindform, or for another key: no master
+        (masters / "master-eve.json").write_text(json.dumps(nostr.master_grant(eve, aki.pk, ann_pk)))
+        (masters / "master-other.json").write_text(json.dumps(nostr.master_grant(self.owner, nostr.public_key(eve), ann_pk)))
+        (masters / "master-bob.json").write_text(json.dumps(nostr.master_grant(self.owner, aki.pk, nostr.public_key(eve))))
+        self.assertFalse(await self.taken(client, aki, ann, "two"))
+
+        (masters / "master-ann.json").write_text(json.dumps(nostr.master_grant(self.owner, aki.pk, ann_pk, issued=time.time() - 5)))
+        self.assertTrue(await self.taken(client, aki, ann, "three"))  # the owner's grant: at once, without a restart
+        aki.emit("contact", {"list": True})
+        listed = await aki.wait("contacts", lambda d: "changed" not in d)
+        self.assertEqual([(c["name"], c["tier"]) for c in listed["contacts"]], [("ann", "master")])
+        self.assertEqual(json.loads((aki.home / "data" / "state.json").read_text())["contacts"][ann_pk]["tier"], "friend")  # what is kept says friend
+
+        (masters / "withdrawn-ann.json").write_text(json.dumps(nostr.master_withdrawal(self.owner, aki.pk, ann_pk)))
+        self.assertFalse(await self.taken(client, aki, ann, "four"))  # withdrawn: no more
+        (masters / "withdrawn-ann.json").unlink()
+        self.assertTrue(await self.taken(client, aki, ann, "five"))
+        (aki.identity / "publish" / "revocation-ann.json").write_text(json.dumps(nostr.revocation(self.owner, ann_pk, "lost")))
+        self.assertFalse(await self.taken(client, aki, ann, "six"))  # the owner revoked the key itself
+
+    async def test_a_contact_set_to_master_before_is_a_friend(self):
+        self.owner, ann = nostr.generate_key(), nostr.generate_key()
+        ann_pk = nostr.public_key(ann)
+        aki = Mind(self, "aki", self.url, owner=nostr.npub(nostr.public_key(self.owner)))
+        (aki.home / "data").mkdir()
+        old = {"contacts": {ann_pk: {"name": "ann", "tier": "master", "relays": [], "added": 1}},
+               "invites": {"ab" * 32: {"created": 5, "expires": 0, "uses": 3, "used": 1, "by": ["npub1x"], "tier": "master", "name": "", "revoked": False},
+                           "cd" * 32: {"created": 6, "expires": 0, "uses": 1, "used": 0, "by": [], "tier": "acquaintance", "name": "bob", "revoked": True}}}  # fmt: skip
+        (aki.home / "data" / "state.json").write_text(json.dumps(old))
+        self.minds.append(await aki.start())
+        await self.connected(aki)
+        client = await Client.connect(self.url)
+        self.assertFalse(await self.taken(client, aki, ann, "one"))
+        aki.emit("contact", {"list": True})
+        listed = await aki.wait("contacts", lambda d: "changed" not in d)
+        self.assertEqual([(c["name"], c["tier"]) for c in listed["contacts"]], [("ann", "friend")])
+        aki.emit("invite", {"list": True})
+        moved = (await aki.wait("invite", lambda d: d["event"] == "list"))["invites"]
+        self.assertEqual([(i["id"][:2], i["tier"], i["used"], i["state"], i["by"]) for i in moved],
+                         [("ab", "friend", 1, "open", [{"who": "npub1x", "where": "nostr", "time": 0}]), ("cd", "acquaintance", 0, "revoked", [])])  # fmt: skip
+        await aki.stop()
+        self.minds.remove(aki)
+        log = (aki.home / "gate.log").read_text()  # said once, with what the owner does about it
+        self.assertEqual((log.count("friends now"), log.count("moved to the register")), (1, 1))
+        self.assertIn("mindform identity grant-master", log)
+        self.minds.append(await aki.start())  # read again: nothing is left to say
+        await aki.stop()
+        self.minds.remove(aki)
+        log = (aki.home / "gate.log").read_text()
+        self.assertNotIn("friends now", log)
+        self.assertNotIn("moved to the register", log)
+
+    async def test_the_owners_invitation_makes_a_master(self):
+        self.owner = nostr.generate_key()
+        aki, mio, third = await self.mind("aki", owner=nostr.npub(nostr.public_key(self.owner))), await self.mind("mio"), await self.mind("third")
+        await self.connected(aki, mio, third)
+        client = await Client.connect(self.url)
+        masters, register = aki.identity / "masters", invites.Register(aki.home)
+        masters.mkdir()
+
+        def invitation(signed_by=None):  # as `mindform identity invite-master` makes one
+            payload, token = invites.make_invite(aki.sk, self.url, "aki", "", int(time.time()) + 3600, 1)
+            register.add(payload, "master")
+            if signed_by:
+                (masters / f"invite-{payload['id'][:12]}.json").write_text(json.dumps(nostr.master_grant(signed_by, aki.pk, invite=payload["id"], days=1, issued=time.time() - 5)))
+            return payload, token
+
+        forged, token = invitation()  # in the register as a master's, without the owner's signature: as if the Mindform had written it
+        third.emit("invite", {"redeem": token})
+        refused = await aki.wait("invite", lambda d: d["event"] == "refused")
+        self.assertEqual((refused["from"], refused["reason"]), (third.npub, "not the owner's"))
+        others, token = invitation(signed_by=nostr.generate_key())  # signed, by someone who is not the owner
+        third.emit("invite", {"redeem": token})
+        await aki.wait("invite", lambda d: d["event"] == "refused" and d["id"] == others["id"])
+        self.assertFalse(await self.taken(client, aki, third.sk, "one"))
+
+        payload, token = invitation(signed_by=self.owner)
+        mio.emit("invite", {"redeem": token})
+        joined = await aki.wait("invite", lambda d: d["event"] == "joined")
+        self.assertEqual((joined["from"], joined["tier"], joined["where"]), (mio.npub, "master", "nostr"))
+        self.assertTrue(await self.taken(client, aki, mio.sk, "two"))
+        third.emit("invite", {"redeem": token})  # one use
+        await aki.wait("invite", lambda d: d["event"] == "refused" and d["id"] == payload["id"] and d["reason"] == "used up")
+        self.assertFalse(await self.taken(client, aki, third.sk, "three"))
+
+        (masters / "withdrawn.json").write_text(json.dumps(nostr.master_withdrawal(self.owner, aki.pk, invite=payload["id"])))
+        self.assertFalse(await self.taken(client, aki, mio.sk, "four"))  # the owner withdrew the invitation: who redeemed it is a friend
+        aki.emit("contact", {"list": True})
+        listed = await aki.wait("contacts", lambda d: "changed" not in d)
+        self.assertEqual([(c["npub"], c["tier"]) for c in listed["contacts"] if c["npub"] == mio.npub], [(mio.npub, "friend")])
 
     async def test_a_plain_nip17_client(self):
         """A standard client sends plain text: it is delivered, and the answer goes back as plain text."""

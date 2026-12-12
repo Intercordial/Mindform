@@ -35,10 +35,10 @@ async function heard(pattern, timeout = 5000) {
   }
   throw new Error(`the Mindform did not receive ${pattern}; it received: ${lines.join(' | ')}`);
 }
-/** An invitation of the Mindform's: its link, as the module gives it, under the address the browser can reach. */
+/** An invitation of the Mindform's: its link, as its gate gives it (real-mindform.py stands for the gate), under the address the browser can reach. */
 async function invite(spec) {
   const before = lines.length;
-  tell(`emit invite ${JSON.stringify(spec)}`);
+  tell(`invite ${JSON.stringify(spec)}`);
   for (const until = Date.now() + 5000; Date.now() < until; await sleep(50)) {
     const line = lines.slice(before).find((l) => l.startsWith('invite '));
     if (!line) continue;
@@ -46,7 +46,7 @@ async function invite(spec) {
     assert.equal(made.event, 'created');
     const token = made.link.split('#')[1];
     secrets.push(token);
-    assert.equal(made.link, `${ORIGIN}/join#${token}`, 'without public_url the link is under face_listen');
+    assert.equal(made.link, `${ORIGIN}/join#${token}`);
     return { ...made, token };
   }
   throw new Error('no invitation came');

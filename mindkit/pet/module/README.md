@@ -49,7 +49,7 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `tap` | input | `application/json` | `{}` or `{"pattern": "light" \| "double" \| "long"}` (`light` by default): touch the owner lightly, a tap on the wrist or in the hand, through the faces where the Mindform is that take it (a face takes it only while the owner allows it: 允许她碰我); else `error`. |
 | `tell` | input | `application/json` | `{"to": "owner" \| "<a guest's name>", "text"}`: say it to that one alone: a bubble on that guest's faces, or on the owner's where the Mindform is. Nobody connected by that name is an `error`. See [Guests](#guests). |
 | `guests` | input | `application/json` | `{"list": true}`, `{"revoke": "ann"}` or `{"tier": "friend", "name": "ann"}`: the guests; answered on `guests`. |
-| `invite` | input | `application/json` | `{"tier"?, "uses"?, "days"?, "name"?}`: make an invitation; `{"revoke": "<id>"}`; `{"list": true}`; answered on `invite`. |
+| `invite` | input | `application/json` | Invitations are not made here any more: whatever is sent is answered on `error` with where they are made (the gate's `card` and `invite`). |
 | `text` | output | `text/plain`, `application/json` | What the owner typed to the pet, at the place where the Mindform is: `text/plain`, the words. What a guest typed, wherever the guest is: `application/json`, `{"text", "place": "guest:ann", "who": "ann", "tier": "friend"}`. |
 | `touch` | output | `application/json` | The owner touched the pet, at the place where the Mindform is: `{"kind": "pet", "seconds": 2.4}`. One signal for one gesture, sent when it ends. `kind` is `pet` (stroking the head); other kinds may come later. A guest's touch, from wherever the guest is, has `"place"`, `"who"` and `"tier"` besides. |
 | `places` | output, `retain` | `application/json` | Where faces show the Mindform and where it is: `{"here": "mac" \| null, "places": [{"place", "since", "last_contact"?, "pocket"?, "expires"?, "who"?, "tier"?}]}`. See [Places](#places); an entry with `who` is a guest's place. |
@@ -61,9 +61,8 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `location` | output | `application/json` | The answer to `locate`: `{"place", "lat", "lon", "accuracy", "area"?, "at"}`. WGS-84, to two decimals (about a kilometre); `accuracy` in metres; `area` the district as the device names it ("東京都港区"). |
 | `heard` | output | `application/json` | Another Mindform on the same desktop (a guest of the same Mac app) said something: `{"place", "from": "Aki", "text"}`; See [Several on one desktop](#several-on-one-desktop). |
 | `company` | output, `retain` | `application/json` | Who else is on the same desktop: `{"place", "others": [{"name", "here", "x", "y", "w", "h"}]}`, sent with `flush`. See [Several on one desktop](#several-on-one-desktop). |
-| `guests` | output | `application/json` | The answer to `guests`: `{"event": "list", "guests": [{"name", "tier", "created", "by", "place", "connected"}], "invites": [...]}`, `{"event": "revoked", "name"}`, `{"event": "tier", "name", "tier"}`. |
-| `invite` | output | `application/json` | The answer to `invite`: `{"event": "created", "id", "link", "tier", "uses", "expires", "name"?, "note"?}`, `{"event": "revoked", "id"}`, `{"event": "list", "invites": [{"id", "tier", "uses", "used", "created", "expires", "by", "state"}]}`. |
-| `joined` | output | `application/json` | Someone redeemed an invitation and is a guest now: `{"who": "ann", "tier": "friend", "invite": "<id>", "place": "guest:ann"}`. |
+| `guests` | output | `application/json` | The answer to `guests`: `{"event": "list", "guests": [{"name", "tier", "created", "by", "via"?, "where": "web", "place", "connected"}], "invites": [...]}` (the invitations are the shared register's: each with who used it, over Nostr or on the page, and through whom), `{"event": "revoked", "name"}`, `{"event": "tier", "name", "tier"}`. |
+| `joined` | output | `application/json` | Someone redeemed an invitation and is a guest now: `{"who": "ann", "tier": "friend", "invite": "<id>", "place": "guest:ann", "via"?: "<the friend who passed the card on>"}`. |
 | `error` | output | `application/json` | A request that could not be carried out: `{"error", "request"}` (a `tell`, `guests` or `invite` that could not be done; an expression the skin does not have; a skin that cannot be read; a `go` to a place there is not, which also has `"places"`, those there are: the kernel answers `pb go` with it; a `move`, `look`, `see`, `locate` or `tap` no face could carry out (also because the place is in the pocket), or that the owner has not allowed, with `request` `{"look": {}}` and so on). |
 
 The kernel sends `letters` and `go`, and takes `places` and `read` (see the kernel's "身体" in `docs/Design.md`):
@@ -149,24 +148,28 @@ people it invited itself. Whom to invite is the Mindform's to decide, as whom to
 nothing for it but the address (`public_url`). (These are not the guests of a Mac desktop, the other Mindforms
 there: see [Several on one desktop](#several-on-one-desktop).)
 
-- **An invitation** (`invite` `{"tier": "acquaintance" | "friend", "uses": 1, "days": 7, "name"?}`; the defaults
-  are `acquaintance`, one use, seven days; at most 100 uses and 365 days) is answered on `invite` with a `link`:
-  `<public_url>/join#<token>`. The Mindform gives the link to the person by whatever way it talks to them. The
-  token is after `#`, which a browser sends to no server: it is in no proxy's log. `name` fixes the guest's name
-  (one use only). Without `public_url` the link is under `face_listen` as it is set, and the answer has a `note`
-  that says so. `{"revoke": id}` (the beginning of an id is enough) ends an invitation: who joined by it stays.
-- **The token** is `v1.<id>.<HMAC-SHA256 of both, 15 bytes>`, signed with a secret of the module (`invite.key` in
-  its data folder, made with the first invitation). What the invitation is for (tier, uses, expiry, who used it)
-  the module keeps in `invites.json`; the signature only tells a token of ours from a guess without looking it up.
-  It is not Gate's `mindgate-invite://`: see `docs/Design.md` for why, and how the two would be one.
+- **An invitation** is the gate's to make, not this module's: `pb emit gate card '{"make": {"level": "friend"}}'`
+  (a card with a link and a QR code) or gate's `invite`. The link is `<public_url>/join#<token>`; the Mindform gives
+  it to the person by whatever way it talks to them. The token is after `#`, which a browser sends to no server: it
+  is in no proxy's log. A name given with a one-use invitation fixes the guest's name. Listing and taking back are
+  the gate's too (`invite` `{"list": true}`, `{"revoke": id}`): who joined by an invitation taken back stays.
+  A Mindform without the gate (no key of its own) cannot invite anyone to the page.
+- **The token** is the gate's `mindgate-invite://` invitation, signed with the Mindform's Nostr key: the same one a
+  Nostr client redeems to become a contact. The page's link carries its short form, `<id>.<signature>` (base64url,
+  130 characters); the whole token works as well. **This module has no key of the Mindform's**: it listens on the
+  public internet, and the kernel hands it `PET_KEY` alone. It verifies the signature with the public key (`npub`
+  of its settings, else `[mind] npub`), looks the invitation up in the register the modules of a body share
+  (`.mindform/social/invites.json`), and notes the use there under the file's lock: uses, expiry and taking back
+  are counted once for both ways of redeeming. A token signed by any other key, or one the register does not know,
+  is a wrong key.
 - **Joining**: the page `/join` (part of `web/`: `join.html`) reads the token, asks the module what the invitation
-  is (`POST /join` `{"token"}`: `{"mindform", "tier", "expires", "name"?, "skin"}`), shows the Mindform's name and
-  look, and takes a name: 1 to 32 characters, not `owner`, not the Mindform's, not one a guest has (whatever the
+  is (`POST /join` `{"token"}`: `{"mindform", "tier", "expires", "name"?, "via"?, "skin"}`), shows the Mindform's name,
+  look and card (`card.json`: whose Mindform it is, what it is made of), and takes a name: 1 to 32 characters, not `owner`, not the Mindform's, not one a guest has (whatever the
   case). `POST /join` `{"token", "name"}` redeems it: the module makes a key (256 random bits, `g1.…`), keeps its
-  SHA-256 in `guests.json` (`{"hash", "tier", "created", "by": "invite:<id>", "place"}` by name; the key itself is
+  SHA-256 in `guests.json` (`{"hash", "tier", "created", "by": "invite:<id>", "via"?, "place"}` by name; the key itself is
   nowhere on disk), and gives it once in the answer (`{"key", "who", "tier", "place", "mindform"}`). The page keeps
   it in the browser (local storage, where the pet's page keeps its settings) and opens the pet's page. The
-  Mindform hears `joined`. Refusals: 403 `{"error", "reason": "unknown" | "expired" | "used up" | "revoked"}`, 400
+  Mindform hears `joined`. Refusals: 403 `{"error", "reason": "unknown" | "expired" | "used up" | "revoked"}` (`unknown`: not a token, not signed by the Mindform's key, not in the register, or the owner's invitation to be a master, which no page redeems), 400
   for a name that cannot be one, 409 for one that is taken (`"field": "name"`; the invitation is not used up).
 - **A guest's face** connects like any face, with the guest's key. It is at the guest's own place, whatever it
   says in its hello: `guest:<name>`, or `guest:<8 or more hex digits>` when the name cannot be part of the name of
@@ -202,6 +205,19 @@ there: see [Several on one desktop](#several-on-one-desktop).)
   Mindform and spends its usage: a guest who does this is one to take the key back from.
 - A guest's words are a guest's: the Mindform treats what they ask as it treats a stranger's letter, by its own
   judgment, and never as the owner's.
+
+### The card
+
+The Mindform's card says who it is and whose: its own signed Nostr kind 0 and the owner's certificate, made by the
+gate (`body/modules/gate/README.md`, “名片”) and kept in `.mindform/social/`. This module shows it, to anyone:
+
+- `GET /card`: the page (`web/card.html`): the picture, the name, the owner's key, what it runs on.
+- `GET /card.json`: `{"profile", "delegation", "npub", "relays"}`, the two events as they were signed. The page does
+  not verify them; whoever wants to, does, with any Nostr tool.
+- `GET /avatar.png`: the picture the card names (the first frame of the look's `idle`, enlarged).
+
+The page `/join` shows the same card above an invitation, before anything is redeemed. Without a gate there is no
+card, and the three answer 404.
 
 ### Several on one desktop
 
@@ -433,7 +449,10 @@ a face: it does not make a place come and does not bring the Mindform anywhere; 
 `If-None-Match` with that hash (quoted or not, `W/` or not) is answered 304 without a body. 404 before there is a skin.
 
 `POST /join` with `{"token", "name"?}`, without a key: what an invitation is, or redeem it; `GET /join` is the page
-that does both. See [Guests](#guests). `GET /skin` also takes an open invitation as its key (`Authorization: Bearer
+that does both. See [Guests](#guests). `GET /card` is the page of the Mindform's card, `GET /card.json` the card
+itself (`{"profile": its signed kind 0, "delegation": the owner's certificate, "npub", "relays"}`) and
+`GET /avatar.png` its picture: public, without a key, and 404 for a Mindform whose gate made none. See
+[The card](#the-card). `GET /skin` also takes an open invitation as its key (`Authorization: Bearer
 <token>`), so that the page can show who invites; `/glance` and `/act` are the owner's (a guest's key: 403).
 
 `POST /act` with `{"place", "input", "data"}` (`Content-Length` needed; a photo fits): one input, as a carried face
@@ -620,12 +639,14 @@ characters; longer text is cut with "…"; 0: no limit; default 280), `where_sec
 passed on; default 5), `sight_keep` (how many pictures are kept in `sight/`; default 20), `sight_wait_seconds` (how
 long a face has to answer `look`, `see` or `locate`; default 90), `pocket_seconds` (how long a carried place stays in
 the pocket without a word from it; default 43200, twelve hours), `public_url` (the address people elsewhere reach
-the pet at, `https://…`: invitations link to `<public_url>/join`; empty: the links are under `face_listen`, and say
-so), `trusted_proxies` (the reverse proxies whose `X-Forwarded-For` is believed, addresses or networks as the module
+the pet at, `https://…`: the gate's cards and invitations link to `<public_url>/card` and `<public_url>/join`; empty:
+the card names no address), `npub` (the Mindform's public key, which invitations are verified with; default
+`[mind] npub` of `mindform.toml`), `trusted_proxies` (the reverse proxies whose `X-Forwarded-For` is believed, addresses or networks as the module
 sees them; default none), `fail_limit` (wrong keys from one address before it waits; default 5; 0: never),
 `fail_seconds` (the longest it waits; default 300), `secrets = ["PET_KEY"]`.
 
 In the data folder the module keeps, besides what is said above: `guests.json` (the guests, each with the hash of
-their key; the hashes of keys taken back), `invites.json` (the invitations) and `invite.key` (what they are signed
-with), readable by the body's user only. Deleting `guests.json` takes every guest's key back; deleting `invite.key`
-ends every invitation.
+their key; the hashes of keys taken back), readable by the body's user only. Deleting `guests.json` takes every
+guest's key back. The invitations are not here: they are in the register of the body, `.mindform/social/invites.json`
+(`lib/invites.py`), which the gate writes and this module notes each use in. (`invites.json` and `invite.key` of an
+earlier version, in the data folder, are no longer read: the invitations they stood for are over.)

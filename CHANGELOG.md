@@ -4,6 +4,28 @@
 
 ## 未发布
 
+- **名片、共用的邀请、master 只由主人给。**
+  - **不兼容：Mindform 不能再经端口造出 master。** 从前 gate 的 `invite create`、`contact add/set`、`invite redeem` 都收
+    `"tier": "master"`，而 master 的 `command` 会被执行。现在这些端口一律拒绝 `master`；一个密钥是 master，只因为它是
+    `[owner] npub`，或者主人用自己的私钥签了授权（kind 30571，在 `.mindform/identity/masters/`，可收回：kind 1572）。
+    新命令：`mindform identity grant-master NPUB [--days N]`、`revoke-master NPUB|邀请的ID`、`invite-master [--days N] [--name 名字]`
+    （一张 master 级的邀请：Mindform 的密钥签的令牌，加主人签的授权，兑换时验）；`identity show` 列出它们；`rotate` 为新密钥重签。
+    **已有的本体**：从前设成 master 的联系人升级后按朋友对待（gate 的日志里说一次），没兑换的 master 邀请变成朋友级。
+    要补回：在宿主机上 `mindform identity grant-master <那个人的 npub>`。
+  - **不兼容：桌宠的邀请改由 Gate 发。** 上一条里 pet 自己签的 `v1.<id>.<HMAC>` 令牌和 `invite.key` 去掉了：pet 连着公网，不拿任何
+    签发的密钥。邀请只有一种令牌，Gate 用 Mindform 的密钥签的 `mindgate-invite://`（与 eidopsyche 互通）：在 Nostr 上兑换成联系人，
+    在页面 `/join#…` 上兑换成客人，次数、期限、收回在一份共用的登记里一处算（`lib/invites.py`，`.mindform/social/invites.json`）。
+    pet 只用公钥验签、查登记、记一次使用。pet 的输入 `invite` 只回答去哪里发，输出 `invite` 去掉；`guests` 的 `list` 和 gate 的
+    `invite` 的 `list` 都看得到每张邀请谁用了、在哪边（`nostr`、`web`）、经谁转交（`via`）。**已有的本体**：还没兑换的旧链接作废，
+    请 Mindform 用 `pb emit gate card …` 重发；没有启用 Gate 的 Mindform 发不了网页邀请（`mindform identity init`、启用 `[modules.gate]`）；
+    已有的客人和钥匙不变。gate 从前自己存的邀请自动搬进登记。
+  - **名片**（gate 的新端口 `card`）：Mindform 自己签的 kind 0（名字、头像、网址，另加 `mindform`：底层、模型、主人、版本、头像的
+    SHA-256）加主人的委托证书，谁拿到都能离线验证。`{"make": {"level": "public" | "acquaintance" | "friend", "uses"?, "days"?, "name"?, "via"?}}`
+    得到 `text`、`link`、一张 SVG 名片和一张只有二维码的 PNG；带邀请的两级各发一张邀请，`via` 是交给朋友转给别人的介绍卡。
+    gate 把 kind 0 发布到自己的中继，内容变了才重签。pet 的页面多了 `/card`、`/card.json`、`/avatar.png`，`/join` 先显示名片。
+    图不加依赖；二维码编码器是 Project Nayuki 的 qrcodegen（MIT，`lib/qrcodegen.py`，见 `NOTICE`）。
+  - 手册（`CLAUDE.md`）的“桌宠”“Gate”两节改了发邀请的写法、加了名片；升级时只告诉 Mindform，由它自己改。
+
 - **桌宠的客人、网页兑换、公网加固。** 从前桌宠的所有 face 共用一把 `PET_KEY`，Mindform 分不出谁在说话，握手失败不限次数。
   - 客人：Mindform 用 `invite` 发邀请（`{"tier": "acquaintance" | "friend", "uses", "days", "name"?}`），得到链接
     `<public_url>/join#<令牌>`（令牌在 `#` 后，不进服务器日志）；对方在页面 `/join` 上填个名字，得到一把自己的钥匙（模块只存哈希，
