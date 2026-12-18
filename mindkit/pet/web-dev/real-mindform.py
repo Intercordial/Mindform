@@ -5,7 +5,9 @@
 
 Lines on standard input are sent to the module as the Mindform and its kernel would: `state awake`, `say 你好`,
 `express happy`, `letter {"title": …, "body": …}` (kept here, as the kernel keeps the letters, and all of them sent
-on `letters`), `go PLACE`, `emit PORT JSON` (any other input: `emit invite {"tier": "friend"}`). What the module sends is printed: `text …`, `touch {…}`, `read {…}` (and the letter is
+on `letters`), `go PLACE`, `emit PORT JSON` (any other input: `emit guests {"list": true}`), and `invite {"tier": "friend", "uses"?,
+"days"?, "name"?}`: an invitation as the gate makes one (signed with a key made here, entered in the register of a
+body made for the run), printed as `invite {"event": "created", "id", "link", …}`. What the module sends is printed: `text …`, `touch {…}`, `read {…}` (and the letter is
 noted read, and the letters sent again), `places {…}`, `call {…}`, `error {…}`. For test-real.mjs, and
 for trying the page against the real module by hand:
 
@@ -26,6 +28,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "body" / "lib"))
 
+import invites  # noqa: E402
+import nostr  # noqa: E402
 from patchbay import Node, Port, jsonsig, text  # noqa: E402
 
 
@@ -37,8 +41,10 @@ async def main():
     parser.add_argument("--name", default="Aki")
     args = parser.parse_args()
 
-    config = {"face_listen": f"127.0.0.1:{args.face_port}", "skin": "look", "poll_seconds": 0.5}
-    env = dict(os.environ, PYTHONPATH=str(REPO / "body" / "lib"), PET_KEY=args.key, MINDFORM_HOME=str(REPO / "body"))
+    home = Path(tempfile.mkdtemp(prefix="pet-real-body-"))  # the body: the register of invitations is written into it
+    key = nostr.generate_key()  # the Mindform's, which its gate signs invitations with: the module gets the public half
+    config = {"face_listen": f"127.0.0.1:{args.face_port}", "skin": str(REPO / "body" / "look"), "poll_seconds": 0.5, "npub": nostr.npub(nostr.public_key(key))}
+    env = dict(os.environ, PYTHONPATH=str(REPO / "body" / "lib"), PET_KEY=args.key, MINDFORM_HOME=str(home))
     module = subprocess.Popen(
         [sys.executable, str(REPO / "mindkit" / "pet" / "module" / "node.py"), "--port", str(args.port), "--data", tempfile.mkdtemp(prefix="pet-real-"), "--config", json.dumps(config)],
         env=env,
@@ -90,7 +96,14 @@ async def main():
                 hand_letters()
             elif verb == "go":
                 mind.send("go", jsonsig({"place": rest}))
-            elif verb == "emit":  # any other input of the module: `emit invite {"tier": "friend"}`
+            elif verb == "invite":  # as the gate does: sign, enter in the register, give the link of the page
+                spec = json.loads(rest or "{}")
+                expires = int(time.time() + spec.get("days", 7) * 86400)
+                payload, _ = invites.make_invite(key, "", args.name, spec.get("name", ""), expires, spec.get("uses", 1))
+                invites.Register(home).add(payload, spec.get("tier", "acquaintance"), spec.get("name", ""), spec.get("via", ""))
+                made = {"event": "created", "id": payload["id"], "link": f"http://127.0.0.1:{args.face_port}/join#{invites.short_of(payload)}", "tier": spec.get("tier", "acquaintance")}
+                print("invite", json.dumps(made), flush=True)
+            elif verb == "emit":  # any other input of the module: `emit guests {"list": true}`
                 port, _, data = rest.partition(" ")
                 mind.send(port, jsonsig(json.loads(data or "{}")))
             elif verb == "leave":  # the Mindform's node goes away: the module tells its faces `offline`

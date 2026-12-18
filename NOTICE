@@ -12,6 +12,10 @@ Attribution 4.0 International License (see LICENSE-CC-BY-4.0):
   - pixel art: every PNG image in the repository, among them the default look
     (body/look/) that skin-src/ draws.
 
+body/lib/qrcodegen.py is Project Nayuki's QR Code generator library (Python), Copyright (c) Project Nayuki,
+https://www.nayuki.io/page/qr-code-generator-library, under the MIT License; the license text is at the head of the
+file. It is modified: the advanced segmenter and its kanji table are left out, and a local variable is renamed.
+
 The templates a Mindform's body is made from (body/, including
 body/CLAUDE.template.md, body/kernel/prompts/ and body/templates/) are part of
 the software and are licensed under the Apache License, Version 2.0.

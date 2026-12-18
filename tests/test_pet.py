@@ -16,8 +16,11 @@ import websockets
 
 from test_modules import ModuleCase, load, settings
 
+import invites
+import nostr
 from patchbay import Node, Port, jsonsig, text
 
+MIND = nostr.generate_key()  # the Mindform's key: the gate signs invitations with it; the pet has its public half alone
 KEY = "s3cret+key/=="  # with characters that a URL encodes
 
 
@@ -358,7 +361,7 @@ class Pet(PetCase):
         self.assertEqual(
             (sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)),
             (["express", "go", "guests", "invite", "letters", "locate", "look", "move", "say", "see", "state", "tap", "tell"],
-             ["call", "company", "error", "guests", "heard", "invite", "joined", "location", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
+             ["call", "company", "error", "guests", "heard", "joined", "location", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
         )
         self.assertEqual(toward_mind.peer_outputs["text"].types, ["text/plain", "application/json"])  # the owner's words; a guest's, with who
         self.assertEqual({name for name, port in toward_mind.peer_outputs.items() if port.retain}, {"company", "places", "where"})
@@ -1420,18 +1423,17 @@ class Guests(PetCase):
     the Mindform wherever it is, and heard from their own places; and what only the owner does."""
 
     http = Mobile.http
+    config = {"npub": nostr.npub(nostr.public_key(MIND))}
 
     def places(self):
         return self.of("places")
 
-    async def invite(self, **spec):
-        """An invitation: (what the Mindform hears of it, its token)."""
-        before = len(self.of("invite"))
-        self.peer.send("invite", jsonsig(spec))
-        await self.until(lambda: len(self.of("invite")) > before)
-        made = self.of("invite")[-1]
-        self.assertEqual(made["event"], "created", made)
-        return made, made["link"].partition("#")[2]
+    async def invite(self, tier="acquaintance", uses=1, days=7, name="", via="", key=MIND, whole=False):
+        """An invitation as the gate makes one: signed with the Mindform's key and entered in the register of the
+        body. -> (its payload, its token: the short form of the page's link, or the whole `mindgate-invite://`)."""
+        payload, token = invites.make_invite(key, "wss://relay.example", "aki", name, int(time.time() + days * 86400), uses)
+        invites.Register(self.home).add(payload, tier, name, via)
+        return payload, token if whole else invites.short_of(payload)
 
     async def join(self, token, name=None, status=200):
         body = {"token": token, **({"name": name} if name is not None else {})}
@@ -1454,12 +1456,8 @@ class Guests(PetCase):
         return node
 
     async def test_an_invitation_is_redeemed_on_the_page_for_a_key_of_ones_own(self):
-        made, token = await self.invite(tier="friend")
-        self.assertEqual((made["tier"], made["uses"]), ("friend", 1))
-        self.assertTrue(time.time() + 6.9 * 86400 < made["expires"] < time.time() + 7.1 * 86400)
-        self.assertEqual(made["link"], f"http://127.0.0.1:{self.face_port}/join#{token}")
-        self.assertIn("public_url", made["note"])  # no address for people elsewhere is set: the Mindform is told
-        self.assertNotIn("token", made)
+        made, token = await self.invite(tier="friend", via="bob")
+        self.assertRegex(token, r"^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{86}$")  # the short form: the id and the signature
 
         status, headers, body = await self.http("GET", "/join", key=None)  # the page, without a key: the token is not sent to get it
         self.assertEqual((status, headers["Content-Type"]), (200, "text/html; charset=utf-8"))
@@ -1468,12 +1466,13 @@ class Guests(PetCase):
         self.assertEqual((await self.http("GET", "/join.js", key=None))[0], 200)
 
         about = await self.join(token)  # looked at: nothing is used
-        self.assertEqual((about["mindform"], about["tier"], about["expires"]), ("", "friend", made["expires"]))
+        self.assertEqual((about["mindform"], about["tier"], about["expires"], about["via"]), ("", "friend", made["expires_at"], "bob"))
         self.assertRegex(about["skin"], r"^[0-9a-f]{64}$")
         status, _, skin = await self.http("GET", "/skin", key=token)  # the invitation shows the look of the one who invites
         self.assertEqual((status, skin["hash"]), (200, about["skin"]))
         self.assertEqual((await self.http("GET", "/glance", key=token))[0], 401)  # and nothing else
         self.assertEqual(self.of("joined"), [])
+        self.assertEqual(invites.Register(self.home).read()[made["id"]]["used"], 0)
 
         for name in ("", "   ", "owner", "Owner", "x" * 33, "a\x00b", 5):
             self.assertEqual((await self.join(token, name, status=400))["field"], "name", name)
@@ -1482,41 +1481,65 @@ class Guests(PetCase):
         self.assertRegex(answer["place"], r"^guest:[0-9a-f]{8}$")  # a name that cannot be part of the name of a place
         self.assertRegex(answer["key"], r"^g1\.[A-Za-z0-9_-]{43}$")
         await self.until(lambda: self.of("joined"))
-        self.assertEqual(self.of("joined"), [{"who": "安 ann", "tier": "friend", "invite": made["id"], "place": answer["place"]}])
+        self.assertEqual(self.of("joined"), [{"who": "安 ann", "tier": "friend", "invite": made["id"], "place": answer["place"], "via": "bob"}])
         self.assertEqual((await self.join(token, "bob", status=403))["reason"], "used up")  # one use
 
+        entry = invites.Register(self.home).read()[made["id"]]  # the use is in the register the gate reads too
+        self.assertEqual((entry["used"], [(b["who"], b["where"]) for b in entry["by"]]), (1, [("安 ann", "web")]))
         kept = json.loads((Path(self.data) / "guests.json").read_text())  # the key itself is nowhere on disk
-        self.assertEqual(sorted(kept["guests"]["安 ann"]), ["by", "created", "hash", "place", "tier"])
-        self.assertEqual(kept["guests"]["安 ann"]["by"], f"invite:{made['id']}")
-        for file in Path(self.data).iterdir():
+        self.assertEqual(sorted(kept["guests"]["安 ann"]), ["by", "created", "hash", "place", "tier", "via"])
+        self.assertEqual((kept["guests"]["安 ann"]["by"], kept["guests"]["安 ann"]["via"]), (f"invite:{made['id']}", "bob"))
+        for file in [*Path(self.data).iterdir(), *invites.Register(self.home).folder.iterdir()]:
             if file.is_file():
                 self.assertNotIn(answer["key"], file.read_text(errors="replace"), file.name)
+                self.assertNotIn(made["sig"], file.read_text(errors="replace"), file.name)  # nor is the invitation: the register keeps no signature
                 self.assertEqual(file.stat().st_mode & 0o077, 0, file.name)
 
         face = await self.guest_face(answer["key"])  # the key works, as the key of a face
         self.assertEqual(face.seen("presence")[-1]["here"], None)
 
-    @settings(config={"public_url": "https://pet.example.org/aki/", "fail_limit": 0})
+        whole, long = await self.invite(tier="acquaintance", whole=True)  # the whole token, as a Nostr client is given it, opens the page too
+        self.assertTrue(long.startswith("mindgate-invite://"))
+        self.assertEqual((await self.join(long, "cy"))["tier"], "acquaintance")
+
+    async def test_the_module_has_no_key_of_the_mindform_and_makes_no_invitation(self):
+        environ = Path(f"/proc/{self.proc.pid}/environ").read_bytes()
+        self.assertNotIn(b"MINDFORM_NSEC", environ)
+        self.assertNotIn(nostr.nsec(MIND).encode(), environ)
+        self.assertFalse((Path(self.data) / "invite.key").exists())
+        self.peer.send("invite", jsonsig({"tier": "friend"}))  # what made one before: the Mindform is told where they are made
+        await self.until(lambda: self.of("error"))
+        self.assertIn("pb emit gate card", self.of("error")[-1]["error"])
+        self.assertEqual(self.of("error")[-1]["request"], {"invite": {"tier": "friend"}})
+        self.assertEqual(invites.Register(self.home).read(), {})
+        self.assertNotIn("invite", self.peer.conns and next(iter(self.peer.conns)).peer_outputs)
+
+    @settings(config={"fail_limit": 0})
     async def test_invitations_that_invite_no_one(self):
         made, token = await self.invite()
-        self.assertEqual(made["link"], f"https://pet.example.org/aki/join#{token}")
-        self.assertEqual(made["tier"], "acquaintance")
-        self.assertNotIn("note", made)
-        head, invite_id, mac = token.split(".")
-        for forged in (f"{head}.{invite_id}.{mac[:-1]}{'A' if mac[-1] != 'A' else 'B'}", f"{head}.{'x' * 12}.{mac}", f"v2.{invite_id}.{mac}", "", "nonsense", "x" * 500):
-            self.assertEqual((await self.join(forged, "ann", status=403))["reason"], "unknown", forged)
+        head, sig = token.split(".")
+        other = nostr.generate_key()  # another key signs the same invitation: its signature is not the Mindform's
+        forged = invites.short_of({**made, "sig": nostr.schnorr_sign(other, invites.invite_digest(made)).hex()})
+        elsewhere, _ = invites.make_invite(other, "", "eve", "", made["expires_at"], 1)  # a whole token of another key, for an id of ours
+        whole = invites.token_of({**elsewhere, "id": made["id"]})
+        resigned = {**made, "issuer_npub": nostr.npub(nostr.public_key(other)), "max_uses": 50}
+        resigned["sig"] = nostr.schnorr_sign(other, invites.invite_digest(resigned)).hex()  # well signed, by someone else, for our id
+        unknown, _ = invites.make_invite(MIND, "", "aki", "", made["expires_at"], 1)  # ours, but never entered in the register
+        for bad in (forged, whole, invites.token_of(resigned), invites.short_of(unknown), invites.token_of(unknown), f"{head}.{sig[:-2]}AA", head, f"{head}.", made["id"], "", "nonsense", "x" * 5000):
+            self.assertEqual((await self.http("POST", "/join", {"token": bad, "name": "ann"}, key=None))[0] in (403, 413), True, bad[:40])
+        self.assertEqual((await self.join(forged, "ann", status=403))["reason"], "unknown")
+        self.assertEqual(invites.Register(self.home).read()[made["id"]]["used"], 0)
         self.assertEqual((await self.http("POST", "/join", {"name": "ann"}, key=None))[0], 400)
         self.assertEqual((await self.http("POST", "/join", b"{not json", key=None))[0], 400)
         self.assertEqual((await self.http("POST", "/join", b"x" * 5000, key=None))[0], 413)
         self.assertEqual((await self.http("PUT", "/join", {}, key=None))[0], 405)
 
-        self.peer.send("invite", jsonsig({"revoke": made["id"][:6]}))  # taken back
-        await self.until(lambda: self.of("invite")[-1] == {"event": "revoked", "id": made["id"]})
+        invites.Register(self.home).revoke(made["id"][:6])  # taken back, as the gate does
         self.assertEqual((await self.join(token, status=403))["reason"], "revoked")
         self.assertEqual((await self.join(token, "ann", status=403))["reason"], "revoked")
 
-        _, short = await self.invite(days=0.000005)  # 0.43 seconds
-        await asyncio.sleep(0.6)
+        _, short = await self.invite(days=1.2 / 86400)
+        await asyncio.sleep(1.3)
         self.assertEqual((await self.join(short, "ann", status=403))["reason"], "expired")
 
         _, twice = await self.invite(uses=2, tier="friend")
@@ -1527,18 +1550,18 @@ class Guests(PetCase):
         self.assertEqual([j["who"] for j in self.of("joined")], ["ann", "bob"])
 
         fixed, named = await self.invite(name="dee", tier="friend")  # an invitation for one person, by name
-        self.assertEqual((fixed["name"], (await self.join(named))["name"]), ("dee", "dee"))
+        self.assertEqual((await self.join(named))["name"], "dee")
         self.assertEqual((await self.join(named, "someone else"))["who"], "dee")
 
-        for bad in ({"tier": "master"}, {"tier": "owner"}, {"uses": 0}, {"uses": 1000}, {"days": -1}, {"name": "ann"}, {"name": "eve", "uses": 2}, {"name": "owner"}, {"more": 1}, {"revoke": "nothing"}):
-            before = len(self.of("error"))
-            self.peer.send("invite", jsonsig(bad))
-            await self.until(lambda: len(self.of("error")) > before)
-            self.assertEqual(self.of("error")[-1]["request"], {"invite": bad})
-        self.peer.send("invite", jsonsig({"list": True}))
-        await self.until(lambda: self.of("invite")[-1]["event"] == "list")
-        self.assertEqual([i["state"] for i in self.of("invite")[-1]["invites"]], ["revoked", "expired", "used up", "used up"])
-        self.assertEqual(self.of("invite")[-1]["invites"][2]["by"], ["ann", "bob"])
+        master, owners = await self.invite(tier="master")  # the owner's: redeemed over Nostr with the owner's signature, on no page
+        self.assertEqual((await self.join(owners, "eve", status=403))["reason"], "unknown")
+
+        self.peer.send("guests", jsonsig({"list": True}))
+        await self.until(lambda: self.of("guests") and self.of("guests")[-1]["event"] == "list")
+        listed = self.of("guests")[-1]["invites"]
+        self.assertEqual([i["state"] for i in listed], ["revoked", "expired", "used up", "used up", "open"])
+        self.assertEqual([(b["who"], b["where"]) for b in listed[2]["by"]], [("ann", "web"), ("bob", "web")])
+        self.assertTrue(all("payload" not in i for i in listed))
         self.assertEqual(self.of("joined")[-1]["who"], "dee")
         self.assertEqual(len(self.of("joined")), 3)
 
