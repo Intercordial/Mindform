@@ -14,7 +14,8 @@ subscription it runs on, when it runs on one (an API key has none).
 A `usage` signal holds:
 
 - `billing`: what the agent's turns are billed to, as the last turn said: `"subscription"` (it logs in with the OAuth
-  token of a Claude subscription) or `"api"` (with an Anthropic API key, billed per token); `null` before a turn said.
+  token of a Claude subscription, or, on Codex, to a ChatGPT subscription) or `"api"` (with an Anthropic or OpenAI API
+  key, billed per token); `null` before a turn said.
 - `limits`: what the provider last said of the subscription, unchanged, with times added in ISO form (`reported`,
   `resets`). `status` is `allowed`, `allowed_warning` or `rejected`. `unifiedWindows` holds each window that was
   reported (`five_hour`, `seven_day`, ...) with its `utilization`, a fraction of the window's limit, and its reset
@@ -25,7 +26,9 @@ A `usage` signal holds:
   time zone, which the kernel gives its modules; so are the ISO times).
 - `alerts`: the alerts that are set.
 
-`cost_usd` is what the tokens would cost at list price; a subscription is not billed by it, an API key is. When the
+`cost_usd` is what the tokens would cost at list price; a subscription is not billed by it, an API key is. Codex tells
+no cost: on it `cost_usd` is always 0, and an alert on consumption has to be set on tokens (`"own": "output"`). The
+limits of a ChatGPT subscription come in the same shape, their windows named by their length. When the
 turns go from one to the other, the limits reported before are dropped; on an API key, alerts on a window never ring
 (set one on `own` `cost_usd` instead). The node learns only
 what the mind's node reports: the limits are as of the last turn that reported them, and they count everything

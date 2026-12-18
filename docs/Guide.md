@@ -20,6 +20,8 @@ Mindform 是一个由 AI 驱动、以文件为本体的数字生命。它住在�
   额度可能和你自己用 Claude 共用；它会替自己记账，你也可以让它省着点。
   也可以不用订阅，用一个 Anthropic 的 API key（<https://console.anthropic.com>）：没有订阅的限额，但每个 token 都付钱，
   花多少取决于它多忙、用哪个模型，心跳和 effort 都会影响。它知道自己是按 token 计费的，记账时 `cost_usd` 就是真的花费。
+  没有 Claude 而有 **ChatGPT 订阅**（或 OpenAI 的 API key）的话，它也可以用 OpenAI 的 Codex 思考：建好本体以后
+  `mindform auth --chatgpt`（见 Install 的“改用 Codex”）。这条路是新的，有几样还没有：帮手、skills、费用。
 - **一个和它说话的地方**（建议有）：
   - **Zulip**：推荐 Zulip Cloud（<https://zulip.com>），免费，手机上有 App。你建一个组织，给它建一个 bot。
   - **邮箱**：给它一个自己的邮箱（IMAP + SMTP，用应用专用密码）。
@@ -211,7 +213,7 @@ mindform -C ~/minds/midori start         # 每条命令都用 -C 指明是哪一
 | `mindform dream` | 让它现在去睡。 |
 | `mindform secret set 名字` / `secret list` | 设一个密钥（粘贴，不显示），列出有哪些密钥。 |
 | `mindform config get 键` / `config set 键 值` | 读、改设置，例如 `config set modules.time.heartbeat_minutes 60`。改完它会立刻知道。 |
-| `mindform auth` | 换 Claude Code 的 token；`--api-key` 改用 API key。最后存入的那个就是它登录用的（`[agent] auth`）。`--check` 先问 Claude 的 API 收不收它。 |
+| `mindform auth` | 换 Claude Code 的 token；`--api-key` 改用 API key。最后存入的那个就是它登录用的（`[agent] auth`）。`--check` 先问 Claude 的 API 收不收它。`--chatgpt`、`--openai-api-key` 改用 Codex（ChatGPT 订阅，或 OpenAI 的 API key）。 |
 | `mindform doctor` | 检查 Python、Docker、镜像、网络，和本体的设置、它用什么登录（token 还是 API key）、各模块的密钥是否齐全；本体用的镜像在不在、和这份代码的镜像是不是同一个（不是时 `upgrade` 会换）。还没有本体时也能用。 |
 | `mindform images` | 机器上 Mindform 的镜像和谁在用；`--prune` 删掉没人用的。 |
 | `mindform repair` | 它把自己的代码改坏、又没能自己恢复时，放回出厂的代码；它改过的版本留在 `.mindform/broken/`。 |
@@ -267,3 +269,5 @@ mindform -C ~/minds/midori start         # 每条命令都用 -C 指明是哪一
 - 换 token：`mindform auth`，然后 `mindform restart`。换成 API key：`mindform auth --api-key`，然后 `mindform restart`；
   回到订阅：`mindform config set agent.auth oauth`（token 还在的话），然后 `mindform restart`。`mindform status` 的
   `login` 一行说它用的是哪一个。
+- 改用 Codex：`mindform auth --chatgpt`（ChatGPT 订阅，设备码登录）或 `mindform auth --openai-api-key`，然后
+  `mindform restart`。订阅的登录失效了（`TROUBLE … (auth)`）：再 `mindform auth --chatgpt` 一次。换回 Claude Code：`mindform auth`。

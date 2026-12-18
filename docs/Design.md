@@ -11,7 +11,7 @@
 | 控制台 | `system/console.py` | 一个 Patchbay 节点，主人通过它在终端与 Mindform 对话。 |
 | 本体模板 | `body/` | 新本体的初始内容：内核、模块、信条文档的骨架、出厂的形象 `look/`，以及手册 `CLAUDE.template.md`（建立本体时写成 `CLAUDE.md`）。不带身体。 |
 | MindKit | `mindkit/` | Mindform 的身体的集合（见 `mindkit/README.md`、`docs/Embodiment.md`）。每个身体是本体一侧的模块 `mindkit/<名字>/module/`（`mindform kit add` 装进本体的 `modules/<名字>/`）和设备一侧的前端。现在只有桌宠 `pet`。 |
-| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>-<哈希>`（版本见仓库的 `VERSION`，哈希见“镜像”）：Python、git、Claude Code、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`，和身体的模块 `/opt/mindform/mindkit/<名字>/module`）。入口是 `system/entry.sh`。 |
+| 镜像 | `system/Dockerfile` | 容器镜像 `mindform:<版本>-<哈希>`（版本见仓库的 `VERSION`，哈希见“镜像”）：Python、git、Claude Code、Codex、启动器、控制台，以及一份本体代码的出厂副本（`/opt/mindform/factory`，和身体的模块 `/opt/mindform/mindkit/<名字>/module`）。入口是 `system/entry.sh`。 |
 | 中继 | `system/relay/` | 自建的 Nostr 中继（`relay.py`）和它的部署（Docker Compose，Caddy 做 TLS）。Gate 的测试也用它。不在镜像里，部署在主人和 Mindform 都连得上的地方。 |
 | 桌宠 | `mindkit/pet/macos/` | macOS 上的桌面应用（Swift、AppKit，用 Command Line Tools 构建，不要 Xcode），桌宠这个身体在设备一侧的前端，`pet` 模块的一张脸：一个 Patchbay 节点，画出 Mindform 的状态、话和表情，送回主人打的字和抚摸；报告她在屏幕上的哪里、让她走过去，主人允许时看一眼屏幕或摄像头。不在镜像里，在主人的电脑上构建和运行。较早的 Tauri 版已经从仓库移除。 |
 
@@ -55,7 +55,7 @@ Mindform 容器的本体，加上 `-C` 的那个；容器是宿主机上所有�
 | `creed/procedural/` | 是 | 程序记忆。 |
 | `creed/episodic/` | 是 | 情景记忆，每个 session 一页。 |
 | `.claude/skills/` | 是 | skills。 |
-| `CLAUDE.md` | 是 | 手册：本体如何运转。Claude Code 自动加载。 |
+| `CLAUDE.md` | 是 | 手册：本体如何运转。Claude Code 自动加载；Codex 底层下由内核交给它（见“Codex 底层”）。 |
 | `mindform.toml` | 是 | 设置。 |
 | `kernel/` | 是 | 内核。`kernel/prompts/` 是内核对 Agent 说的话的模板。 |
 | `modules/<名字>/node.py` | 是 | 模块。身体（MindKit 里的，如 `modules/pet/`）也在这里，设置里带 `embodiment = true`。 |
@@ -76,6 +76,8 @@ Mindform 容器的本体，加上 `-C` 的那个；容器是宿主机上所有�
 | `inbox/` | 已收到、尚未交给 Agent 的信号，每个一个文件。 |
 | `session/<ID>.md` | 当前 session 的身份层快照。 |
 | `claude/` | Claude Code 的状态目录（`CLAUDE_CONFIG_DIR`）：会话记录等。 |
+| `codex/` | Codex 的状态目录（`CODEX_HOME`，只在 Codex 底层下）：thread 的记录，和 ChatGPT 订阅的登录 `auth.json`。 |
+| `codex-threads.json` | 每个 session 对应的 Codex thread：`{session ID: thread ID}`，留最近 50 个。 |
 | `home/` | 容器内的 `HOME`。 |
 | `secrets.env` | 密钥，每行 `NAME=value`，权限 0600。 |
 | `modules/<名字>/` | 各模块自己的数据。 |
@@ -288,10 +290,66 @@ token 设了就用 token，否则用 API key。只有选中的那个进入 Agent
 （`subscription` 或 `api`），`pb status` 里有 `auth`。API key 没有订阅的窗口：资源模块的 `limits` 为空，窗口告警不响（见
 `modules/resource/README.md`）。
 
+### Codex 底层
+
+`[agent] substrate = "codex"` 时，Agent 是 OpenAI 的 Codex（`kernel/agent.py` 的 `Codex`），跑在 ChatGPT 订阅或 OpenAI 的
+API key 上。内核用的接口和事件与 Claude Code 的相同，内核别的部分不知道底下是哪一个。
+
+```
+codex app-server -c cli_auth_credentials_store="file"|"ephemeral"
+```
+
+每个 session 一个进程，标准输入输出上是 JSON-RPC，每行一条。方法和字段取自 `codex app-server generate-json-schema`
+（codex-cli 0.177.3，镜像里钉的就是这一版；换版本要对着新的 schema 和 `tests/fake_codex.py` 再核一遍）。
+
+| 内核要的 | Codex 的 |
+|---|---|
+| 新 session / 续 session | `initialize`、`initialized`，然后 `thread/start` 或 `thread/resume`（`threadId`）。参数：`cwd` 是本体，`approvalPolicy: "never"`、`sandbox: "danger-full-access"`（容器就是边界，和 `--dangerously-skip-permissions` 一样），`developerInstructions` 是 session 的系统提示，`model` 取 `[agent] model`。session ID 对应哪个 thread 记在 `.mindform/codex-threads.json`。 |
+| 空闲时来的消息 | `turn/start`（`input` 一段文本，`clientUserMessageId` 是消息的标记，`effort` 取 `[agent] effort`）。 |
+| 做事时来的消息 | `turn/steer`（`expectedTurnId` 是进行中的 turn）：插进当前的 turn。Codex 不收时（turn 刚好结束，或是不收输入的 turn，比如 review、压缩），留到 turn 结束，作为下一个 turn 开始。 |
+| `read` | 带着那个标记（`clientId`）的 `userMessage` 条目出现时：消息已经在 turn 里。 |
+| `text`、`block` | `item/completed` 的 `agentMessage` 是它写的字；`commandExecution`、`fileChange`、`mcpToolCall`、`dynamicToolCall`、`webSearch` 是工具调用（开始时一个 `tool_use`，结束时一个 `tool_result`；名字是 `shell`、`apply_patch`、`mcp__服务器__工具`、工具名、`web_search`）。 |
+| `context` | `thread/tokenUsage/updated` 的 `last.inputTokens`（最近一次请求的输入，含缓存的）。 |
+| `rate_limit` | `account/rateLimits/updated`，和开始时问一次的 `account/rateLimits/read`（只在订阅上）。换成 Claude Code 的形状：`primary`、`secondary` 按 `windowDurationMins` 起名（300 → `five_hour`，10080 → `seven_day`，别的 `<分钟>_minutes`），`usedPercent / 100` 是 `utilization`，`resetsAt` 照旧；用满的窗口是 `rejected`，顶层的 `status`、`rateLimitType`、`resetsAt` 说的是它。资源模块、窗口告警、“歇到重置之后”都照常。 |
+| `result` | `turn/completed`：`status` 是 `completed` 就是成功；失败时错误是 `turn.error` 的 `message`，后面括号里是 `codexErrorInfo` 的名字拆成的词（`usageLimitExceeded` → `usage limit exceeded`），内核照旧从词里分出登录、限额、网络。token 是这个 turn 里 thread 累计用量的增量；`total_cost_usd` 是 0。 |
+| `exit` | 进程结束。握手、登录或 thread 开不了（比如要续的 thread 不在了）时，内核结束进程，把那句错误作为退出的原因。 |
+
+环境变量：`CODEX_HOME=.mindform/codex`（Codex 的状态：thread 的记录、订阅的登录），`HOME`、`MINDFORM_HOME`、`PATH` 同上。
+
+登录：`[agent] auth` 是 `"chatgpt"` 或 `"openai_api_key"`；为空时，本体里有订阅的登录就用订阅，否则用 key。
+
+- ChatGPT 订阅没有长期 token。`mindform auth --chatgpt` 在镜像里运行 `codex login --device-auth`（设备码：在任何机器的浏览器里
+  输入它给的码），登录留在本体的 `.mindform/codex/auth.json`，Codex 自己续期。`billing` 是 `subscription`。
+- OpenAI 的 API key 是密钥 `OPENAI_API_KEY`（`mindform auth --openai-api-key`）。`codex app-server` 不从环境变量里取 key
+  （实测），所以内核握手后用 `account/login/start`（`{"type": "apiKey"}`）交给它，并让它只记在内存里
+  （`cli_auth_credentials_store="ephemeral"`）：key 不写进 `auth.json`，也不在 Agent 运行的命令的环境里。`billing` 是 `api`。
+- 两种底层的登录变量（`LOGINS`）都不从内核的环境传下去。`mindform auth` 存入哪一种，`substrate`（和 `command`，如果没被改成别的）
+  就换成那一种的：最后存入的就是用的。
+
+手册：Codex 自己读 `AGENTS.md`，不读 `CLAUDE.md`。本体里没有 `AGENTS.md` 时，内核把 `CLAUDE.md` 的全文接在系统提示后面一起
+交过去（session 开始时的内容）。没有替本体建一个指向 `CLAUDE.md` 的 `AGENTS.md`：那是内核往 Mindform 自己的、进 git 的地方
+写文件；Mindform 自己建了 `AGENTS.md`，就以它为准，内核不再附 `CLAUDE.md`。
+
+要续的 session 没有记下 thread（它是在 Claude Code 上开始的）时，在一个新 thread 里接着走：上下文是空的，身份层照旧。
+
+和 Claude Code 不一样、第一版不做的：
+
+- **帮手（子代理）**。Claude Code 的 Agent 工具没有对等的接法。Codex 自己起的帮手是另外的 thread，它们做了什么不进记录
+  （`block` 的 `parent` 总是空的），也没有“帮手回来后 Agent 自己开始一个回合”。
+- **skills**。Codex 不读 `.claude/skills/`，读它自己的（`CODEX_HOME/skills`）。本体的 skills 在 Codex 上不会自动生效。
+- **Codex 自己的遥测**。只有内核记的那部分（提示、文字、工具调用和结果、回合）进遥测；`[telemetry] claude_code` 对它不起作用。
+- **费用**。Codex 不报价钱：`cost_usd` 总是 0，只记 token。用 API key 时资源模块里按 `cost_usd` 设的告警不会响，要按 token 设
+  （`{"id": "day", "own": "output", "hours": 24, "above": …}`）。
+- **`[agent] disallowed_tools`** 是 Claude Code 的工具名，Codex 忽略它。
+- **长输出**。Claude Code 把过长的工具输出存成文件，内核再读回全文；Codex 给什么就记什么。
+- 没有用真的订阅或 key 跑过一个完整的回合：握手、开 thread、续 thread、`turn/start`、`turn/steer`、`userMessage` 的回显、
+  API key 的登录、失败的 turn 是对着真的 `codex app-server`（没登录）核实的；`steer` 进去的话模型在哪一步读到、token 用量和
+  限额通知的实际取值，只读了 schema。
+
 ## Session 与身份层
 
 - 同一时间只有一个 session，对应一个 Agent 进程。新 session 的进程以 `--session-id` 启动；
-  进程因内核重启或失败而重新启动时用 `--resume`。
+  进程因内核重启或失败而重新启动时用 `--resume`。（Codex：`thread/start`、`thread/resume`，见“Codex 底层”。）
 - 新 session 建立时，内核把模板 `system` 和 `creed/identity/*.md`（按文件名顺序）拼成快照，
   这个 session 的进程每次启动都以它追加到系统提示词。
 - session 只在出生和做梦之后更换。内核重启、容器重启不更换 session。
@@ -594,6 +652,7 @@ Mindform 同一时刻只在一个身体里：启用的身体模块中，内核�
 | 命令 | 作用 |
 |---|---|
 | `mindform init DIR` | 向导，建立本体（见“向导”）。`--answers FILE` 和 `--name`、`--description`、`--owner`、`--owner-address`、`--timezone`、`--model`、`--effort`、`--heartbeat`、`--oauth-token-file` 给出答案；`--no-test` 不测连接；`--kit NAMES` 装哪些身体（默认 `pet`，`""` 不装）。 |
+| `mindform auth --chatgpt` / `--openai-api-key` | 改用 Codex（见“Codex 底层”）：`--chatgpt` 用设备码登录 ChatGPT 订阅（在本体的镜像里运行 `codex login --device-auth`，登录留在 `.mindform/codex/auth.json`），`--openai-api-key` 存入 OpenAI 的 API key（密钥 `OPENAI_API_KEY`）。两者都把 `[agent] substrate` 设为 `codex`；之后再 `mindform auth`（Claude 的 token 或 key）就换回 Claude Code。没有 `--check`。 |
 | `mindform auth [--api-key] [--check]` | 设置 Agent 登录用的 OAuth token，或 `--api-key` 的 Anthropic API key（见“Agent 的调用”的登录）。样子不像（前缀、字符、长度）时警告，照样存入；`--check` 先问 Claude 的 API（`GET /v1/models`，不花钱）收不收它，被拒（401）就不存。都不显示它的值。 |
 | `mindform secret set NAME` / `list` | 设置或列出密钥。 |
 | `mindform config get [KEY]` / `set KEY VALUE` | 读写 `mindform.toml`。写入后文件不能解析则撤销。 |

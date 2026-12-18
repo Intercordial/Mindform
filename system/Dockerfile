@@ -2,7 +2,7 @@
 # /opt/mindform is the stable part: the launcher, the console and a factory copy of the body's code (factory/, and
 # mindkit/ for the bodies of MindKit).
 #
-# Pinned: the base image (Node 22.23.5 on Debian 12 "bookworm", by digest), Claude Code, and the Python the kernel
+# Pinned: the base image (Node 22.23.5 on Debian 12 "bookworm", by digest), Claude Code, Codex, and the Python the kernel
 # needs (3.11 with websockets 10.4, both from bookworm). The other Debian tools take bookworm's current security
 # updates. `mindform build` builds it as mindform:<VERSION>-<hash of what goes into it>, or pulls the image CI publishes from it
 # (.github/workflows/image.yml: ghcr.io/intercordial/mindform, linux/amd64 and linux/arm64).
@@ -18,6 +18,9 @@ RUN apt-get update \
 # the agent substrate; a new version is a decision, not an accident: change it here and note it in CHANGELOG.md
 ARG CLAUDE_CODE_VERSION=2.1.331
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
+# the other substrate (`[agent] substrate = "codex"`): the kernel speaks the protocol of this version's `codex app-server`
+ARG CODEX_VERSION=0.177.3
+RUN npm install -g @openai/codex@${CODEX_VERSION} && npm cache clean --force
 
 COPY system/launcher.py system/console.py system/entry.sh /opt/mindform/
 COPY system/host /usr/local/bin/host

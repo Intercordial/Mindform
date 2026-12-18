@@ -38,6 +38,7 @@ and memories as documents. It runs in a Docker container on Claude Code. English
   （boot 工具只用标准库；Mac 自带的 `python3` 是 3.9，不够）。
 - Claude 订阅（Pro 或 Max）的长期 OAuth token：在任何装了 Claude Code 的机器上运行 `claude setup-token`。
   或者一个 Anthropic API key（`mindform auth --api-key`）：没有订阅的限额，按 token 计费。
+  也可以改用 OpenAI 的 Codex（ChatGPT 订阅或 OpenAI API key：`mindform auth --chatgpt`，见 `docs/Install.md` 的“改用 Codex”）。
 - 镜像：`mindform build` 从 GitHub Container Registry 拉取发布好的镜像（`ghcr.io/intercordial/mindform`，
   linux/amd64 和 linux/arm64，Apple Silicon 上的 Docker Desktop 也能用），拉不到或和这份代码对不上时在本机构建
   （从网络取 Node 基础镜像、Debian 包和 Claude Code；版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）；
@@ -153,8 +154,9 @@ troubleshooting: [`docs/Install.md`](docs/Install.md) (Chinese, with an English 
 Prerequisites: Linux or macOS with Docker (verified on Engine 29.4; Docker Desktop on a Mac), git, Python 3.11+ on
 the host (macOS's own `python3` is 3.9), and a long-lived Claude OAuth token (`claude setup-token`, with a Pro or Max
 subscription), or an Anthropic API key (`mindform auth --api-key`; billed per token, no subscription limits;
-`[agent] auth` chooses when both are set, and the one stored last wins). The image pins its Node base image by
-digest, Claude Code (2.1.331) and the Python packages the kernel needs. `./mindform build` pulls the published image
+`[agent] auth` chooses when both are set, and the one stored last wins). It can run on OpenAI's Codex instead (a
+ChatGPT subscription or an OpenAI API key: `mindform auth --chatgpt`; see `docs/Install.md`). The image pins its Node
+base image by digest, Claude Code (2.1.331), Codex (0.177.3) and the Python packages the kernel needs. `./mindform build` pulls the published image
 (`ghcr.io/intercordial/mindform`, linux/amd64 and linux/arm64) when one matches the checkout, and builds it locally
 otherwise; `--local` always builds, `--pull` only pulls, and `MINDFORM_REGISTRY` names another registry (empty:
 never pull). CI runs the tests on every push and pull request and publishes the image from main and from tags

@@ -507,6 +507,81 @@ class Auth(Bodies):
             self.assertNotIn(self.KEY, text)
 
 
+    def test_codex_on_an_openai_api_key(self):
+        home = self.make("aki", "--oauth-token-file", str(self.tmp / "token"))
+        (self.tmp / "openai").write_text("sk-proj-the-openai-key\n")
+        out, error = self.boot("-C", str(home), "auth", "--openai-api-key", "--token-file", str(self.tmp / "openai"))
+        self.assertIsNone(error)
+        self.assertIn('agent.substrate = "codex": the agent is Codex.', out)
+        agent = self.config(home)["agent"]
+        self.assertEqual((agent["substrate"], agent["command"], agent["auth"]), ("codex", "codex", ""))
+        self.assertEqual(self.secrets(home), {"CLAUDE_CODE_OAUTH_TOKEN": self.TOKEN, "OPENAI_API_KEY": "sk-proj-the-openai-key"})
+        out, _ = self.boot("-C", str(home), "doctor")
+        self.assertIn("ok    the agent logs in with the OpenAI API key (Codex; billed per token)", out)
+        self.assertIn("ok    the body's kernel knows Codex", out)
+        self.assertIn("ok    OpenAI's API (api.openai.com) can be reached from here", out)
+        self.assertNotIn("Claude's API", out)
+        out, _ = self.boot("-C", str(home), "status")
+        self.assertIn("login      the OpenAI API key (Codex; billed per token)", out)
+        self.assertNotIn("sk-proj-the-openai-key", out)
+        # a credential of Claude is not taken for it; and Claude's token, set again, makes Claude Code the agent again
+        _, error = self.boot("-C", str(home), "auth", "--openai-api-key", "--token-file", str(self.tmp / "key"))
+        self.assertIn("that is an API key (sk-ant-api…) of Claude, not the OpenAI API key: `mindform auth --api-key`", error)
+        _, error = self.boot("-C", str(home), "auth", "--openai-api-key", "--check", "--token-file", str(self.tmp / "openai"))
+        self.assertIn("--check asks Claude's API only", error)
+        out, _ = self.boot("-C", str(home), "auth", "--token-file", str(self.tmp / "token"))
+        self.assertIn('agent.substrate = "claude-code": the agent is Claude Code.', out)
+        agent = self.config(home)["agent"]
+        self.assertEqual((agent["substrate"], agent["command"], agent["auth"]), ("claude-code", "claude", ""))
+
+    def test_codex_on_a_chatgpt_subscription(self):
+        home = self.make("aki")
+        mf.write_setting(mf.Body(home), "agent.substrate", "codex")
+        out, _ = self.boot("-C", str(home), "doctor")
+        self.assertIn("FAIL  nothing for the agent (Codex) to log in with: `mindform auth --chatgpt` (a ChatGPT subscription) or `mindform auth --openai-api-key`", out)
+        mf.write_setting(mf.Body(home), "agent.auth", "oauth")
+        _, error = self.boot("-C", str(home), "start")
+        self.assertIn("agent.auth is 'oauth': with agent.substrate \"codex\" it must be \"chatgpt\", \"openai_api_key\" or empty", error)
+        mf.write_setting(mf.Body(home), "agent.auth", "chatgpt")
+        _, error = self.boot("-C", str(home), "start")
+        self.assertIn('agent.auth is "chatgpt", and Codex has not logged in (no .mindform/codex/auth.json): `mindform auth --chatgpt`', error)
+        mf.write_setting(mf.Body(home), "agent.substrate", "claude-code")
+        mf.write_setting(mf.Body(home), "agent.auth", "")
+        # the login is Codex's own, with a device code, in the image; what it leaves is the body's
+        _, error = self.boot("-C", str(home), "auth", "--chatgpt")
+        self.assertIn("is not there yet: `mindform build` first", error)
+        self.docker.images[mf.IMAGE] = {}
+        _, error = self.boot("-C", str(home), "auth", "--chatgpt")  # Codex ended without logging in
+        self.assertIn("Codex did not log in. Nothing changed.", error)
+        self.assertEqual(self.config(home)["agent"]["substrate"], "claude-code")
+        handle = self.docker.handle
+
+        def logs_in(argv):
+            if "codex" in argv:
+                folder = Path(next(a for a in argv if a.endswith(":/codex")).removesuffix(":/codex"))
+                (folder / "auth.json").write_text('{"tokens": "…"}')
+            return handle(argv)
+
+        with unittest.mock.patch.object(self.docker, "handle", logs_in):
+            out, error = self.boot("-C", str(home), "auth", "--chatgpt")
+        self.assertIsNone(error)
+        ran = self.docker.calls[-1]
+        self.assertEqual(ran[ran.index("--entrypoint"):], ["--entrypoint", "codex", mf.IMAGE, "login", "--device-auth"])
+        self.assertIn(f"{home / '.mindform' / 'codex'}:/codex", ran)
+        self.assertIn("CODEX_HOME=/codex", ran)
+        self.assertEqual((home / ".mindform" / "codex" / "auth.json").stat().st_mode & 0o777, 0o600)
+        self.assertIn("The login of the ChatGPT subscription is stored in .mindform/codex/auth.json.", out)
+        agent = self.config(home)["agent"]
+        self.assertEqual((agent["substrate"], agent["command"], agent["auth"]), ("codex", "codex", ""))
+        out, _ = self.boot("-C", str(home), "status")
+        self.assertIn("login      a ChatGPT subscription (Codex)", out)
+        # with an API key beside it, the one set last is the one used
+        (self.tmp / "openai").write_text("sk-proj-the-openai-key\n")
+        out, _ = self.boot("-C", str(home), "auth", "--openai-api-key", "--token-file", str(self.tmp / "openai"))
+        self.assertIn('agent.auth = "openai_api_key": the agent logs in with it. A ChatGPT subscription (Codex) stays; `mindform config set agent.auth chatgpt` goes back to it.', out)
+        self.assertEqual(self.config(home)["agent"]["auth"], "openai_api_key")
+
+
 class TwoOnOneHost(Bodies):
     """Two Mindforms on one host: each its own container, and its own ports on the host."""
 

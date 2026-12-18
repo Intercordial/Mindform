@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import tomllib
@@ -13,15 +14,20 @@ import durable
 
 log = logging.getLogger("kernel")
 
+COMMANDS = {"claude-code": "claude", "codex": "codex"}  # the command of each agent substrate
+AUTHS = {"claude-code": ("oauth", "api_key"), "codex": ("chatgpt", "openai_api_key")}  # and its ways of logging in
+
 DEFAULTS = {
     "mind": {"name": "mind", "npub": ""},
     "owner": {"name": "", "timezone": "UTC", "addresses": [], "npub": ""},
     "agent": {
-        "substrate": "claude-code",
-        "command": "claude",
+        "substrate": "claude-code",  # "claude-code" | "codex"
+        "command": "claude",  # of a substrate whose command is not set, its own (COMMANDS)
         "model": "",
         "effort": "",
-        "auth": "",  # how the agent logs in: "oauth" | "api_key"; empty: the OAuth token if set, else the API key
+        # how the agent logs in. Claude Code: "oauth" | "api_key"; empty: the OAuth token if set, else the API key.
+        # Codex: "chatgpt" | "openai_api_key"; empty: the subscription's login if it is there, else the API key
+        "auth": "",
         "disallowed_tools": [],
         "turn_timeout_minutes": 30,
         "retry_seconds": 30,
@@ -54,8 +60,12 @@ def load_config(home):
             raise ValueError(f"modules.{name}.embodiment must be true or false")
     if not isinstance(config["embodiment"]["start"], str):
         raise ValueError("embodiment.start must be the name of a module")
-    if config["agent"]["auth"] not in ("", "oauth", "api_key"):
-        raise ValueError('agent.auth must be "oauth", "api_key" or empty')
+    agent = config["agent"]
+    if "command" not in given.get("agent", {}):
+        agent["command"] = COMMANDS.get(agent["substrate"], agent["command"])
+    ways = AUTHS.get(agent["substrate"], AUTHS["claude-code"])
+    if agent["auth"] not in ("", *ways):
+        raise ValueError(f"agent.auth must be {' or '.join(json.dumps(way) for way in ways)}, or empty" + (f" (the substrate is {agent['substrate']})" if agent["substrate"] in AUTHS else ""))
     parse_window(config["dream"]["window"])
     ZoneInfo(config["owner"]["timezone"])
     host, _, port = config["patchbay"]["listen"].rpartition(":")

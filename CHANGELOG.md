@@ -4,6 +4,20 @@
 
 ## 未发布
 
+- **Codex 底层**：`[agent] substrate = "codex"`，Mindform 用 OpenAI 的 Codex 思考，跑在 ChatGPT 订阅或 OpenAI 的 API key 上。
+  内核驱动 `codex app-server`（标准输入输出上的 JSON-RPC；方法和字段对着 codex-cli 0.177.3 的 schema 和一次真的握手核实过），
+  接口和事件与 Claude Code 的相同：session 是 Codex 的一个 thread（`.mindform/codex-threads.json` 记着对应），空闲时的消息
+  `turn/start`，做事时的 `turn/steer` 插进当前的 turn（Codex 不收时留到 turn 结束）；不要审批、不设 sandbox；token 用量、
+  ChatGPT 订阅的限额（换成 `five_hour`、`seven_day` 的窗口，资源模块、告警、“歇到重置之后”照常）都接上了。
+  - 登录：`[agent] auth` 多了 `"chatgpt"`（`mindform auth --chatgpt`：设备码，登录留在 `.mindform/codex/auth.json`）和
+    `"openai_api_key"`（`mindform auth --openai-api-key`，密钥 `OPENAI_API_KEY`；经协议交给 Codex、只在内存里，不进环境变量和文件）。
+    `auth` 的取值按底层校验；`mindform auth` 存入哪一种，底层就换成哪一种。`doctor`、`status`、`start` 认得这两种登录。
+  - 手册：Codex 读 `AGENTS.md` 不读 `CLAUDE.md`；本体没有 `AGENTS.md` 时内核把 `CLAUDE.md` 接在系统提示后面交给它。
+  - 第一版没有的：帮手（子代理）的记录、`.claude/skills/`、Codex 自己的遥测、费用（`cost_usd` 是 0）；`disallowed_tools` 被忽略。
+    没有用真的订阅跑过完整的回合。见 `docs/Design.md` 的“Codex 底层”。
+  - 镜像加装 `@openai/codex` 0.177.3（钉住），所以镜像的名字变了；要用 Codex 的本体先 `mindform upgrade` 换到新镜像。
+  - 测试：`tests/fake_codex.py`（协议的那个子集），`test_kernel.CodexLife` 把出生、一个 session 一个 thread 和续上、插入、
+    留到下一个 turn、失败重来、限额、API key 在 Codex 底层上各跑一遍。
 - **Zulip：像拿着手机的人那样**（2026-12-08 主人定）。从前频道里的话只有 @ 了才到，同一个话题里接着说、
   没有再 @ 的，Mindform 收不到；`all` 又让每一句都叫醒它。现在叫醒它的是私信、@，和新的一档 `deliver = "conversations"`
   里账号**关注的话题**的每一句；别的不推给它，只有一个红点告诉它攒了多少，它想看时自己去拉。默认仍是 `direct+mentions`。
