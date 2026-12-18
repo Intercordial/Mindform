@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- **桌宠的日志说出一张脸是怎样走的**：`a face (…) at … has gone (closed by the peer (1001) | closed by us (1011 keepalive ping timeout),
+  unanswered | lost without a close)`，没说过 `hello` 就断了的连接也记一行。查断线时看得出是哪一边先关的、为什么，
+  还是线路断了谁都没关。`patchbay.Conn.ending()` 给出这句话（websockets 10 到 14 都认）。
 - **名片、共用的邀请、master 只由主人给。**
   - **不兼容：Mindform 不能再经端口造出 master。** 从前 gate 的 `invite create`、`contact add/set`、`invite redeem` 都收
     `"tier": "master"`，而 master 的 `command` 会被执行。现在这些端口一律拒绝 `master`；一个密钥是 master，只因为它是
