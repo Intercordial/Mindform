@@ -5,11 +5,15 @@
 // `place` is the name of the place where this face is (the owner's Mac, a phone): the module draws the Mindform at one
 // place at a time. Empty: the device's name (`defaultPlace`), or `browser` in a browser.
 //
+// `guest` is the name this face's key belongs to when the key is a guest's (the page `/join` gave it for an invitation
+// and wrote these settings): a guest's face is at the guest's own place, whatever `place` says, and shows the Mindform
+// wherever it is.
+//
 // The key is a secret: nothing here or elsewhere prints it or the address that contains it.
 
 const KEY = 'pet.settings';
 // worked: this address and key have connected at least once.
-const DEFAULTS = { url: '', key: '', scale: 0, place: '', worked: false };
+const DEFAULTS = { url: '', key: '', scale: 0, place: '', worked: false, guest: '' };
 /** The name of a place, as the module and the kernel take it. */
 export const PLACE = /^[A-Za-z0-9._:-]{1,64}$/;
 
@@ -27,6 +31,7 @@ export function loadSettings() {
   // page came from.
   else if (query.has('key') && /^https?:$/.test(location.protocol)) settings.url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/`;
   if (query.has('key')) settings.key = query.get('key');
+  if (query.has('key') || query.has('url')) settings.guest = query.get('guest') || ''; // another key: not the guest's kept here
   if (query.has('scale')) settings.scale = Number(query.get('scale')) || 0;
   if (query.has('place')) settings.place = query.get('place').trim();
   settings.transient = query.has('url') || query.has('key') || query.has('place'); // not to be stored unless the owner saves them
@@ -34,10 +39,10 @@ export function loadSettings() {
 }
 
 export function saveSettings(settings) {
-  const { url, key, scale, place, worked } = settings;
+  const { url, key, scale, place, worked, guest } = settings;
   settings.transient = false;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ url, key, scale, place, worked }));
+    localStorage.setItem(KEY, JSON.stringify({ url, key, scale, place, worked, guest }));
   } catch (error) {
     console.warn('pet: settings could not be saved:', error.message);
   }

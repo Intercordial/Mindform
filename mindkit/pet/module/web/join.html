@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Mindform Pet</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="join.css" />
+  </head>
+  <body>
+    <!-- An invitation of the Mindform's, opened: who invites, and a name to be known by. The invitation is the part
+         of the address after `#`, which a browser does not send: join.js posts it. -->
+    <main id="join">
+      <canvas id="pet"></canvas>
+      <h1 class="who">邀请</h1>
+      <p class="what">正在打开邀请…</p>
+      <form hidden autocomplete="off">
+        <label for="name">怎么称呼你</label>
+        <input id="name" name="name" type="text" maxlength="32" required autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" />
+        <p class="problem" role="alert" hidden></p>
+        <button type="submit" class="primary">认识一下</button>
+      </form>
+    </main>
+    <script type="module" src="join.js"></script>
+  </body>
+</html>

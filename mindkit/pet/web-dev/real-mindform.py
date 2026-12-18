@@ -5,7 +5,7 @@
 
 Lines on standard input are sent to the module as the Mindform and its kernel would: `state awake`, `say 你好`,
 `express happy`, `letter {"title": …, "body": …}` (kept here, as the kernel keeps the letters, and all of them sent
-on `letters`), `go PLACE`. What the module sends is printed: `text …`, `touch {…}`, `read {…}` (and the letter is
+on `letters`), `go PLACE`, `emit PORT JSON` (any other input: `emit invite {"tier": "friend"}`). What the module sends is printed: `text …`, `touch {…}`, `read {…}` (and the letter is
 noted read, and the letters sent again), `places {…}`, `call {…}`, `error {…}`. For test-real.mjs, and
 for trying the page against the real module by hand:
 
@@ -90,6 +90,9 @@ async def main():
                 hand_letters()
             elif verb == "go":
                 mind.send("go", jsonsig({"place": rest}))
+            elif verb == "emit":  # any other input of the module: `emit invite {"tier": "friend"}`
+                port, _, data = rest.partition(" ")
+                mind.send(port, jsonsig(json.loads(data or "{}")))
             elif verb == "leave":  # the Mindform's node goes away: the module tells its faces `offline`
                 await mind.close()
     finally:
