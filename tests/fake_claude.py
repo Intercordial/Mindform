@@ -16,6 +16,7 @@ What it does with a message is told by the message, line by line:
     HELPER: <seconds> <text>   leaves a helper in the background; when it is done and the agent is idle, the agent
                         begins a turn by itself, nobody having written, and writes the text
     a file `.mindform/fail-once`   the turn fails, once
+    a file `.mindform/slow-once`   <seconds>: the next message is read that long, as a long answer, whatever it says
     a file `.mindform/fail-times`   {"times": n, "error": "...", "rate_limit"?: {...}}: the next n turns fail with that
                         error; with `rate_limit`, after reporting it as the limits (as Claude Code does when a
                         limit refuses it: {"status": "rejected", "resetsAt": epoch, ...})
@@ -109,6 +110,11 @@ def take(message, injected):
 def read(message, injected):
     """Take a message in, and do what it says."""
     prompt = take(message, injected)
+    slow = runtime / "slow-once"
+    if slow.exists():  # this turn is slow, whatever it is given
+        seconds = float(slow.read_text())
+        slow.unlink()
+        time.sleep(seconds)
     if "[诞生]" in prompt:
         (home / "creed" / "identity" / "core.md").write_text("# 我是谁\n\n我是测试里出生的。\n")
         return say("我出生了。")

@@ -1215,11 +1215,11 @@ class Life(Body):
         self.body_sends("a", "places", {"here": "phone", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
         self.idle_after(turns + 4)
         self.assertEqual(self.told("a/places")[-1], {"here": "phone", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
-        # but one that replaces a change the mind has been given already wakes it no more: it comes to the mac and is
-        # busy (read together), and then a place closes elsewhere
+        # but one that replaces a change the mind has been given already wakes it no more: it comes to the mac, and
+        # while the mind reads that (slowly), a place closes elsewhere
+        (self.home / ".mindform" / "slow-once").write_text("3")
         self.body_sends("a", "places", {"here": "mac", "places": [{"place": "phone", "since": 2}, {"place": "mac", "since": 3}]})
-        self.body_sends("a", "text", "WAIT: 3")
-        self.until(lambda: "WAIT: 3" in self.calls()[-1]["prompt"], what="the slow turn")
+        self.until(lambda: len(self.calls()) == turns + 5, what="the slow turn")
         self.assertEqual(self.told("a/places")[-1]["here"], "mac")
         self.body_sends("a", "places", {"here": "mac", "places": [{"place": "mac", "since": 3}]})
         self.idle_after(turns + 5)
