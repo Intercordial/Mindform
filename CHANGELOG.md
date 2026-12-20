@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- **容器刚停下就 `start` 不再报端口被占**：启动前查宿主机端口的那一下 `bind`，在 Linux 上设了 `SO_REUSEADDR`。从前它被
+  停下的容器留在端口上的 TIME_WAIT 挡住，说 `something on this host listens on 127.0.0.1:…`，可谁都没在听，Docker 也
+  照样能发布；要等一分钟才 start 得了。真有人在听（也包括监听在 `0.0.0.0` 上的）时照旧拒绝。别的系统上不变。
 - **桌宠的日志说出一张脸是怎样走的**：`a face (…) at … has gone (closed by the peer (1001) | closed by us (1011 keepalive ping timeout),
   unanswered | lost without a close)`，没说过 `hello` 就断了的连接也记一行。查断线时看得出是哪一边先关的、为什么，
   还是线路断了谁都没关。`patchbay.Conn.ending()` 给出这句话（websockets 10 到 14 都认）。

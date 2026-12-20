@@ -699,6 +699,9 @@ def bindable(address, port):
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     try:
         with socket.socket(family, socket.SOCK_STREAM) as probe:
+            if sys.platform.startswith("linux"):  # what a closed connection leaves in TIME_WAIT does not keep Docker
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # off the port, nor must it the probe;
+                # a listener still does, also on the wildcard. Elsewhere (BSD) the option would share a wildcard's port.
             probe.bind((address, port))
     except PermissionError:
         return f"{address}:{port} needs privileges"
