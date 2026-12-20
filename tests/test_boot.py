@@ -711,6 +711,32 @@ class TwoOnOneHost(Bodies):
         self.assertFalse(mf.overlap(("127.0.0.1", 1), ("100.64.0.1", 1)))
         self.assertFalse(mf.overlap(("127.0.0.1", 1), ("127.0.0.1", 2)))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "TIME_WAIT and SO_REUSEADDR as Linux has them")
+    def test_a_port_a_closed_connection_lingers_on(self):
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        accepted, _ = server.accept()
+        accepted.close()  # the side on the port closes first: the port is left in TIME_WAIT, as when a container stops
+        client.recv(1)
+        client.close()
+        server.close()
+        with socket.socket() as plain, self.assertRaises(OSError):
+            plain.bind(("127.0.0.1", port))  # the lingering connection is there
+        self.assertIsNone(mf.bindable("127.0.0.1", port))
+        port = self.listen()
+        self.assertEqual(mf.bindable("127.0.0.1", port), f"something on this host listens on 127.0.0.1:{port}")
+        wildcard = socket.socket()
+        wildcard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        wildcard.bind(("0.0.0.0", 0))
+        wildcard.listen()
+        self.listening.append(wildcard)
+        port = wildcard.getsockname()[1]
+        self.assertEqual(mf.bindable("127.0.0.1", port), f"something on this host listens on 127.0.0.1:{port}")
+
 
 class OldPython(unittest.TestCase):
     """A Python older than 3.11 hears which it needs, and how to get it, before anything fails."""
