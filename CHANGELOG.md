@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- **Claude Code 2.1.355**（原 2.1.331）：认得 Opus 5.6（`claude-opus-5-6`），别名 `opus` 也指向它。旧版不认这个名字，会把上下文窗口猜成 1M。
 - **容器刚停下就 `start` 不再报端口被占**：启动前查宿主机端口的那一下 `bind`，在 Linux 上设了 `SO_REUSEADDR`。从前它被
   停下的容器留在端口上的 TIME_WAIT 挡住，说 `something on this host listens on 127.0.0.1:…`，可谁都没在听，Docker 也
   照样能发布；要等一分钟才 start 得了。真有人在听（也包括监听在 `0.0.0.0` 上的）时照旧拒绝。别的系统上不变。

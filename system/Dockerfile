@@ -16,7 +16,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # the agent substrate; a new version is a decision, not an accident: change it here and note it in CHANGELOG.md
-ARG CLAUDE_CODE_VERSION=2.1.331
+ARG CLAUDE_CODE_VERSION=2.1.355
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
 # the other substrate (`[agent] substrate = "codex"`): the kernel speaks the protocol of this version's `codex app-server`
 ARG CODEX_VERSION=0.177.3
