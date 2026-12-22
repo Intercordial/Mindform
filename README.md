@@ -41,7 +41,7 @@ and memories as documents. It runs in a Docker container on Claude Code. English
   也可以改用 OpenAI 的 Codex（ChatGPT 订阅或 OpenAI API key：`mindform auth --chatgpt`，见 `docs/Install.md` 的“改用 Codex”）。
 - 镜像：`mindform build` 从 GitHub Container Registry 拉取发布好的镜像（`ghcr.io/intercordial/mindform`，
   linux/amd64 和 linux/arm64，Apple Silicon 上的 Docker Desktop 也能用），拉不到或和这份代码对不上时在本机构建
-  （从网络取 Node 基础镜像、Debian 包和 Claude Code；版本见 `system/Dockerfile`，现在是 Claude Code 2.1.331）；
+  （从网络取 Node 基础镜像、Debian 包和 Claude Code；版本见 `system/Dockerfile`，现在是 Claude Code 2.1.355）；
   网络到不了这些地方时，见 `docs/Install.md` 的“网络和代理”。
 
 ```sh
@@ -156,7 +156,7 @@ the host (macOS's own `python3` is 3.9), and a long-lived Claude OAuth token (`c
 subscription), or an Anthropic API key (`mindform auth --api-key`; billed per token, no subscription limits;
 `[agent] auth` chooses when both are set, and the one stored last wins). It can run on OpenAI's Codex instead (a
 ChatGPT subscription or an OpenAI API key: `mindform auth --chatgpt`; see `docs/Install.md`). The image pins its Node
-base image by digest, Claude Code (2.1.331), Codex (0.177.3) and the Python packages the kernel needs. `./mindform build` pulls the published image
+base image by digest, Claude Code (2.1.355), Codex (0.177.3) and the Python packages the kernel needs. `./mindform build` pulls the published image
 (`ghcr.io/intercordial/mindform`, linux/amd64 and linux/arm64) when one matches the checkout, and builds it locally
 otherwise; `--local` always builds, `--pull` only pulls, and `MINDFORM_REGISTRY` names another registry (empty:
 never pull). CI runs the tests on every push and pull request and publishes the image from main and from tags
