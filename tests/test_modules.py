@@ -1143,6 +1143,16 @@ class MailPieces(unittest.TestCase):
         self.assertLess(len(payload["body"]), 20100)
         self.assertIn("the whole body has 30000 characters", payload["body"])
 
+    def test_blank_space_is_taken_out(self):
+        padding = "\u034f \u200c\u00a0\u00a0 " * 200
+        head = "From: a@b.c\nSubject: s\nMIME-Version: 1.0\nContent-Type: text/{}; charset=utf-8\n\n"
+        body = self.parse(head.format("plain") + "Hello  " + padding + "\n" + "\t\t \n" * 9000 + "    indented\n\nnext\nline  \n")["body"]
+        self.assertEqual(body, "Hello\n\n    indented\n\nnext\nline")
+        body = self.parse(head.format("html") + "<p>A &amp; B&nbsp;" + "&zwnj;&nbsp;" * 200 + "</p>\n \n \n \n<p>C</p>")["body"]
+        self.assertEqual(body, "A & B\n\nC")
+        kept = "\U0001f469\u200d\U0001f4bb \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"  # an emoji and a Persian word, each joined by one
+        self.assertEqual(self.parse(head.format("plain") + kept)["body"], kept)
+
     def test_accept_to(self):
         self.mail.config["accept_to"] = ["aki@example.org", "Lily@Example.org"]
         mail = "From: a@b.c\n{}Subject: s\n\nbody\n"

@@ -11,7 +11,8 @@ The mail module. A Patchbay node for one mailbox, over IMAP (TLS) and SMTP (STAR
 | `health` | output | `application/json` | The mailbox cannot be checked: `{"ok": false, "since", "failures", "error"}` after 5 failures in a row; `{"ok": true, "since", "until", "failures"}` once it works again. Between them the module keeps trying: every `poll_seconds`, doubled after each failure, up to 5 minutes while the server cannot be reached (no network) and up to 30 minutes while it refuses. |
 | `done` | output | `application/json` | An action that was carried out: `{"uid", "action", "folder"?}`. |
 
-Only mail that arrives after the first start is delivered. The body is plain text, cut at 20000 characters.
+Only mail that arrives after the first start is delivered. The body is plain text, without the runs of empty lines and
+invisible padding of newsletters, cut at 20000 characters.
 Attachments are not downloaded. The node does not verify the sender: `From` can be forged, and
 `Authentication-Results` says whether the receiving server found it genuine. A delivered message is marked as read
 in the mailbox, unless `mark_seen = false`.

@@ -22,6 +22,7 @@ import asyncio
 import email
 import email.policy
 import email.utils
+import html
 import imaplib
 import json
 import logging
@@ -43,6 +44,15 @@ log = logging.getLogger("mail")
 BODY_LIMIT = 20000
 # headers that say how far a message can be trusted and whether a machine sent it; passed on as they are
 HEADERS = ("Authentication-Results", "Reply-To", "Cc", "Auto-Submitted", "Precedence", "List-Id")
+# newsletters pad their preview line with characters nobody sees, in runs; one alone (in an emoji, in Persian) means something
+UNSEEN = "\u00ad\u034f\u200b-\u200f\u2060\ufeff"
+PADDING = re.compile(f"[{UNSEEN}][{UNSEEN} \\t\u00a0]{{4,}}")
+
+
+def without_blanks(text):
+    """`text` without the space that shows nothing: padding, spaces at the ends of lines, more than one empty line in a row."""
+    lines = [line.rstrip() for line in re.split(r"\r\n|\r|\n", PADDING.sub(" ", text))]
+    return "\n".join(line for i, line in enumerate(lines) if line or (i and lines[i - 1])).strip()
 
 
 def plain_body(message):
@@ -52,8 +62,8 @@ def plain_body(message):
     text = part.get_content()
     if part.get_content_type() == "text/html":
         text = re.sub(r"(?is)<(script|style).*?</\1>", "", text)
-        text = re.sub(r"(?s)<[^>]+>", "", text)
-    text = text.strip()
+        text = html.unescape(re.sub(r"(?s)<[^>]+>", "", text))
+    text = without_blanks(text)
     return text if len(text) <= BODY_LIMIT else text[:BODY_LIMIT] + f"\n… (cut; the whole body has {len(text)} characters)"
 
 
