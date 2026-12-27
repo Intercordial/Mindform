@@ -3,7 +3,8 @@
 
 It is a body of MindKit (mindkit/README.md): the Mindform is in it or not, and within it at one place at a time.
 A place is where faces show the pet: the owner's Mac, a phone. Each face says at which place it is; the Mindform is
-drawn only at the place where it is (`here`), and the faces elsewhere know it is elsewhere.
+drawn only at the place where it is (`here`), and the faces elsewhere know it is elsewhere. While it is in another body
+the module runs on (`standby`): the Mindform is at no place here, and the faces show where it is and can call it.
 
 Toward the Mindform, on 127.0.0.1:<port>:
 
@@ -12,6 +13,7 @@ Toward the Mindform, on 127.0.0.1:<port>:
     in  express   text/plain         the name of an expression of the skin, or `none`
     in  letters   application/json   the kernel's letters, all of them: {"letters": [{"id", "title", "body", "time", "read"}]}
     in  go        application/json   {"place"}: be at another place of this body
+    in  embodied  application/json   {"body", "place", "name"?}: which body the Mindform is in, from the kernel
     in  move      application/json   {"x", "y"} | {"dx", "dy"} | {"to": "left" | "right" | "center" | "bottom"}: walk there;
                                      {"peek": "left" | "right" | "top"}: tuck in at that edge; {"peek": false}: come out
     in  look      application/json   {}: one picture of the screen the pet is on, if the owner allows it
@@ -46,7 +48,8 @@ Toward the Mindform, on 127.0.0.1:<port>:
 Toward the faces, the programs that draw the pet, on `face_listen`, for a handshake that carries the key. A face
 names its place in its hello (`"x-place"`); without one, its node ID is its place.
 
-    out presence  application/json   retained, to every face: {"here": place | null, "name"}
+    out presence  application/json   retained, to every face: {"here": place | null, "name"}; in another body, `here` is
+                                     what that place is called, or `body@place`: never the name of a place here
     out skin      application/json   retained, to every face: {"hash", "manifest", "files"}, the skin folder whole
     out digest    application/json   retained, to every face: {"skin": hash | null, "letters": hash | null}: subscribe to
                                      `skin` and `letters` only when they differ from what the face keeps
@@ -157,6 +160,7 @@ NAME = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")  # the name of a place; the id of 
 CALL_GAP = 10  # seconds: a call from a place this soon after the last one passed on from there is not passed on
 FIRST_SETTLE = 2  # seconds: the first report of the places since the module started waits no longer than this
 HAND_OVER = 5  # seconds the faces of a new place have to subscribe again before what was showing is handed to them
+COME_IN = 1  # seconds in which the kernel may still name a place, when the Mindform comes back to this body
 SENT_FROM = "sent-off.json"  # in the data folder: the place the Mindform was sent away from, while it is at no place
 EARLY_READS = 100  # letters opened before the kernel's letters are known, kept until they are
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -671,6 +675,9 @@ class Pet:
         self.places = {}  # place -> {"since", "last_contact"?}: the places with a face, and those left less than settle_seconds ago
         self.leaving = {}  # place -> the timer that takes it away once it has had no face for settle_seconds
         self.here = None  # the place where the Mindform is, or None
+        self.module = os.environ.get("MINDFORM_MODULE", "pet")  # the name of this module in the settings
+        # Where the Mindform is while it is in another body (`standby`), as the faces show it; None: in this one.
+        self.elsewhere = body if (body := os.environ.get("MINDFORM_BODY")) and body != self.module else None
         self.reported = None  # the last `places` the Mindform was sent
         self.settling = None  # the wait before the Mindform hears of a change of the places
         self.called = {}  # place -> when a call from there was last passed on
@@ -726,6 +733,8 @@ class Pet:
                 Port("letters", ["application/json"], doc='the letters, all of them, as the kernel keeps them: '
                      '{"letters": [{"id", "title", "body", "time", "read"}]}. Write a letter with '
                      "`pb emit body letter '{\"title\", \"body\"}'`; the kernel keeps it and gives the letters here"),
+                Port("embodied", ["application/json"], doc='where the Mindform is, from its kernel: {"body", "place", "name"?}; while it is in '
+                     "another body this one stands by (`standby`): the faces show where it is, and can call it"),
                 Port("go", ["application/json"], doc='{"place": "mac"}: be at another place of this body (one in '
                      "`places`). Use `pb go @mac`, which waits until you are there"),
                 Port("move", ["application/json"], doc='walk on the screen where you are: {"x", "y"} (your top left, in points from the '
@@ -895,6 +904,8 @@ class Pet:
             self.take_letters(data)
         elif input_id == "go":
             self.go(data)
+        elif input_id == "embodied":
+            self.embodied(data)
         elif input_id == "move":
             self.move(data)
         elif input_id in SIGHT_KINDS:
@@ -909,6 +920,40 @@ class Pet:
             self.manage_guests(data)
         elif input_id == "invite":
             self.error(GATE, {"invite": data if isinstance(data, dict) else {}})
+
+    def embodied(self, data):
+        """The kernel says which body the Mindform is in. While it is in another one this module may run on
+        (`standby`): the Mindform is at none of the places here, the faces show where it is, and can call it."""
+        body, place = (data.get("body"), data.get("place")) if isinstance(data, dict) else (None, None)
+        if not isinstance(body, str) or not body:
+            return
+        if body == self.module:
+            if self.elsewhere is not None:
+                self.elsewhere = None
+                self.tell_presence()
+                self.later(COME_IN, self.come_in)
+            return
+        called, before = data.get("name"), self.elsewhere
+        # never the name of a place here: the faces there would take it for their own
+        self.elsewhere = called if isinstance(called, str) and called and not NAME.match(called) else f"{body}@{place}" if place else body
+        if self.here is not None or before is None:
+            log.info("the Mindform is in another body: %s", self.elsewhere)
+            self.here = None
+            self.arrange()
+            self.report(force=True)
+        else:
+            self.tell_presence()
+
+    def come_in(self):
+        """The Mindform came to this body and to no place of it (`pb go pet`): the owner's place that is open and was
+        last in touch, wherever it was sent away from."""
+        open_places = {place for conn, place in self.place_of.items() if self.who_of.get(conn) == OWNER and not conn.closed}
+        if self.elsewhere is None and self.here is None and open_places:
+            place = max(sorted(open_places), key=lambda p: self.places.get(p, {}).get("last_contact") or 0)
+            log.info("the Mindform comes in at %s", place)
+            self.at(place)
+            self.arrange()
+            self.report(force=True)
 
     def mind_hello(self, conn):
         conn.patch_same_name()
@@ -1042,7 +1087,7 @@ class Pet:
         self.tell_presence()
 
     def tell_presence(self):
-        presence = {"here": self.here, "name": self.name}
+        presence = {"here": self.here or self.elsewhere, "name": self.name}
         last = self.faces.retained.get("presence")
         if last is None or last.data != presence:
             self.faces.send("presence", jsonsig(presence, time=time.time(), flush=True))
@@ -1337,7 +1382,7 @@ class Pet:
             changed = True
         elif "pocket" in self.places[place]:
             changed = True
-        if self.here is None and place != self.sent_from and bring:
+        if self.here is None and self.elsewhere is None and place != self.sent_from and bring:
             self.at(place)
             log.info("the Mindform is at %s, the first place to come", place)
             changed = True
@@ -1430,9 +1475,9 @@ class Pet:
         self.report(force=True)  # at once: the kernel waits for it
 
     def at(self, place):
-        """The Mindform is at a place now. A place it was sent away from is forgotten: it has come back. The faces
+        """The Mindform is at a place now, in this body. A place it was sent away from is forgotten: it has come back. The faces
         there receive what it said there (call `arrange` next: the faces where it was are no longer offered it)."""
-        self.here = place
+        self.here, self.elsewhere = place, None
         self.faces.retained["said"] = jsonsig(self.said_data(place), time=time.time(), flush=True)
         if self.sent_from is not None:
             self.keep_sent_from(None)
@@ -1451,7 +1496,7 @@ class Pet:
             changed = True
         if place not in self.place_of.values() and place not in self.leaving:
             self.keep_pocket(place)
-        if self.here is None and place != self.sent_from:
+        if self.here is None and self.elsewhere is None and place != self.sent_from:
             self.at(place)
             self.arrange()
             log.info("the Mindform is at %s, the first place to come", place)
@@ -2022,7 +2067,7 @@ class Pet:
     def glance(self, place=None):
         """Where the Mindform is, at a glance, for one place: what a face elsewhere knows (where it is) and, where it
         is, a little of what a face there shows. Its `etag` changes whenever it does."""
-        data = {"name": self.name, "here": self.here, "skin": self.skin["hash"] if self.skin else None}
+        data = {"name": self.name, "here": self.here or self.elsewhere, "skin": self.skin["hash"] if self.skin else None}
         if place is not None:
             info = self.places.get(place)
             data.update(place=place, since=info["since"] if info else None)
@@ -2187,9 +2232,14 @@ class Pet:
         # at no place, and fade out instead of showing it offline.
         watching.cancel()
         log.info("stopping: the faces hear that the Mindform has left")
-        self.here = None
+        self.here = self.elsewhere = None
         self.arrange()
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.1)
+        # Each face answers the close once it has read what came before it: a face a quarter of a second away still
+        # hears the last word (the kernel gives a module 5 seconds to end).
+        closing = [asyncio.ensure_future(conn.ws.close(1001, "the module stops")) for conn in self.place_of if not conn.closed]
+        if closing:
+            await asyncio.wait(closing, timeout=3)
         logging.shutdown()
         os._exit(0)  # not through asyncio.run's end: it would wait for every open connection's closing handshake
 

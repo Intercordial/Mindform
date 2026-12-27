@@ -176,7 +176,7 @@ class Life(Body):
         self.assertEqual(config["owner"]["addresses"], ["owner@example.org"])
         self.assertEqual((config["modules"]["mail"]["accept_from"], config["modules"]["mail"]["allow_to"]), (["*"], ["*"]))
         self.assertEqual(config["modules"]["time"]["port"], self.port + 1)
-        pet = {"enabled": False, "embodiment": True, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "look", "pocket_seconds": 43200,
+        pet = {"enabled": False, "embodiment": True, "standby": True, "port": 8715, "face_listen": "0.0.0.0:8716", "publish": "", "skin": "look", "pocket_seconds": 43200,
                "public_url": "", "trusted_proxies": [], "fail_limit": 5, "secrets": ["PET_KEY"]}
         self.assertEqual(config["modules"]["pet"], pet)
         self.assertIn("Testa", (self.home / "creed" / "identity" / "seed.md").read_text())
@@ -1112,6 +1112,47 @@ class Life(Body):
         self.assertEqual(self.received("b", "go"), [{"place": "phone"}] * 3)
         self.assertEqual(self.modules()["a"]["state"], "dormant")
 
+    def test_a_body_that_stands_by(self):
+        self.add_body("a", 5, places=["mac", "phone"], standby=True)
+        self.add_body("b", 6, places=["room"], names=["舞蹈房"])
+        self.add_body("c", 7, crash=True)
+        self.born()
+        self.until(lambda: self.here() == "a@mac", what="the first body")
+        pid = self.modules()["a"]["pid"]
+        self.assertEqual(self.received("a", "embodied")[-1], {"body": "a", "place": "mac"})
+        self.assertEqual(self.pb("go", "b@room").strip(), "you are in b@room")
+        rows = self.modules()
+        self.assertEqual((rows["a"]["state"], rows["a"]["pid"], rows["a"]["here"]), ("standby", pid, False))  # it was not stopped
+        self.assertEqual((rows["b"]["state"], rows["b"]["here"]), ("up", True))
+        self.assertIn("  a              standby; places: mac, phone\n", self.pb("go"))
+        self.until(lambda: self.received("a", "embodied")[-1] == {"body": "b", "place": "room", "name": "舞蹈房"}, what="where the mind is")
+        told = self.received("a", "embodied")
+        self.assertEqual({where["body"] for where in told[told.index({"body": "b", "place": "room"}):]}, {"b"})  # never back in between
+        self.assertIn("a is a body you are not in (you are in b@room)", self.pb_fails("emit", "a", "express", "happy"))
+        self.pb("emit", "body", "letter", '{"title": "信", "body": "正文"}')
+        # what the body standing by reports of its places wakes nobody; a call from it does
+        calls = len(self.calls())
+        self.body_sends("a", "places", {"here": None, "places": []})
+        time.sleep(1)
+        self.assertEqual(len(self.calls()), calls)
+        self.body_sends("a", "call", {"place": "mac"})
+        self.until(lambda: self.told("a/call") == [{"place": "mac"}], what="the call")
+        # another body that does not come up: back in the one it was in
+        self.assertIn("c kept dying; you are back in b", self.pb_fails("go", "c"))
+        self.assertEqual(self.modules()["a"]["state"], "standby")
+        self.body_sends("a", "places", {"here": None, "places": [{"place": "mac", "since": 1}, {"place": "phone", "since": 1}]})
+        # back: the same process, asked to the place, given the letters
+        self.until(lambda: "phone" in self.pb("go").split("b  ")[0], what="the places again")
+        self.assertEqual(self.pb("go", "a@phone").strip(), "you are in a@phone")
+        rows = self.modules()
+        self.assertEqual((rows["a"]["state"], rows["a"]["pid"], rows["b"]["state"]), ("up", pid, "dormant"))
+        self.assertEqual(self.received("a", "go"), [{"place": "phone"}])
+        self.until(lambda: self.received("a", "letters")[-1]["letters"], what="the letter that came meanwhile")
+        # from the body that stands by to one that does not come up: back where it was, without a restart
+        self.assertIn("c kept dying; you are back in a", self.pb_fails("go", "c"))
+        self.until(lambda: self.here() == "a@phone", what="the place it was at")
+        self.assertEqual(self.modules()["a"]["pid"], pid)
+
     def test_a_body_that_does_not_come_up_is_given_up(self):
         self.add_body("a", 5)
         self.add_body("c", 6, crash=True)
@@ -1267,7 +1308,7 @@ class Life(Body):
         self.add_body("a", 5)
         reply = self.control({"cmd": "reload"})
         self.assertEqual((reply["started"], reply["embodied"]["from"]), (["a"], None))
-        self.until(lambda: [letter["id"] for letter in self.received("a", "letters")[-1]["letters"]] == ["waiting"], what="the letter that waited")
+        self.until(lambda: [[letter["id"] for letter in given["letters"]] for given in self.received("a", "letters")][-1:] == [["waiting"]], what="the letter that waited")
         # another body is dormant; `start` does not move a mind that is somewhere
         self.add_body("b", 6)
         with open(self.home / "mindform.toml", "a") as out:
@@ -1591,6 +1632,10 @@ class Pieces(unittest.TestCase):
         self.assertEqual((store.bodies(config), config["embodiment"]), (["a"], {"start": ""}))
         toml.write_text('[modules.a]\nembodiment = "yes"\n')
         self.assertRaisesRegex(ValueError, "modules.a.embodiment must be true or false", store.load_config, tmp)
+        toml.write_text('[modules.a]\nenabled = true\nembodiment = true\nstandby = true\n[modules.b]\nenabled = true\nstandby = true\n')
+        self.assertEqual(store.standing_by(store.load_config(tmp)), ["a"])  # `standby` is a body's
+        toml.write_text("[modules.a]\nstandby = 1\n")
+        self.assertRaisesRegex(ValueError, "modules.a.standby must be true or false", store.load_config, tmp)
         toml.write_text("[embodiment]\nstart = 1\n")
         self.assertRaisesRegex(ValueError, "embodiment.start", store.load_config, tmp)
         shutil.rmtree(tmp)

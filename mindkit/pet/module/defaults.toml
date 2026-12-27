@@ -4,6 +4,7 @@
 [modules.pet]
 enabled = false
 embodiment = true              # a body of MindKit: where the Mindform is seen and touched
+standby = true                 # runs on while the Mindform is in another body: the faces show where it is, and can call it
 port = 8715
 face_listen = "0.0.0.0:8716"   # where the faces connect (and a watch or a widget asks over HTTP), inside the container
 publish = ""                   # host address to publish it on, e.g. "127.0.0.1:8716"; empty: not published

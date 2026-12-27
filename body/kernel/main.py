@@ -18,7 +18,8 @@ of the modules, of `[modules.*]`, `[dream]` and `[owner]` while the kernel runs;
 The launcher, which the mind cannot change, rolls back a kernel that cannot start.
 
 A mind is in one body at a time. A module with `embodiment = true` is a body; of the bodies only the one the mind is
-in runs, the others are dormant. `pb go` moves it to another body (the old module is stopped, the new one started;
+in runs, the others are dormant; but one with `standby = true` runs on while the mind is elsewhere, to show that it is
+(the pet: its empty chair) and to pass on a call: it learns from `embodied` where the mind is. `pb go` moves it to another body (the old module is stopped, the new one started;
 one that does not come up is given up for the old) or to another place in its body (a signal on the body's `go`).
 Where it is, body and place, is kept in the state, and the mind hears of every move (`kernel/embodied`), also when
 the owner sends it away from a place of its body (the body's `sent_off`). The node
@@ -283,6 +284,7 @@ class Mind:
             outputs=[
                 Port("say", ["text/plain"], doc="what the mind says (`pb say`); what the agent writes is its own thinking, not said"),
                 Port("state", ["application/json"], retain=True, doc='{"status": idle|awake|dreaming|birth, "heard", "pending"}'),
+                Port("embodied", ["application/json"], retain=True, doc='where the mind is: {"body", "place", "name"?}, the module it is in, the place there and what that place is called; for a body that stands by'),
                 Port("agent", ["application/json"], doc='what the agent reports: {"event": "turn", ...} | {"event": "limits", ...}'),
             ],
         )
@@ -388,7 +390,7 @@ class Mind:
             wire["flush"] = True  # only the latest counts
             # where the mind is has not changed (places elsewhere opened or closed): it does not wake the mind, which
             # hears of it with its next turn
-            quiet = isinstance(signal.data, dict) and signal.data.get("here") == before
+            quiet = isinstance(signal.data, dict) and (signal.data.get("here") == before or body != self.body)
             # it replaces (`flush`) the one before it: if that one, not yet written to the mind, would have woken it, so
             # does this (one written already, the mind reads in the turn it is in)
             written = self.written()
@@ -474,7 +476,7 @@ class Mind:
         command = mod.cfg.get("command") or ["python3", str(self.home / "modules" / mod.name / "node.py")]
         data = self.runtime / "modules" / mod.name
         data.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, MINDFORM_HOME=str(self.home), PYTHONPATH=str(self.home / "lib"), **mod.env)
+        env = dict(os.environ, MINDFORM_HOME=str(self.home), PYTHONPATH=str(self.home / "lib"), **mod.env, MINDFORM_MODULE=mod.name)
         telemetry = self.config["telemetry"]
         if telemetry["enabled"]:  # the module reads the token from the secrets itself
             given = {"endpoint": telemetry["endpoint"], "token_env": telemetry["token_env"], "mind": self.node.id, "component": mod.name}
@@ -483,6 +485,7 @@ class Mind:
         delay = 1
         while not mod.halt.is_set():
             mod.started, mod.launches = time.time(), mod.launches + 1
+            env["MINDFORM_BODY"] = self.body or ""  # a body that stands by knows from the start that the mind is not there
             with open(self.runtime / "logs" / f"{mod.name}.log", "ab") as out:
                 try:
                     mod.proc = await asyncio.create_subprocess_exec(
@@ -566,8 +569,8 @@ class Mind:
         log.warning("not every module came up within %ds", seconds)
 
     def module_states(self):
-        """Every module of the settings and every module running: up, starting, failing, stopped, or dormant (a body
-        the mind is not in)."""
+        """Every module of the settings and every module running: up, standby (a body that runs while the mind is in
+        another), starting, failing, stopped, or dormant (a body the mind is not in)."""
         rows, bodies = [], store.bodies(self.config)
         for name in sorted(set(self.config["modules"]) | set(self.modules)):
             mod = self.modules.get(name)
@@ -575,18 +578,22 @@ class Mind:
             if name in bodies:
                 row.update(body=True, here=name == self.body, state="stopped" if name == self.body else "dormant")
             if mod is not None:
-                conn = self.conn_of(mod)
-                state = "failing" if mod.failing else "up" if mod.alive and conn and conn.peer_id else "starting"
-                row.update(state=state, restarts=max(mod.launches - 1, 0), port=mod.cfg["port"])
+                row.update(state=self.running_state(mod), restarts=max(mod.launches - 1, 0), port=mod.cfg["port"])
                 if mod.alive:
                     row.update(pid=mod.proc.pid, uptime=round(time.time() - mod.started))
             rows.append(row)
         return rows
 
+    def running_state(self, mod):
+        conn = self.conn_of(mod)
+        if mod.failing or not (mod.alive and conn and conn.peer_id):
+            return "failing" if mod.failing else "starting"
+        return "standby" if mod.name != self.body and mod.name in store.bodies(self.config) else "up"
+
     def enabled(self, config, body):
-        """The modules to run: the enabled ones, of the bodies only the one the mind is in."""
-        bodies = store.bodies(config)
-        return {name: cfg for name, cfg in config["modules"].items() if cfg.get("enabled") and (name not in bodies or name == body)}
+        """The modules to run: the enabled ones, of the bodies only the one the mind is in and those standing by."""
+        idle = set(store.bodies(config)) - set(store.standing_by(config)) - {body}
+        return {name: cfg for name, cfg in config["modules"].items() if cfg.get("enabled") and name not in idle}
 
     # ---------------------------------------------------------------------------------------------- bodies
 
@@ -609,6 +616,21 @@ class Mind:
             self.state.update(where={"body": body, "place": place} if body else None)
         place = (self.state["where"] or {}).get("place")
         self.seeking = (place, time.time() + EARLY) if place else None
+        self.tell_bodies()
+
+    def tell_bodies(self):
+        """Say on `embodied` where the mind is, when that has changed: a body that stands by shows it."""
+        body = self.body
+        reported = self.places.get(body) or {}
+        place = reported.get("here") if body in self.places else (self.state["where"] or {}).get("place")
+        data = {"body": body, "place": place}
+        listed = reported.get("places") if isinstance(reported.get("places"), list) else []
+        called = next((p.get("name") for p in listed if isinstance(p, dict) and p.get("place") == place), None)
+        if isinstance(called, str) and called:
+            data["name"] = called
+        last = self.node.retained.get("embodied")
+        if last is None or last.data != data:
+            self.node.send("embodied", patchbay.jsonsig(data, time=time.time(), flush=True))
 
     def here(self):
         """Where the mind is: `pet@mac`, `pet` (a body without a place, or none reported), or None."""
@@ -652,6 +674,7 @@ class Mind:
         here = data.get("here")
         if isinstance(here, str) and here and not sought and here != self.state["where"].get("place"):
             self.state.update(where={"body": body, "place": here})
+        self.tell_bodies()
 
     def took_sent_off(self, body, data):
         """The owner sent the mind away from the place where it was in its body ({"place", "by"}): it is at no place
@@ -661,6 +684,7 @@ class Mind:
             return log.warning("the body %s sent a send-off that is not {place}: %.200r", body, data)
         self.seeking = None
         self.state.update(where={"body": body, "place": None})
+        self.tell_bodies()
         moved = {"from": f"{body}@{place}", "to": self.here(), "by": "owner", "sent_off": True}
         if moved["to"] == moved["from"]:  # the body's `places` has not come yet: it says the same
             moved["to"] = body
@@ -780,15 +804,23 @@ class Mind:
 
     async def go_body(self, name, place, by):
         """Another body: hot-swap. The old body is stopped, the new one started; when the new one does not come up
-        within a minute, or keeps dying, it is stopped and the old one started again."""
-        old, before = self.body, self.here()
-        leaving = self.modules.pop(old, None) if old else None
+        within a minute, or keeps dying, it is stopped and the old one started again. A body that stands by is not
+        stopped when the mind leaves it, nor started when it comes: it hears on `embodied` where the mind is."""
+        old, before, standing = self.body, self.here(), store.standing_by(self.config)
+        was = (self.state["where"] or {}).get("place")
+        leaving = self.modules.pop(old, None) if old and old not in standing else None
         if leaving is not None:
             await self.stop_module(leaving)
-        mod = self.start_module(name, self.config["modules"][name], self.secrets)
+        if old in standing:  # it shows the mind gone at once, before it is anywhere else
+            self.enter(name, place or None)
+        mod = self.modules.get(name) or self.start_module(name, self.config["modules"][name], self.secrets)
         if not await self.came_up(mod):
-            await self.stop_module(self.modules.pop(name))
+            if name not in standing:
+                await self.stop_module(self.modules.pop(name))
             failed = "kept dying" if mod.early >= FAILING or mod.failing else f"did not come up within {EARLY}s"
+            if old in standing:
+                self.enter(old, was)
+                self.seek()
             if leaving is not None:
                 back = self.start_module(old, leaving.cfg, self.secrets, previous=leaving)
                 self.enter(old)
@@ -798,6 +830,8 @@ class Mind:
             self.tell_embodied(moved)
             return {"error": f"{name} {failed}; you are back in {self.here() or 'no body'} (see .mindform/logs/{name}.log)"}
         self.enter(name, place or None)
+        if name in standing:
+            self.hand_letters()  # what came while the mind was elsewhere
         self.seek()
         if place:
             await self.arrived(name, place, ARRIVE)
@@ -864,8 +898,7 @@ class Mind:
             row = {"body": name, "here": name == self.body, "state": "dormant"}
             mod = self.modules.get(name)
             if mod is not None:
-                conn = self.conn_of(mod)
-                row["state"] = "failing" if mod.failing else "up" if mod.alive and conn and conn.peer_id else "starting"
+                row["state"] = self.running_state(mod)
             if name in self.places:
                 row["places"] = self.places[name].get("places")
                 row["at"] = self.places[name].get("here")

@@ -41,6 +41,7 @@ The node `pet`, listening on `127.0.0.1:<port>`.
 | `say` | input | `text/plain` | What the Mindform says (its output of the same name). Shown in a speech bubble; text longer than `say_limit` is cut. |
 | `express` | input | `text/plain` | The name of an expression of the skin: the pet shows it for a few seconds. `none` ends the one showing. The port's `x-doc` lists the names the skin has. |
 | `letters` | input | `application/json` | The letters, all of them, from the kernel, which keeps them: `{"letters": [{"id", "title", "body", "time", "read"}]}`, the oldest first. See [Letters](#letters). |
+| `embodied` | input | `application/json` | From the kernel, retained: `{"body", "place", "name"?}`, the body the Mindform is in. In another one than this, this body stands by; see [Places](#places). |
 | `go` | input | `application/json` | `{"place": "mac"}`: be at another place of this body: one with a face, or left less than `settle_seconds` ago, whether `places` has told of it yet or not. A place there is not is an `error` with the places there are. See [Places](#places). |
 | `move` | input | `application/json` | Walk on the screen where the Mindform is: `{"x", "y"}` (its top left, in points from the top left of the main screen, as in `where`), `{"dx", "dy"}`, or `{"to": "left" \| "right" \| "center" \| "bottom"}` of the screen it is on. The face walks it there (the skin's `walk`) inside the visible part of the screen, and answers with `where`. `{"peek": "left" \| "right" \| "top"}`: it goes to that edge of the screen and tucks in behind it (the skin's `peek`); `{"peek": false}`: it comes out and stays out. See [The screen and the eyes](#the-screen-and-the-eyes). |
 | `look` | input | `application/json` | `{}`: one picture of the screen the pet is on, answered on `sight`; only if the owner has allowed it on that face, else `error`. |
@@ -97,6 +98,11 @@ gone. Several faces may be at one place; they all show the Mindform when it is t
   fade in and receive the state, the skin and the letters, and what was showing goes along: the last words said,
   while a bubble would still show them (3.5 to 40 seconds by their length, as a face does), and the expression
   still on the face.
+- **In another body.** With `standby = true` (the default) the module runs on while the Mindform is in another body,
+  and hears from the kernel on `embodied` which one: `{"body": "studio", "place": "r_1", "name": "舞蹈房"}`. `here` is
+  `null` on `places`; the faces' `presence` says what that place is called (`name`, else `studio@r_1`: never the name
+  of a place here), so they draw `away` with where it is, and 呼唤 reaches the Mindform as `call`. No face that
+  connects brings it here. When it comes back, `go` names the place, or it is at the owner's place last in touch.
 - **`places`** tells the Mindform of the places, where it is, and since when each place has been there; for a
   place where someone touched or typed to it or called it, `last_contact` is the last time. It is sent when the
   places or `here` have changed and then stayed the same for `settle_seconds` (a Mac that wakes for a moment in its
@@ -630,7 +636,8 @@ the check is reported on `error`, and the faces keep the skin they had.
 ## Settings
 
 `[modules.pet]` (`kit add pet` writes it from `defaults.toml`): `enabled`, `embodiment = true` (it is a body of
-MindKit), `port`, `face_listen` (where faces connect, inside the container, e.g. `0.0.0.0:8716`), `publish` (the host
+MindKit), `standby` (it runs on while the Mindform is in another body, see [Places](#places); without it the kernel
+stops it then, and the faces show nothing but that they are offline), `port`, `face_listen` (where faces connect, inside the container, e.g. `0.0.0.0:8716`), `publish` (the host
 address the boot tool publishes `face_listen` on, e.g. `127.0.0.1:8716`; empty: not published), `skin` (the skin
 folder, relative to the body; default `look`), `poll_seconds` (how often the module looks at the skin folder;
 default 3), `settle_seconds` (how long a place stays after its last face left, and how long the places must stay the

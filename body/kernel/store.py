@@ -35,8 +35,9 @@ DEFAULTS = {
     "patchbay": {"listen": "127.0.0.1:8700", "peers": []},
     "dream": {"window": "02:00-07:00", "min_awake_hours": 8, "max_awake_hours": 36, "context_tokens": 0},
     "modules": {},
-    # the bodies: a module with `embodiment = true` is one; only the one the mind is in runs. `start` is the body it is
-    # in when nothing is recorded (else the first body by name)
+    # the bodies: a module with `embodiment = true` is one; only the one the mind is in runs, and those with
+    # `standby = true`, which show that the mind is elsewhere. `start` is the body it is in when nothing is recorded
+    # (else the first body by name)
     "embodiment": {"start": ""},
     # everything going in and out, sent to the owner's OpenTelemetry endpoint; the token is the secret `token_env`
     "telemetry": {"enabled": False, "endpoint": "", "token_env": "TELEMETRY_TOKEN", "claude_code": True},
@@ -58,6 +59,8 @@ def load_config(home):
             raise ValueError(f"[modules.{name}] must be a table")
         if not isinstance(module.get("embodiment", False), bool):
             raise ValueError(f"modules.{name}.embodiment must be true or false")
+        if not isinstance(module.get("standby", False), bool):
+            raise ValueError(f"modules.{name}.standby must be true or false")
     if not isinstance(config["embodiment"]["start"], str):
         raise ValueError("embodiment.start must be the name of a module")
     agent = config["agent"]
@@ -84,6 +87,11 @@ def load_config(home):
 def bodies(config):
     """The bodies: the enabled modules with `embodiment = true`, by name."""
     return sorted(name for name, cfg in config["modules"].items() if cfg.get("enabled") and cfg.get("embodiment") is True)
+
+
+def standing_by(config):
+    """The bodies that run on while the mind is in another one (`standby = true`), by name."""
+    return [name for name in bodies(config) if config["modules"][name].get("standby") is True]
 
 
 def load_secrets(home):
