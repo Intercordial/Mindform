@@ -188,7 +188,10 @@ final class LettersWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate 
 
 final class HistoryWindow: NSObject {
     let window = MindformPet.window("对话记录", NSSize(width: 420, height: 460))
-    private let text = NSTextView()
+    // TextKit 1: it lays out the whole record. With TextKit 2, the default, the height of what was not shown yet is
+    // an estimate, and scrolling to the end of a long record goes by it.
+    private let text = NSTextView(usingTextLayoutManager: false)
+    private let scroll = NSScrollView(frame: NSRect(x: 0, y: 40, width: 420, height: 420))
     private let history: History
     var name: () -> String = { "Mindform" }
     var openLetter: ((String) -> Void)?
@@ -198,9 +201,13 @@ final class HistoryWindow: NSObject {
         self.history = history
         super.init()
         let content = NSView(frame: window.contentView!.bounds)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 40, width: 420, height: 420))
         scroll.autoresizingMask = [.width, .height]
         scroll.hasVerticalScroller = true
+        text.frame = NSRect(origin: .zero, size: scroll.contentSize)
+        text.minSize = NSSize(width: 0, height: scroll.contentSize.height)
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        text.isVerticallyResizable = true
+        text.textContainer?.widthTracksTextView = true
         text.isEditable = false
         text.textContainerInset = NSSize(width: 12, height: 10)
         text.autoresizingMask = [.width]
@@ -217,13 +224,17 @@ final class HistoryWindow: NSObject {
 
     var isOpen: Bool { window.isVisible }
 
+    /// The window first, then the lines: they are laid out and drawn for the window as it is on the screen.
     func open() {
-        refresh()
         activate()
         window.makeKeyAndOrderFront(nil)
+        refresh(toEnd: true)
     }
 
-    func refresh() {
+    /// Fill in the record. The newest line is shown, unless the owner has scrolled up and is reading there.
+    func refresh(toEnd: Bool = false) {
+        let seen = scroll.documentVisibleRect
+        let follow = toEnd || seen.maxY >= text.frame.maxY - 40
         let out = NSMutableAttributedString()
         for item in history.items {
             let who = item.who == "me" ? "我" : (item.name ?? name())
@@ -236,7 +247,10 @@ final class HistoryWindow: NSObject {
             out.append(NSAttributedString(string: "还没有记录。", attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor]))
         }
         text.textStorage?.setAttributedString(out)
-        text.scrollToEndOfDocument(nil)
+        if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
+        text.sizeToFit()
+        if follow { text.scrollToEndOfDocument(nil) } else { text.scroll(seen.origin) }
+        text.needsDisplay = true
     }
 
     @objc private func clearAll(_ sender: NSButton) {
