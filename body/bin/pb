@@ -15,7 +15,8 @@
                                            are brought back when it does not come up), or to a place in yours
     pb dream [REASON]                      go to sleep after this turn
     pb modules                             each module: up | starting | failing | stopped | dormant (a body you
-                                           are not in), pid, uptime, restarts
+                                           are not in) | standby (one that runs on without you, to show where
+                                           you are and pass on a call), pid, uptime, restarts
     pb reload                              apply mindform.toml, secrets.env and the code of the modules now:
                                            start, stop and restart the modules that changed, take [dream],
                                            [owner] and [embodiment]; nothing is applied when the launcher's check fails. It says
@@ -129,7 +130,7 @@ def main():
             places = ""
             if body.get("places") is not None:
                 names = [p.get("place") for p in body["places"] if isinstance(p, dict)]
-                places = f"; places: {', '.join(map(str, names)) or 'none'}" + (f", at {body['at']}" if body.get("at") else ", at none")
+                places = f"; places: {', '.join(map(str, names)) or 'none'}" + (f", at {body.get('at') or 'none'}" if body["here"] else "")
             print(f"  {body['body']:<14} {body['state']}{'  (here)' if body['here'] else ''}{places}")
     elif args.cmd == "reload":
         print(json.dumps(ask({"cmd": "reload"}), ensure_ascii=False, indent=2))

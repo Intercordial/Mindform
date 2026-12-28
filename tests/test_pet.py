@@ -262,7 +262,7 @@ class PetCase(ModuleCase):
             write_skin(self.folder)
         self.face_port = self.port + 1000
         self.config = {"face_listen": f"127.0.0.1:{self.face_port}", "skin": "look", "poll_seconds": 0.1, "settle_seconds": 0.2, **self.config}
-        self.secrets = {"PET_KEY": self.key, "MINDFORM_HOME": str(self.home)}
+        self.secrets = {**self.secrets, "PET_KEY": self.key, "MINDFORM_HOME": str(self.home)}
         await super().start_module()
 
     def url(self, key=KEY):
@@ -360,7 +360,7 @@ class Pet(PetCase):
         self.assertEqual(toward_mind.peer_id, "pet")
         self.assertEqual(
             (sorted(toward_mind.peer_inputs), sorted(toward_mind.peer_outputs)),
-            (["express", "go", "guests", "invite", "letters", "locate", "look", "move", "say", "see", "state", "tap", "tell"],
+            (["embodied", "express", "go", "guests", "invite", "letters", "locate", "look", "move", "say", "see", "state", "tap", "tell"],
              ["call", "company", "error", "guests", "heard", "joined", "location", "places", "read", "sent_off", "sight", "text", "touch", "where"]),
         )
         self.assertEqual(toward_mind.peer_outputs["text"].types, ["text/plain", "application/json"])  # the owner's words; a guest's, with who
@@ -751,8 +751,56 @@ class Places(PetCase):
 
     async def test_a_module_that_stops_tells_the_faces_the_mindform_has_left(self):
         face = await self.face(place="mac")
-        await self.stop_module()
-        await self.until(lambda: face.seen("presence")[-1]["here"] is None)
+        await self.peer.close()
+        began = time.monotonic()
+        self.proc.terminate()
+        await self.until(lambda: self.proc.poll() is not None)  # the face answers the close meanwhile
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertIsNone(face.seen("presence")[-1]["here"])
+
+    async def test_while_the_mindform_is_in_another_body_the_faces_say_where_and_can_call(self):
+        desk = await self.face(place="mac")
+        await self.until(lambda: self.places() and self.places()[-1]["here"] == "mac")
+        self.peer.send("embodied", jsonsig({"body": "pet", "place": "mac"}))  # it is here: nothing
+        self.peer.send("embodied", jsonsig({"body": "studio", "place": None}))
+        await self.until(lambda: desk.seen("presence")[-1]["here"] == "studio")
+        self.assertEqual(self.places()[-1]["here"], None)
+        self.peer.send("embodied", jsonsig({"body": "studio", "place": "mac"}))
+        await self.until(lambda: desk.seen("presence")[-1]["here"] == "studio@mac")  # not `mac`: the desk would take it for its own
+        self.peer.send("embodied", jsonsig({"body": "studio", "place": "r_1", "name": "舞蹈房"}))
+        await self.until(lambda: desk.seen("presence")[-1]["here"] == "舞蹈房")
+        await self.until(lambda: held(desk) == sorted(AWAY))
+        phone = await self.face(place="phone", here=False)  # the first face at a new place does not bring it
+        await asyncio.sleep(0.4)
+        self.assertEqual((phone.seen("presence")[-1]["here"], self.places()[-1]["here"]), ("舞蹈房", None))
+        desk.send("text", text("在吗"))
+        desk.send("call", jsonsig({}))
+        await self.until(lambda: self.of("call"))
+        self.assertEqual((self.of("call")[0], self.of("text")), ({"place": "mac"}, []))
+        self.peer.send("embodied", jsonsig({"body": "pet", "place": None}))
+        self.peer.send("go", jsonsig({"place": "phone"}))
+        await self.until(lambda: phone.seen("presence")[-1]["here"] == "phone")
+        await asyncio.sleep(1.2)
+        self.assertEqual(self.places()[-1]["here"], "phone")
+
+    async def test_the_mindform_comes_back_to_the_body_without_naming_a_place(self):
+        desk = await self.face(place="mac")
+        await self.face(place="phone", here=False)
+        await self.until(lambda: self.places())
+        desk.send("touch", jsonsig({"kind": "pet", "seconds": 1}))
+        await self.until(lambda: self.of("touch"))
+        self.peer.send("embodied", jsonsig({"body": "studio", "place": "r_1"}))
+        await self.until(lambda: self.places()[-1]["here"] is None)
+        self.peer.send("embodied", jsonsig({"body": "pet", "place": None}))
+        await self.until(lambda: self.places()[-1]["here"] == "mac")  # where the owner last was
+
+    async def test_a_module_that_starts_while_the_mindform_is_in_another_body(self):
+        desk = await self.face(place="mac", here=False)
+        await self.until(lambda: self.places())
+        self.assertEqual((desk.seen("presence")[-1]["here"], self.places()[-1]["here"]), ("studio", None))
+        self.assertNotIn("mac", [presence["here"] for presence in desk.seen("presence")])
+
+    test_a_module_that_starts_while_the_mindform_is_in_another_body.secrets = {"MINDFORM_MODULE": "pet", "MINDFORM_BODY": "studio"}
 
 
 class Letters(PetCase):

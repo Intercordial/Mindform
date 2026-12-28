@@ -4,10 +4,11 @@
     in  state, say, express, go         noted; `go` {"place"} moves it to a place it has, and it reports `places`;
                                         to a place it has not, it answers on `error`, as the pet does
     in  letters                         noted (or `letter`, the single letter of old, with `"legacy": true`)
+    in  embodied                        noted; with `"standby": true` it is at no place while the mind is in another body
     out places (retained), read, call, text, touch, sent_off, error, badge (retained; none of a body's: any node may have it)
 
 Its settings (`--config`): "places" (the places it offers, ["mac"] by default), "unsettled" (places it has but has
-not reported yet, as the pet has a face that has just come), "here" (where it starts, the first place by default),
+not reported yet, as the pet has a face that has just come), "here" (where it starts, the first place by default), "names" (what the places are called, in their order),
 "legacy", and "crash" (it exits at once, as a body that cannot start).
 
 What it receives is appended to `received.jsonl` in its data directory. A test makes it send something by writing
@@ -45,7 +46,8 @@ def note(port, value):
 
 
 def report():
-    places = [{"place": place, "since": since} for place in offered]
+    names = dict(zip(offered, config.get("names", [])))
+    places = [{"place": place, "since": since, **({"name": names[place]} if place in names else {})} for place in offered]
     node.send("places", jsonsig({"here": here, "places": places}, time=time.time(), flush=True))
 
 
@@ -57,6 +59,10 @@ def on_signal(conn, input_id, signal, meta):
         if here not in offered:
             offered.append(here)
         report()
+    elif input_id == "embodied" and config.get("standby"):
+        if signal.data["body"] != data.name and here is not None:
+            here = None
+            report()
     elif input_id == "go":
         there = sorted(offered + unsettled)
         error = {"error": f"there is no place {signal.data.get('place')!r}", "request": signal.data, "places": there}
@@ -67,6 +73,7 @@ inputs = [Port("state", ["application/json"]), Port("say", ["text/plain"]), Port
 inputs.append(Port("letter", ["application/json"]) if config.get("legacy") else Port("letters", ["application/json"]))
 if not config.get("legacy"):
     inputs.append(Port("go", ["application/json"], doc='{"place"}'))
+    inputs.append(Port("embodied", ["application/json"]))
 outputs = [
     Port("places", ["application/json"], retain=True),
     Port("read", ["application/json"]),
